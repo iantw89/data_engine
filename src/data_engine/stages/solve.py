@@ -240,8 +240,10 @@ def load_constraints(context: Context, scene: Scene) -> tuple[Constraints, dict]
         a, b = rows(row["a"]) if kind in used else [], rows(row["b"]) if kind in used else []
         if kind == "same" and a and b:
             constraints.same.append((a, b))
+            if row["detail"].get("task_type") == "reidentify":
+                constraints.across_time.append(constraints.same[-1])  # joins identities, not detections
             if row["detail"].get("despite_apart"):
-                constraints.together.append((a, b))
+                constraints.together.append(constraints.same[-1])
         elif kind == "different" and a and b:
             constraints.different.append((a, b))
             if row["detail"].get("image_flag") == "other_person":

@@ -145,7 +145,11 @@ once). `cross_view_match` takes one.
 time in different places (at least 5 common instants, more than 0.5 m apart;
 `temporal.apart_*`) can both be marked as the reference's person: the reviewer judges
 images, and a track can be wrong. The screen says what the answer contradicts and takes
-it (`contradicts` in the stored answer). The solver then does not put one identity in two
+it (`contradicts` in the stored answer). A re-identification "same" joins two tracks across
+time; it is applied where identities are linked (`Constraints.across_time`), where each
+track's positions are known - not as a must-link of the association, which groups
+detections before any position exists and would merge two people into one track on two
+contradicting answers. The solver then does not put one identity in two
 places: of the human links that would do so, it applies what fits and *holds* the rest
 (`Links.conflicts`, `solve/identity.py`) - either link alone is true to the images judged;
 only together they are impossible. Each held link is an `identity_conflict` unknown. Its
@@ -590,6 +594,12 @@ would close `pose_quality`.
   question about the moment of the conflict follows (`identity_conflict`). Which of two
   conflicting links is applied and which held is not meaningful (the first in the
   solver's order): each alone agrees with the images that were judged.
+  A full solve of felix with simulated contradicting answers showed where they really went
+  wrong: re-identification "same" answers were must-links of the association, which merged
+  the two tracks (seen by different cameras, so nothing blocked it) before the identity
+  step could hold anything. They are applied at the identity step only now. Cross-view,
+  swap and continuity answers stay must-links of the association: they are statements
+  about detections of one moment or one tracklet.
 * **2026-11-21 - a strip takes several switches and marks on single crops (answer model 5).**
   One "first different crop" could not describe a tracker that hops onto someone and back,
   or two changes in a row, and a crop that was a mixed pose or not a person could only be

@@ -157,3 +157,54 @@ def test_a_same_is_never_joined_over_a_different():
     assert links.identity[A] != links.identity[C]
     assert links.conflicts == [{"from": A, "to": C, "kind": "different"}]
     assert not [link for link in links.accepted if link.get("source") == "human"]
+
+
+# --------------------------------------------------------------------------- through the whole solve
+from synthetic_scene import HAVE_CALIBRATION, SceneBuilder, stationary  # noqa: E402
+
+from data_engine.solve.pipeline import Constraints, solve  # noqa: E402
+
+needs_calibration = pytest.mark.skipif(not HAVE_CALIBRATION, reason="standard calibration not available")
+
+
+def three_tracks():
+    """Two people in the room at once, seen by different cameras; later someone appears elsewhere."""
+    sim = SceneBuilder(300, seed=1)
+    first = sim.add_person(stationary((-100, -50), 300))
+    second = sim.add_person(stationary((150, 0), 300, phase0=2))
+    later = sim.add_person(stationary((0, 100), 300, phase0=1))
+    sim.see(first, ["0", "1"], 0, 100), sim.see(second, ["2", "3"], 0, 120), sim.see(later, ["0", "2", "3"], 200, 300)
+    scene = sim.build()
+    a = [scene.endpoint(later, "0", 210)]
+    b, c = [scene.endpoint(first, "0", 90)], [scene.endpoint(second, "2", 110)]
+    return scene, (first, second, later), a, b, c
+
+
+def identity_at(solved, scene, pid, cam, t):
+    camera, row = scene.endpoint(pid, cam, t)
+    return int(solved.identity_of_label[solved.labels.label[camera][row]])
+
+
+@needs_calibration
+def test_two_re_identification_answers_that_contradict_do_not_merge_two_people():
+    scene, (first, second, later), a, b, c = three_tracks()
+    both = [(a, b), (a, c)]
+    solved = solve(scene.scene, RECIPE, constraints=Constraints(same=both, across_time=both), log=lambda *args: None)
+    who = {name: identity_at(solved, scene, pid, cam, t)
+           for name, pid, cam, t in (("first", first, "0", 50), ("second", second, "2", 50), ("later", later, "0", 250))}
+    assert who["first"] != who["second"], "two people in two places stay two people"
+    assert who["later"] in (who["first"], who["second"]), "one of the answers is applied"
+    [held] = [conflict for conflict in solved.links.conflicts if conflict.get("kind") != "different"]
+    assert held["distance_m"] > 5 and held["seconds"] >= 9
+    # a single answer is simply applied
+    one = solve(scene.scene, RECIPE, constraints=Constraints(same=[(a, c)], across_time=[(a, c)]), log=lambda *args: None)
+    assert identity_at(one, scene, later, "0", 250) == identity_at(one, scene, second, "2", 50) and one.links.conflicts == []
+
+
+@needs_calibration
+def test_forced_into_the_grouping_of_detections_the_same_answers_merge_the_two_people():
+    """Why re-identification answers are applied where identities are linked: as must-links of the association
+    (before any position is known) nothing stops them."""
+    scene, (first, second, later), a, b, c = three_tracks()
+    solved = solve(scene.scene, RECIPE, constraints=Constraints(same=[(a, b), (a, c)]), log=lambda *args: None)
+    assert identity_at(solved, scene, first, "0", 50) == identity_at(solved, scene, second, "2", 50)

@@ -25,6 +25,11 @@ class Constraints:
     bad_pose: list[tuple[int, int]] = field(default_factory=list)  # rows whose keypoints a human reported as wrong
     demoted: list[tuple[int, int]] = field(default_factory=list)  # of two poses of one person, the worse one
     cuts: dict[int, list[int]] = field(default_factory=dict)  # tracklet -> window cuts (human splits)
+    # 'same' pairs that join two tracks across time (re-identification answers). They are in ``same`` too, but
+    # are applied where identities are linked, not where detections are grouped into tracks: there the solver
+    # knows where each track is and can hold a join that would put one person in two places. Forced into the
+    # grouping, two such answers that contradict each other merge two people into one track.
+    across_time: list[tuple[list[tuple[int, int]], list[tuple[int, int]]]] = field(default_factory=list)
     # 'same' pairs a person confirmed on images of one moment although the two tracks are measured apart there
     # (one person tracked twice with positions that disagree). They are in ``same`` too.
     together: list[tuple[list[tuple[int, int]], list[tuple[int, int]]]] = field(default_factory=list)
@@ -222,7 +227,8 @@ def associate_and_refine(scene: Scene, recipe: dict, constraints: Constraints, *
         row_atom = [np.full(len(camera.kept), -1, dtype=np.int32) for camera in scene.cameras]
         for atom, rows in enumerate(atom_rows):
             row_atom[atom_camera[atom]][rows] = atom
-        must = _atom_pairs(constraints.same, row_atom)
+        later = {id(pair) for pair in constraints.across_time}
+        must = _atom_pairs([pair for pair in constraints.same if id(pair) not in later], row_atom)
         evidence = []
         if constraints.external is not None:
             atom_t = [scene.cameras[atom_camera[atom]].t[rows] for atom, rows in enumerate(atom_rows)]
