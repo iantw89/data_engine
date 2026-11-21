@@ -207,33 +207,37 @@ def identity_task(context: Context, unknown: dict) -> tuple[str, dict]:
 
 
 def conflict_task(context: Context, unknown: dict) -> tuple[str, dict]:
-    """Answers made one person of two tracks that are tracked apart at the same time: which is it, at that time?"""
+    """Answers made one person of two tracks that are tracked apart at the same time: which is it, at that time?
+
+    Reference A: the images that were judged. B: the track A is part of (or was joined to), at the moment the
+    two are apart. C: the track A was also said to be - that join is held - at the same moment."""
     detail = unknown["detail"]
     seconds, clock = time_text(context, detail.get("t"))
     title = f"Two tracks said to be one person are {detail['distance_m']} m apart at {clock}"
     payload = base_payload("reidentify", title, detail["why"],
                            {"tracked at the same time (s)": detail["seconds"], "distance apart (m)": detail["distance_m"]},
                            seconds)
-    payload["question"] = (
-        "Reference A and the candidate are tracked at the same time in different places, and an answer says they are "
-        "one person. Do the images of this moment show one person?" if detail.get("direct") else
-        "Both candidates were said to be reference A, but at this moment they are tracked in different places. "
-        "Which of them shows A's person here? One, neither, or both (then one of the positions is wrong).")
-    payload["reference"] = {"id": "A", "caption": "one of the two tracks at this moment" if detail.get("direct")
-                            else "the person both were said to be, where you compared it before",
+    payload["question"] = ("Reference A was said to be the same person as both tracks, but at this moment the two are "
+                           "tracked in different places. Which of them shows A's person here? One, neither, or both "
+                           "(then one of the positions is wrong).")
+    payload["reference"] = {"id": "A", "caption": "the images you judged",
                             "panels": [panel(context, key, label="A") for key in detail["reference_keys"]]}
+    said = {"joined": "the track A belongs to", "held": "the track A was also said to be; that join is held"}
     payload["candidates"] = []
-    said = {"joined": "joined to A by an answer", "held": "said to be A as well; that join is held",
-            "direct": "said to be the same person as A"}
     for index, candidate in enumerate(detail["candidates"]):
         letter = chr(ord("B") + index)
         payload["candidates"].append({
             "id": letter, "track": candidate["identity"],
-            "caption": f"at this moment - {said.get(candidate.get('state'), 'said to be A')}",
+            "caption": f"{said.get(candidate.get('state'), 'said to be A')} - at the moment they are apart",
             "panels": [panel(context, key, label=letter, color=COLORS[index % len(COLORS)]) for key in candidate["keys"]],
-            "keys": candidate["keys"], "component": candidate["component"]})
+            "keys": candidate["keys"], "component": candidate["component"],
+            # where a person judged this track to be A's person: "not here" then means it changes person in between
+            "judged_keys": list(candidate.get("judged_keys") or [])})
+    if detail.get("said_same_keys"):
+        payload["context_panels"] = [panel(context, key, label="said to be A", color=COLORS[1])
+                                     for key in detail["said_same_keys"]]
     apart = f"they are tracked at this very moment, {detail['distance_m']} m apart"
-    payload["cannot_both"] = [{"ids": ["B", "C"], "why": apart}] if len(payload["candidates"]) > 1 else []
+    payload["cannot_both"] = [{"ids": ["B", "C"], "why": apart}]
     payload["reference_keys"] = detail["reference_keys"]
     payload["conflict"] = {"apart": apart}
     answers(payload, "match", multiple=True, more_candidates=0,

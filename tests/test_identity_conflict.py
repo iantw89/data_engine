@@ -96,11 +96,16 @@ def test_two_candidates_the_engine_tracks_apart_can_both_be_the_reference(worksp
     assert rows == [("same", REF, AT_B), ("same", REF, AT_C)]
 
 
-def conflict(workspace, direct=False):
-    detail = {"t": 50, "span_t": [20, 99], "seconds": 8.0, "distance_m": 3.0, "reference_identity": 3, "direct": direct,
-              "reference_keys": AT_B if direct else REF, "why": "w",
-              "candidates": [{"component": 5, "identity": 2, "keys": AT_C}] if direct else
-              [{"component": 4, "identity": 1, "keys": AT_B}, {"component": 5, "identity": 2, "keys": AT_C}]}
+END_C = ["4/118/0", "5/119/1"]  # where the reviewer judged track C to be the reference's person (the held answer)
+
+
+def conflict(workspace):
+    """A: the images that were judged (part of track B by now). B and C: the two tracks at the moment they are
+    apart. C was said to be A's person at END_C; that join is held."""
+    detail = {"t": 50, "span_t": [20, 99], "seconds": 8.0, "distance_m": 3.0, "reference_keys": REF, "why": "w",
+              "said_same_keys": END_C,
+              "candidates": [{"component": 4, "identity": 1, "keys": AT_B, "state": "joined", "judged_keys": REF},
+                             {"component": 5, "identity": 2, "keys": AT_C, "state": "held", "judged_keys": END_C}]}
     return stage_tasks.conflict_task(context_of(workspace), {"detail": detail})
 
 
@@ -117,23 +122,38 @@ def test_the_question_about_the_moment_two_tracks_are_apart(workspace):
     task_type, payload = conflict(workspace)
     assert task_type == "reidentify" and payload["conflict"] and payload["more_candidates"] == 0 and payload["multiple"]
     assert [c["id"] for c in payload["candidates"]] == ["B", "C"] and "3.0 m apart" in payload["cannot_both"][0]["why"]
-    # one of them is the person there: the other is kept apart from the reference at that time
+    assert [c["judged_keys"] for c in payload["candidates"]] == [REF, END_C]
+    assert [p["highlight"][0] for p in payload["context_panels"]] == END_C, "the images of the held answer are shown"
+    # B is the person there, C is not. C was A's person at END_C (the held answer), so C changes person between
+    # this moment and END_C: that is recorded, and it is what lets the solver separate C where it is wrong.
     result, rows = answered(workspace, conflict(workspace), {"candidates": {"B": "same", "C": "different"}})
-    assert result == {"constraints": 2, "decided": True}
-    assert rows == [("same", REF, AT_B, True), ("different", REF, AT_C, False)]
+    assert result == {"constraints": 3, "decided": True}
+    assert rows == [("same", REF, AT_B, True), ("different", REF, AT_C, False), ("different", END_C, AT_C, False)]
+
+
+def test_the_track_the_reference_belongs_to_can_be_the_wrong_one(workspace):
+    """A is not the person of its own track at that moment: the track changes person between there and A."""
+    result, rows = answered(workspace, conflict(workspace), {"candidates": {"B": "different", "C": "same"}})
+    assert rows == [("different", REF, AT_B, False), ("same", REF, AT_C, True)]
 
 
 def test_neither_keeps_both_apart_and_closes_nothing_else(workspace):
     result, rows = answered(workspace, conflict(workspace), {"candidates": {"B": "different", "C": "different"}})
-    assert result == {"constraints": 2, "decided": True}
-    assert rows == [("different", REF, AT_B, False), ("different", REF, AT_C, False)], "no closure as a new person"
+    assert result == {"constraints": 3, "decided": True}
+    assert rows == [("different", REF, AT_B, False), ("different", REF, AT_C, False),
+                    ("different", END_C, AT_C, False)], "no closure as a new person"
 
 
 def test_both_at_that_moment_is_one_person_tracked_twice(workspace):
     result, rows = answered(workspace, conflict(workspace), {"candidates": {"B": "same", "C": "same"}})
     assert result["decided"] and rows == [("same", REF, AT_B, True), ("same", REF, AT_C, True), ("same", AT_B, AT_C, True)]
-    # two tracks an answer joined directly: one candidate, the reference is the other track at that moment
-    result, rows = answered(workspace, conflict(workspace, direct=True), {"candidates": {"B": "same"}}, subject="d")
-    assert rows[-1] == ("same", AT_B, AT_C, True)
-    result, rows = answered(workspace, conflict(workspace, direct=True), {"candidates": {"B": "unsure"}}, subject="u")
+    result, rows = answered(workspace, conflict(workspace), {"candidates": {"B": "unsure", "C": "unsure"}}, subject="u")
     assert result == {"constraints": 0, "decided": False}
+
+
+def test_a_same_is_never_joined_over_a_different():
+    """A person said A is C at one place and A is not C at another: C has to be separated before anything is joined."""
+    links = linked(must_link=[(A, C)], cannot_link=[(A, C)])
+    assert links.identity[A] != links.identity[C]
+    assert links.conflicts == [{"from": A, "to": C, "kind": "different"}]
+    assert not [link for link in links.accepted if link.get("source") == "human"]

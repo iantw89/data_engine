@@ -123,6 +123,13 @@ def _groups(workspace: Workspace, task: dict, round_number: int) -> tuple[int, b
         elif verdict == "different":
             _add(workspace, "different", reference, keys, task, round_number)
             created += 1
+            judged_here = [key for key in candidate.get("judged_keys") or [] if key not in reference]
+            if payload.get("conflict") and judged_here:
+                # This track was said to be the reference's person at other images of it, and is not that person
+                # here: it changes person in between. Said by a person in two answers, so it is recorded.
+                _add(workspace, "different", judged_here, keys, task, round_number,
+                     reason="the reference's person there, not here: the track changes person in between")
+                created += 1
     other = other_before(payload) if task["type"] == "swap_check" else None
     if other is not None and len(same_as_reference) > 1:
         # The reference is both candidates: after the moment the two tracks show one person. What the other

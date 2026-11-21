@@ -550,9 +550,10 @@ def human_unknowns(solved: Solved, constraints: Constraints) -> dict[str, list[d
 
 
 def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[int, list[dict]] | None = None,
-                     avoid: frozenset[str] | set[str] = frozenset()) -> dict[str, list[dict]]:
+                     avoid: frozenset[str] | set[str] = frozenset(), same: list = ()) -> dict[str, list[dict]]:
     """``ranked``: ``rank_link_candidates`` (without it, candidates are ordered by distance). ``avoid``:
-    detections a person left out as "unsure"; other images are shown where there are any."""
+    detections a person left out as "unsure"; other images are shown where there are any. ``same``: the human
+    "same" answers (``Constraints.same``), to show the images that were judged when one of them is held."""
     scene, labels, association = solved.scene, solved.labels, solved.association
     ranked = ranked or {}
 
@@ -816,50 +817,55 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
                        "resolve_by": "a human picks the earlier person, or says it is someone not tracked before"}})
 
     # Human "same" answers the solver held: applied together they make one person of two tracks that are
-    # measured apart at the same time. The question shows that moment.
+    # measured apart at the same time. The question shows that moment, and the images that were judged.
     apart_humanly = set()
     for first, second in labels.forbidden:  # atoms a person said are different people
         if first in atom_label and second in atom_label:
             apart_humanly.add((min(atom_label[first], atom_label[second]), max(atom_label[first], atom_label[second])))
+
+    def on_label(rows, label: int) -> list[str]:
+        """Detection keys of the rows of a human answer that lie in one component."""
+        return [scene.cameras[c].detections.key(int(r)) for c, r in rows if int(labels.label[c][r]) == label]
+
     unknowns["identity_conflict"] = []
     asked = set()
     for conflict in getattr(solved.links, "conflicts", []):
+        if conflict.get("kind") == "different":
+            continue  # held by a person's own "different": nothing to ask
         x, y = conflict["x"], conflict["y"]
         if (min(x, y), max(x, y)) in asked:
             continue  # several held answers about the same two tracks: one question
-        # The track the answers attach both to: the end of the held link that is not itself one of the two.
-        reference = conflict["from"] if conflict["from"] != x else conflict["to"] if conflict["to"] != y else None
-        if (min(x, y), max(x, y)) in apart_humanly or (reference is not None and any(
-                (min(reference, other), max(reference, other)) in apart_humanly for other in (x, y))):
-            continue  # already answered: a person said which of them it is not; the tracks have yet to be separated
-        clear = clear_for(f"conflict:{x}:{y}")
-        at = {label: component_keys_at(scene, labels, label, conflict["t"], count=3, tolerance=40, clear=clear) for label in (x, y)}
-        if not at[x] or not at[y]:
+        # The held answer: "these images (now on the side of track x) and those (track y's side) are one person".
+        # After a solve the reference and the first candidate are usually ONE component, so the question is
+        # built from the images that were judged, not from components.
+        held = next(((on_label(a, conflict["from"]), on_label(b, conflict["to"])) for a, b in same
+                     if on_label(a, conflict["from"]) and on_label(b, conflict["to"])), None)
+        if held is None:
             continue
-        if reference is None:
-            reference_keys, candidates = at[x], [y]  # the answer joined the two directly: are they one person here?
-        else:
-            summary = summaries.get(reference)
-            if summary is None:
-                continue
-            moment = summary.t_first + 5 if summary.t_first >= conflict["t"] else summary.t_last - 5
-            reference_keys = component_keys_at(scene, labels, reference, moment, count=3, tolerance=40, clear=clear)
-            candidates = [x, y]
-        if not reference_keys or resolved_keys & set(reference_keys):
+        reference_keys, judged_y = held
+        involved = {conflict["from"], conflict["to"], x, y}
+        if any((min(a, b), max(a, b)) in apart_humanly for a in involved for b in involved if a != b):
+            continue  # already answered: a person said which of them it is not; the tracks have yet to be separated
+        # Where the reviewer judged track x: the reference itself when it is part of x, else the images an
+        # applied answer joined the reference to.
+        judged_x = reference_keys if x == conflict["from"] else next(
+            (side for a, b in same for side in (on_label(a, x), on_label(b, x)) if side), [])
+        clear = clear_for(f"conflict:{reference_keys[0]}")
+        at = {label: component_keys_at(scene, labels, label, conflict["t"], count=3, tolerance=40, clear=clear) for label in (x, y)}
+        if not at[x] or not at[y] or resolved_keys & set(reference_keys):
             continue
         asked.add((min(x, y), max(x, y)))
-        # Which of the two the reference is joined to already (the other answer is the one held).
-        joined = x if reference == conflict["from"] else y if reference == conflict["to"] else None
         unknowns["identity_conflict"].append({
-            "subject": f"identity_conflict:{at[min(x, y)][0]}|{at[max(x, y)][0]}",
+            "subject": f"identity_conflict:{reference_keys[0]}|{judged_y[0]}",
             "severity": float(summaries[x].detections + summaries[y].detections) if x in summaries and y in summaries else 1.0,
             "detail": {"t": int(conflict["t"]), "span_t": conflict["span_t"], "seconds": conflict["seconds"],
                        "distance_m": conflict["distance_m"], "reference_keys": reference_keys,
-                       "reference_identity": int(identity[reference if reference is not None else x]),
-                       "direct": reference is None,
-                       "candidates": [{"component": int(label), "identity": int(identity[label]), "keys": at[label],
-                                       "state": "direct" if reference is None else "joined" if label == joined else "held"}
-                                      for label in candidates],
+                       "said_same_keys": judged_y,
+                       "candidates": [
+                           {"component": int(x), "identity": int(identity[x]), "keys": at[x], "state": "joined",
+                            "judged_keys": judged_x},
+                           {"component": int(y), "identity": int(identity[y]), "keys": at[y], "state": "held",
+                            "judged_keys": judged_y}],
                        "image_choice": "clear" if clear else "nearest",
                        "why": f"answers say people {int(identity[x])} and {int(identity[y])} are one person, but they are "
                               f"tracked at the same time for {conflict['seconds']} s, {conflict['distance_m']} m apart. "
@@ -996,7 +1002,8 @@ def run(context: Context) -> StageResult:
         embed_links = None
     ranked = rank_link_candidates(solved, embed_links, context.log)
     answered = context.db.tasks(status="answered") + context.db.tasks(status="applied")
-    unknowns = extract_unknowns(solved, info["resolved_keys"], ranked=ranked, avoid=flagged_unsure(answered))
+    unknowns = extract_unknowns(solved, info["resolved_keys"], ranked=ranked, avoid=flagged_unsure(answered),
+                                same=constraints.same)
     unknowns.update(human_unknowns(solved, constraints))
     (workspace.round_dir(context.round) / "alignment_check.json").write_text(json.dumps(checked, indent=1), encoding="utf-8")
     unknowns["alignment"] = []

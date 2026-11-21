@@ -148,18 +148,23 @@ images, and a track can be wrong. The screen says what the answer contradicts an
 it (`contradicts` in the stored answer). The solver then does not put one identity in two
 places: of the human links that would do so, it applies what fits and *holds* the rest
 (`Links.conflicts`, `solve/identity.py`) - either link alone is true to the images judged;
-only together they are impossible. Each held link is an `identity_conflict` unknown, and
-its question shows the three parties at the moment the two tracks are apart: the reference
-where it was compared before, and both tracks at that instant. The answers:
+only together they are impossible. Each held link is an `identity_conflict` unknown. Its
+question is built from the images that were judged, not from components (after a solve the
+reference and the candidate that was joined are one component): reference A is the images
+of the held answer; B is the track A now belongs to and C the track A was also said to
+be, both at the moment they are apart; the images at which C was judged are shown for
+comparison. The answers:
 
 | Answer | Recorded | Effect |
 |---|---|---|
-| one of them is the reference's person there | `same` to that one, `different` to the other | the other track changes person between that moment and the images judged before: the solver must separate it there, and the held link then fits |
-| neither | `different` to both | both tracks are separated from the reference at that time |
+| B is A's person there, C is not | `same(A, B there)`, `different(A, C there)`, and `different(C where it was judged, C there)` | C was A's person where it was judged and is not there: it changes person in between. The last constraint makes the solver separate C between the two (or, inside one tracklet piece, raises the continuity question); the held link then fits |
+| C is, B is not | `same(A, C there)`, `different(A, B there)` | A's own track changes person between that moment and A |
+| neither | both `different`s, and the one inside C | both tracks are separated from A at that time |
 | both | `same` to both and `same` between the two (`despite_apart`) | one person tracked twice with positions that disagree: said on images of one instant, so the link is applied |
 
-Nothing else is closed by this question. It is not asked again once a `different` between
-the reference and one of the two tracks exists.
+Nothing else is closed by this question, and it is not asked again once a `different`
+exists between the tracks involved. A human `same` is also held while a human `different`
+stands between detections of the same two tracks: a "different" is never joined over.
 
 **Candidates of a re-identification are ranked** (`solve/link_ranking.py`,
 `RECIPE["link_ranking"]`, `experiments/links/REPORT.md`). Every earlier track that had ended
@@ -384,12 +389,12 @@ would close `pose_quality`.
   these" then closes the question as a separate person. Felix answers confirm matches up to
   118 s, so the limit cuts real matches off; it was left alone until the ranking has been
   used for a round (a wider window multiplies the candidates of every question).
-* After the question about a contradiction is answered "one of them", the solver has to
-  separate the other track between that moment and the images judged before. It does so
-  wherever its own evidence is weakest there, not at a place a person confirmed; where it
-  cannot, the link stays held and nothing more is asked. "Both" leaves an identity with two
-  positions at those instants (one of them wrong); which one is used in the 3D track is not
-  decided by anything yet.
+* After the question about a contradiction is answered "one of them", the other track is
+  separated between the moment it is not the person and the images at which it was judged
+  to be: by the solver's own evidence where the two lie in different tracklet pieces (not at
+  a place a person confirmed), by a continuity question where they lie in one. "Both"
+  leaves an identity with two positions at those instants (one of them wrong); which one is
+  used in the 3D track is not decided by anything yet.
 * A verdict "group A is not group B" can contradict the single-camera tracker in the same
   way a flag on an image can: an image of A lies in a tracklet whose neighbouring detections
   are in B's track (felix dry run: 14 cases). It is not asked about yet; unlike a flag on

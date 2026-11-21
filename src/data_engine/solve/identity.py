@@ -94,6 +94,8 @@ class Links:
     # two tracks that are measured at the same time in different places into one identity:
     # {"from", "to" (the components the answer joins), "x", "y" (the two tracks apart), "seconds", "distance_m",
     # "t", "span_t"}. One person cannot be in two places; which track is wrong is a question, not a guess.
+    # Also held, as {"from", "to", "kind": "different"}: a "same" between tracks of which a person said, about
+    # other detections, that they are different people.
     conflicts: list[dict] = field(default_factory=list)
 
 
@@ -186,9 +188,18 @@ def link_components(summaries: list[ComponentSummary | None], recipe: dict, *, T
                     return {"x": int(x.label), "y": int(y.label), **found}
         return None
 
+    def said_different(a: int, b: int) -> bool:
+        return bool(forbidden) and any((min(x.label, y.label), max(x.label, y.label)) in forbidden
+                                       for x in chain(a) for y in chain(b))
+
     accepted, conflicts = [], []
     for a, b in must_link:
         if a in eligible_labels and b in eligible_labels and find(a) != find(b):
+            if said_different(a, b):
+                # A person also said two detections of these tracks are different people: the tracks have to be
+                # separated first. A "different" is never joined over.
+                conflicts.append({"from": int(a), "to": int(b), "kind": "different"})
+                continue
             found = clash(a, b)
             if found is not None:
                 conflicts.append({"from": int(a), "to": int(b), **found})
