@@ -192,9 +192,15 @@ def link_components(summaries: list[ComponentSummary | None], recipe: dict, *, T
         return bool(forbidden) and any((min(x.label, y.label), max(x.label, y.label)) in forbidden
                                        for x in chain(a) for y in chain(b))
 
+    # A person's answer joins whatever it names - also a track with too few 3D positions to be linked by motion.
+    # Such a track takes no part in the machine's linking below, but it belongs to the identity.
+    for label in sorted({int(label) for pair in must_link for label in pair}):
+        if label not in chains and 0 <= label < n and summaries[label] is not None and find(label) == label:
+            chains[label] = [summaries[label]]
+
     accepted, conflicts = [], []
     for a, b in must_link:
-        if a in eligible_labels and b in eligible_labels and find(a) != find(b):
+        if find(a) in chains and find(b) in chains and find(a) != find(b):
             if said_different(a, b):
                 # A person also said two detections of these tracks are different people: the tracks have to be
                 # separated first. A "different" is never joined over.

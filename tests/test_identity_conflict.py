@@ -41,6 +41,16 @@ def test_a_join_that_puts_one_person_in_two_places_is_held():
     assert direct.identity[B] != direct.identity[C] and direct.conflicts[0]["from"] == B and direct.conflicts[0]["x"] == B
 
 
+def test_an_answer_also_joins_a_track_too_short_to_be_linked_by_motion():
+    """Three measured positions are too few for the machine's own linking; a person's answer still counts."""
+    spec = {B: {"t0": 0, "t1": 100, "xy": (0.0, 0.0)}, C: {"t0": 150, "t1": 153, "xy": (3.0, 0.0)},
+            A: {"t0": 200, "t1": 260, "xy": (6.0, 0.0)}}
+    assert len({int(i) for i in linked(spec).identity}) == 3
+    links = linked(spec, must_link=[(A, C)])
+    assert links.identity[A] == links.identity[C] != links.identity[B]
+    assert [(link["from"], link["to"], link["source"]) for link in links.accepted] == [(A, C, "human")]
+
+
 def test_it_is_applied_once_a_person_confirmed_it_at_that_moment():
     links = linked(must_link=[(A, B), (A, C)], together=[(C, B)])
     assert links.conflicts == [] and len({int(links.identity[i]) for i in (A, B, C)}) == 1
