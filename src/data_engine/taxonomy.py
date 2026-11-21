@@ -62,6 +62,12 @@ KINDS: dict[str, UnknownKind] = {kind.name: kind for kind in [
         ("3D motion continuity", "single-view tracklet bridge", "appearance ReID", "elimination of occupied identities"),
         "reidentify", ()),
     UnknownKind(
+        "identity_conflict", "Answers put one person in two places",
+        "Human answers say two tracks are one person, but the tracks are measured at the same time in "
+        "different places. The join is held: one of the tracks is wrong somewhere, or one position is.",
+        ("the join is held instead of applied",),
+        "reidentify", ()),
+    UnknownKind(
         "identity_swap", "Possible identity swap",
         "Two tracked people came within reach of each other (or their tracks exchanged places) and nothing "
         "independent of the 3D tracker confirms who is who afterwards.",
@@ -141,8 +147,8 @@ IMAGE_FLAGS = {
 # Version of the 'reference_candidates' answer the server understands
 # (1: reference_ok / none_of_these / problems; 2: flags on single images; 3: 'unsure' image flag, swap check 'both';
 # 4: flags on the comparison images of a swap check; 5: a strip takes several switches and marks 'not a person'
-# and 'two people in one pose' on single crops).
-ANSWER_MODEL = 5
+# and 'two people in one pose' on single crops; 6: two candidates the engine tracks apart can both be 'same').
+ANSWER_MODEL = 6
 
 # --------------------------------------------------------------------------- task types
 

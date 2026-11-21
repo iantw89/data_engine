@@ -240,6 +240,8 @@ def load_constraints(context: Context, scene: Scene) -> tuple[Constraints, dict]
         a, b = rows(row["a"]) if kind in used else [], rows(row["b"]) if kind in used else []
         if kind == "same" and a and b:
             constraints.same.append((a, b))
+            if row["detail"].get("despite_apart"):
+                constraints.together.append((a, b))
         elif kind == "different" and a and b:
             constraints.different.append((a, b))
             if row["detail"].get("image_flag") == "other_person":
@@ -393,18 +395,13 @@ def rank_link_candidates(solved: Solved, embed=None, log=print) -> dict[int, lis
     return ranked
 
 
-def measured_apart(first: tuple[np.ndarray, np.ndarray], second: tuple[np.ndarray, np.ndarray], *,
-                   min_common: int = 5, apart_m: float = 0.5) -> dict | None:
-    """Two tracks, each (sync indices, roots in inches), measured at the same instants in different places:
-    {"seconds", "distance_m"} - they are two people - or None when that cannot be said (too few common
-    instants, or they are at one place: one person tracked twice)."""
-    common, ia, ib = np.intersect1d(first[0], second[0], return_indices=True)
-    if len(common) < min_common:
-        return None
-    distance = float(np.median(np.linalg.norm(first[1][ia] - second[1][ib], axis=1))) * 0.0254
-    if distance <= apart_m:
-        return None
-    return {"seconds": round(len(common) / 10.0, 1), "distance_m": round(distance, 2)}
+def measured_apart(first: tuple[np.ndarray, np.ndarray], second: tuple[np.ndarray, np.ndarray]) -> dict | None:
+    """Two tracks, each (sync indices, roots in inches), measured at the same instants in different places
+    (``solve/identity.py: measured_apart`` with the recipe's thresholds), or None."""
+    from ..solve.identity import measured_apart as apart
+
+    return apart(first, second, min_common=int(RECIPE["temporal"].get("apart_min_common", 5)),
+                 apart_m=float(RECIPE["temporal"].get("apart_m", 0.5)))
 
 
 def apply_image_answers(scene: Scene, constraints: Constraints) -> None:
@@ -817,6 +814,59 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
                                  "there, untracked" if proposal is not None else ""),
                        "proposed_after_recovery": proposal is not None,
                        "resolve_by": "a human picks the earlier person, or says it is someone not tracked before"}})
+
+    # Human "same" answers the solver held: applied together they make one person of two tracks that are
+    # measured apart at the same time. The question shows that moment.
+    apart_humanly = set()
+    for first, second in labels.forbidden:  # atoms a person said are different people
+        if first in atom_label and second in atom_label:
+            apart_humanly.add((min(atom_label[first], atom_label[second]), max(atom_label[first], atom_label[second])))
+    unknowns["identity_conflict"] = []
+    asked = set()
+    for conflict in getattr(solved.links, "conflicts", []):
+        x, y = conflict["x"], conflict["y"]
+        if (min(x, y), max(x, y)) in asked:
+            continue  # several held answers about the same two tracks: one question
+        # The track the answers attach both to: the end of the held link that is not itself one of the two.
+        reference = conflict["from"] if conflict["from"] != x else conflict["to"] if conflict["to"] != y else None
+        if (min(x, y), max(x, y)) in apart_humanly or (reference is not None and any(
+                (min(reference, other), max(reference, other)) in apart_humanly for other in (x, y))):
+            continue  # already answered: a person said which of them it is not; the tracks have yet to be separated
+        clear = clear_for(f"conflict:{x}:{y}")
+        at = {label: component_keys_at(scene, labels, label, conflict["t"], count=3, tolerance=40, clear=clear) for label in (x, y)}
+        if not at[x] or not at[y]:
+            continue
+        if reference is None:
+            reference_keys, candidates = at[x], [y]  # the answer joined the two directly: are they one person here?
+        else:
+            summary = summaries.get(reference)
+            if summary is None:
+                continue
+            moment = summary.t_first + 5 if summary.t_first >= conflict["t"] else summary.t_last - 5
+            reference_keys = component_keys_at(scene, labels, reference, moment, count=3, tolerance=40, clear=clear)
+            candidates = [x, y]
+        if not reference_keys or resolved_keys & set(reference_keys):
+            continue
+        asked.add((min(x, y), max(x, y)))
+        # Which of the two the reference is joined to already (the other answer is the one held).
+        joined = x if reference == conflict["from"] else y if reference == conflict["to"] else None
+        unknowns["identity_conflict"].append({
+            "subject": f"identity_conflict:{at[min(x, y)][0]}|{at[max(x, y)][0]}",
+            "severity": float(summaries[x].detections + summaries[y].detections) if x in summaries and y in summaries else 1.0,
+            "detail": {"t": int(conflict["t"]), "span_t": conflict["span_t"], "seconds": conflict["seconds"],
+                       "distance_m": conflict["distance_m"], "reference_keys": reference_keys,
+                       "reference_identity": int(identity[reference if reference is not None else x]),
+                       "direct": reference is None,
+                       "candidates": [{"component": int(label), "identity": int(identity[label]), "keys": at[label],
+                                       "state": "direct" if reference is None else "joined" if label == joined else "held"}
+                                      for label in candidates],
+                       "image_choice": "clear" if clear else "nearest",
+                       "why": f"answers say people {int(identity[x])} and {int(identity[y])} are one person, but they are "
+                              f"tracked at the same time for {conflict['seconds']} s, {conflict['distance_m']} m apart. "
+                              "One person cannot be in two places: one of the two tracks shows somebody else at that "
+                              "time, or both show this person and one of the positions is wrong. The join is held "
+                              "until this is answered",
+                       "resolve_by": "a human says which of the two shows the person at the moment they are apart"}})
 
     if brief["count"] and "policy:short_identities" not in resolved_keys:
         unknowns["identity_link"].append({

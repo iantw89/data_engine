@@ -123,6 +123,11 @@ RECIPE: dict[str, Any] = {
         # (within 0.4 m) up to 60 s later is the same person if nobody else was measured within
         # 1 m of the spot in between and no other track starts or ends there.
         "same_spot_gap_s": 60.0, "same_spot_radius_m": 0.4, "same_spot_clear_m": 1.0,
+        # Two tracks are "measured apart" - two people - when they have positions at apart_min_common common
+        # instants or more and the median distance between them exceeds apart_m. NEW 2026-11-21: a human
+        # "same" that would put two such tracks into one identity is held, not applied, and asked about
+        # (identity_conflict). Before, the task screen refused the answer and the solver had no check.
+        "apart_min_common": 5, "apart_m": 0.5,
     },
     "swap_check": {
         # NEW 2026-11-18 (solve/swap_check.py, experiments/switches): did two tracks exchange people?

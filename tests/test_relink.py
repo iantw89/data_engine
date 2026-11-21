@@ -289,7 +289,7 @@ def test_two_tracks_measured_at_the_same_time_in_different_places_are_two_people
     here = np.tile([0.0, 0.0, 36.0], (len(t), 1))
     there = here + [3.0 * METRE, 0.0, 0.0]
     apart = solve_stage.measured_apart((t, here), (t[20:], there[20:]))
-    assert apart == {"seconds": 4.0, "distance_m": 3.0}
+    assert apart == {"seconds": 4.0, "distance_m": 3.0, "t": 140, "span_t": [120, 159]}
     assert solve_stage.measured_apart((t, here), (t + 100, there)) is None, "one after the other: could be one person"
     assert solve_stage.measured_apart((t, here), (t, here + [0.2 * METRE, 0, 0])) is None, "one place: one person tracked twice"
     assert solve_stage.measured_apart((t, here), (t[:3], there[:3])) is None, "three common instants prove nothing"

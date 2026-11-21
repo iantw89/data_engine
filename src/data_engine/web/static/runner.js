@@ -808,8 +808,9 @@ function buildReference(ctx, task, sizes) {
       const undecided = live.filter((id) => !s.values[id]);
       const sames = live.filter((id) => s.values[id] === 'same');
       const clash = conflict();
-      if (clash) warn = `${clash.ids.join(' and ')} cannot both be ${refId}: ${clash.why}.`;
-      else if (!multiple && sames.length > 1) warn = `Only one of these can be ${refId} (now ${sames.join(', ')}).`;
+      // Contradicting the tracks is allowed - a track can be wrong - and said, not refused.
+      if (clash) said.push(`Note: ${clash.ids.join(' and ')} are both ${refId}, but the engine has them as two people (${clash.why.replace(/: two people$/, '')}). That is allowed - a track can be wrong. One of the two is joined, the other join is held, and you will be asked about the moment they are apart.`);
+      if (!multiple && sames.length > 1) warn = `Only one of these can be ${refId} (now ${sames.join(', ')}).`;
       else if (undecided.length) warn = `${undecided.join(', ')} still need${undecided.length === 1 ? 's' : ''} an answer - Unsure is a valid one.`;
       else if (!live.length) said.push(ids.some(unsureOnly) ? 'No candidate has an image left to judge, and at least one is unsure: the question stays open.' : 'No candidate has an image left to compare: the flags are the whole answer.');
       else if (isSwap) {
@@ -821,7 +822,7 @@ function buildReference(ctx, task, sizes) {
         else said.push(v === 'different' ? (texts.different || 'Two people.') : 'Unsure: nothing is recorded, and the question stays open.');
       } else if (sames.length) {
         const special = sames.map((id) => candidates.find((c) => String(c.id) === id).if_same).filter(Boolean);
-        said.push(special.length ? special.join(' ') : fill(texts.same || '{ref} is {ids}.', sames.join(' and ')));
+        said.push(clash ? `${refId} is recorded as the same person as ${sames.join(' and ')}.` : special.length ? special.join(' ') : fill(texts.same || '{ref} is {ids}.', sames.join(' and ')));
       } else if (live.every((id) => s.values[id] === 'different') && ids.some(unsureOnly)) {
         said.push('A candidate whose images are all unsure keeps the question open; every "different" is still recorded.');
       } else if (live.every((id) => s.values[id] === 'different')) {
@@ -918,7 +919,7 @@ function buildReference(ctx, task, sizes) {
       return false;
     },
     check() {
-      if ((ctx.answerModel || 1) < 4) return 'This web server runs an older version of the engine than this page and would refuse or lose parts of the answer. Restart it (data-engine serve), reload this page, then answer.';
+      if ((ctx.answerModel || 1) < (conflict() ? 6 : 4)) return 'This web server runs an older version of the engine than this page and would refuse or lose parts of the answer. Restart it (data-engine serve), reload this page, then answer.';
       return summary().warn;
     },
     answer() {

@@ -240,10 +240,13 @@ def _groups(payload: dict, answer: dict, problems: list[str]) -> dict:
     same = [cid for cid, value in cleaned_values.items() if value == "same"]
     if len(same) > 1 and not several_allowed(payload):
         problems.append(f"only one candidate can be 'same' (got {', '.join(same)})")
-    for pair in payload.get("cannot_both") or []:
-        if all(str(cid) in same for cid in pair["ids"]):
-            problems.append(f"{' and '.join(map(str, pair['ids']))} cannot both be 'same': {pair['why']}")
     cleaned = {"images": cleaned_images, "candidates": cleaned_values, "notes": _notes(answer, problems)}
+    # Two candidates the engine tracks at the same time in different places can both be the reference: the
+    # person judges images, and a track can be wrong. The answer is taken and says what it contradicts.
+    contradicts = [{"ids": [str(cid) for cid in pair["ids"]], "why": pair.get("why", "")}
+                   for pair in payload.get("cannot_both") or [] if all(str(cid) in same for cid in pair["ids"])]
+    if contradicts:
+        cleaned["contradicts"] = contradicts
     other = other_before(payload)
     if other is not None:
         # Both tracks show the reference's person after the moment: was the other track this person before too?

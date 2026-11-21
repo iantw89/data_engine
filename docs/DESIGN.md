@@ -41,7 +41,7 @@ from its previous result: seconds to minutes).
 | `align` | once, again when calibration geometry changes | `alignment.json` (label payload), `sync_table.npz`, report | `alignment` |
 | `tracklets` | once | post-filter + BoT-SORT + over-split, per camera | - |
 | `autofit` | once; again as a lap when `recover` produced enough detections it has not seen | `evidence/autofit/labels.npz`: Autofit raw track id per detection (CPU; 13 min for the felix hour, 2.5 min for golden's 10 min); input: the kept detections plus `evidence/autofit/extra.npz` (recovered poses) | - |
-| `solve` | every round; again as an identity lap when `recover` measured positions that make more tracks linkable (association reused from `solve_state/`) | `solution.npz`, `tracks3d.npz`, `solve.json`, `alignment_check.json`, `swap_check.json` | `association`, `identity_link`, `unassigned`, `pose_ownership`, `tracklet_purity`, `coverage`, `alignment`, `identity_swap`, `pose_quality` |
+| `solve` | every round; again as an identity lap when `recover` measured positions that make more tracks linkable (association reused from `solve_state/`) | `solution.npz`, `tracks3d.npz`, `solve.json`, `alignment_check.json`, `swap_check.json` | `association`, `identity_link`, `unassigned`, `pose_ownership`, `tracklet_purity`, `coverage`, `alignment`, `identity_swap`, `identity_conflict`, `pose_quality` |
 | `recover` | every round, after `solve` | `tracks3d_recovered.npz` (positions triangulated from poses read at each track's expected place), `recover_rejected.npz`, `recover.json` (incl. the decisions about an Autofit lap and an identity lap); crop poses cached in `recovered/`. After an identity lap it keeps its previous positions and looks again only around the people whose tracks were joined | - |
 | `tasks` | every round | human tasks | - |
 | `publish` | on request | label-set drafts / published sets | - |
@@ -74,6 +74,7 @@ recipe, input identities, outputs and code identity.
 | `tracklet_purity` | A tracklet holds two people: a reviewer marked two of its crops as different people | gap/jump cuts, consensus switch detection (before any question) | continuity |
 | `association` | Which simultaneous tracklets are the same person is ambiguous | pairwise geometry with margin, pooled N-view support, elimination, projection | cross-view match |
 | `identity_link` | A track starts inside the recording without a unique predecessor | unique motion continuity | re-identification |
+| `identity_conflict` | Human answers make one person of two tracks that are measured at the same time in different places | the join is held, not applied | re-identification at the moment the two are apart |
 | `identity_swap` | Two tracks came within reach (or exchanged places) and nothing independent of the 3D tracker confirms who is who afterwards | step-by-step 3D continuity, heading, body proportions, 2D tracklets in separated views, (appearance) | swap check |
 | `unassigned` | A piece of confident detections belongs to no track | projection onto 3D tracks | detection triage / policy decision |
 | `pose_ownership` | Two poses in one camera claim one person | pose suppression, 3D co-location | pose ownership |
@@ -138,8 +139,27 @@ the person stays a separate identity, the track is cut at the swap moment). "Uns
 any candidate keeps the question open and still records every "different".
 
 Several candidates can be the same person in `reidentify` (a track that broke more than
-once); two candidates measured at the same instants in different places exclude each other
-(`cannot_both`). `cross_view_match` takes one.
+once). `cross_view_match` takes one.
+
+**An answer may contradict the tracks.** Two candidates that the engine tracks at the same
+time in different places (at least 5 common instants, more than 0.5 m apart;
+`temporal.apart_*`) can both be marked as the reference's person: the reviewer judges
+images, and a track can be wrong. The screen says what the answer contradicts and takes
+it (`contradicts` in the stored answer). The solver then does not put one identity in two
+places: of the human links that would do so, it applies what fits and *holds* the rest
+(`Links.conflicts`, `solve/identity.py`) - either link alone is true to the images judged;
+only together they are impossible. Each held link is an `identity_conflict` unknown, and
+its question shows the three parties at the moment the two tracks are apart: the reference
+where it was compared before, and both tracks at that instant. The answers:
+
+| Answer | Recorded | Effect |
+|---|---|---|
+| one of them is the reference's person there | `same` to that one, `different` to the other | the other track changes person between that moment and the images judged before: the solver must separate it there, and the held link then fits |
+| neither | `different` to both | both tracks are separated from the reference at that time |
+| both | `same` to both and `same` between the two (`despite_apart`) | one person tracked twice with positions that disagree: said on images of one instant, so the link is applied |
+
+Nothing else is closed by this question. It is not asked again once a `different` between
+the reference and one of the two tracks exists.
 
 **Candidates of a re-identification are ranked** (`solve/link_ranking.py`,
 `RECIPE["link_ranking"]`, `experiments/links/REPORT.md`). Every earlier track that had ended
@@ -364,6 +384,12 @@ would close `pose_quality`.
   these" then closes the question as a separate person. Felix answers confirm matches up to
   118 s, so the limit cuts real matches off; it was left alone until the ranking has been
   used for a round (a wider window multiplies the candidates of every question).
+* After the question about a contradiction is answered "one of them", the solver has to
+  separate the other track between that moment and the images judged before. It does so
+  wherever its own evidence is weakest there, not at a place a person confirmed; where it
+  cannot, the link stays held and nothing more is asked. "Both" leaves an identity with two
+  positions at those instants (one of them wrong); which one is used in the 3D track is not
+  decided by anything yet.
 * A verdict "group A is not group B" can contradict the single-camera tracker in the same
   way a flag on an image can: an image of A lies in a tracklet whose neighbouring detections
   are in B's track (felix dry run: 14 cases). It is not asked about yet; unlike a flag on
@@ -548,6 +574,17 @@ would close `pose_quality`.
   images left out as "unsure" are not shown again where the track has others: the
   reviewer was flagging the same image of a candidate track in question after question
   (9 of 58 flags on felix), because answers take effect only at the next round.
+* **2026-11-21 - an answer may contradict the tracks; the solver holds what would put one
+  person in two places (answer model 6).** The re-identification screen refused to mark two
+  candidates as the same person when the engine tracked them apart at the same time. The
+  reviewer's point: both can show the reference's person, and then it is a track that is
+  wrong. The refusal also hid that the solver had no check of its own - a human `same` was
+  joined unconditionally, so two such answers would have produced an identity in two
+  places. Now the answer is taken with a note, the conflicting join is held
+  (`temporal.apart_min_common`, `apart_m`: the numbers the screen's refusal used), and a
+  question about the moment of the conflict follows (`identity_conflict`). Which of two
+  conflicting links is applied and which held is not meaningful (the first in the
+  solver's order): each alone agrees with the images that were judged.
 * **2026-11-21 - a strip takes several switches and marks on single crops (answer model 5).**
   One "first different crop" could not describe a tracker that hops onto someone and back,
   or two changes in a row, and a crop that was a mixed pose or not a person could only be

@@ -70,19 +70,44 @@ def summarise(frames: PersonFrames, n_labels: int) -> list[ComponentSummary | No
     return summaries
 
 
+def measured_apart(first: tuple[np.ndarray, np.ndarray], second: tuple[np.ndarray, np.ndarray], *,
+                   min_common: int = 5, apart_m: float = 0.5) -> dict | None:
+    """Two tracks, each (sync indices, roots in inches), measured at the same instants in different places:
+    {"seconds", "distance_m", "t", "span_t"} - they are two people - or None when that cannot be said (too few
+    common instants, or they are at one place: one person tracked twice)."""
+    common, ia, ib = np.intersect1d(first[0], second[0], return_indices=True)
+    if len(common) < min_common:
+        return None
+    distance = float(np.median(np.linalg.norm(first[1][ia] - second[1][ib], axis=1))) * INCH
+    if distance <= apart_m:
+        return None
+    return {"seconds": round(len(common) / 10.0, 1), "distance_m": round(distance, 2),
+            "t": int(common[len(common) // 2]), "span_t": [int(common[0]), int(common[-1])]}
+
+
 @dataclass
 class Links:
     identity: np.ndarray  # (n_labels,) identity id per component (dense, by first appearance)
     accepted: list[dict]
     open_ends: list[dict] = field(default_factory=list)  # unexplained starts/ends with candidates
+    # Human "same" answers that were NOT applied, because together with the links already made they would put
+    # two tracks that are measured at the same time in different places into one identity:
+    # {"from", "to" (the components the answer joins), "x", "y" (the two tracks apart), "seconds", "distance_m",
+    # "t", "span_t"}. One person cannot be in two places; which track is wrong is a question, not a guess.
+    conflicts: list[dict] = field(default_factory=list)
 
 
 def link_components(summaries: list[ComponentSummary | None], recipe: dict, *, T: int, fps: float = 10.0,
                     edge_margin: int = 20, must_link: list[tuple[int, int]] = (),
                     cannot_link: list[tuple[int, int]] = (), min_measured: int = 5,
-                    frames: PersonFrames | None = None, keep: list[dict] = ()) -> Links:
+                    frames: PersonFrames | None = None, keep: list[dict] = (),
+                    together: list[tuple[int, int]] = ()) -> Links:
     """``keep``: links accepted by an earlier call on less information (records with "from", "to"); they are
-    applied first, with their original record, so that more information only adds links."""
+    applied first, with their original record, so that more information only adds links.
+
+    A human link is applied unless it would make one identity of two tracks that are measured apart at the
+    same time (``Links.conflicts``; needs ``frames``). ``together``: pairs of components a person confirmed as
+    one person on images of that very time - one person tracked twice with positions that disagree."""
     temporal = recipe["temporal"]
     reach_speed, slack = temporal["max_speed_mps"], temporal["slack_m"]
     auto_gap, auto_speed, auto_radius = temporal["auto_gap_s"], temporal["auto_speed_mps"], temporal["auto_radius_m"]
@@ -136,9 +161,38 @@ def link_components(summaries: list[ComponentSummary | None], recipe: dict, *, T
             parent[rb] = ra
             chains[ra].extend(chains.pop(rb))
 
-    accepted = []
+    apart_common = int(temporal.get("apart_min_common", 5))
+    apart_m = float(temporal.get("apart_m", 0.5))
+    confirmed = {(min(a, b), max(a, b)) for a, b in together}
+    positions: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+
+    def track(label: int) -> tuple[np.ndarray, np.ndarray]:
+        if label not in positions:
+            rows = np.flatnonzero((frames.label == label) & np.isfinite(frames.root[:, 0]))
+            times, first = np.unique(frames.t[rows], return_index=True)
+            positions[label] = (times, frames.root[rows][first].astype(np.float64))
+        return positions[label]
+
+    def clash(a: int, b: int) -> dict | None:
+        """Two components of the chains of a and b that are measured at the same time in different places."""
+        if frames is None:
+            return None
+        for x in chain(a):
+            for y in chain(b):
+                if x.t_first > y.t_last or y.t_first > x.t_last or (min(x.label, y.label), max(x.label, y.label)) in confirmed:
+                    continue
+                found = measured_apart(track(x.label), track(y.label), min_common=apart_common, apart_m=apart_m)
+                if found is not None:
+                    return {"x": int(x.label), "y": int(y.label), **found}
+        return None
+
+    accepted, conflicts = [], []
     for a, b in must_link:
         if a in eligible_labels and b in eligible_labels and find(a) != find(b):
+            found = clash(a, b)
+            if found is not None:
+                conflicts.append({"from": int(a), "to": int(b), **found})
+                continue
             join(a, b)
             accepted.append({"from": int(a), "to": int(b), "source": "human"})
     for link in keep:
@@ -271,7 +325,7 @@ def link_components(summaries: list[ComponentSummary | None], recipe: dict, *, T
     for summary in sorted((s for s in summaries if s is not None), key=lambda s: s.t_first):
         first_seen.setdefault(int(roots[summary.label]), len(first_seen))
     identity = np.array([first_seen.get(int(r), -1) for r in roots], dtype=np.int32)
-    return Links(identity, accepted, open_ends)
+    return Links(identity, accepted, open_ends, conflicts)
 
 
 def links_between_identities(identity: np.ndarray, t: np.ndarray, rows: np.ndarray, root: np.ndarray,

@@ -108,7 +108,9 @@ def _groups(workspace: Workspace, task: dict, round_number: int) -> tuple[int, b
                 _add(workspace, "different", reference, keys, task, round_number)
                 created, decided = created + 1, True
         elif verdict == "same":
-            _add(workspace, "same", reference, keys, task, round_number)
+            # In a question about the moment two tracks are apart, "same" is said on images of that moment.
+            extra = {"despite_apart": True} if payload.get("conflict") else {}
+            _add(workspace, "same", reference, keys, task, round_number, **extra)
             created, decided = created + 1, True
             same_as_reference.append(candidate_id)
         elif verdict == "different" and task["type"] == "swap_check" and candidate.get("continuation"):
@@ -137,6 +139,15 @@ def _groups(workspace: Workspace, task: dict, round_number: int) -> tuple[int, b
                 created += 1
             _add(workspace, "different", reference, before_keys, task, round_number)
             created += 1
+    if payload.get("conflict") and len(same_as_reference) > 1:
+        # Both tracks show the reference's person at the moment they are tracked apart: one person tracked
+        # twice, and one of the positions is wrong. Said on images of that moment, so it stands.
+        first, second = (kept[candidate_id] for candidate_id in same_as_reference[:2])
+        _add(workspace, "same", first, second, task, round_number, despite_apart=True,
+             reason="one person tracked twice although the positions disagree")
+        created += 1
+    if payload.get("conflict"):
+        return created, decided or bool(judged and all(verdict == "different" for verdict in judged))
     if mode == "match" and not decided and judged and all(verdict == "different" for verdict in judged) \
             and not payload.get("more_candidates"):
         # None of the candidates, and the engine has no others: the question is closed as it stands.

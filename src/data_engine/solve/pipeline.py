@@ -25,6 +25,9 @@ class Constraints:
     bad_pose: list[tuple[int, int]] = field(default_factory=list)  # rows whose keypoints a human reported as wrong
     demoted: list[tuple[int, int]] = field(default_factory=list)  # of two poses of one person, the worse one
     cuts: dict[int, list[int]] = field(default_factory=dict)  # tracklet -> window cuts (human splits)
+    # 'same' pairs a person confirmed on images of one moment although the two tracks are measured apart there
+    # (one person tracked twice with positions that disagree). They are in ``same`` too.
+    together: list[tuple[list[tuple[int, int]], list[tuple[int, int]]]] = field(default_factory=list)
     # The 'different' pairs that are a flag on one image ("someone else": not the person the rest of its group
     # shows), as (image rows, rows of the rest). They are in ``different`` too.
     flagged: list[tuple[list[tuple[int, int]], list[tuple[int, int]]]] = field(default_factory=list)
@@ -326,15 +329,20 @@ def identify(scene: Scene, associated: Associated, recipe: dict, constraints: Co
         return sorted(pairs)
 
     must, cannot = label_pairs(constraints.same), label_pairs(constraints.different)
-    links = link_components(summaries, recipe, T=scene.T, must_link=must, cannot_link=cannot, frames=frames)
-    event = {"step": "identity", "links": len(links.accepted), "open_ends": len(links.open_ends)}
+    together = label_pairs(constraints.together)
+    links = link_components(summaries, recipe, T=scene.T, must_link=must, cannot_link=cannot, frames=frames,
+                            together=together)
+    event = {"step": "identity", "links": len(links.accepted), "open_ends": len(links.open_ends),
+             "human_links_held": links.conflicts}
+    if links.conflicts:
+        log(f"{len(links.conflicts)} human 'same' answers held: they would join tracks measured apart at the same time")
     if recovered is not None and len(recovered["t"]):
         known = frames_with_recovered(frames, recovered, n_labels)
         extended = summarise(known, n_labels)
         measured_links = links
         apply = bool(recipe.get("relink", {}).get("apply", False))
         with_recovered = link_components(
-            extended, recipe, T=scene.T, must_link=must, cannot_link=cannot, frames=known,
+            extended, recipe, T=scene.T, must_link=must, cannot_link=cannot, frames=known, together=together,
             keep=[link for link in measured_links.accepted if link.get("source") != "human"])
         if apply:
             links = with_recovered

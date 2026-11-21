@@ -191,6 +191,7 @@ def identity_task(context: Context, unknown: dict) -> tuple[str, dict]:
             "keys": candidate["keys"], "component": candidate["component"]})
     # Several candidates can be the same person (a track that broke more than once). Only two candidates that
     # are measured at the same time in different places exclude each other.
+    # (The name is historic: marking both is allowed. It contradicts the tracks, and the screen says so.)
     payload["cannot_both"] = [
         {"ids": [letter_of[a], letter_of[b]],
          "why": f"they are tracked at the same time for {pair['seconds']} s, {pair['distance_m']} m apart: two people"}
@@ -202,6 +203,43 @@ def identity_task(context: Context, unknown: dict) -> tuple[str, dict]:
             none_closed="{ref} is none of the earlier people who could have been here: it stays a separate person.",
             none_more="{ref} is none of these. {n} more earlier people could have reached this spot; the engine "
                       "will ask about them next.")
+    return "reidentify", payload
+
+
+def conflict_task(context: Context, unknown: dict) -> tuple[str, dict]:
+    """Answers made one person of two tracks that are tracked apart at the same time: which is it, at that time?"""
+    detail = unknown["detail"]
+    seconds, clock = time_text(context, detail.get("t"))
+    title = f"Two tracks said to be one person are {detail['distance_m']} m apart at {clock}"
+    payload = base_payload("reidentify", title, detail["why"],
+                           {"tracked at the same time (s)": detail["seconds"], "distance apart (m)": detail["distance_m"]},
+                           seconds)
+    payload["question"] = (
+        "Reference A and the candidate are tracked at the same time in different places, and an answer says they are "
+        "one person. Do the images of this moment show one person?" if detail.get("direct") else
+        "Both candidates were said to be reference A, but at this moment they are tracked in different places. "
+        "Which of them shows A's person here? One, neither, or both (then one of the positions is wrong).")
+    payload["reference"] = {"id": "A", "caption": "one of the two tracks at this moment" if detail.get("direct")
+                            else "the person both were said to be, where you compared it before",
+                            "panels": [panel(context, key, label="A") for key in detail["reference_keys"]]}
+    payload["candidates"] = []
+    said = {"joined": "joined to A by an answer", "held": "said to be A as well; that join is held",
+            "direct": "said to be the same person as A"}
+    for index, candidate in enumerate(detail["candidates"]):
+        letter = chr(ord("B") + index)
+        payload["candidates"].append({
+            "id": letter, "track": candidate["identity"],
+            "caption": f"at this moment - {said.get(candidate.get('state'), 'said to be A')}",
+            "panels": [panel(context, key, label=letter, color=COLORS[index % len(COLORS)]) for key in candidate["keys"]],
+            "keys": candidate["keys"], "component": candidate["component"]})
+    apart = f"they are tracked at this very moment, {detail['distance_m']} m apart"
+    payload["cannot_both"] = [{"ids": ["B", "C"], "why": apart}] if len(payload["candidates"]) > 1 else []
+    payload["reference_keys"] = detail["reference_keys"]
+    payload["conflict"] = {"apart": apart}
+    answers(payload, "match", multiple=True, more_candidates=0,
+            same="{ref} is {ids} at this moment.",
+            none_closed="{ref} is neither of them at this moment: both tracks show somebody else here, and each is "
+                        "kept apart from {ref} at this time.")
     return "reidentify", payload
 
 
@@ -329,6 +367,7 @@ def alignment_task(context: Context, unknown: dict) -> tuple[str, dict]:
 
 
 BUILDERS = {"association": association_task, "unassigned": unassigned_task, "identity_link": identity_task,
+            "identity_conflict": conflict_task,
             "pose_ownership": ownership_task, "calibration": calibration_task, "alignment": alignment_task,
             "identity_swap": swap_task, "tracklet_purity": purity_task}
 

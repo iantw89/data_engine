@@ -99,7 +99,7 @@ STAGES: list[Stage] = [
           constraints=("same", "different", "split", "not_person", "duplicate", "undeterminable", "bad_pose"),
           owns=("association", "identity_link", "unassigned", "tracklet_purity", "pose_ownership", "coverage",
                 "pose_quality",
-                "alignment", "identity_swap"),
+                "alignment", "identity_swap", "identity_conflict"),
           every_round=True),
     Stage("recover", "Coverage recovery",
           "Read poses where tracked people must be (guided ViTPose crops) and triangulate them: fills gaps "
