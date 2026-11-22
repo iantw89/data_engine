@@ -170,6 +170,38 @@ def external_links(external: list[np.ndarray], atom_rows, atom_camera, atom_t, m
     return sorted(links)
 
 
+def one_pose_test(scene: Scene, atom_rows: list[np.ndarray], atom_camera: np.ndarray, recipe: dict):
+    """``one_pose(atom, atom) -> bool``: do two pieces of one camera show ONE pose at every instant they share?
+
+    The detector sometimes reports a person twice in a frame (two boxes of different extent around the same
+    skeleton), typically for a few frames while the single-camera tracker hands over from one box to the
+    other. Such a pair is no evidence of two people. Measured as publication measures two readings of one
+    pose (``workers/publish_dm.same_pose``): the median distance between the body joints both detections are
+    confident about, as a share of the smaller box's height, at most ``pose_tolerance``, on at least
+    ``min_joints`` joints - at EVERY shared instant; a pair that cannot be measured does not pass."""
+    gate = recipe["association"]["double_detection"]
+    tolerance, min_joints, peak = float(gate["pose_tolerance"]), int(gate["min_joints"]), float(scene.joint_peak)
+
+    def one_pose(first: int, second: int) -> bool:
+        camera = scene.cameras[int(atom_camera[first])]
+        if int(atom_camera[second]) != camera.index:
+            return False
+        rows_a, rows_b = atom_rows[first], atom_rows[second]
+        _, at_a, at_b = np.intersect1d(camera.t[rows_a], camera.t[rows_b], return_indices=True)
+        for row_a, row_b in zip(rows_a[at_a], rows_b[at_b]):
+            pose_a, pose_b = camera.detections.keypoints[row_a][5:17], camera.detections.keypoints[row_b][5:17]
+            both = (pose_a[:, 2] >= peak) & (pose_b[:, 2] >= peak)
+            if both.sum() < min_joints:
+                return False
+            boxes = camera.detections.boxes[[row_a, row_b]]
+            height = max(float((boxes[:, 3] - boxes[:, 1]).min()), 1.0)
+            if float(np.median(np.linalg.norm(pose_a[both, :2] - pose_b[both, :2], axis=1))) / height > tolerance:
+                return False
+        return True
+
+    return one_pose
+
+
 def unit_cuts(scene: Scene, cuts: dict[int, list[int]], window: int = 20) -> dict[int, list[int]]:
     """Human cuts, which name the single-camera tracker's tracklets, for the tracklets of ``scene``.
 
@@ -236,7 +268,7 @@ def associate_and_refine(scene: Scene, recipe: dict, constraints: Constraints, *
                                       constraints.external_min_common)
         # A human "same" between two atoms of one camera at the same time is a duplicate, handled below.
         return (must, _atom_pairs(constraints.different, row_atom), _atom_pairs(constraints.duplicate, row_atom),
-                evidence)
+                evidence, one_pose_test(scene, atom_rows, atom_camera, recipe))
 
     started = time.time()
     association = associate(scene, recipe, step=step, samples=samples, cuts=unit_cuts(scene, constraints.cuts),
@@ -245,7 +277,10 @@ def associate_and_refine(scene: Scene, recipe: dict, constraints: Constraints, *
     row_atom = association.row_atom(scene)
     labels = recover.Labels(association.row_component(scene), row_atom,
                             forbidden=set(_atom_pairs(constraints.different, row_atom)),
-                            duplicates=set(_atom_pairs(constraints.duplicate, row_atom)))
+                            duplicates=set(_atom_pairs(constraints.duplicate, row_atom)),
+                            # the same answers on the detections themselves: one of them can be a detection
+                            # without a tracklet, which no pair of pieces stands for
+                            said_duplicate=list(constraints.duplicate), said_different=list(constraints.different))
     for c, r in constraints.not_person:
         labels.label[c][r] = -1
         labels.atom[c][r] = -1  # a rejected detection takes no part in any vote ...

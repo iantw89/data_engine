@@ -256,7 +256,9 @@ class Components:
         self.occupancy = occupancy  # per atom: sorted sync indices where it has a detection
         self.by_camera: dict[int, dict[int, list[int]]] = {i: {int(camera[i]): [i]} for i in range(count)}
         self.forbidden: dict[int, set[int]] = {}  # root -> roots it must never join
-        self.duplicates: set[tuple[int, int]] = set()  # atom pairs a human confirmed as one person twice
+        # Atom pairs that may share instants in one camera: a person confirmed them as one person detected
+        # twice, or (``agglomerate``) a person joined them and at every shared instant they show one pose.
+        self.duplicates: set[tuple[int, int]] = set()
         size = max((int(o[-1]) for o in occupancy if len(o)), default=0) + 1
         self._bytes = (size + 7) // 8
         self.atom_bits = [self._pack(o) for o in occupancy]
@@ -310,6 +312,23 @@ class Components:
                         return "same_camera_overlap"
         return None
 
+    def overlapping(self, x: int, y: int) -> list[tuple[int, int]]:
+        """What ``conflict`` calls a same-camera overlap, piece by piece: (atom of x's component, atom of y's)
+        of one camera with detections at a common instant, pairs known as duplicates excepted."""
+        rx, ry = self.find(x), self.find(y)
+        if rx == ry:
+            return []
+        found = []
+        for camera, first in self.bits[rx].items():
+            second = self.bits[ry].get(camera)
+            if second is None or not np.bitwise_and(first, second).any():
+                continue
+            for a in self.by_camera[rx].get(camera, ()):
+                for b in self.by_camera[ry].get(camera, ()):
+                    if (min(a, b), max(a, b)) not in self.duplicates and self.atoms_overlap(a, b):
+                        found.append((int(a), int(b)))
+        return found
+
     def union(self, x: int, y: int) -> int:
         rx, ry = self.find(x), self.find(y)
         if rx == ry:
@@ -347,12 +366,20 @@ class Solution:
 def agglomerate(edges: Histograms, components: Components, *, min_samples: int, support: float = 0.8,
                 contradict: float = 0.5, margin: float = 0.25, strong: float = 0.8, corroborate: float = 0.6,
                 must_link: list[tuple[int, int]] = (), cannot_link: list[tuple[int, int]] = (),
-                evidence_links: list[tuple[int, int]] = ()) -> Solution:
+                evidence_links: list[tuple[int, int]] = (), one_pose=None) -> Solution:
     """Grow components from supported, unambiguous edges until nothing changes.
 
     ``edges`` are pooled atom-pair histograms. Human constraints come first: ``cannot_link``
     pairs are forbidden before anything is merged, ``must_link`` pairs are merged unless
     that would violate a cannot-link (then they are reported as blocked, never forced).
+
+    A must-link between two groups that have detections of one camera at the same instants says that this
+    camera shows the person twice there. ``one_pose(atom, atom) -> bool`` measures it: when the two pieces
+    show one pose at every instant they share (a person detected twice while the single-camera tracker hands
+    over from one box to the other), the link is applied and the pair is a duplicate from then on. When they
+    do not - or without the test - the link is held and reported in ``blocked`` with the pieces that clash
+    (``clash``): whether that is one person twice or two people is a pose-ownership question, not a reason
+    to ask the answered question again.
     """
     n = edges.n
     f1, f2, f4 = edges.frac(BIN_1), edges.frac(BIN_2), edges.frac(BIN_4)
@@ -365,12 +392,19 @@ def agglomerate(edges: Histograms, components: Components, *, min_samples: int, 
     for x, y in cannot_link:
         components.forbid(x, y)
     for x, y in must_link:
-        reason = components.conflict(x, y)
+        reason, note = components.conflict(x, y), {}
+        if reason == "same_camera_overlap":
+            clash = components.overlapping(x, y)
+            if clash and one_pose is not None and all(one_pose(a, b) for a, b in clash):
+                components.duplicates.update((min(a, b), max(a, b)) for a, b in clash)
+                reason, note = None, {"double_detections": [list(pair) for pair in clash]}
+            else:
+                note = {"clash": [list(pair) for pair in clash]}
         if reason:
-            blocked.append({"a": int(x), "b": int(y), "reason": f"human same vs {reason}", "source": "human"})
+            blocked.append({"a": int(x), "b": int(y), "reason": f"human same vs {reason}", "source": "human", **note})
         else:
             components.union(x, y)
-            accepted.append({"a": int(x), "b": int(y), "source": "human"})
+            accepted.append({"a": int(x), "b": int(y), "source": "human", **note})
     for index in np.flatnonzero(contradicted):
         components.forbid(int(edges.a[index]), int(edges.b[index]))
     # Links proposed by an independent tracker (e.g. Autofit: detection-level 3D tracking with a
