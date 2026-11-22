@@ -4,6 +4,7 @@
     python experiments/part_appearance/eval_felix.py continuity   # answered continuity strips: where is the change?
     python experiments/part_appearance/eval_felix.py pairs        # judged pairs inside one single-camera tracklet
     python experiments/part_appearance/eval_felix.py flags        # images flagged "someone else" against their group
+    (each with --only kpr: just the methods whose name contains "kpr", plus reid and parts_occ3d)
 
 Needs ``felix_rows.py`` -> ``extract_crops.py felix`` -> ``describe.py felix`` -> ``reid_variants.py felix``.
 The answers are read from a scratch copy of the engine database. A *group* is the set of images a question showed
@@ -61,6 +62,13 @@ class Felix:
                 self.tables[f"{suffix}:{key}"] = D.EmbeddingTable(self.scene, directory, key)
         for mode in ("plain", "occ3d"):
             self.tables[f"parts_{mode}"] = D.PartTable(self.scene, "felix", mode)
+        for variant in D.KprTable.available(self.scene, "felix"):  # KPR (kpr_embed.py): own comparison and plain cosines
+            self.tables[f"kpr_{variant}"] = D.KprTable(self.scene, "felix", variant)
+            for kind in ("fg", "cat"):
+                self.tables[f"kpr_{variant}_{kind}"] = D.KprVectors(self.tables[f"kpr_{variant}"], kind)
+        if "--only" in sys.argv:  # e.g. --only kpr: just the methods whose name contains this (plus reid, parts_occ3d)
+            wanted = sys.argv[sys.argv.index("--only") + 1]
+            self.tables = {name: t for name, t in self.tables.items() if wanted in name or name in ("reid", "parts_occ3d")}
         self.have = [self.tables["parts_occ3d"].slot[c.index] >= 0 for c in self.scene.cameras]
         self._order = []
         for camera in self.scene.cameras:
@@ -127,6 +135,22 @@ class Felix:
                     return float(np.mean(values)), "same_camera"
             s, used = D.part_similarity(pooled(first, sorted(first)), [pooled(second, sorted(second))])
             return (float(s[0]), "cross_camera") if used else None
+        if isinstance(table, D.KprTable):
+            first = {c: rows[table.has(c, rows)] for c, rows in first.items()}
+            second = {c: rows[table.has(c, rows)] for c, rows in second.items()}
+
+            def pooled_kpr(views: dict[int, np.ndarray], cameras):
+                emb, vis = zip(*[table.get(c, views[c]) for c in cameras if len(views[c])])
+                return D.kpr_pool(np.concatenate(emb), np.concatenate(vis))
+            values = [D.kpr_similarity(pooled_kpr(first, [c]), pooled_kpr(second, [c])) for c in shared
+                      if len(first[c]) and len(second[c])]
+            values = [v for v in values if v is not None]
+            if values:
+                return float(np.mean(values)), "same_camera"
+            if not any(len(r) for r in first.values()) or not any(len(r) for r in second.values()):
+                return None
+            value = D.kpr_similarity(pooled_kpr(first, sorted(first)), pooled_kpr(second, sorted(second)))
+            return None if value is None else (value, "cross_camera")
         a = {c: table.mean(c, rows) for c, rows in first.items()}
         b = {c: table.mean(c, rows) for c, rows in second.items()}
         found = link_ranking.similarity({c: v for c, v in a.items() if v is not None}, {c: v for c, v in b.items() if v is not None})
@@ -181,7 +205,8 @@ def groups() -> None:
                 entry[name] = None if found is None else [round(found[0], 5), found[1]]
             result.append(entry)
         print(gate, "done", flush=True)
-    (common.SCRATCH / "felix_groups.json").write_text(json.dumps(result), encoding="utf-8")
+    suffix = "_" + sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""
+    (common.SCRATCH / f"felix_groups{suffix}.json").write_text(json.dumps(result), encoding="utf-8")
     report_groups(result, names)
 
 
@@ -230,8 +255,13 @@ def continuity() -> None:
     felix = Felix()
     scorers = {}
     for name, table in felix.tables.items():
-        scorers[name] = change.PartScorer(table) if isinstance(table, D.PartTable) else change.EmbeddingScorer(table)
-    combos = [(a, "parts_occ3d") for a in scorers if not a.startswith("parts") and (a in ("reid", "fr_noother") or ":" in a)]
+        if isinstance(table, D.PartTable):
+            scorers[name] = change.PartScorer(table)
+        elif isinstance(table, D.KprTable):
+            scorers[name] = change.KprScorer(table)
+        else:
+            scorers[name] = change.EmbeddingScorer(table)
+    combos = [(a, "parts_occ3d") for a in scorers if not a.startswith("parts") and (a in ("reid", "fr_noother", "kpr_posneg") or ":" in a)]
     stretches, intervals = [], []  # change stretches; (task, rows, is change) intervals between neighbouring crops
     for task_id, payload, answer in felix.db.execute("select id, payload, answer from tasks where type='continuity' and answer is not null"):
         payload, answer = json.loads(payload), json.loads(answer)

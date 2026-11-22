@@ -506,3 +506,182 @@ experiments/part_appearance/cost.py ; parts.py sheet golden
 
 The printed tables of the runs behind this report are in `<s>\report_*.txt`; the job chains as they were run are
 `<s>\chain1.sh` and `<s>\chain3.sh`.
+
+## 15. KPR (keypoint-promptable ReID), added 2026-11-22
+
+KPR (Somers et al., ECCV 2024) takes the target's keypoints as positive prompts and the other people's keypoints as negative prompts, which is this report's question built into a model. It is tested here cross-domain: the authors' demo weights (Swin-v2 base, ImageNet pretraining, trained on Occluded-PoseTrack), with no training on our data.
+
+**Setup** (`kpr_export.py`, `kpr_embed.py`, in KPR's own environment):
+- **Input:** the detection box crop resized to 256 x 128, as KPR expects.
+- **Keypoints:** the detector's COCO-17 points in crop pixels, with the heatmap peak as confidence. KPR ignores points at or below `cfg.model.kpr.keypoints.vis_thresh` = 0.3, the engine's own joint gate, so the peaks were passed unchanged. Points outside the crop get confidence 0.
+- **Negative prompts:** the keypoints of the other kept detections of the frame whose box touches the box widened by 12% (the same "others" as sections 2-4).
+- **Output:** a foreground embedding plus eight part embeddings (512-d each) and binary part visibility.
+
+**Variants:**
+- `kpr_posneg`: positive and negative prompts (the intended use).
+- `kpr_pos`: positive prompts only.
+- `kpr_none`: no prompt.
+
+**Comparison:**
+- No suffix: KPR's own (`compute_distance_matrix_using_bp_features`: mean Euclidean distance of the unit part embeddings over the parts visible on both sides), with a gallery pooled per part.
+- `_pairs`: the same against each gallery crop, averaged.
+- `_fg`: plain cosine of the foreground embedding.
+- `_cat`: plain cosine of all nine embeddings concatenated, visibility ignored.
+
+Sets and splits are those of section 3; KPR saw none of the data, so every number is held out.
+
+### Decisions between two or three nearby people (golden, test half)
+
+| Method | apart (0) | 0-0.2 | 0.2-0.5 | 0.5-0.8 | 0.8-1 | **>= 0.2** | all |
+|---|---|---|---|---|---|---|---|
+| queries | 17,325 | 6,666 | 3,799 | 581 | 71 | 4,451 | 28,442 |
+| `reid` | 98.7 | 98.8 | 94.2 | 87.3 | 70.4 | 92.9 | 97.8 |
+| `fr_noother` | 98.7 | 98.8 | 95.5 | 95.5 | 88.7 | 95.4 | 98.2 |
+| `parts_occ3d` | 99.4 | 99.4 | 98.5 | 97.6 | 90.0 | 98.2 | 99.2 |
+| `ft_g0:noother` | 99.7 | 99.7 | 99.5 | 99.0 | 95.8 | 99.4 | 99.7 |
+| `kpr_none` | 98.6 | 98.3 | 94.2 | 88.8 | 85.9 | 93.3 | 97.7 |
+| `kpr_pos` | 99.2 | 99.1 | 97.6 | 95.9 | 94.4 | 97.3 | 98.9 |
+| `kpr_posneg` | 99.2 | 99.1 | 97.7 | 96.2 | 97.2 | **97.5** | 98.9 |
+| `kpr_posneg_pairs` | 98.6 | 98.5 | 97.0 | 94.0 | 87.3 | 96.4 | 98.3 |
+| `kpr_posneg_fg` | 99.1 | 98.7 | 96.3 | 93.6 | 97.2 | 96.0 | 98.5 |
+| `kpr_posneg_cat` | 99.3 | 98.9 | 96.9 | 94.5 | 94.4 | 96.5 | 98.8 |
+| `kpr_none_fg` | 98.4 | 97.9 | 93.0 | 86.1 | 78.9 | 91.9 | 97.2 |
+| `kpr_posneg + parts_occ3d` | 99.6 | 99.5 | 98.5 | 98.1 | 94.3 | 98.4 | 99.4 |
+| `kpr_posneg + reid` | 99.4 | 99.2 | 98.0 | 96.2 | 97.2 | 97.8 | 99.1 |
+
+With 95% intervals over encounters (200 at cover >= 0.2, 90 at >= 0.5):
+
+| Method | cover >= 0.2 | cover >= 0.5 |
+|---|---|---|
+| `reid` | 92.9 (89.9-95.5) | 85.4 (77.9-90.8) |
+| `kpr_none` | 93.3 (90.5-95.7) | 88.5 (84.0-92.5) |
+| `kpr_pos` | 97.3 (95.6-98.7) | 95.7 (91.9-97.9) |
+| `kpr_posneg` | 97.5 (95.7-98.8) | 96.3 (92.8-98.2) |
+| `parts_occ3d` | 98.2 (97.2-99.1) | 96.8 (93.9-98.7) |
+| `kpr_posneg + parts_occ3d` | 98.4 (97.1-99.5) | 97.7 (94.6-99.5) |
+
+- **Three candidates** (4,205 at cover >= 0.2): `kpr_posneg` 96.7, `kpr_pos` 96.4, `kpr_none` 91.1 (`reid` 90.4, `parts_occ3d` 97.5, `ft_g0:noother` 98.4).
+- **Queries hidden 20% or more by a person in front** (890): `kpr_posneg` 97.8, `kpr_none` 93.1 (`reid` 86.7, `parts_occ3d` 97.3).
+- **Errors** of 4,447 comparable overlapped queries: `reid` 313, `fr_noother` 201, `kpr_posneg` 112, `parts_occ3d` 78, `ft_g0:noother` 26. KPR and part colours are both wrong on 26.
+
+Reading:
+- **The prompt is what works.** Without it KPR is fast-reid (93.3 against 92.9); with the target's keypoints it gains four points and passes the masked fast-reid variants (95.4).
+- **Negative prompts add almost nothing here.** They change 6 of 4,447 decisions (all six for the better); on average the embedding barely moves (cosine 0.997 to the positive-only one).
+- **KPR's own part-wise distance is the best way to compare its output**, a point or more above the plain cosines.
+- **It does not pass part colours** (97.5 against 98.2, intervals overlap), except above 80% cover (97.2 against 90.0 on 71 queries).
+
+### Re-identification across a gap (golden)
+
+All 600 s (KPR is not trained here, so this is fair). "First" and "moved" as in section 6.
+
+| Crops | Method | AUC same camera | AUC cross camera | first | first, moved |
+|---|---|---|---|---|---|
+| any | `reid` | 0.956 | - | 81.6% | 63.5% |
+| | `parts_occ3d` | 0.977 | - | 92.5% | 86.6% |
+| | `kpr_none` | 0.939 | - | 77.4% | 54.5% |
+| | `kpr_pos` | 0.947 | - | 82.8% | 64.5% |
+| | `kpr_posneg` | 0.948 | - | 82.9% | 64.7% |
+| | `kpr_posneg_fg` | 0.962 | - | 84.4% | 67.1% |
+| | `kpr_posneg + parts_occ3d` | 0.970 | - | 87.5% | 74.2% |
+| clear views | `reid` | 0.954 | 0.694 | 80.4% | 60.2% |
+| | `parts_occ3d` | 0.976 | 0.787 | 91.5% | 84.1% |
+| | `kpr_posneg` | 0.945 | 0.594 | 81.6% | 61.0% |
+| | `kpr_posneg_fg` | 0.957 | 0.663 | 81.8% | 61.8% |
+| only unclear crops | `reid` | 0.916 | 0.753 | 65.7% | 47.3% |
+| | `parts_occ3d` | 0.936 | 0.883 | 77.0% | 66.1% |
+| | `kpr_posneg` | 0.898 | 0.762 | 69.2% | 48.6% |
+| | `kpr_posneg_fg` | 0.920 | 0.825 | 70.6% | 50.9% |
+| | `kpr_none` | 0.892 | 0.715 | 63.7% | 40.4% |
+
+Last 300 s only (first / first-moved, any crop): `reid` 84.2 / 67.5, `kpr_posneg` 84.4 / 66.0, `kpr_posneg_fg` 86.9 / 70.8, `kpr_none` 78.6 / 55.7, `parts_occ3d` 93.4 / 87.4, `ft_g0:noother` 99.8 / 99.7.
+
+- **Across a gap KPR is fast-reid**: 83-84% first against 82%, with the same collapse when the person has moved (65% against 64%; part colours 87%).
+- **Across cameras on clear views it is worse than fast-reid** (0.59-0.66 against 0.69).
+- **Here the plain foreground cosine is slightly better than the part-wise distance**, the reverse of the overlap decisions.
+- **Adding it to part colours makes part colours worse** (87.5% against 92.5%).
+
+### Where a tracklet changes person
+
+Golden, test half (31 changes). With a hint: guess on the boundary / within 0.5 s / within 1 s. Without a hint: changes found at the thresholds for 1 and 5 false alarms per 1,000 clean boundaries.
+
+| Method | with a hint, window | with a hint, ends | found at 1 / 5 false alarms per 1,000 | AUC |
+|---|---|---|---|---|
+| `reid` | 52 / 58 / 61% | 65 / 71 / 77% | 3 (10%) / 6 (19%) | 0.965 |
+| `parts_occ3d` | 58 / 68 / 74% | 77 / 77 / 81% | 14 (45%) / 20 (65%) | 0.992 |
+| `ft_g0:noother` | 84 / 90 / 94% | 87 / 94 / 94% | 23 (74%) / 27 (87%) | 0.997 |
+| `kpr_none` | 55 / 65 / 77% | 58 / 68 / 74% | 1 (3%) / 4 (13%) | 0.966 |
+| `kpr_pos` | 55 / 65 / 71% | 65 / 71 / 74% | 0 (0%) / 8 (26%) | 0.988 |
+| `kpr_posneg` | 61 / 71 / 74% | 71 / 74 / 74% | 1 (3%) / 8 (26%) | 0.990 |
+| `kpr_posneg_fg` | 61 / 74 / 81% | 65 / 74 / 77% | 3 (10%) / 11 (35%) | 0.975 |
+| `kpr_posneg + parts_occ3d` | 65 / 71 / 81% | 77 / 77 / 81% | 12 (39%) / 16 (52%) | 0.995 |
+
+With a hint KPR is level with fast-reid and below part colours. Without one it finds fewer changes than part colours at the false-alarm rates that matter (26% against 65%), although its AUC is high. The sum is worse than part colours alone.
+
+### Felix, against the reviewer's answers
+
+Windows of any crop, as in section 8; `ft17:noother` is the felix-specific fine-tune.
+
+| Method | Swap checks: right of 47 | Re-identification: AUC same / cross camera | a same above a different (116 pairs) | Cross-view AUC | Pairs inside one tracklet, AUC | Change guess inside the interval (ends, 73) | Flagged image against its group, AUC (shown image) |
+|---|---|---|---|---|---|---|---|
+| `reid` | 43 | 0.906 / 0.783 | 88% | 0.911 | 0.777 | 79% | 0.77 |
+| `parts_occ3d` | 47 | 0.956 / 0.893 | 95% | 0.957 | 0.917 | 88% | 0.87 |
+| `ft17:noother` | 47 | 0.990 / 0.982 | 99% | 0.993 | 0.942 | 85% | 0.96 |
+| `kpr_none` | 39 | 0.873 / 0.633 | 73% | 0.800 | 0.776 | 79% | 0.69 |
+| `kpr_pos` | 43 | 0.909 / 0.774 | 85% | 0.885 | 0.874 | 79% | 0.81 |
+| `kpr_posneg` | 43 | 0.909 / 0.786 | 84% | 0.891 | 0.879 | 82% | 0.83 |
+| `kpr_posneg_fg` | 43 | 0.908 / 0.864 | 83% | 0.845 | 0.840 | 82% | 0.81 |
+
+- **Swap checks:** same-camera AUC `kpr_posneg` 0.921 (`reid` 0.871, `parts_occ3d` 0.998).
+- **Change guess, window:** `kpr_posneg` 84% (`reid` 66%, `parts_occ3d` 88%); one-change strips 6 of 10 (`reid` 5, `parts_occ3d` 7).
+- **Change intervals against one-person intervals, AUC:** `kpr_posneg` 0.852, `parts_occ3d` 0.851, `reid` 0.727.
+
+On the reviewer's questions KPR with prompts equals fast-reid on swap checks, re-identification and cross-view matches. It is between fast-reid and part colours wherever the comparison stays inside one tracklet. It is below part colours on every column, and far below the felix-specific fine-tune.
+
+### Cost
+
+| | KPR | for comparison |
+|---|---|---|
+| Model, GPU | 6.1 ms per crop and variant (batch 64, GPU otherwise nearly idle); 8-12.6 ms at batch 16 with three processes and other jobs on the GPU | fast-reid 0.85 ms |
+| Preparation, CPU (the repository's own transforms and keypoint heatmaps) | 5-10 ms per crop with two threads; 58 ms with default threads on a loaded machine | part colours 1.7 ms in all |
+| GPU memory | 5.2 GB peak (8.4 GB reserved) at batch 64; 1.7 GB peak (2.4 GB reserved) at batch 16 | fast-reid about 2.2 GB |
+| Weights | 403 MB | fast-reid 95 MB |
+
+All three variants of 65,830 golden and 40,916 felix crops took about 80 minutes of wall time on the shared GPU.
+
+### Verdict
+
+- **KPR loses to part colours on every set and is not better than fast-reid except under overlap.** Its keypoint prompt does what the paper says: it settles which person a crop is about (93.3% to 97.5% under overlap). That is the same gain the simpler adaptations give (blanking the others: 95.4%; part colours: 98.2%).
+- **The embedding behind the prompt has fast-reid's weaknesses on this footage.** Across a gap, across cameras and when the person has moved it performs like fast-reid. The authors warn about cross-domain use in their demo.
+- **It costs 7 to 15 times fast-reid per crop** and needs its own environment (a torchreid fork, Python patches).
+- **Negative prompts and the sum with part colours are not worth their cost here.**
+- **Not adopted.** The ranking of section 1 stands: part colours with no training, the recording-specific fine-tune where a GPU and trustworthy tracks are available.
+- **Not tested:** KPR fine-tuned on a recording's own tracks (its training code needs its dataset format and human-parsing labels), and the SOLIDER-backbone weights from the authors' Drive folder (not downloaded). Since a two-minute fine-tune of fast-reid with the others blanked already reaches 99.4% and 99.8%, neither looks worth the effort on this evidence.
+
+Reproduce (after sections 14's `extract_crops.py`; `<s>` is the scratch folder):
+
+```
+experiments/part_appearance/kpr_export.py golden
+experiments/part_appearance/kpr_export.py felix --rows <s>\felix_rows_judged.npz
+cd C:\data_engine_data\_scratch\kpr\repo      (PYTHONPATH=. MPLBACKEND=Agg WANDB_MODE=disabled HF_HUB_OFFLINE=1)
+..\venv\Scripts\python.exe ..\run_safe.py <repo>\experiments\part_appearance\kpr_embed.py golden --batch 16 --threads 2
+..\venv\Scripts\python.exe ..\run_safe.py <repo>\experiments\part_appearance\kpr_embed.py felix --batch 16 --threads 2
+experiments/part_appearance/eval_decisions.py kpr ; eval_decisions.py report
+experiments/part_appearance/eval_reid.py --only kpr [--half 1] ; eval_continuity.py --only kpr
+experiments/part_appearance/eval_felix.py groups|continuity|pairs|flags --only kpr
+```
+
+The printed tables are `<s>\report_kpr_*.txt`; costs are in `<s>\kpr_emb\<store>\cost_*.json`.
+
+Downloads and installs made for this section (approved by the owner, 2026-11-22), all under
+`C:\data_engine_data\_scratch\kpr\` and none in the engine's environment:
+
+| What | Source | Size |
+|---|---|---|
+| KPR code (shallow clone; one local patch of a dataclass default for Python 3.12) | github.com/VlSomers/keypoint_promptable_reidentification | 59 MB |
+| `kpr_occ_pt_IN_82.34_92.33_42323828.pth.tar` (the authors' demo weights) | the Google Drive link in the repository's `demo.py` | 403 MB |
+| Its own Python 3.12 environment: torch 2.9.1+cu128, torchvision, numpy 1.26, timm, albumentations 1.3.1, yacs, monai, torchmetrics, scikit-image, scikit-learn, pandas, matplotlib 3.8.4, wandb, gdown and their dependencies | PyPI, download.pytorch.org | 5.3 GB |
+| `segment_anything`, `cosine_annealing_warmup` (imported by the repository) | github.com/facebookresearch/segment-anything, github.com/katsura-jp/pytorch-cosine-annealing-with-warmup | small |
+
+The checkpoint is loaded with `torch.load(weights_only=True)` and only the three plain-data classes it holds allowed
+(`run_safe.py` in that folder). KPR's code is under the Hippocratic License 3.0, which restricts use; that would
+need reading before any use beyond this test.

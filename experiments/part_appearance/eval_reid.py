@@ -1,6 +1,6 @@
 """Evaluation 3 (golden): re-identification across a gap - is the right earlier track ranked first?
 
-    python experiments/part_appearance/eval_reid.py [--half 1] [--people odd|even]
+    python experiments/part_appearance/eval_reid.py [--half 1] [--people odd|even] [--only kpr]
                                                     # --half 1: only windows of the last 300 s; --people: only those
 
 The protocol of ``experiments/links/ranking.py synthetic`` (the measurement behind the engine's current ranking):
@@ -53,6 +53,16 @@ def fit_curve(same_values: np.ndarray, different_values: np.ndarray) -> tuple[fl
     return float(fit[0]), float(fit[1])
 
 
+def kpr_matrix(desc: np.ndarray, known: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """KPR's comparison for every pair of pooled descriptors ((n, 9, 512) unit vectors, (n, 9) part known):
+    (1 - mean part distance / 2 over the parts known on both sides, number of such parts)."""
+    dot = np.einsum("apk,bpk->abp", desc, desc)
+    similarity = 1.0 - np.sqrt(np.maximum(2.0 - 2.0 * dot, 0.0)) / 2.0
+    both = known[:, None, :] & known[None, :, :]
+    shared = both.sum(axis=2)
+    return (similarity * both).sum(axis=2) / np.maximum(shared, 1), shared
+
+
 def main() -> None:
     options = {sys.argv[i][2:]: sys.argv[i + 1] for i in range(1, len(sys.argv) - 1) if sys.argv[i].startswith("--")}
     only_half = int(options["half"]) if "half" in options else None
@@ -66,6 +76,12 @@ def main() -> None:
             tables[("fr_" if not suffix else f"{suffix}:") + key] = D.EmbeddingTable(scene, directory, key)
     for mode in ("plain", "occ3d"):
         tables[f"parts_{mode}"] = D.PartTable(scene, "golden", mode)
+    for variant in D.KprTable.available(scene, "golden"):  # KPR (kpr_embed.py): its own comparison, and plain cosines
+        tables[f"kpr_{variant}"] = D.KprTable(scene, "golden", variant)
+        for kind in ("fg", "cat"):
+            tables[f"kpr_{variant}_{kind}"] = D.KprVectors(tables[f"kpr_{variant}"], kind)
+    if "only" in options:  # e.g. --only kpr: just the methods whose name contains this (plus reid and parts_occ3d)
+        tables = {name: t for name, t in tables.items() if options["only"] in name or name in ("reid", "parts_occ3d")}
     kernel = D.smooth_kernel(0.7)
 
     rows_of, quality, fragment_of = [], [], []
@@ -144,6 +160,20 @@ def main() -> None:
                 shared = both.sum(axis=2)
                 cross = (agree * both).sum(axis=2) / np.maximum(shared, 1)
                 cross_known = shared > 0
+            elif isinstance(table, D.KprTable):
+                pooled_sum = np.zeros((n, 9, 512), np.float32)
+                for camera in scene.cameras:
+                    desc, known = np.zeros((n, 9, 512), np.float32), np.zeros((n, 9), bool)
+                    for f, rows in chosen[camera.index].items():
+                        emb, vis = table.get(camera.index, rows)
+                        pooled_sum[f] += (emb * vis[:, :, None]).sum(axis=0)
+                        desc[f], known[f] = D.kpr_pool(emb, vis)
+                    value, shared = kpr_matrix(desc, known)
+                    total += np.where(shared > 0, value, 0.0)
+                    count += shared > 0
+                norm = np.linalg.norm(pooled_sum, axis=2)
+                cross, shared = kpr_matrix(pooled_sum / np.maximum(norm, 1e-9)[:, :, None], norm > 1e-9)
+                cross_known = shared > 0
             else:
                 dim = table.vectors[0].shape[1]
                 pooled = np.zeros((n, dim))
@@ -175,7 +205,9 @@ def main() -> None:
                     out[mask] = (value[mask] - values.mean()) / max(values.std(), 1e-9)
             return out
 
-        for a, b in (("reid", "parts_occ3d"), ("fr_noother", "parts_occ3d")):
+        for a, b in (("reid", "parts_occ3d"), ("fr_noother", "parts_occ3d"), ("kpr_posneg", "parts_occ3d")):
+            if a not in sims or b not in sims:
+                continue
             za, zb = standard(a), standard(b)
             both = np.isfinite(za) & np.isfinite(zb)
             sims[f"{a} + {b}"] = (np.where(both, za + zb, np.where(np.isfinite(za), za, zb)), sims[a][1] | sims[b][1],

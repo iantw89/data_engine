@@ -140,3 +140,72 @@ class EmbeddingTable:
             return None
         total = self.get(camera, rows).astype(np.float64).sum(axis=0)
         return total / max(np.linalg.norm(total), 1e-9)
+
+
+# --------------------------------------------------------------------------- KPR (kpr_embed.py)
+KPR_VARIANTS = ("posneg", "pos", "none")
+
+
+class KprTable:
+    """KPR's foreground + eight part embeddings (unit vectors) and part visibility per detection."""
+
+    def __init__(self, scene, store_name: str, variant: str):
+        self.variant = variant
+        self.slot, self.emb, self.vis = [], [], []
+        for camera in scene.cameras:
+            slot = np.full(len(camera.kept), -1, np.int32)
+            emb, vis = np.zeros((0, 9, 512), np.float16), np.zeros((0, 9), bool)
+            path = common.SCRATCH / "kpr_emb" / store_name / variant / f"{camera.camera}.npz"
+            if path.is_file():
+                with np.load(path) as data:
+                    rows, emb, vis = data["rows"], data["emb"], data["vis"] > 0.5
+                slot[rows] = np.arange(len(rows), dtype=np.int32)
+            self.slot.append(slot), self.emb.append(emb), self.vis.append(vis)
+
+    @staticmethod
+    def available(scene, store_name: str) -> list[str]:
+        return [v for v in KPR_VARIANTS if all((common.SCRATCH / "kpr_emb" / store_name / v / f"{c.camera}.npz").is_file()
+                                               for c in scene.cameras)]
+
+    def has(self, camera: int, rows: np.ndarray) -> np.ndarray:
+        return self.slot[camera][np.asarray(rows, np.int64)] >= 0
+
+    def get(self, camera: int, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        slots = self.slot[camera][np.asarray(rows, np.int64)]
+        if (slots < 0).any():
+            raise KeyError("a detection without a KPR embedding (filter with has() first)")
+        return self.emb[camera][slots].astype(np.float32), self.vis[camera][slots]
+
+
+def kpr_pool(emb: np.ndarray, vis: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """One descriptor of several crops: per part the mean embedding over the crops in which KPR sees the part,
+    renormalised. Returns ((9, 512), part known (9,))."""
+    total = (emb * vis[:, :, None]).sum(axis=0)
+    norm = np.linalg.norm(total, axis=1)
+    return total / np.maximum(norm, 1e-9)[:, None], norm > 1e-9
+
+
+def kpr_similarity(a: tuple, b: tuple) -> float | None:
+    """KPR's own comparison (``compute_distance_matrix_using_bp_features`` with binary visibility): the mean
+    Euclidean distance of the unit embeddings over the parts visible on both sides; returned as 1 - distance / 2."""
+    both = a[1] & b[1]
+    if not both.any():
+        return None
+    distance = np.sqrt(np.maximum(2.0 - 2.0 * (a[0][both] * b[0][both]).sum(axis=1), 0.0))
+    return 1.0 - float(distance.mean()) / 2.0
+
+
+class KprVectors(EmbeddingTable):
+    """A plain vector per detection from a ``KprTable``, compared by cosine like any embedding: ``fg`` = the
+    foreground embedding alone, ``cat`` = all nine embeddings concatenated (visibility ignored)."""
+
+    def __init__(self, table: KprTable, kind: str):
+        self.slot, self.kind = table.slot, kind
+        self.vectors = [emb[:, 0] if kind == "fg" else emb.reshape(len(emb), -1) for emb in table.emb]
+
+    def get(self, camera: int, rows: np.ndarray) -> np.ndarray:
+        slots = self.slot[camera][np.asarray(rows, np.int64)]
+        if (slots < 0).any():
+            raise KeyError("a detection without a KPR embedding (filter with has() first)")
+        vectors = self.vectors[camera][slots].astype(np.float32)
+        return vectors if self.kind == "fg" else vectors / 3.0  # nine unit vectors: norm 3

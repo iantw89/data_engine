@@ -102,6 +102,8 @@ def peaks(scores: np.ndarray, threshold: float, separation: int) -> list[int]:
 # --------------------------------------------------------------------------- one change in a known stretch
 def toward_second(scorer, state, n: int, first: np.ndarray, second: np.ndarray, scale: float = 1.0) -> np.ndarray:
     """Per detection: how much more it looks like the detections ``second`` than like ``first`` (0 = no evidence)."""
+    if isinstance(scorer, KprScorer):
+        return scorer.toward_second(state, n, first, second, scale)
     if isinstance(scorer, PartScorer):
         hist, visible = state
         (da, ka), (db, kb) = D.pool(hist[first], visible[first], scorer.kernel), D.pool(hist[second], visible[second], scorer.kernel)
@@ -144,3 +146,39 @@ def segment_guess(scorers: list, weights: list[float], camera: int, rows: np.nda
         cut = best_cut(evidence)
         first, second = index[:max(1, cut - 1)], index[min(n - 1, cut + 1):]
     return cut
+
+
+# --------------------------------------------------------------------------- KPR
+class KprScorer:
+    """Change scores from KPR's part embeddings, compared its own way (``descriptors.kpr_similarity``)."""
+
+    def __init__(self, table: D.KprTable):
+        self.table = table
+
+    def prepare(self, camera: int, rows: np.ndarray):
+        has = self.table.has(camera, rows)
+        emb = np.zeros((len(rows), 9, 512), np.float32)
+        vis = np.zeros((len(rows), 9), bool)
+        if has.any():
+            emb[has], vis[has] = self.table.get(camera, rows[has])
+        return emb, vis
+
+    @staticmethod
+    def distance(state, left: np.ndarray, right: np.ndarray) -> float:
+        emb, vis = state
+        s = D.kpr_similarity(D.kpr_pool(emb[left], vis[left]), D.kpr_pool(emb[right], vis[right]))
+        return float("nan") if s is None else 1.0 - s
+
+    @staticmethod
+    def toward_second(state, n: int, first: np.ndarray, second: np.ndarray, scale: float = 1.0) -> np.ndarray:
+        emb, vis = state
+        out = np.zeros(n)
+        sims = []
+        for side in (first, second):
+            pooled, known = D.kpr_pool(emb[side], vis[side])
+            distance = np.sqrt(np.maximum(2.0 - 2.0 * (emb * pooled[None]).sum(axis=2), 0.0)) / 2.0
+            both = vis & known[None]
+            sims.append(np.where(both.any(axis=1), 1.0 - (distance * both).sum(axis=1) / np.maximum(both.sum(axis=1), 1), np.nan))
+        difference = sims[1] - sims[0]
+        out[np.isfinite(difference)] = difference[np.isfinite(difference)]
+        return scale * out

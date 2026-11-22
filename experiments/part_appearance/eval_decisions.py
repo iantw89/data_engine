@@ -1,6 +1,7 @@
 """Evaluation 1 (golden): accuracy of two/three-candidate decisions, by how much the candidate's box covers the query.
 
     python experiments/part_appearance/eval_decisions.py scores     # every method -> scores_golden.npz
+    python experiments/part_appearance/eval_decisions.py kpr        # adds KPR's scores (after kpr_embed.py golden)
     python experiments/part_appearance/eval_decisions.py report     # tables for the test half (--half 0: tuning half;
                                                                     # --people odd|even: only those people)
 
@@ -149,6 +150,43 @@ def scores() -> None:
     print("CPU seconds for", n, "queries:", {k: round(v, 1) for k, v in timing.items()})
 
 
+def kpr() -> None:
+    """KPR's scores (``kpr_embed.py``), added to scores_golden.npz. Per prompt variant (posneg / pos / none):
+    kpr_<v>        its own comparison (mean part distance over the parts visible on both sides) to the gallery pooled
+                   per part;  kpr_<v>_pairs  the same against every gallery crop, averaged;
+    kpr_<v>_fg     cosine of the foreground embedding alone;  kpr_<v>_cat  cosine of all nine embeddings concatenated."""
+    _, scene = common.open_workspace("golden")
+    queries = load_queries()
+    n = len(queries)
+    path = common.SCRATCH / "scores_golden.npz"
+    result = dict(np.load(path))
+    for variant in D.KprTable.available(scene, "golden"):
+        table = D.KprTable(scene, "golden", variant)
+        pooled, pairs = np.full((n, 3), np.nan), np.full((n, 3), np.nan)
+        for i, q in enumerate(queries):
+            c = q["camera"]
+            emb, vis = table.get(c, np.array([q["row"]]))
+            query = (emb[0], vis[0])
+            for k, (_, rows) in enumerate(q["candidates"]):
+                g_emb, g_vis = table.get(c, np.array(rows))
+                value = D.kpr_similarity(query, D.kpr_pool(g_emb, g_vis))
+                pooled[i, k] = np.nan if value is None else value
+                each = [D.kpr_similarity(query, (g_emb[j], g_vis[j])) for j in range(len(rows))]
+                each = [x for x in each if x is not None]
+                pairs[i, k] = np.mean(each) if each else np.nan
+        result[f"S_kpr_{variant}"], result[f"S_kpr_{variant}_pairs"] = pooled, pairs
+        for kind in ("fg", "cat"):
+            vectors = D.KprVectors(table, kind)
+            out = np.full((n, 3), np.nan)
+            for i, q in enumerate(queries):
+                vector = vectors.get(q["camera"], np.array([q["row"]]))[0]
+                for k, (_, rows) in enumerate(q["candidates"]):
+                    out[i, k] = float(vector @ vectors.mean(q["camera"], np.array(rows)))
+            result[f"S_kpr_{variant}_{kind}"] = out
+        print("kpr", variant, "done", flush=True)
+    np.savez(path, **result)
+
+
 # --------------------------------------------------------------------------- report
 def two(data: dict, name: str) -> np.ndarray:
     """Scores [true, nearest other] of the two-candidate decision."""
@@ -201,9 +239,10 @@ def table(data: dict, margins: dict[str, np.ndarray], use: np.ndarray, title: st
 def all_margins(data: dict, pick) -> dict[str, np.ndarray]:
     names = [key[2:] for key in data if key.startswith("S_")]
     order = ["reid"] + [n for n in names if n.startswith("fr_")] + [n for n in names if ":" in n] + ["boxhist"] \
-        + [f"{kind}_{mode}" for kind in ("parts", "vote") for mode in parts.MODES]
+        + [f"{kind}_{mode}" for kind in ("parts", "vote") for mode in parts.MODES] + sorted(n for n in names if n.startswith("kpr_"))
     margins = {name: margin(pick(data, name)) for name in order if name in names}
     pairs = [("reid", "parts_occ3d"), ("fr_noother", "parts_occ3d")] + [(n, "parts_occ3d") for n in names if n.endswith(":noother")]
+    pairs += [("kpr_posneg", "parts_occ3d"), ("kpr_posneg", "reid")]
     for a, b in pairs:
         if a in names and b in names:
             wa, wb = fuse(data, a, b, two)
@@ -227,7 +266,7 @@ def report() -> None:
                          "covered by the other candidate's box")
     table(data, m3, use & (data["n_candidates"] == 3), f"Three candidates, {label}")
     short = {k: v for k, v in m2.items() if k in ("reid", "fr_noother", "fr_pool_noother", "fr_own", "boxhist", "parts_plain", "parts_occ3d")
-             or "+" in k or k.endswith((":plain", ":noother"))}
+             or "+" in k or k.endswith((":plain", ":noother")) or k.startswith("kpr_")}
     table(data, short, use & ~data["clear"].astype(bool), f"Two candidates, {label}, the query is NOT a clear view")
     table(data, short, use & (data["hidden"] >= 0.2), f"Two candidates, {label}, a person in front hides >= 20% of the query's part regions")
     # Queries are frames of the same few encounters: intervals by resampling whole (camera, person, other person) groups.
@@ -255,4 +294,4 @@ def report() -> None:
 
 
 if __name__ == "__main__":
-    {"scores": scores, "report": report}[sys.argv[1]]()
+    {"scores": scores, "kpr": kpr, "report": report}[sys.argv[1]]()

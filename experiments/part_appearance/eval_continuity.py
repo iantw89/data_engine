@@ -1,6 +1,6 @@
 """Evaluation 2 (golden): where does a single-camera tracklet change person?
 
-    python experiments/part_appearance/eval_continuity.py [--ids tracklet|tracker] [--k 3] [--reach 20]
+    python experiments/part_appearance/eval_continuity.py [--ids tracklet|tracker] [--k 3] [--reach 20] [--only kpr]
 
 Tracklets are the engine's single-camera tracklets (``tracklet`` in ``tracklets/<camera>.npz``: BoT-SORT ids, cut at
 gaps and jumps; ``--ids tracker``: the raw tracker ids, which also join detections across long gaps), on the
@@ -107,6 +107,11 @@ def build_scorers(scene) -> dict[str, object]:
             scorers[("fr_" if not suffix else f"{suffix}:") + key] = change.EmbeddingScorer(D.EmbeddingTable(scene, directory, key))
     scorers["parts_plain"] = change.PartScorer(D.PartTable(scene, "golden", "plain"))
     scorers["parts_occ3d"] = change.PartScorer(D.PartTable(scene, "golden", "occ3d"))
+    for variant in D.KprTable.available(scene, "golden"):  # KPR (kpr_embed.py): its own comparison, and plain cosines
+        table = D.KprTable(scene, "golden", variant)
+        scorers[f"kpr_{variant}"] = change.KprScorer(table)
+        for kind in ("fg", "cat"):
+            scorers[f"kpr_{variant}_{kind}"] = change.EmbeddingScorer(D.KprVectors(table, kind))
     return scorers
 
 
@@ -117,7 +122,9 @@ def main() -> None:
     reference = common.golden_reference(scene)
     items = tracklets(ws, scene, reference, which)
     scorers = build_scorers(scene)
-    pairs = [(a, "parts_occ3d") for a in scorers if not a.startswith("parts") and (a in ("reid", "fr_noother") or ":" in a)]
+    if "only" in options:  # e.g. --only kpr: just the methods whose name contains this (plus reid and parts_occ3d)
+        scorers = {name: s for name, s in scorers.items() if options["only"] in name or name in ("reid", "parts_occ3d")}
+    pairs = [(a, "parts_occ3d") for a in scorers if not a.startswith("parts") and (a in ("reid", "fr_noother", "kpr_posneg") or ":" in a)]
     scores = {name: [change.boundary_scores(s, item["camera"], item["rows"], k) for item in items] for name, s in scorers.items()}
     for a, b in pairs:
         scores[f"{a} + {b}"] = [np.where(np.isfinite(x) & np.isfinite(y), x * SCALE["embedding"] + y * SCALE["parts"], np.nan)
