@@ -40,7 +40,7 @@ from its previous result: seconds to minutes).
 | `calibration` | once, again on a human decision (base: the dataset's stored calibration in data_management, else the site default) | `calibration/calibration.json`, mount check | `calibration` |
 | `align` | once, again when calibration geometry changes | `alignment.json` (label payload), `sync_table.npz`, report | `alignment` |
 | `tracklets` | once | post-filter + BoT-SORT + over-split, per camera | - |
-| `autofit` | once; again as a lap when `recover` produced enough detections it has not seen | `evidence/autofit/labels.npz`: Autofit raw track id per detection (CPU; Autofit's native C++ tracker when it reproduces the Python one on the first 300 sync frames of the recording: 80 s for the felix hour, 12 s for golden's 10 min; otherwise the Python tracker: 13 min for the felix hour, 2.5 min for golden's 10 min); input: the kept detections plus `evidence/autofit/extra.npz` (recovered poses) | - |
+| `autofit` | whenever reviewer answers change its hints (a *replay*); again as a lap when `recover` produced enough detections it has not seen | `evidence/autofit/labels.npz` and `evidence/autofit/reverse/labels.npz`: Autofit raw track id per detection from a forward and a backward pass, `hints.npz` (what reviewers said, as the tracker takes it), `tracker.json` (CPU; per pass Autofit's native C++ tracker when it reproduces the Python one on 300 sync frames of the recording with the same hints and direction: 80 s per pass for the felix hour, 12 s for golden's 10 min; otherwise the Python tracker: 13 min per pass for the felix hour, 2.5 min for golden's 10 min); input: the kept detections minus those reviewers rejected, plus `evidence/autofit/extra.npz` (recovered poses). Autofit's global track merger is not run | - |
 | `solve` | every round; again as an identity lap when `recover` measured positions that make more tracks linkable (association reused from `solve_state/`) | `solution.npz`, `tracks3d.npz`, `solve.json`, `alignment_check.json`, `swap_check.json` | `association`, `identity_link`, `unassigned`, `pose_ownership`, `tracklet_purity`, `coverage`, `alignment`, `identity_swap`, `identity_conflict`, `pose_quality` |
 | `recover` | every round, after `solve` | `tracks3d_recovered.npz` (positions triangulated from poses read at each track's expected place), `recover_rejected.npz`, `recover.json` (incl. the decisions about an Autofit lap and an identity lap); crop poses cached in `recovered/`. After an identity lap it keeps its previous positions and looks again only around the people whose tracks were joined | - |
 | `tasks` | every round | human tasks | - |
@@ -257,7 +257,31 @@ would close `pose_quality`.
    track id changes, and pieces that one Autofit track holds together for at least five
    instants are linked - below human evidence, and only if the solver's own geometry does
    not contradict the pair or put two simultaneous detections of one camera together.
-   Autofit's merged (global) ids are not used. Evidence: `experiments/RESULTS.md`.
+   Autofit's merged (global) ids are not used and its merger is not run.
+   Evidence: `experiments/RESULTS.md`.
+
+   *Replay* (`autofit_hints.py`, `RECIPE["autofit_replay"]`, `experiments/autofit/REPLAY.md`).
+   The tracker is not run once: what reviewers said is one of its inputs, through Autofit's
+   own interface for it (`trackers/assignment_hints.py`), and it runs again when that
+   changes. Three things are passed. Detections a reviewer rejected (not a person, two
+   people in one pose) or reported as a bad pose are left out of its input. Detections that
+   show one person get a group label: the judged detection and its *safe range*, the
+   stretch of its single-camera tracklet around it in which its box overlaps no other box
+   by more than `safe_overlap` of its area and no gap exceeds `max_gap_frames`, never across
+   a cut a reviewer confirmed. Pairs of groups a reviewer called different people
+   ("different", a confirmed cut) are then never put into one track. Nothing is forced
+   into a track, and re-identification across a gap gives no hint (it joins identities, not
+   detections). Because a tracker carries its state on, the detections around a
+   correction come out right more often too.
+
+   The recording is tracked twice, first frame to last and last to first, each with the
+   same hints. The passes are not reconciled with each other: both are evidence. A
+   detection's evidence id is the pair (forward track, backward track)
+   (`autofit_hints.combine`), so a 2D tracklet is cut wherever EITHER pass changes person
+   and pieces are linked only where BOTH hold them together. A detection one pass did not
+   track has no id and stays with the piece it is in. The passes fail in different places
+   (a tracker is confused after a crossing, and "after" is the other side in the other
+   direction), which is what makes the second pass worth its time.
 1. **Pair evidence** (`solve/evidence.py`). For every pair of simultaneous detections in
    two cameras, the two-view residual of the common reliable body joints, normalised to
    accept units (`u <= 1`: 5 px / .025 box height; `u <= 2`: review gate). Samples that are
@@ -380,6 +404,9 @@ would close `pose_quality`.
   come from the recover stage). Making them first-class detections of the store would
   touch every row-indexed artifact; not done. Autofit's own assignment of each recovered
   pose (`extra_raw`) is written but not yet used to cross-check the recovery's identity.
+* Autofit replay: detections reported as bad poses are left out of the tracker's input. A bad
+  pose may still help to localise a person seen by two cameras; its wrong projections may
+  equally confuse the tracker. Not measured; open.
 * Identity links are decided by physics alone: "the only track that begins within reach of
   where this one ended" is taken for the same person. It fails when the earlier person is
   still there but no longer tracked and somebody else's track begins nearby. The 1.5 m cap
@@ -593,6 +620,32 @@ would close `pose_quality`.
   corrupted weights). Its ray-net weights are an export of the Python checkpoint
   (`models.autofit_raynet_native`); the check is what catches a stale export. Not ported:
   the global track merger (its ids are not used) and the progress file.
+* **2026-11-21 - Autofit is replayed with what reviewers said, forward and backward; its
+  merger is not run.** Its tracks were computed once and reused, so at the places a reviewer
+  corrected it kept supplying the wrong grouping as evidence (flagged "someone else": same
+  Autofit track as the rest of the group in 60 of 93 answers; confirmed swaps: one unbroken
+  Autofit track in 19 of 19). Now the answers are an input (section 4, item 0), passed
+  through an interface of Autofit made for it (`trackers/assignment_hints.py`), not by
+  overriding its costs from outside. How far a statement about one detection may be spread
+  was measured: a whole single-camera tracklet is not trustworthy (of 162 judged pairs
+  inside one tracklet called different people it would join all), the stretch in which the
+  box overlaps no other box joins 7. Nothing is forced into a track ("bind" was tried and
+  adds nothing).
+  Measured in the solve on answers it was not given (`experiments/autofit/REPLAY.md`
+  section 5): the hints make no difference beyond the spread between tracker runs - the
+  solver applies the answers itself - and the backward pass makes a large one: held-out
+  "different" pairs in separate identities 62-69% -> 90-96% on felix, wrongly grouped
+  observations 63 -> 44 on golden, for about 50% more open questions on felix (fragments
+  where the passes disagree) and 20% more fragments on golden. Both are on: correctness
+  first, and the hints cost minutes. Reading the two passes more gently (each on its own, a
+  link needing one for it and the other not against it) saved under 10% of the questions
+  and cost purity on golden; rejected. Autofit's global merger was right about as often as
+  wrong on pairs a reviewer judged (5 against 4) and its ids were never used: it is no
+  longer run.
+  Two errors of the tracker found while porting it were fixed in Python and in the native
+  tracker (a new track's first position used another keypoint's confidence; a rebuilt
+  ray-net state saw the current empty frame twice). They change 0.2% of golden's and 9% of
+  the felix hour's assignments and improve nothing measured here (REPLAY.md section 6).
 * **2026-11-21 - an answer may contradict the tracks; the solver holds what would put one
   person in two places (answer model 6).** The re-identification screen refused to mark two
   candidates as the same person when the engine tracked them apart at the same time. The

@@ -171,6 +171,8 @@ def main() -> int:
     parser.add_argument("--extra", type=Path, help="npz of additional detections (camera, frame, box, keypoints, score)")
     parser.add_argument("--hints", type=Path, help="npz of reviewer knowledge: drop_<cam>, group_<cam>, different, bind")
     parser.add_argument("--reverse", action="store_true", help="track from the last sync frame to the first")
+    parser.add_argument("--no-merger", action="store_true",
+                        help="do not run Autofit's global track merger (global_<cam> are written as unmerged ids)")
     parser.add_argument("--dump-tracks", type=Path,
                         help="also write the tracker's tracks (what the global merger reads) to this pickle")
     args = parser.parse_args()
@@ -357,7 +359,7 @@ def main() -> int:
                                                             for f in frames] for tid, frames in track_frames.items()}},
                         handle, protocol=pickle.HIGHEST_PROTOCOL)
     tick = time.time()
-    snapshots, sent = ([], {}) if args.reverse else run_global_merger(track_frames, T)
+    snapshots, sent = ([], {}) if args.reverse or args.no_merger else run_global_merger(track_frames, T)
     merger_s = time.time() - tick
     glob = {i: np.full(cams[i]["n_rows"], -1, np.int32) for i in used}
     for cam, row, tt, tid in assignments:

@@ -21,6 +21,7 @@ import glob
 import json
 import pickle
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -216,6 +217,29 @@ def _iou(a, b) -> float:
         return 0.0
     intersection = width * height
     return float(intersection / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - intersection))
+
+
+def autofit_evidence(scene: Scene, forward: Path, backward: Path | None = None) -> list[np.ndarray]:
+    """Autofit's track id per raw detection row, per camera. With a backward pass, an id is shared only by
+    detections that BOTH passes have in one track (``autofit_hints.combine``): a tracklet is cut where either
+    pass changes person."""
+    from ..autofit_hints import combine
+
+    def ids(path: Path) -> list[np.ndarray]:
+        with np.load(path) as data:
+            out = []
+            for camera in scene.cameras:
+                full = np.full(len(camera.kept), -1, dtype=np.int64)
+                if f"raw_{camera.camera}" in data.files:
+                    given = data[f"raw_{camera.camera}"].astype(np.int64)
+                    full[:min(len(given), len(full))] = given[:len(full)]
+                out.append(full)
+            return out
+
+    external = ids(forward)
+    if backward is not None and Path(backward).is_file():
+        external = combine(external, ids(backward))
+    return external
 
 
 def load_constraints(context: Context, scene: Scene) -> tuple[Constraints, dict]:
@@ -958,12 +982,13 @@ def run(context: Context) -> StageResult:
     constraints, info = load_constraints(context, scene)
     evidence = workspace.path("evidence", "autofit", "labels.npz")
     if evidence.is_file():
-        with np.load(evidence) as data:
-            constraints.external = [
-                data[f"raw_{camera.camera}"].astype(np.int64) if f"raw_{camera.camera}" in data.files
-                else np.full(len(camera.kept), -1, dtype=np.int64) for camera in scene.cameras]
+        constraints.external = autofit_evidence(scene, evidence, workspace.path("evidence", "autofit", "reverse", "labels.npz")
+                                                if RECIPE["autofit_replay"].get("backward") else None)
         info["used"]["autofit_tracks"] = int(sum(len(np.unique(e[e >= 0])) for e in constraints.external))
-        context.log(f"using Autofit raw tracks as independent evidence ({info['used']['autofit_tracks']} track ids)")
+        info["used"]["autofit_passes"] = 2 if RECIPE["autofit_replay"].get("backward") and workspace.path(
+            "evidence", "autofit", "reverse", "labels.npz").is_file() else 1
+        context.log(f"using Autofit raw tracks as independent evidence ({info['used']['autofit_tracks']} track ids "
+                    f"from {info['used']['autofit_passes']} pass(es))")
     else:
         context.log("no Autofit evidence: geometry-only solve (expect many more questions)", level="warning")
     # Evidence at every sync frame up to about an hour (the golden bench was scored that way);

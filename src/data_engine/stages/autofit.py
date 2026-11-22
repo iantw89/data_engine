@@ -21,6 +21,13 @@ both trackers first run the same ``PARITY_FRAMES`` sync frames of this recording
 detection gets the same tracker id there does the native one track the whole recording. Any
 difference (stale weights, another Python version, a change on one side) falls back to the
 Python tracker with a warning. The check costs about half a minute.
+
+**Replay** (``RECIPE["autofit_replay"]``, ``autofit_hints.py``, ``experiments/autofit/REPLAY.md``). The
+tracker is not run once and reused for good: what reviewers said is an input. Each run tracks the
+recording forward and backward (``evidence/autofit/reverse/labels.npz``), with the answers as hints -
+rejected detections left out, and groups of detections that are different people kept out of one track.
+The solver takes the two passes together (``autofit_hints.combine``). Autofit's global track merger is
+not run: its ids are not used.
 """
 
 from __future__ import annotations
@@ -33,8 +40,10 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import autofit_refresh
+from .. import autofit_hints, autofit_refresh
+from ..config import RECIPE
 from ..engine import Context, StageResult
+from ..solve.scene import load_scene
 from ..workspace import file_sha256, stable_hash
 from .ingest import WORKERS, log_tail
 
@@ -101,11 +110,31 @@ def run(context: Context) -> StageResult:
                            output_hash="unavailable")
     out = workspace.path("evidence", "autofit")
     out.mkdir(parents=True, exist_ok=True)
+    replay = RECIPE["autofit_replay"]
     signature = input_signature(context)
+    # What reviewers said, as hints for the tracker (autofit_hints.py). They are an input: new answers mean a
+    # new replay.
+    hints_path, hints_summary = out / "hints.npz", None
+    if replay.get("hints"):
+        scene = load_scene(workspace, joint_peak=RECIPE["geometry"]["joint_peak"], rays=False)
+        answers = [c for c in context.db.constraints() if c.get("source") == "human"]
+        arrays, summary = autofit_hints.build(scene, answers, replay)
+        if not autofit_hints.empty(arrays):
+            np.savez_compressed(hints_path, **arrays)
+            signature["hints"], hints_summary = autofit_hints.digest(arrays), summary
+            context.log(f"replaying with reviewer hints: {summary['detections_dropped']} detections left out, "
+                        f"{summary['groups']} groups over {summary['detections_in_groups']} detections, "
+                        f"{summary['different_pairs']} pairs of groups that are different people")
+    if hints_summary is None:
+        hints_path.unlink(missing_ok=True)
+    passes = [("forward", out, [])]
+    if replay.get("backward"):
+        signature["backward"] = True
+        passes.append(("backward", out / "reverse", ["--reverse"]))
     recorded = out / "inputs.json"
     reused = False
-    tracker, parity = "python", None
-    if (out / "labels.npz").is_file() and recorded.is_file() \
+    used = {}
+    if all((target / "labels.npz").is_file() for _, target, _ in passes) and recorded.is_file() \
             and json.loads(recorded.read_text(encoding="utf-8")) == signature:
         context.log("existing Autofit tracks match the current inputs; reusing them")
         reused = True
@@ -115,7 +144,10 @@ def run(context: Context) -> StageResult:
         if "extra_detections" in signature:
             inputs += ["--extra", str(out / "extra.npz")]
             context.log("giving Autofit the recovered poses as additional detections")
-        python_worker = [str(interpreter), str(WORKERS / "autofit_tracks.py"), *inputs]
+        if hints_summary is not None:
+            inputs += ["--hints", str(hints_path)]
+        # Autofit's global track merger is not run: its ids are not used (experiments/autofit/REPLAY.md).
+        python_worker = [str(interpreter), str(WORKERS / "autofit_tracks.py"), *inputs, "--no-merger"]
         log_path = workspace.path("logs", "autofit.log")
         log_path.parent.mkdir(parents=True, exist_ok=True)
         env = {**os.environ, "CUDA_VISIBLE_DEVICES": "", "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
@@ -130,47 +162,56 @@ def run(context: Context) -> StageResult:
 
         started = time.time()
         native = native_worker(site)
-        if native is not None:
-            # The Python tracker is the reference: the native one must reproduce it on this recording first.
-            tool, weights = native
-            native_command = [str(interpreter), str(tool), *inputs, "--weights", str(weights)]
-            window = ["--t-end", str(PARITY_FRAMES)]
-            check = out / "_parity"
-            codes = (execute([*python_worker, *window, "--out", str(check / "python")]),
-                     execute([*native_command, *window, "--out", str(check / "native")]))
-            same, said = (False, f"exit codes {codes}") if any(codes) else same_assignments(
-                check / "python" / "labels.npz", check / "native" / "labels.npz")
-            parity = {"frames": PARITY_FRAMES, "same": same, "detail": said, "seconds": round(time.time() - started, 1)}
-            if same:
-                context.log(f"native tracker reproduces the Python tracker on the first {PARITY_FRAMES} sync frames "
-                            f"({said}); tracking the recording with it")
-                tracker = "native"
-                code = execute([*native_command, "--out", str(out)])
-            else:
-                context.log(f"native tracker does NOT reproduce the Python tracker on the first {PARITY_FRAMES} sync "
-                            f"frames ({said}); using the Python tracker. If the ray-net checkpoint changed, export "
-                            "its weights again (Autofit: native/tools/export_raynet_weights.py)", level="warning")
-        if tracker == "python":
-            code = execute([*python_worker, "--out", str(out), "--progress",
-                            str(workspace.path("logs", "autofit_progress.json"))])
-        if code != 0 or not (out / "labels.npz").is_file():
-            return StageResult(status="failed", message=f"Autofit worker exited with code {code}: {log_tail(context)}")
-        recorded.write_text(json.dumps({**signature}, indent=1), encoding="utf-8")
-        (out / "tracker.json").write_text(json.dumps({"tracker": tracker, "parity": parity}, indent=1), encoding="utf-8")
-        context.log(f"Autofit tracking ({tracker} tracker) finished in {(time.time() - started) / 60:.1f} min")
+        for name, target, direction in passes:
+            tracker, parity, tick = "python", None, time.time()
+            if native is not None:
+                # The Python tracker is the reference: the native one must reproduce it on this recording, with
+                # these hints and in this direction, before it tracks all of it.
+                tool, weights = native
+                native_command = [str(interpreter), str(tool), *inputs, *direction, "--weights", str(weights)]
+                window = ["--t-end", str(PARITY_FRAMES)]
+                check = out / "_parity" / name
+                codes = (execute([*python_worker, *direction, *window, "--out", str(check / "python")]),
+                         execute([*native_command, *window, "--out", str(check / "native")]))
+                same, said = (False, f"exit codes {codes}") if any(codes) else same_assignments(
+                    check / "python" / "labels.npz", check / "native" / "labels.npz")
+                parity = {"frames": PARITY_FRAMES, "same": same, "detail": said, "seconds": round(time.time() - tick, 1)}
+                if same:
+                    context.log(f"{name} pass: the native tracker reproduces the Python tracker on {PARITY_FRAMES} sync "
+                                f"frames ({said}); tracking the recording with it")
+                    tracker = "native"
+                    code = execute([*native_command, "--out", str(target)])
+                else:
+                    context.log(f"{name} pass: the native tracker does NOT reproduce the Python tracker on "
+                                f"{PARITY_FRAMES} sync frames ({said}); using the Python tracker. If the ray-net "
+                                "checkpoint changed, export its weights again (Autofit: "
+                                "native/tools/export_raynet_weights.py)", level="warning")
+            if tracker == "python":
+                code = execute([*python_worker, *direction, "--out", str(target), "--progress",
+                                str(workspace.path("logs", "autofit_progress.json"))])
+            if code != 0 or not (target / "labels.npz").is_file():
+                return StageResult(status="failed",
+                                   message=f"Autofit worker ({name} pass) exited with code {code}: {log_tail(context)}")
+            used[name] = {"tracker": tracker, "parity": parity, "seconds": round(time.time() - tick, 1)}
+        recorded.write_text(json.dumps(signature, indent=1), encoding="utf-8")
+        (out / "tracker.json").write_text(json.dumps({"passes": used, "hints": hints_summary}, indent=1), encoding="utf-8")
+        context.log("Autofit tracking finished in " + f"{(time.time() - started) / 60:.1f} min ("
+                    + ", ".join(f"{name}: {item['tracker']} tracker" for name, item in used.items()) + ")")
     meta = json.loads((out / "meta.json").read_text(encoding="utf-8")) if (out / "meta.json").is_file() else {}
-    used = out / "tracker.json"
-    if used.is_file():
-        described = json.loads(used.read_text(encoding="utf-8"))
-        tracker, parity = described.get("tracker", "python"), described.get("parity")
-    metrics = {"available": True, "reused": reused, "tracker": tracker, "native_parity": parity,
+    described = out / "tracker.json"
+    if described.is_file():
+        used = json.loads(described.read_text(encoding="utf-8")).get("passes") or used
+    trackers = sorted({item.get("tracker", "python") for item in used.values()}) or ["python"]
+    metrics = {"available": True, "reused": reused, "passes": used, "hints": hints_summary,
                **{key: meta[key] for key in ("frames", "tracking_wall_s", "merger_wall_s", "mean_s_per_frame",
                                              "p95_s_per_frame", "tracker_ids", "detections_fed", "extra_detections",
                                              "extra_assigned") if key in meta}}
-    seconds = meta.get("tracking_wall_s")
-    message = ("Autofit raw tracks " + ("reused" if reused else "computed")
-               + (f" ({seconds / 60:.0f} min of tracking" + (", native tracker)" if tracker == "native" else ")")
-                  if seconds else ""))
+    seconds = sum(item.get("seconds", 0) for item in used.values()) or meta.get("tracking_wall_s")
+    message = ("Autofit raw tracks " + ("reused" if reused else "computed") + ": "
+               + " and ".join(name for name, _, _ in passes) + " pass"
+               + (", with reviewer hints" if hints_summary is not None else "")
+               + (f" ({seconds / 60:.1f} min, {'/'.join(trackers)} tracker)" if seconds else ""))
     return StageResult(metrics=metrics, message=message, output_hash=stable_hash(signature),
                        inputs={**signature, "autofit_repo": str(repo), "worker_sha256": file_sha256(WORKERS / "autofit_tracks.py")},
-                       outputs={"labels": "evidence/autofit/labels.npz", "meta": "evidence/autofit/meta.json"})
+                       outputs={"labels": "evidence/autofit/labels.npz", "meta": "evidence/autofit/meta.json",
+                                **({"labels_backward": "evidence/autofit/reverse/labels.npz"} if len(passes) > 1 else {})})

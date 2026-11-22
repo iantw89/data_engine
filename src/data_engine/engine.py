@@ -91,7 +91,9 @@ STAGES: list[Stage] = [
           "tracklets", requires=("detect",), recipe=("postfilter", "tracklets"), constraints=("split", "not_person")),
     Stage("autofit", "Autofit 3D tracking",
           "Independent detection-level 3D tracking (Autofit, CPU): evidence that cuts and links 2D tracklets.",
-          "autofit", requires=("tracklets", "align", "calibration")),
+          "autofit", requires=("tracklets", "align", "calibration"), recipe=("autofit_replay",),
+          # Reviewer answers are hints for the tracker: new answers make its tracks out of date.
+          constraints=("same", "different", "split", "not_person", "duplicate", "bad_pose")),
     Stage("solve", "3D association and identity",
           "Cross-camera association, 3D tracks, identity across gaps and triangulation, iterated to a fixpoint.",
           "solve", requires=("tracklets", "align", "calibration", "autofit"),

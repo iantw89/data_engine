@@ -1,9 +1,12 @@
 # Replaying Autofit with what reviewers said (2026-11-21)
 
-Scripts: `replay.py` (`trust`, `build`, `evaluate`, `export-reid`), `merger.py`, `backward.py`.
-Tracker interface: Autofit `trackers/assignment_hints.py` (Autofit commit `8d1ec64`); worker flags
-`--hints`, `--reverse`, `--dump-tracks`. Outputs: `C:\data_engine_data\_scratch\autofit_replay`.
-Nothing here is used by the engine yet.
+Scripts: `replay.py` (`trust`, `build`, `evaluate`, `export-reid`), `merger.py`, `backward.py`,
+`replay_solve.py`. Tracker interface: Autofit `trackers/assignment_hints.py` (Autofit commit `8d1ec64`);
+worker flags `--hints`, `--reverse`, `--dump-tracks`, `--no-merger`. Outputs:
+`C:\data_engine_data\_scratch\autofit_replay`.
+The engine replays Autofit this way since 2026-11-21 (`autofit_hints.py`, `stages/autofit.py`,
+`RECIPE["autofit_replay"]`): hints from all active reviewer answers, a forward and a backward pass, no
+global merger. Sections 1 to 4 were measured before the two tracker fixes of section 6.
 
 **Why.** Autofit's tracks were computed once and reused: reviewer answers were not among its
 inputs. At the places the reviewer corrected, Autofit holds the wrong grouping (flagged
@@ -82,13 +85,79 @@ uses. Half of the answers given to it as forced / forbidden pairs do not change 
 half (2 / 12 same, 1 / 88 different, with and without): re-identification statements are
 pairwise and have no neighbourhood.
 
-## 5. Not done
+## 5. What it does to the solve (`replay_solve.py`)
 
-* The engine does not use any of this yet: hints are not built in the autofit stage, and the
-  solver takes one Autofit id per detection, not two passes.
-* The effect on the solve (identities, open questions) is not measured; only Autofit's own
-  tracks were judged.
-* The merger was not given appearance embeddings; that is the test that could change its
-  verdict.
+In-memory solves on a copy of the engine database. Felix: the solve gets the answers of half A
+(as its own constraints, and as tracker hints where stated) and is judged on half B at the level
+of identities: 71 pairs called different people, 79 pairs called the same person at one moment.
+Golden: no answers, scored against the reference. Each cell: before / after the tracker fixes of
+section 6 (two different tracker outputs, so the pair also shows the spread between runs).
+
+| Felix, Autofit evidence | Different, in separate identities | Same, in one identity | Identities | Open: association / unassigned / identity link |
+|---|---|---|---|---|
+| forward | 44 of 71 / 49 of 71 | 36 / 40 of 79 | 252 / 277 | 91, 165, 164 / 90, 179, 179 |
+| forward, hints | 54 of 70 / 47 of 70 | 39 / 39 | 266 / 266 | 93, 171, 180 / 93, 174, 175 |
+| both passes | 67 of 71 / 67 of 71 | 45 / 40 | 313 / 320 | 233, 239, 198 / 220, 247, 198 |
+| both passes, hints | 67 of 70 / 63 of 70 | 44 / 40 | 317 / 306 | 224, 239, 202 / 222, 246, 189 |
+
+| Golden, Autofit evidence | Wrongly grouped observations | Mixed identities | Identities (17 people) | Open: association / unassigned / identity link |
+|---|---|---|---|---|
+| forward | 51 / 63 | 4 / 4 | 255 / 251 | 12, 48, 15 / 12, 49, 15 |
+| both passes | 41 / 44 | 4 / 4 | 305 / 300 | 18, 51, 15 / 16, 50, 15 |
+
+* **The backward pass is what moves the solve.** Held-out "different" pairs that end in separate
+  identities: 62-69% with the forward pass, 90-96% with both; golden 19-30% fewer wrongly grouped
+  observations. The price is fragments where the passes disagree: 40 to 60 more identities to
+  join and about 50% more open questions on felix (about 220 of 450), 20% more fragments and
+  about 7 more questions on golden's ten minutes. (The held-out pairs are places where a solve
+  built on the forward pass raised a question, so felix flatters the backward pass; golden does
+  not.)
+* **Hints do not show in the solve.** Between the four pairs of runs they add 10, subtract 2,
+  add 0 and subtract 4 "different" pairs: the spread between two tracker outputs is as large. The
+  solver applies every answer itself, so all a hint can add is the neighbourhood of a correction,
+  and section 2 measures that on Autofit's own tracks only. They cost one replay per round of
+  answers (felix: 4 to 6 minutes for both passes with the native tracker) and nothing else.
+* **Reading the passes more gently does not pay** (before the fixes). Each pass read on its own -
+  a link needs one pass for it and the other not putting the two detections into two tracks at a
+  shared instant, optionally with the backward pass cutting only between tracks that coexist:
+  felix 20 to 60 fewer open questions of about 670 with the same held-out agreement (65 of 71),
+  golden 44 instead of 41 wrongly grouped observations and one more mixed identity. Not adopted;
+  the code was removed.
+
+## 6. Two fixes of the tracker (Autofit `562091c`, `9366b03`; native `d3bee69`)
+
+1. The 3D position a new track starts from weighted each joint's rays with the confidence of
+   another keypoint (hips, shoulders, elbows, wrists). Alone it changes no assignment.
+2. When a ray-net hidden state was rebuilt, the current empty frame was applied twice. Alone it
+   is all of the change: 0.2% of golden's assignments, 9% of the felix hour's (every later
+   detection of a track that differs from some point on counts).
+
+Python and native tracker agree after the fixes: 0 of 1,631,820 detections differ on the felix
+hour with hints (checked here, besides the seven runs in Autofit's `native/PARITY.md`).
+
+The fixes are right; they are not an improvement by anything measured here.
+
+| Golden, Autofit's own tracks: wrongly grouped observations | Before | After |
+|---|---|---|
+| forward | 172 | 183 |
+| backward | 129 | 133 |
+| both | 101 | 105 |
+
+| Felix, held-out "different" pairs broken by Autofit's own tracks | Before | After |
+|---|---|---|
+| forward | 35 of 66 (53%) | 35 of 61 (57%) |
+| forward, hints | 42 of 61 (69%) | 39 of 62 (63%) |
+| backward | 48 of 64 (75%) | 46 of 65 (71%) |
+| backward, hints | 54 of 63 (86%) | 51 of 65 (78%) |
+
+## 7. Open
+
 * Bad poses are left out of Autofit's input; whether keeping them (for localisation with two
   cameras) is better is open.
+* The ray net was trained on people moving forward in time; the backward pass shows it people
+  moving backward. Measured, the backward pass is not worse (golden, Autofit alone: 133 wrongly
+  grouped observations against 183 forward) - but one recording does not say why.
+* Whether the extra questions of the backward pass are worth their purity is a matter of what a
+  reviewer's minute costs; `RECIPE["autofit_replay"]["backward"]` switches it.
+* The merger was not given appearance embeddings; that is the test that could change its
+  verdict. The engine does not run it.

@@ -185,6 +185,20 @@ RECIPE: dict[str, Any] = {
         # joined (the machinery is tested); that needs an independent check of each link first.
         "enabled": True, "apply": False, "max_laps_per_round": 6,
     },
+    "autofit_replay": {
+        # NEW 2026-11-21 (autofit_hints.py, stages/autofit.py, experiments/autofit/REPLAY.md): Autofit is
+        # replayed whenever reviewer answers change instead of being run once.
+        # hints: rejected detections are left out, and detections reviewers called different people are kept
+        # out of one track - the judged detection and its "safe range" along its single-camera tracklet
+        # (while the box overlaps no other box by more than safe_overlap of its area and no gap exceeds
+        # max_gap_frames). Held-out "different" answers Autofit keeps apart: 57% -> 63% forward, 71% -> 78%
+        # backward; in the solve, which applies the answers itself, no effect beyond run-to-run spread.
+        # backward: a second pass from the last frame to the first; the solver then cuts a 2D tracklet where
+        # EITHER pass changes person. This is what moves the solve: golden 63 -> 44 wrongly grouped
+        # observations; felix held-out "different" pairs in separate identities 69% -> 94%, for about 50%
+        # more open questions (fragments around the places where the passes disagree).
+        "hints": True, "backward": True, "safe_overlap": 0.2, "max_gap_frames": 5,
+    },
     "task_images": {
         # NEW 2026-11-20 (solve/view_choice.py, experiments/images/REPORT.md): which frame of a piece of track
         # a question shows. With prefer_clear, the detection the question's own rule picks (nearest to a
