@@ -106,11 +106,14 @@ def _load_model(workspace, state_file: Path, sha: str):
 
 
 def embedder(workspace, scene, log: Callable[[str], None] = print, *, directory: str = "appearance_recording",
-             state_file: Path | None = None, tracks3d: Path | dict | None = None, batch: int = 128) -> Callable | None:
+             state_file: Path | None = None, tracks3d: Path | dict | None = None, bad_pose=(),
+             batch: int = 128) -> Callable | None:
     """``embed(rows by camera index) -> [(row -> slot or -1, unit vectors)] per camera`` with the recording's model,
     or None when the workspace has no such model, no GPU or no fast-reid (the reason is logged).
 
-    ``tracks3d`` says who is in front of whom when a crop is cut (default: the latest round's)."""
+    ``tracks3d`` says who is in front of whom when a crop is cut (default: the latest round's); the skeletons of
+    ``bad_pose`` ((camera index, row), reported wrong by a reviewer) draw nothing. A crop is cut once and kept, so
+    a pose reported after that does not change it."""
     state_file = Path(state_file) if state_file is not None else workspace.path(DIRECTORY, "model.pt")
     if not state_file.is_file():
         return None
@@ -134,7 +137,7 @@ def embedder(workspace, scene, log: Callable[[str], None] = print, *, directory:
     def context() -> FrameContext:
         if "context" not in state:
             state["context"] = FrameContext(scene, tracks3d if tracks3d is not None
-                                            else workspace.latest_round_file("tracks3d.npz"))
+                                            else workspace.latest_round_file("tracks3d.npz"), bad_pose)
         return state["context"]
 
     def embed(rows_by_camera: dict[int, np.ndarray]):
@@ -183,7 +186,7 @@ def embedder(workspace, scene, log: Callable[[str], None] = print, *, directory:
 
 
 def train_workspace(workspace, scene, recipe: dict, *, round_dir: Path, human_different=(), seed: int = 0,
-                    out_dir: Path | None = None, exclude=None, t_range=None,
+                    out_dir: Path | None = None, exclude=None, t_range=None, bad_pose=(),
                     log: Callable[[str], None] = print) -> dict:
     """Fine-tune on the solution of ``round_dir`` and write the model. Returns its manifest. ``seed`` is the
     training's; which detections are trained on does not depend on it."""
@@ -194,7 +197,7 @@ def train_workspace(workspace, scene, recipe: dict, *, round_dir: Path, human_di
     store = CropStore(workspace.path("evidence", "reid_crops"))
     by_camera = {camera.index: chosen.picked[chosen.picked[:, 0] == camera.index, 1] for camera in scene.cameras}
     by_camera = {index: rows for index, rows in by_camera.items() if len(rows)}
-    store.ensure(workspace, scene, lambda: FrameContext(scene, Path(round_dir) / "tracks3d.npz"), by_camera, log)
+    store.ensure(workspace, scene, lambda: FrameContext(scene, Path(round_dir) / "tracks3d.npz", bad_pose), by_camera, log)
     images = np.zeros((len(chosen.picked), INPUT_HW[0], INPUT_HW[1], 3), np.uint8)
     others = np.zeros((len(chosen.picked), INPUT_HW[0], INPUT_HW[1]), np.uint8)
     valid = np.zeros(len(chosen.picked), bool)
@@ -209,7 +212,9 @@ def train_workspace(workspace, scene, recipe: dict, *, round_dir: Path, human_di
     info = {"dataset": workspace.dataset_id, "labels_from": str(Path(round_dir).name),
             "base_weights_sha256": hashlib.sha256(Path(site.model("reid_fastreid")).read_bytes()).hexdigest(),
             "recipe": recipe, **chosen.counts(), "crops_used": int(valid.sum()),
-            "human_different_pairs": len(human_different), "cut_seconds": round(cut_seconds, 1), **result,
+            "human_different_pairs": len(human_different),
+            "rows_left_out_by_review": int(sum(len(rows) for rows in (exclude or {}).values())),
+            "cut_seconds": round(cut_seconds, 1), **result,
             "trained_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
     train.save(out_dir or workspace.path(DIRECTORY), model, info)
     return info

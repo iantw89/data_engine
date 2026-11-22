@@ -166,6 +166,43 @@ re-identification answer given afterwards is a question the model had not seen. 
 would have given the chosen candidate (both orders are cheap to compute) would turn each answered question into
 a measurement; that is not built.
 
+## 7a. Border-cut detections, reported poses and fragment identities (added 2026-11-22)
+
+The owner's observations: detections heavily cut by the image border often carry a whole skeleton fitted into
+two legs or an arm, and the 270 identities the felix model was trained on are fragments of perhaps 20-30 people.
+
+**Cut detections** (`cut_detections.py`). A box that touches the border is let into the training sample when it
+passes the rest of the gate (9 joints found, at most 20% covered, 64 px tall).
+
+| | Count | Result |
+|---|---|---|
+| golden: gate-passing detections that are cut | 4,987 of 48,113 (10.4%) | engine identity right for 4,986 (uncut: 43,115 of 43,126) |
+| felix: training sample of section 4 | 997 of 14,000 cut (7.1%) | none of its crops was reported as a bad pose |
+| felix: detections shown in answered tasks, reported "bad pose" | 91 | 15 cut (16.5%); of the 2,944 shown and not reported, 268 cut (9.1%) |
+| felix: reported bad poses that pass the training gate | 49 of 91 | the gate counts joints; it does not see that they are wrong |
+
+So the identity of a cut detection is as trustworthy as any other, and a partial view of the right person is a
+legitimate training example. What is less trustworthy is its skeleton: a cut detection is reported as a bad pose
+about twice as often as an uncut one (5.3% against 2.8% of those shown), though most reported bad poses (76 of 91)
+are not cut at all. The model never reads keypoints; the skeleton matters where it draws the mask of the other
+people in a crop.
+
+Changed in `reid_finetune`: detections a reviewer reported on are not trained on (wrong pose, the worse pose of a
+duplicate, not a person, an image flagged as somebody else than its group), and a skeleton reported as wrong draws
+nothing - as another person it blanks nothing, as the detection itself it protects nothing. Not built: recognising
+without a reviewer that a skeleton was squeezed into a cut-off box. Reported poses before 2026-11-19 22:11
+undercount.
+
+**Fragment identities.** The training never assumes that two identities are different people: only pairs that
+coexist (or that a reviewer called different) are negatives - 3,375 of 36,315 pairs (9%) on felix; the other 91%
+are unknown and never pushed apart. What fragmentation does cost is the other side: "same" is only known within a
+fragment, which is one person at one time and mostly one place, so the model is taught little about how a person
+looks across places and times - exactly what a re-identification question asks. That fits the results: on golden,
+where 25 identities cover 17 people for whole minutes, the model is near perfect (section 2); on felix, across
+fragments, it is only somewhat better than the general model (section 4, AUC 0.949 against 0.914). Each confirmed
+link turns two fragments into one identity with positives across the gap, so the model should be trained again as
+answers come in; how much that gains was not measured.
+
 ## 8. Reproduce
 
 From the repository root with `PYTHONPATH=src PYTHONIOENCODING=utf-8 .venv\Scripts\python.exe`:
@@ -181,4 +218,5 @@ experiments/reid_finetune/rank_questions.py felix prepare
 experiments/reid_finetune/rank_questions.py felix train base
 experiments/reid_finetune/rank_questions.py felix rank base [--limit 12]
 experiments/reid_finetune/rank_questions.py felix simulate general 40 10    # and: simulate base 40 10
+experiments/reid_finetune/cut_detections.py golden                          # and: felix
 ```

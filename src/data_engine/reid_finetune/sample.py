@@ -5,6 +5,12 @@
     different   two identities measured at the same instant (``coexist_frames`` or more common instants of the 3D
                 tracks), and identities a reviewer called different;
     unknown     the rest: two identities that never coexist may be one person whose track broke. Never a negative.
+                (An hour of gym has a few dozen people and, early on, hundreds of identities: most pairs are unknown.)
+
+Detections a reviewer reported on are left out (``untrusted_rows``): a wrong pose, the worse pose of a duplicate,
+not a person, or an image flagged as somebody else than its group. A box cut by the image border is kept when it
+passes the gate: its identity is as reliable as any other (golden: 4,986 of 4,987 right), and partial views are
+what the model meets later (``experiments/reid_finetune/REPORT.md`` section 6).
 """
 from __future__ import annotations
 
@@ -30,6 +36,17 @@ class Sample:
         n = len(self.ids)
         return {"crops": int(len(self.picked)), "identities": int(n),
                 "pairs_known_different": int(self.different.sum() // 2), "pairs": int(n * (n - 1) // 2)}
+
+
+def untrusted_rows(constraints) -> dict[int, np.ndarray]:
+    """Rows per camera index that a reviewer's answers say not to learn from (``solve.pipeline.Constraints``)."""
+    rows: dict[int, set] = {}
+    single = list(constraints.bad_pose) + list(constraints.demoted) + list(constraints.not_person)
+    for image, _rest in constraints.flagged:  # "someone else": not the person its group shows
+        single += list(image)
+    for camera, row in single:
+        rows.setdefault(int(camera), set()).add(int(row))
+    return {camera: np.array(sorted(found), np.int64) for camera, found in rows.items()}
 
 
 def image_sizes(scene) -> list[tuple[int, int]]:

@@ -221,8 +221,10 @@ def cmd_reid_finetune(args) -> int:
         recipe = dict(RECIPE["reid_finetune"])
         if args.steps is not None:
             recipe["steps"] = args.steps
+        from .reid_finetune import sample
         info = model.train_workspace(workspace, scene, recipe, round_dir=solution.parent,
-                                     human_different=constraints.different, seed=args.seed)
+                                     human_different=constraints.different, exclude=sample.untrusted_rows(constraints),
+                                     bad_pose=constraints.bad_pose, seed=args.seed)
         print(f"reid-finetune: {info['crops_used']} crops of {info['identities']} identities from {info['labels_from']}, "
               f"{info['pairs_known_different']} pairs known different; loss {info['loss_first_100']:.2f} -> "
               f"{info['loss_last_100']:.2f} in {_duration(info['train_seconds'])}; model in {workspace.path(model.DIRECTORY)}")

@@ -112,6 +112,26 @@ def test_only_kept_detections_of_the_same_frame_that_touch_the_box_are_the_other
     assert len(others) == 1 and np.isnan(me.depth)
 
 
+def test_a_skeleton_reported_as_wrong_draws_nothing():
+    camera = camera_of([(0, *standing(x=500)), (0, *standing(x=560))])
+    scene = scene_of([camera])
+    believed = regions.crop_and_mask(frame(), *FrameContext(scene).people(0, 0))[1]
+    assert believed.any(), "the neighbour's body is blanked"
+    context = FrameContext(scene, bad_pose=[(0, 1)])  # a reviewer: the neighbour's keypoints are wrong
+    me, others = context.people(0, 0)
+    assert others == [] and not regions.crop_and_mask(frame(), me, others)[1].any(), "a wrong skeleton blanks nothing"
+    wrong_self, others = FrameContext(scene, bad_pose=[(0, 0)]).people(0, 0)
+    assert not (wrong_self.points[:, 2] > 0).any() and len(others) == 1, "nor does it protect anything"
+
+
+def test_detections_a_reviewer_reported_on_are_not_learnt_from():
+    constraints = SimpleNamespace(bad_pose=[(0, 5)], demoted=[(0, 7), (1, 2)], not_person=[(1, 9)],
+                                  flagged=[([(0, 11)], [(0, 1), (0, 2)])])
+    left_out = sample.untrusted_rows(constraints)
+    assert left_out[0].tolist() == [5, 7, 11] and left_out[1].tolist() == [2, 9], (
+        "wrong pose, worse pose of a duplicate, not a person, an image flagged as somebody else - not the rest of its group")
+
+
 # --------------------------------------------------------------------------- what it is trained on
 def recording():
     """Identity 0 and 1 are seen together (apart in the image); identity 2 appears after both have gone."""

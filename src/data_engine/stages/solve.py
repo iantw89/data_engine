@@ -369,7 +369,7 @@ def component_keys_at(scene: Scene, labels: recover.Labels, label: int, t: int, 
     return [key for _, key in sorted(options, reverse=True)[:count]]
 
 
-def link_appearance(context: Context, scene: Scene) -> tuple[object, dict]:
+def link_appearance(context: Context, scene: Scene, bad_pose=()) -> tuple[object, dict]:
     """(embedder or None, ranking recipe): the appearance that orders the candidates of re-identification questions.
 
     The recording's own model (``reid_finetune``, trained with ``data-engine reid-finetune``) where the workspace has
@@ -385,7 +385,8 @@ def link_appearance(context: Context, scene: Scene) -> tuple[object, dict]:
             from ..reid_finetune import model as recording
 
             trained = recording.manifest(workspace)
-            embed = recording.embedder(workspace, scene, context.log, directory="appearance_links_recording")                 if trained is not None else None
+            embed = recording.embedder(workspace, scene, context.log, directory="appearance_links_recording",
+                                       bad_pose=bad_pose) if trained is not None else None
             if embed is not None:
                 context.log(f"link candidates: ordered with the recording's own model (trained on {trained.get('labels_from')}, "
                             f"{trained.get('crops_used')} crops of {trained.get('identities')} identities)")
@@ -1078,7 +1079,7 @@ def run(context: Context) -> StageResult:
         "recovered": {"positions_sha256": recovered["positions_sha256"], "count": recovered["count"]} if recovered else None})
     from ..tasks.carry import flagged_unsure
 
-    embed_links, link_recipe = link_appearance(context, scene)
+    embed_links, link_recipe = link_appearance(context, scene, constraints.bad_pose)
     ranked = rank_link_candidates(solved, embed_links, context.log, link_recipe)
     answered = context.db.tasks(status="answered") + context.db.tasks(status="applied")
     unknowns = extract_unknowns(solved, info["resolved_keys"], ranked=ranked, avoid=flagged_unsure(answered),
