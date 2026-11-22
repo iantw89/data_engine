@@ -222,8 +222,13 @@ def cmd_reid_finetune(args) -> int:
         if args.steps is not None:
             recipe["steps"] = args.steps
         from .reid_finetune import sample
+        from .tasks import triage_rule
+        # Pieces the triage rule closed are "a person, identity unknown": never a training label (they have no
+        # identity today; this keeps it so whatever the solution says).
+        exclude = sample.merge_rows(sample.untrusted_rows(constraints),
+                                    sample.rule_closed_rows(scene, triage_rule.closed_keys(workspace.db), solution.parent))
         info = model.train_workspace(workspace, scene, recipe, round_dir=solution.parent,
-                                     human_different=constraints.different, exclude=sample.untrusted_rows(constraints),
+                                     human_different=constraints.different, exclude=exclude,
                                      bad_pose=constraints.bad_pose, seed=args.seed)
         print(f"reid-finetune: {info['crops_used']} crops of {info['identities']} identities from {info['labels_from']}, "
               f"{info['pairs_known_different']} pairs known different; loss {info['loss_first_100']:.2f} -> "
@@ -259,6 +264,39 @@ def cmd_store_calibration(args) -> int:
     print(message)
     print("the calibration stage does not rerun by itself; use `data-engine run "
           f"{args.dataset_id} --force calibration` to start from the stored calibration")
+    return OK
+
+
+def cmd_triage_rule(args) -> int:
+    """Show the single-camera triage rule's state and evidence; --resume / --revoke are operator decisions."""
+    from . import runlock
+    from .tasks import triage_rule
+    workspace = _existing(args.dataset_id)
+    if workspace is None:
+        return REFUSED
+    if args.resume or args.revoke:
+        if not runlock.acquire(workspace, "data-engine " + args.command_line):
+            print("refused: a run is already in progress", file=sys.stderr)
+            return REFUSED
+        try:
+            print((triage_rule.resume if args.resume else triage_rule.revoke)(workspace, by="operator (command line)"))
+        finally:
+            runlock.release(workspace)
+    info = triage_rule.summary(workspace.db)
+    audits = info["audits"]
+    print(f"triage rule v{info['version']} ({info['source']}): {info['state']}")
+    print(f"  rests on:  {info['agreeing_in_a_row']} reviewer answers 'a person' in a row (warm-up {info['warmup']}), "
+          f"{info['decided_answers']} decided answers in all, exceptions: {info['exceptions'] or 'none'}"
+          + (f"; error rate below {info['error_bound_95']:.1%} at 95%" if info["error_bound_95"] else ""))
+    print(f"  closed:    {info['closed']} unknowns (withdrawn: {info['withdrawn']})")
+    print(f"  audits:    {audits['passed'] and len(audits['passed']) or 0} passed, {len(audits['failed'])} failed, {audits['open']} open "
+          f"({info['audit_share']:.0%} of the class is asked)")
+    if info["suspended_by"]:
+        print(f"  SUSPENDED in round {info['suspended_by']['round']}: {info['suspended_by']['what']}; "
+              f"{info['suspended_by']['reopened']} closure(s) re-opened. Resume with: data-engine triage-rule {args.dataset_id} --resume")
+    if info["last_change"]:
+        change = info["last_change"]
+        print(f"  last change: {change['from']} -> {change['to']} in round {change['round']} at {_when(change['time'])}: {change['reason']}")
     return OK
 
 
@@ -319,6 +357,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--steps", type=int, default=None, help="training steps (default: the recipe's)")
     p.add_argument("--seed", type=int, default=0)
     p.set_defaults(func=cmd_reid_finetune)
+
+    p = sub.add_parser("triage-rule",
+                       help="state and evidence of the rule that closes single-camera triage questions as 'a person "
+                            "seen by one camera'; --resume after a suspension, --revoke to switch it off and re-open "
+                            "what it closed")
+    p.add_argument("dataset_id")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--resume", action="store_true", help="a suspended or revoked rule may start again (operator decision)")
+    group.add_argument("--revoke", action="store_true", help="switch the rule off for this recording and re-open everything it closed")
+    p.set_defaults(func=cmd_triage_rule)
 
     p = sub.add_parser("serve", help="start the web UI")
     p.add_argument("--host", default="127.0.0.1")

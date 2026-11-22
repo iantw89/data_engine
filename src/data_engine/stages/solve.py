@@ -994,6 +994,8 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
             "subject": "identity_link:short", "severity": float(brief["detections"]),
             "detail": {"policy": "short_identities", "tracks": brief["count"], "detections": brief["detections"],
                        "reference_keys": [key for _, key in sorted(brief["examples"], reverse=True)[:4]],
+                       # one detection of every short track: which identities this group question is about
+                       "member_keys": [key for _, key in brief["examples"]],
                        "why": f"{brief['count']} short 3D tracks (under {MIN_IDENTITY_DETECTIONS} detections each) start "
                               "inside the recording without a unique continuation; each is a correct but brief track "
                               "whose person is not established",
@@ -1063,6 +1065,36 @@ def save_solution(context: Context, solved: Solved, notes: dict | None = None) -
     (directory / "solve.json").write_text(json.dumps(log, indent=1, default=int), encoding="utf-8")
     root = context.workspace.root
     return {name: str((directory / name).relative_to(root)) for name in ("solution.npz", "tracks3d.npz", "solve.json")}
+
+
+def head_measure(context: Context, solved: Solved, unknowns: dict[str, list[dict]], constraints: Constraints) -> dict | None:
+    """The head of this solution (``solve/head.py``): every unknown gets its head detections at stake and its
+    class, and the round's ``solve.json`` gets how far the head is settled and how many people the identities
+    could be. It selects and orders questions and changes no label, so a failure here never fails the solve:
+    the tasks stage then asks as it did before the measure existed."""
+    from ..solve import head as head_module
+
+    try:
+        frames = solved.frames
+        keep = multi_camera(solved.scene, solved.labels)[frames.label]
+        tracks = (solved.identity_of_label[frames.label[keep]], frames.t[keep], frames.root[keep])
+        result = head_module.measure(head_module.View.from_solved(solved), unknowns, tracks, constraints.different, RECIPE)
+    except Exception as exc:
+        context.log(f"head measure unavailable ({type(exc).__name__}: {exc}); questions are asked without it", level="warning")
+        return None
+    path = context.workspace.round_dir(context.round) / "solve.json"
+    try:
+        log = json.loads(path.read_text(encoding="utf-8"))
+        log["head"] = result
+        path.write_text(json.dumps(log, indent=1, default=int), encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        context.log(f"could not add the head measure to solve.json ({exc})", level="warning")
+    people = result["people"]
+    context.log(f"head: {result['head']} of {result['detections']} detections are clear views seen by 2+ cameras; "
+                f"{result['settled_share']:.1%} of them in settled identities, {result['open_head_share']:.1%} in identities "
+                f"with an open head question ({result['open_head_unknowns']} head questions open); "
+                f"people: {people['lower']} to {people['upper']}")
+    return result
 
 
 def run(context: Context) -> StageResult:
@@ -1158,8 +1190,9 @@ def run(context: Context) -> StageResult:
     swaps = swap_unknowns(context, scene, solved, constraints, info["resolved_keys"], recovered)
     unknowns["identity_swap"] = swaps["unknowns"]
     context.log(f"swap check: {swaps['summary']}")
+    head = head_measure(context, solved, unknowns, constraints)
     coverage = coverage_metrics(solved)
-    metrics = {"coverage": coverage, "constraints_used": info["used"], "alignment_check": alignment_summary,
+    metrics = {"coverage": coverage, "head": head, "constraints_used": info["used"], "alignment_check": alignment_summary,
                "swap_check": swaps["summary"], "association_reused": state is not None,
                "identity_after_recovery": {
                    "recovered_positions_used": identity_event.get("recovered_positions_used", 0),

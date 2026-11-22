@@ -246,6 +246,52 @@ RECIPE: dict[str, Any] = {
         "steps": 1500, "batch": 64, "crops_per_identity": 4, "lr": 1e-4, "temperature": 0.1, "near_frames": 600,
         "blank_share": 0.5,
     },
+    "head": {
+        # NEW 2026-11-22 (solve/head.py, experiments/head_first/REPORT.md): what the solve stage measures about the
+        # "head" - clear views (link_ranking's rule above) of people seen by 2+ cameras - and which open questions
+        # count as head questions. No label depends on it: it orders and selects questions (task_phases below).
+        # A head question puts at least min_detections head detections at stake (10 s of clear multi-view footage
+        # at 10 Hz) and they are at least min_share of its stake (the study's cut-off; 30 to 1,000 detections give
+        # nearly the same split). A swap check is a head question only between identities of long_identity_s or
+        # more, counted over swap_window_s after the moment. long_s: durations the measure is also reported for.
+        "min_detections": 100, "min_share": 0.5, "long_identity_s": 60.0, "swap_window_s": 300.0,
+        "long_s": [60.0, 300.0, 1200.0],
+    },
+    "task_phases": {
+        # NEW 2026-11-22 (stages/tasks.py, experiments/head_first/REPORT.md sections 4 and 7): the head is asked
+        # about first. Head phase: a round holds round_tasks questions about people and tracks, filled with head
+        # questions by head detections at stake; tail_share of them go to the tail kinds so that nothing starves
+        # (felix round 19: 108 of 165 tasks were tail tasks while 54 head questions were held back). Operator
+        # decisions (calibration, alignment, policy) are asked as before. The tail phase is the behaviour before
+        # this rule: a fixed budget per task type (stages/tasks.py: ROUND_BUDGET).
+        # The head phase ends when coverage_gate of the head detections lie in settled identities (solve/head.py:
+        # no open identity question is about them), or no head question is open or can be asked, or after
+        # max_head_rounds rounds of reviewer answers in the head phase (liveness: people seen by one camera never
+        # reach the head; a link question can take 5 rounds of "none of these" to run out of candidates).
+        "enabled": True, "round_tasks": 150, "tail_share": 0.1, "coverage_gate": 0.8, "max_head_rounds": 6,
+    },
+    "triage_rule": {
+        # NEW 2026-11-22 (tasks/triage_rule.py, experiments/answer_generalisation/REPORT.md 3b, 4): single-camera
+        # pieces ("is this a real person?") are closed by rule as what a reviewer's "a person" means - a person
+        # seen by one camera, identity unknown - once the recording itself has shown that this is the answer.
+        # warmup: agreeing reviewer answers in a row, without an exception, before the rule starts. With 0
+        # exceptions in n answers the error rate is below about 3/n at 95%: 60 answers bound it at 5%, the bound
+        # the study reported for felix (74 of 74, 4.9%) when the owner accepted the rule.
+        # audit_share: this share of the class is still asked (chosen by a hash of dataset and question, so it is
+        # reproducible). An audit answered anything but "a person" suspends the rule and re-opens what it closed
+        # since the last passed audit.
+        # max_border_cut_share: a piece with more of its detections cut by the image border is never closed by
+        # the rule (a cut box holds a skeleton fitted into a limb; those stay questions for a person).
+        "enabled": True, "version": 1, "warmup": 60, "audit_share": 0.1, "max_border_cut_share": 0.2,
+    },
+    "preselect": {
+        # NEW 2026-11-22 (stages/tasks.py: preselected, experiments/answer_generalisation/REPORT.md 3b): a
+        # cross-camera match whose only candidate was found by projecting a tracked person's 3D pose, compared on
+        # at least min_frames frames with at least min_share of them matching, was confirmed 92 of 92 times on
+        # felix and 11 of 11 on golden. Such a question shows its candidate pre-selected as "same"; the reviewer
+        # confirms with Enter or changes it. Nothing is answered without the reviewer.
+        "cross_view": {"enabled": True, "version": 1, "min_frames": 10, "min_share": 0.5},
+    },
     "coverage": {
         # NEW 2026-11-18 (solve/coverage.py, experiments/coverage): recover positions inside and next
         # to tracks by reading poses where the person must be. A neighbouring measured pose within

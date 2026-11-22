@@ -72,7 +72,9 @@ export async function renderRunner(root, id) {
     h('button', { type: 'button', class: 'btn small', id: 'btn-context', 'aria-pressed': 'false', title: 'Show the whole frame with the box (C)', onclick: toggleContext }, 'Room view (C)'),
     h('button', { type: 'button', class: 'btn small', id: 'btn-lens', 'aria-pressed': String(ctx.lens), title: 'Hover magnifier (L)', onclick: toggleLens }, 'Magnifier (L)'),
     h('button', { type: 'button', class: 'btn small', onclick: () => toggleHelp(), 'aria-label': 'Show keyboard help', title: 'Keyboard help (?)' }, '? Keys'));
-  root.replaceChildren(h('div', { class: 'runner' }, bar, stage, keybar));
+  // Which questions this round asks first, and what waits (head or tail phase; stages/tasks.py).
+  const phaseLine = h('div', { class: 'phase-line', role: 'status', hidden: true });
+  root.replaceChildren(h('div', { class: 'runner' }, bar, phaseLine, stage, keybar));
   document.body.classList.add('runner-page');
   // Buttons must not keep focus: Enter submits the task, it must not re-click the last option.
   root.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setTimeout(() => b.blur(), 0); });
@@ -106,7 +108,15 @@ export async function renderRunner(root, id) {
     if (!result) return;
     if (result.remaining !== undefined) ctx.remaining = result.remaining_by_type && !ctx.type ? Object.values(result.remaining_by_type).reduce((a, b) => a + b, 0) : result.remaining;
     if (result.remaining_by_type) ctx.byType = result.remaining_by_type;
+    if (result.phase !== undefined) renderPhase(result.phase);
     renderChips();
+  }
+
+  function renderPhase(phase) {
+    phaseLine.hidden = !phase || !phase.text;
+    if (phaseLine.hidden) return;
+    phaseLine.className = `phase-line phase-${phase.phase}`;
+    setChildren(phaseLine, h('strong', {}, phase.text), phase.why ? h('span', { class: 'muted' }, ` Why: ${phase.why}.`) : null);
   }
 
   async function fetchNext(after) {
@@ -743,6 +753,12 @@ function buildReference(ctx, task, sizes) {
   if (contextKeys.length) groups[CONTEXT] = contextKeys;
   const ids = candidates.map((c) => String(c.id));
   const s = { images: {}, values: Object.fromEntries(ids.map((id) => [id, null])), verdict: null, better: null, otherBefore: null };
+  // A candidate the engine pre-selects (payload.preselect: an evidence class whose answer has always been this
+  // one). The answer is set on the screen and said so; the reviewer confirms with Enter or changes it.
+  const offered = Object.fromEntries(Object.entries((p.preselect || {}).candidates || {}).filter(([id]) => ids.includes(String(id))).map(([id, v]) => [String(id), v]));
+  const preselect = Object.keys(offered).length ? p.preselect : null;
+  if (preselect && task.status === 'open') Object.assign(s.values, offered);
+  const preKept = () => !!preselect && Object.entries(offered).every(([id, v]) => alive(id) && s.values[id] === v);
   const flagOf = (key) => (s.images[key] || {}).exclude || null;
   const kept = (gid) => (groups[gid] || []).filter((key) => !flagOf(key));
   // No image of the group is left to judge and at least one was left out as unsure: that group counts as "unsure".
@@ -818,12 +834,14 @@ function buildReference(ctx, task, sizes) {
     const buttons = ['same', 'different', 'unsure'].map((v) => h('button', { type: 'button', class: `choice ${v}`, 'aria-pressed': 'false', dataset: { value: v },
       onclick: () => { s.values[id] = s.values[id] === v ? null : v; refresh(); } }, LABEL[v]));
     const note = h('span', { class: 'muted small' });
+    const preNote = preselect && id in offered ? h('div', { class: 'preselect-note', role: 'note' }) : null;
     const card = h('div', { class: 'cand', dataset: { cand: id } },
+      preNote,
       h('div', { class: 'cand-head' }, h('span', { class: 'num-badge' }, idx + 1), h('strong', {}, `${id}`), h('span', { class: 'muted cap' }, c.caption || ''),
         c.track !== null && c.track !== undefined ? h('span', { class: 'chip small' }, `track ${c.track}`) : null),
       images(c.panels, id),
       h('div', { class: 'cand-controls' }, h('div', { class: 'seg', role: 'group', 'aria-label': `Is ${id} the same person as ${refId}?` }, buttons), note));
-    card._buttons = buttons; card._note = note;
+    card._buttons = buttons; card._note = note; card._pre = preNote;
     return card;
   });
   const verdictBtns = mode !== 'person' ? [] : [['person', 'Real person', 'same'], ['not_person', 'Not a person', 'different'], ['unsure', 'Unsure', 'unsure']].map(([v, label, cls]) =>
@@ -902,7 +920,7 @@ function buildReference(ctx, task, sizes) {
         else said.push(v === 'different' ? (texts.different || 'Two people.') : 'Unsure: nothing is recorded, and the question stays open.');
       } else if (sames.length) {
         const special = sames.map((id) => candidates.find((c) => String(c.id) === id).if_same).filter(Boolean);
-        said.push(clash ? `${refId} is recorded as the same person as ${sames.join(' and ')}.` : special.length ? special.join(' ') : fill(texts.same || '{ref} is {ids}.', sames.join(' and ')));
+        said.push((preKept() ? 'Pre-selected answer, kept: ' : '') + (clash ? `${refId} is recorded as the same person as ${sames.join(' and ')}.` : special.length ? special.join(' ') : fill(texts.same || '{ref} is {ids}.', sames.join(' and '))));
       } else if (live.every((id) => s.values[id] === 'different') && ids.some(unsureOnly)) {
         said.push('A candidate whose images are all unsure keeps the question open; every "different" is still recorded.');
       } else if (live.every((id) => s.values[id] === 'different')) {
@@ -935,6 +953,13 @@ function buildReference(ctx, task, sizes) {
       card.className = `cand ${v ? 'v-' + v : live ? 'undecided' : 'void'}`;
       card._buttons.forEach((b) => { const on = b.dataset.value === v; b.setAttribute('aria-pressed', String(on)); b.classList.toggle('on', on); b.disabled = !live; });
       card._note.textContent = live ? '' : kept(id).length ? `nothing left of ${refId} to compare with` : unsureOnly(id) ? 'every image unsure - counts as unsure' : 'no image left - no answer needed';
+      if (card._pre) {
+        const keptHere = live && v === offered[id];
+        card._pre.classList.toggle('changed', !keptHere);
+        setChildren(card._pre, h('strong', {}, keptHere ? `Pre-selected: ${LABEL[offered[id]].toLowerCase()}. ` : `Pre-selected answer (${LABEL[offered[id]].toLowerCase()}) changed. `),
+          `Why it was pre-selected: ${preselect.why || 'its evidence class has always had this answer'}. `,
+          keptHere ? h('span', {}, 'Check the images; ', kbd('Enter'), ' confirms, or change the answer.') : null);
+      }
     });
     verdictBtns.forEach((b) => { const on = b.dataset.value === s.verdict; b.setAttribute('aria-pressed', String(on)); b.classList.toggle('on', on); b.disabled = !refAlive(); });
     if (betterRow) {
@@ -1016,6 +1041,9 @@ function buildReference(ctx, task, sizes) {
       if (mode === 'person') out.verdict = refAlive() ? s.verdict : null;
       if (mode === 'duplicate') out.better = ids.length && s.values[ids[0]] === 'same' ? (s.better || 'equal') : null;
       if (otherBefore) out.other_before = bothSame() && beforeAlive() ? s.otherBefore : null;
+      // The screen showed a pre-selected answer: said with the answer, so that the server can record whether
+      // it was kept (a confirmed pre-selection is not an unprompted answer).
+      if (preselect) out.preselected = true;
       return out;
     },
     prefill(flags) {

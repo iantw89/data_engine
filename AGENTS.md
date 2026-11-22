@@ -16,6 +16,10 @@ Read [README.md](README.md) and [docs/DESIGN.md](docs/DESIGN.md) first.
   a human `different`; supersede only with a later explicit human answer.
 - The raw detection store is immutable. Filtering, rejection and suppression are
   assignments (`kept`, `tracklet = -1`, `not_person`), never deletions.
+- A machine rule that closes questions on the strength of reviewers' answers
+  (`tasks/triage_rule.py`) records its decisions with source `machine:<rule>:v<n>`, never as
+  `human`, keeps an audit sample asked, and gives way to any human answer. It may record only
+  what the human answer it stands for records; its state and evidence are an `adoptions` row.
 - Every threshold that can change a label lives in `config.RECIPE`. Changing one is a
   recipe change: record it in the decision log of `docs/DESIGN.md`. The post-filter and
   tracker settings must stay equal to `cvat_labeling/prelabel_policy.json`.
