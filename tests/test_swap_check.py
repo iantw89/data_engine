@@ -187,6 +187,11 @@ def test_a_same_that_does_not_span_the_moment_closes_nothing():
     world.exchange_labels(1, 2, T // 2)
     entry = checked(world, [same_across(world, 1, before_t=20, after_t=150)])  # both before the pass at t = 200
     assert entry["status"] == "flagged" and "human_same" not in entry
+    start, end = entry["t"]
+    inside = checked(world, [same_across(world, 1, before_t=20, after_t=end - 1)])  # "after" lies inside the moment
+    assert inside["status"] == "flagged"
+    # the moment is the steps from its first instant to its last: detections at those two instants are before / after
+    assert checked(world, [same_across(world, 1, before_t=start, after_t=end)])["status"] == "verified"
 
 
 def test_a_person_overrules_an_exchange_of_places():

@@ -497,7 +497,8 @@ def _compared_across(index: Index, who: int, s: int, e: int, same_rows: list[tup
             sides.append([int(index.scene.cameras[camera_index].t[row]) for camera_index, row in rows
                           if row_identity[camera_index][row] == who])
         before, after = sides
-        if before and after and ((max(before) < s and min(after) > e) or (max(after) < s and min(before) > e)):
+        # The moment is the steps from instant s to instant e: a detection AT s is still "before", one at e "after".
+        if before and after and ((max(before) <= s and min(after) >= e) or (max(after) <= s and min(before) >= e)):
             return True
     return False
 
