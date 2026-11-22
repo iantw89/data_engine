@@ -106,9 +106,9 @@ RECIPE: dict[str, Any] = {
         # detections found, as a share of the (smaller) box height. Golden: of 15,326 pairs of two different
         # people with overlapping boxes in one frame none is within 10% (closest 11%; experiments/reasks/
         # pose_gate.py). Felix, round 19: of the 33 overlaps behind held answers, 1 to 8 frames long, 5 are
-        # within 5% at every frame, 15 within 10%, 26 within 20% - the others stay held and are asked about
-        # as pose ownership. Machine links are not affected: for them one camera at one instant is still
-        # one person.
+        # within 5% at every frame, 15 within 10%, 26 within 20% - the others are joined by the identity
+        # step only (the piece carries the identity, stages/solve.identified). Machine links are not
+        # affected: for them one camera at one instant is still one person.
         "double_detection": {"pose_tolerance": 0.05, "min_joints": 4},
     },
     "refine": {

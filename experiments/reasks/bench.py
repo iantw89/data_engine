@@ -217,6 +217,10 @@ def dump(bench: SimpleNamespace, result: SimpleNamespace, path: Path) -> dict:
            "coverage": coverage_metrics(solved), "links": len(solved.links.accepted),
            "links_human": sum(1 for link in solved.links.accepted if link.get("source") == "human"),
            "links_held": list(solved.links.conflicts), "human_links_blocked": blocked,
+           # which components a person's answer joined: with them a single-camera piece carries its identity
+           # (stages/solve.identified); a dump of the code before the change has none and publishes none
+           "human_links": [dict(link) for link in solved.links.accepted if link.get("source") == "human"]
+           if hasattr(__import__("data_engine.stages.solve", fromlist=["x"]), "identified") else [],
            "human_links_applied": sum(1 for entry in solved.association.solution.accepted if entry.get("source") == "human"),
            "double_detections": [entry for entry in solved.association.solution.accepted if entry.get("double_detections")],
            "refused": [refused for event in solved.log for refused in event.get("merge_refused", [])],
@@ -242,7 +246,8 @@ def measures(dumped: dict) -> dict:
     scene = SimpleNamespace(cameras=cameras)
     labels = SimpleNamespace(label=dumped["label"],
                              next_label=lambda: max((int(label.max()) for label in dumped["label"] if len(label)), default=-1) + 1)
-    solved = SimpleNamespace(labels=labels, identity_of_label=dumped["identity_of_label"])
+    solved = SimpleNamespace(labels=labels, identity_of_label=dumped["identity_of_label"],
+                             links=SimpleNamespace(accepted=dumped.get("human_links", [])))
     return answer_check(db, scene, solved, dumped["unknowns"])
 
 

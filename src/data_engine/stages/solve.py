@@ -85,6 +85,29 @@ def multi_camera(scene: Scene, labels: recover.Labels) -> np.ndarray:
     return multi
 
 
+def identified(scene: Scene, solved: Solved) -> np.ndarray:
+    """Per component: does it carry its identity in the solution?
+
+    A component seen by two cameras does (a 3D track). So does a component a person's answer joined to such
+    a track's identity (``Links.accepted``, source "human"): a single-camera piece a reviewer assigned. The
+    association may have been unable to take the piece into the track itself - the track already has a
+    detection of that camera at some of its instants - but who it shows was said by a person, and the
+    identity step joined it. Without this the piece stayed without identity, counted as free, and was asked
+    about again in every round. It has no 3D positions of its own (one view cannot measure them)."""
+    multi = multi_camera(scene, solved.labels)
+    identity = solved.identity_of_label
+    known = min(len(multi), len(identity))
+    tracked = {int(identity[label]) for label in np.flatnonzero(multi[:known]) if identity[label] >= 0}
+    result = multi.copy()
+    for link in solved.links.accepted:
+        if link.get("source") != "human":
+            continue
+        for label in (int(link["from"]), int(link["to"])):
+            if 0 <= label < known and int(identity[label]) in tracked:
+                result[label] = True
+    return result
+
+
 def recovered_positions(context: Context, scene: Scene, associated: Associated) -> dict | None:
     """The positions the recover stage measured for exactly these person-frames, if any."""
     frames = associated.frames
@@ -620,8 +643,10 @@ def human_unknowns(solved: Solved, constraints: Constraints) -> dict[str, list[d
 
 
 def held_answers(solved: Solved, resolved_keys: set[str] = frozenset()) -> dict:
-    """A person's "same" that the association could not apply (``Solution.blocked``, source "human"), as the
-    unknowns that say what stands in its way - instead of the question the person already answered.
+    """A person's "same" that neither the association (``Solution.blocked``, source "human") nor the identity
+    step could apply, as the unknowns that say what stands in its way - instead of the question the person
+    already answered. (Most answers the association holds are applied by the identity step: the two tracks
+    become one identity, ``identified``.)
 
     * The two groups of pieces show one camera at the same instants with poses that differ: one person
       detected twice, or two people? A ``pose_ownership`` unknown about that pair of detections. "One person"
@@ -633,6 +658,7 @@ def held_answers(solved: Solved, resolved_keys: set[str] = frozenset()) -> dict:
     scene, labels, association = solved.scene, solved.labels, solved.association
     found = {"pose_ownership": [], "answer_conflict": [], "atoms": set()}
     subjects = set()
+    carries, identity = identified(scene, solved), solved.identity_of_label
 
     def piece(atom: int) -> tuple[int, np.ndarray]:
         camera_index = int(association.atom_camera[atom])
@@ -654,6 +680,9 @@ def held_answers(solved: Solved, resolved_keys: set[str] = frozenset()) -> dict:
         a, b = int(entry["a"]), int(entry["b"])
         if label_of(a) >= 0 and label_of(a) == label_of(b):
             continue  # joined after all by a later step
+        if min(label_of(a), label_of(b)) >= 0 and carries[label_of(a)] and carries[label_of(b)] \
+                and identity[label_of(a)] == identity[label_of(b)] >= 0:
+            continue  # the identity step joined the two tracks: the answer took effect, nothing is in its way
         (camera_a, rows_a), (camera_b, rows_b) = piece(a), piece(b)
         if not len(rows_a) or not len(rows_b):
             continue
@@ -724,7 +753,7 @@ def violated_constraints(rows: list[dict], scene: Scene, solved: Solved) -> dict
     ``not_person``: the detection is still in a track. Other kinds say nothing a solution could violate.
     {"checked", "violated", "by_kind", "items": [{"id", "kind", "task", "why"}]}"""
     labels, identity = solved.labels, solved.identity_of_label
-    multi = multi_camera(scene, labels)
+    multi = identified(scene, solved)
     index = {camera.camera: camera for camera in scene.cameras}
 
     def people(keys) -> set:
@@ -888,6 +917,7 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
     cams = recover.camera_counts(scene, labels)
     multi = {label for label, cameras in cams.items() if len(cameras) >= 2}
     identity = solved.identity_of_label
+    assigned = multi | {int(label) for label in np.flatnonzero(identified(scene, solved))}  # incl. pieces a person assigned
     unknowns: dict[str, list[dict]] = {"association": [], "unassigned": [], "identity_link": [], "pose_ownership": [],
                                        "tracklet_purity": [], "coverage": []}
     # Answers the association could not apply (``held_answers``): each is its own unknown - about what stands
@@ -949,7 +979,7 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
         camera_index = int(association.atom_camera[atom])
         camera = scene.cameras[camera_index]
         rows = rows[(labels.atom[camera_index][rows] == atom) & (camera.t[rows] >= 0)]
-        if not len(rows) or atom_label.get(atom, -1) in multi:
+        if not len(rows) or atom_label.get(atom, -1) in assigned:
             continue
         if atom in held["atoms"]:
             continue  # a person already said who this is; what keeps the answer from being applied is asked instead
@@ -1287,9 +1317,10 @@ def save_solution(context: Context, solved: Solved, notes: dict | None = None) -
     directory = context.workspace.round_dir(context.round)
     arrays = {"cameras": np.array([c.camera for c in scene.cameras]), "component_identity": solved.identity_of_label}
     multi = multi_camera(scene, solved.labels)
+    carries = identified(scene, solved)  # 3D tracks, and single-camera pieces a person assigned to one
     for camera in scene.cameras:
         component = solved.labels.label[camera.index]
-        identity = np.where((component >= 0) & multi[np.clip(component, 0, None)],
+        identity = np.where((component >= 0) & carries[np.clip(component, 0, None)],
                             solved.identity_of_label[np.clip(component, 0, None)], -1).astype(np.int32)
         arrays[f"component_{camera.camera}"] = component
         arrays[f"identity_{camera.camera}"] = identity

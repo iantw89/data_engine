@@ -88,28 +88,46 @@ def test_without_the_measurement_the_second_answer_was_dropped():
     assert any(entry["reason"] == "human same vs same_camera_overlap" for entry in solved.association.solution.blocked)
 
 
-def test_a_same_across_two_different_poses_is_held_and_asked_about_as_pose_ownership():
+def test_a_same_across_two_different_poses_is_applied_by_the_identity_step():
+    """The association does not take the second piece into the track (two different poses of one camera at
+    one instant are not one detection) - but who the piece shows was said by a person: the identity step joins
+    it, it carries the identity, and nothing is asked. Before, a single-camera piece never carried an identity,
+    whatever a person had said, and counted as free."""
     scene, p, d = handover(second_at=(-60, -50))  # 40 in to the side: clearly another pose in the shared frames
     solved = solve(scene.scene, RECIPE, constraints=said_same(scene, p, d), **quiet)
-    assert len(set(piece_labels(solved, scene, p, d))) == 2  # one of the two answers is held: never forced
+    labels = piece_labels(solved, scene, p, d)
+    assert len(set(labels)) == 2  # two components: never forced into one
     blocked = [entry for entry in solved.association.solution.blocked if entry.get("source") == "human"]
     assert blocked and all(entry["reason"] == "human same vs same_camera_overlap" and entry["clash"] for entry in blocked)
+    carries = stage.identified(scene.scene, solved)
+    assert all(carries[label] for label in labels) and len({int(solved.identity_of_label[label]) for label in labels}) == 1
+    piece = next(label for label in labels if label != labels[2])
+    assert not stage.multi_camera(scene.scene, solved.labels)[piece]  # one camera only: it has the identity from the answer
+    held = stage.held_answers(solved)
+    assert not held["pose_ownership"] and not held["answer_conflict"] and not held["atoms"]
+    # "one person detected twice" about two detections of a shared frame takes the piece into the track itself
+    twice = ([scene.endpoint(p, "0", 29)], [scene.endpoint(d, "0", 29)])
+    answers = said_same(scene, p, d)
+    answers.same.append(twice), answers.duplicate.append(twice)
+    after = solve(scene.scene, RECIPE, constraints=answers, **quiet)
+    assert len(set(piece_labels(after, scene, p, d))) == 1
+
+
+def test_an_answer_nothing_could_apply_is_asked_about_as_pose_ownership():
+    """Should the identity step not join the two tracks either, the two poses that stand in the way are the
+    question - not the piece again."""
+    scene, p, d = handover(second_at=(-60, -50))
+    solved = solve(scene.scene, RECIPE, constraints=said_same(scene, p, d), **quiet)
+    solved.links.accepted[:] = []  # as if the identity step had not applied the answer
     held = stage.held_answers(solved)
     [unknown] = held["pose_ownership"]
     detail = unknown["detail"]
     assert unknown["subject"].startswith("pose_ownership:") and detail["frames_shared"] == 3 and detail["held_answer"]
     camera = scene.scene.cameras[0]
     assert sorted(detail["keys"]) == sorted(camera.detections.key(int(scene.endpoint(who, "0", detail["t"])[1])) for who in (p, d))
-    # the piece whose answer is held is not asked about again as a cross-camera question
-    free = p if piece_labels(solved, scene, p, d)[0] != piece_labels(solved, scene, p, d)[2] else d
+    labels = piece_labels(solved, scene, p, d)
+    free = p if labels[0] != labels[2] else d
     assert int(solved.labels.atom[0][scene.endpoint(free, "0", AT[free])[1]]) in held["atoms"]
-    # "one person detected twice" about exactly these two detections lets the answer through
-    twice = ([scene.endpoint(p, "0", detail["t"])], [scene.endpoint(d, "0", detail["t"])])
-    answers = said_same(scene, p, d)
-    answers.same.append(twice), answers.duplicate.append(twice)
-    after = solve(scene.scene, RECIPE, constraints=answers, **quiet)
-    assert len(set(piece_labels(after, scene, p, d))) == 1
-    assert not stage.held_answers(after)["pose_ownership"]
 
 
 def test_two_people_keeps_the_held_answer_out_as_a_contradiction_between_answers():
@@ -243,24 +261,26 @@ def cross_view_payload(reference, candidate, more=0):
 def test_the_check_lists_an_answered_question_that_is_open_again_and_the_constraint_behind_it(workspace):
     scene, p, d = handover(second_at=(-60, -50))
     answers = said_same(scene, p, d)
-    solved = solve(scene.scene, RECIPE, constraints=answers, **quiet)
-    labels = piece_labels(solved, scene, p, d)
-    held = 0 if labels[0] != labels[2] else 1  # the answer about this piece of camera 0 is the held one
-    reference, candidate = (keys_of(scene, side) for side in answers.same[held])
+    before = solve(scene.scene, RECIPE, **quiet)  # a solution in which the answers had no effect
+    labels = piece_labels(before, scene, p, d)
+    free = 0 if labels[0] != labels[2] else 1  # the answer about this piece of camera 0
+    reference, candidate = (keys_of(scene, side) for side in answers.same[free])
     task = applied(workspace.db, "cross_view_match", f"association:{reference[0]}", cross_view_payload(reference, candidate),
                    {"candidates": {"B": "same"}}, [("same", reference, candidate, {"task_type": "cross_view_match"})])
-    # as the engine did before: the piece is reported as an open association question again
     unknowns = {"association": [{"subject": f"association:{reference[0]}", "severity": 1.0,
                                  "detail": {"reference_keys": reference, "candidates": [{"why_open": "same_camera_overlap"}]}}]}
-    check = stage.answer_check(workspace.db, scene.scene, solved, unknowns)
+    check = stage.answer_check(workspace.db, scene.scene, before, unknowns)
     assert check["still_open"]["count"] == 1 and check["still_open"]["by_kind"] == {"association": 1}
     [entry] = check["still_open"]["items"]
     assert entry["task"] == task and entry["type"] == "cross_view_match" and "single-camera piece without identity" in entry["why"]
     assert check["constraints"]["violated"] == 1 and check["constraints"]["by_kind"] == {"same": 1}
-    # with the held answer asked about as pose ownership instead, nothing answered is open
-    unknowns = {"association": [], "pose_ownership": stage.held_answers(solved)["pose_ownership"]}
-    check = stage.answer_check(workspace.db, scene.scene, solved, unknowns)
-    assert check["still_open"]["count"] == 0 and check["constraints"]["violated"] == 1  # still held: still counted
+    # the same question under another subject, anchored on a detection the reference showed, is the same question
+    unknowns["association"][0]["subject"] = "association:0/1/1"
+    assert stage.answer_check(workspace.db, scene.scene, before, unknowns)["still_open"]["count"] == 1
+    # with the answers applied the piece carries the person's identity: nothing answered is open, nothing violated
+    solved = solve(scene.scene, RECIPE, constraints=answers, **quiet)
+    check = stage.answer_check(workspace.db, scene.scene, solved, {"association": []})
+    assert check["still_open"]["count"] == 0 and check["constraints"] == {"checked": 1, "violated": 0, "by_kind": {}, "items": []}
 
 
 def test_a_question_the_answer_left_open_is_not_a_discrepancy(workspace):
@@ -333,7 +353,7 @@ def asked_about(scene, unknowns, who) -> list[str]:
             if mine & set(unknown["detail"].get("reference_keys") or [])]
 
 
-def test_the_piece_whose_answer_is_held_is_not_asked_about_again():
+def test_the_piece_a_person_assigned_is_not_asked_about_again():
     scene, p, d = handover(second_at=(-60, -50))
     scene.scene.workspace = SimpleNamespace(dataset=SimpleNamespace(
         cameras={camera.camera: SimpleNamespace(width=2048, height=1536) for camera in scene.scene.cameras}))
@@ -343,8 +363,8 @@ def test_the_piece_whose_answer_is_held_is_not_asked_about_again():
     solved = solve(scene.scene, RECIPE, constraints=said_same(scene, p, d), **quiet)
     unknowns = stage.extract_unknowns(solved, set())
     assert not asked_about(scene, unknowns, p) and not asked_about(scene, unknowns, d)
-    [ownership] = [unknown for unknown in unknowns["pose_ownership"] if unknown["detail"].get("held_answer")]
-    assert ownership["severity"] == 3.0 and not unknowns["answer_conflict"]
+    assert not [unknown for unknown in unknowns["pose_ownership"] if unknown["detail"].get("held_answer")]
+    assert not unknowns["answer_conflict"]
 
 
 def test_a_track_whose_join_is_held_by_a_different_is_listed_as_a_conflict_and_not_asked_about_again():
