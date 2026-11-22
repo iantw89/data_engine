@@ -1407,7 +1407,13 @@ def run(context: Context) -> StageResult:
     unknowns["identity_swap"] = swaps["unknowns"]
     context.log(f"swap check: {swaps['summary']}")
     # Did the answers take effect? (The discrepancy measures of the round; listed in solve.json.)
-    check = answer_check(context.db, scene, solved, unknowns)
+    try:
+        check = answer_check(context.db, scene, solved, unknowns)
+    except Exception as exc:  # a measure of the round: reported, never a reason to lose the solve
+        context.log(f"the check of the answers failed ({type(exc).__name__}: {exc})", level="error")
+        empty = {"count": 0, "answers": 0, "by_kind": {}, "items": []}
+        check = {"still_open": dict(empty), "left_open": dict(empty), "error": f"{type(exc).__name__}: {exc}",
+                 "constraints": {"checked": 0, "violated": 0, "by_kind": {}, "items": []}}
     log_path = workspace.round_dir(context.round) / "solve.json"
     log = json.loads(log_path.read_text(encoding="utf-8"))
     log["answer_check"] = check

@@ -345,3 +345,28 @@ def test_the_piece_whose_answer_is_held_is_not_asked_about_again():
     assert not asked_about(scene, unknowns, p) and not asked_about(scene, unknowns, d)
     [ownership] = [unknown for unknown in unknowns["pose_ownership"] if unknown["detail"].get("held_answer")]
     assert ownership["severity"] == 3.0 and not unknowns["answer_conflict"]
+
+
+def test_a_track_whose_join_is_held_by_a_different_is_listed_as_a_conflict_and_not_asked_about_again():
+    """Re-identification: "A is the earlier person B" and, about other detections of the same two tracks,
+    "different people". The different stands, the join is held - and "who is A?" is not asked a second time."""
+    sim = SceneBuilder(300, seed=1)
+    first = sim.add_person(stationary((-100, -50), 300))
+    later = sim.add_person(stationary((0, 100), 300, phase0=1))
+    sim.see(first, ["0", "1"], 0, 100), sim.see(later, ["0", "2", "3"], 200, 300)
+    scene = sim.build()
+    scene.scene.workspace = SimpleNamespace(dataset=SimpleNamespace(
+        cameras={camera.camera: SimpleNamespace(width=2048, height=1536) for camera in scene.scene.cameras}))
+    a, b = [scene.endpoint(later, "0", 210)], [scene.endpoint(first, "0", 90)]
+    alone = solve(scene.scene, RECIPE, **quiet)
+    asked = stage.extract_unknowns(alone, {"policy:review_short_identities"})["identity_link"]
+    assert [u for u in asked if "policy" not in u["detail"]], "setup: who the later track is, is asked"
+    same = [(a, b)]
+    different = [([scene.endpoint(later, "2", 250)], [scene.endpoint(first, "1", 50)])]
+    solved = solve(scene.scene, RECIPE, constraints=Constraints(same=same, across_time=same, different=different), **quiet)
+    assert solved.links.conflicts and solved.links.conflicts[0]["kind"] == "different"
+    unknowns = stage.extract_unknowns(solved, {"policy:review_short_identities"}, same=same)
+    [conflict] = unknowns["answer_conflict"]
+    camera = scene.scene.cameras[0]
+    assert set(conflict["detail"]["keys"]) == {camera.detections.key(int(a[0][1])), camera.detections.key(int(b[0][1]))}
+    assert not [u for u in unknowns["identity_link"] if "policy" not in u["detail"]]

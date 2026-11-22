@@ -89,6 +89,9 @@ def compare(argv: list[str]) -> None:
             print(f"-- {title}: constraints not honoured")
             for entry in check["constraints"]["items"]:
                 print(f"   constraint {entry['id']} ({entry['kind']}, task {entry['task']}): {entry['why']}")
+    violated = [{entry["id"]: entry["kind"] for entry in check["constraints"]["items"]} for check in checks]
+    print("not honoured in the second only:", {k: v for k, v in violated[1].items() if k not in violated[0]})
+    print("not honoured in the first only: ", {k: v for k, v in violated[0].items() if k not in violated[1]})
     # No human "different" may be violated by anything this change does.
     for title, check in zip(argv[:2], checks):
         different = sum(n for kind, n in check["constraints"]["by_kind"].items() if kind.startswith("different") or kind == "split")
