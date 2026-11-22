@@ -110,7 +110,8 @@ STAGES: list[Stage] = [
           # recovered position, so tuning it must not make an hour of recovery out of date.
           "recover", requires=("solve",), recipe=("coverage", "geometry"), every_round=True),
     Stage("tasks", "Human tasks", "Turn the remaining unknowns into the smallest set of human questions.",
-          "tasks", requires=("solve",), every_round=True),
+          # Which questions are asked first is decided by these sections (no label depends on them).
+          "tasks", requires=("solve",), recipe=("task_phases", "triage_rule", "preselect"), every_round=True),
     Stage("publish", "Publish", "Publish alignment, 2D tracklets and 3D tracks as data_management label sets.",
           "publish", requires=("solve",)),
 ]
@@ -128,7 +129,10 @@ class Engine:
     def _constraint_digest(self, kinds: tuple[str, ...]) -> str:
         if not kinds:
             return ""
-        rows = [(c["id"], c["kind"]) for kind in kinds for c in self.db.constraints(kind)]
+        # A "ledger only" constraint closes a question and changes no label (a machine rule's closure of a
+        # single-camera triage, tasks/triage_rule.py): it is no input of any stage, so nothing goes out of date.
+        rows = [(c["id"], c["kind"]) for kind in kinds for c in self.db.constraints(kind)
+                if not c["detail"].get("ledger_only")]
         return stable_hash(sorted(rows))
 
     def input_hash(self, stage: Stage, sections: tuple[str, ...] | None = None) -> str:
@@ -220,6 +224,10 @@ class Engine:
         applied = self.apply_answers(round_number) if pending_answers else 0
         if applied:
             self.db.log(f"round {round_number}: applied {applied} human answers")
+        # Machine rules that rest on reviewers' answers read the new ones before any stage runs: an audit that
+        # failed suspends the rule and re-opens what it had closed (tasks/triage_rule.py).
+        from .tasks import triage_rule
+        triage_rule.review(self.workspace, round_number)
         ran, stopped, laps = [], None, 0
         forced, every_round = set(force), bool(applied)
         while True:
@@ -469,7 +477,13 @@ class Engine:
                             "command": f"data-engine publish {self.workspace.dataset_id}"})
         solve = self.db.latest_stage_run("solve", "done")
         events = [dict(row) for row in self.db.query("SELECT * FROM events ORDER BY id DESC LIMIT 60")]
+        from .stages.tasks import phase_status
+        from .tasks import triage_rule
         return {
+            # head first: how far the clear, multi-view detections are settled, the phase of task creation
+            # and the machine rules that close questions (solve/head.py, stages/tasks.py, tasks/triage_rule.py)
+            "head": (solve or {}).get("metrics", {}).get("head"), "task_phase": phase_status(self.db),
+            "rules": [triage_rule.summary(self.db)],
             "dataset_id": self.workspace.dataset_id, "phase": phase, "phase_detail": detail,
             "round": self.db.current_round(),
             "cameras": [{"camera_id": c.camera_id, "frames": c.frame_count, "fps": round(c.fps, 4),
