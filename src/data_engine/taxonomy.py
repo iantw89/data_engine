@@ -205,7 +205,9 @@ TASK_TYPES: dict[str, TaskType] = {task.name: task for task in [
         "Which tracked person, if any, is the person in reference A?",
         "reference_candidates",
         {"images": "{detection key: {'exclude': 'other_person' | 'mixed' | 'not_person' | null, 'bad_pose': bool}}",
-         "candidates": "{candidate id: 'same' | 'different' | 'unsure'} - at most one 'same'", "notes": "str"},
+         "candidates": "{candidate id: 'same' | 'different' | 'unsure'} - at most one 'same'",
+         "preselected": "{'class', 'version', 'offered': {candidate id: value}, 'confirmed': bool} - only when the task "
+                        "showed a pre-selected answer (payload.preselect): whether it was sent as offered", "notes": "str"},
         ("same", "different", "not_person", "bad_pose", "undeterminable"),
         "Same/different pairs with their geometry features retrain the association accept/reject thresholds."),
     TaskType(

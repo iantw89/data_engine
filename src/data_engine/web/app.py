@@ -302,7 +302,9 @@ def create_app(site: Site | None = None) -> FastAPI:
             else:
                 chosen = ids[0]
         task = _task_detail(workspace, db.task(chosen)) if chosen is not None else None
-        return {"task": task, "remaining": len(rows), "remaining_by_type": _open_by_type(workspace)}
+        from ..stages.tasks import phase_status  # head or tail phase, and why: shown above the task
+        return {"task": task, "remaining": len(rows), "remaining_by_type": _open_by_type(workspace),
+                "phase": phase_status(db)}
 
     @app.get("/api/datasets/{dataset_id}/tasks/{task_id}")
     def get_task(dataset_id: str, task_id: int, workspace: Workspace = WS) -> dict:
