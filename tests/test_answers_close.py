@@ -390,3 +390,45 @@ def test_a_track_whose_join_is_held_by_a_different_is_listed_as_a_conflict_and_n
     camera = scene.scene.cameras[0]
     assert set(conflict["detail"]["keys"]) == {camera.detections.key(int(a[0][1])), camera.detections.key(int(b[0][1]))}
     assert not [u for u in unknowns["identity_link"] if "policy" not in u["detail"]]
+
+
+def lone_person(fragment=None):
+    """Someone only camera 0 sees (nothing to associate with), next to a person three cameras see."""
+    sim = SceneBuilder(T, seed=1)
+    p = sim.add_person(stationary((-100, -50), T))
+    q = sim.add_person(stationary((150, 0), T, phase0=2))
+    sim.see(p, ["0", "1", "2"]), sim.see(q, ["0"], fragment=fragment)
+    scene = sim.build()
+    scene.scene.workspace = SimpleNamespace(dataset=SimpleNamespace(
+        cameras={camera.camera: SimpleNamespace(width=2048, height=1536) for camera in scene.scene.cameras}))
+    return scene, q
+
+
+def open_about(scene, solved, who, resolved=frozenset()):
+    unknowns = stage.extract_unknowns(solved, set(resolved))
+    return asked_about(scene, unknowns, who), unknowns
+
+
+def test_a_closing_answer_holds_when_the_pieces_are_cut_differently():
+    """The question is recognised by a few representative detections of its piece. After another solve cut the
+    pieces differently those are other detections - the judged one still lies in the piece: not asked again."""
+    scene, q = lone_person()
+    solved = solve(scene.scene, RECIPE, **quiet)
+    asked, unknowns = open_about(scene, solved, q)
+    assert asked, "setup: the single-camera person is asked about"
+    camera = scene.scene.cameras[0]
+    shown = {key for kind in ("association", "unassigned") for unknown in unknowns[kind]
+             for key in (unknown["detail"].get("reference_keys") or []) + (unknown["detail"].get("member_keys") or [])}
+    other = next(camera.detections.key(int(row)) for row in scene.rows(q, "0") if camera.detections.key(int(row)) not in shown)
+    assert not open_about(scene, solved, q, {other})[0]  # a judged detection that is not one of the representatives
+
+
+def test_an_answer_about_one_piece_covers_the_chain_of_someone_who_stays_in_place():
+    scene, q = lone_person(fragment=30)  # the same box in two consecutive single-camera pieces
+    solved = solve(scene.scene, RECIPE, **quiet)
+    each = {"policy:review_individually:0"}  # (nobody is tracked in that part of the image: asked piece by piece)
+    asked, unknowns = open_about(scene, solved, q, each)
+    assert asked == ["unassigned"] and unknowns["unassigned"][0]["detail"]["pieces"] == 2, "setup: one question for the chain"
+    camera = scene.scene.cameras[0]
+    first_piece = camera.detections.key(int(scene.rows(q, "0", 0, 30)[7]))
+    assert not open_about(scene, solved, q, each | {first_piece})[0]  # ... the second piece is not asked about alone

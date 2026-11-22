@@ -926,6 +926,32 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
     unknowns["pose_ownership"].extend(held["pose_ownership"])
     unknowns["answer_conflict"] = held["answer_conflict"]
     members = labels.members()
+    # The detections a person's closing answer named ("a real person seen by this camera only", "none of the
+    # candidates", "nobody tracked before"), as rows. A question is recognised by a few representative
+    # detections of its piece or track; when the pieces are cut differently in a later solve (other Autofit
+    # tracks, a new cut) those change, although the judged detection still lies in the piece. So a question is
+    # also closed when its piece - or, for a track's start, the track near its start - HOLDS a judged detection.
+    cameras = {camera.camera: camera for camera in scene.cameras}
+    judged_rows: dict[int, list[int]] = {}
+    for key in resolved_keys:
+        try:
+            name, frame, det = parse_det_key(key)
+            judged_rows.setdefault(cameras[name].index, []).append(cameras[name].detections.row(frame, det))
+        except (KeyError, ValueError, IndexError):
+            pass  # a policy key, or not a detection of this scene
+    judged = {index: np.unique(np.asarray(rows, dtype=np.int64)) for index, rows in judged_rows.items()}
+
+    def judged_in(camera_index: int, rows: np.ndarray) -> bool:
+        return camera_index in judged and bool(np.isin(judged[camera_index], rows).any())
+
+    def judged_at_start(label: int, t: int, reach: int = 80) -> bool:
+        """A judged detection of this track within ``reach`` frames of its start (the images of the question are
+        taken within 40 frames of it, and exchanged for a clearer view within another 40)."""
+        for camera_index, rows in judged.items():
+            camera = scene.cameras[camera_index]
+            if ((labels.label[camera_index][rows] == label) & (np.abs(camera.t[rows] - t) <= reach)).any():
+                return True
+        return False
 
     # Hypotheses per free atom: partners from ambiguous pairwise edges and from projection voting.
     atom_label = {}
@@ -991,7 +1017,15 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
         subject_key = camera.detections.key(int(rows[0]))
         clear = clear_for(subject_key)
         shown = representative_keys(scene, camera_index, rows, clear=clear) if clear else keys
-        if not keys or resolved_keys & (set(keys) | set(shown)):
+        if not keys:
+            continue
+        closed = bool(resolved_keys & (set(keys) | set(shown))) or judged_in(camera_index, rows)
+        if closed:
+            # Not asked about. It stays in the chain of pieces below: an answer covers the whole chain.
+            loose.setdefault(camera_index, []).append({
+                "rows": rows, "keys": keys, "shown": shown, "t0": int(camera.t[rows[0]]), "t1": int(camera.t[rows[-1]]),
+                "first_box": camera.detections.boxes[rows[0], :4], "last_box": camera.detections.boxes[rows[-1], :4],
+                "closed": True})
             continue
         middle = int(camera.t[rows[len(rows) // 2]])
         # A person who a reviewer said this piece is NOT is no candidate any more.
@@ -1041,6 +1075,8 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
             else:
                 chains.append([piece])
         for chain in chains:
+            if any(piece.get("closed") for piece in chain):
+                continue  # a person answered for one piece of the chain: the same person staying in place
             total = int(sum(len(piece["rows"]) for piece in chain))
             if total < MIN_TASK_DETECTIONS:
                 short[camera.camera] += total
@@ -1122,7 +1158,7 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
         keys = anchor
         if clear or avoid & set(anchor):
             keys = component_keys_at(scene, labels, label, end["t"] + 5, count=3, tolerance=40, avoid=avoid, clear=clear)
-        if resolved_keys & (set(anchor) | set(keys)):
+        if resolved_keys & (set(anchor) | set(keys)) or judged_at_start(label, int(end["t"])):
             continue
         size = identity_size.get(int(identity[label]), 0)
         if size < MIN_IDENTITY_DETECTIONS and "policy:review_short_identities" not in resolved_keys:
