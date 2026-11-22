@@ -40,7 +40,7 @@ from its previous result: seconds to minutes).
 | `calibration` | once, again on a human decision (base: the dataset's stored calibration in data_management, else the site default) | `calibration/calibration.json`, mount check | `calibration` |
 | `align` | once, again when calibration geometry changes | `alignment.json` (label payload), `sync_table.npz`, report | `alignment` |
 | `tracklets` | once | post-filter + BoT-SORT + over-split, per camera | - |
-| `autofit` | once; again as a lap when `recover` produced enough detections it has not seen | `evidence/autofit/labels.npz`: Autofit raw track id per detection (CPU; 13 min for the felix hour, 2.5 min for golden's 10 min); input: the kept detections plus `evidence/autofit/extra.npz` (recovered poses) | - |
+| `autofit` | once; again as a lap when `recover` produced enough detections it has not seen | `evidence/autofit/labels.npz`: Autofit raw track id per detection (CPU; Autofit's native C++ tracker when it reproduces the Python one on the first 300 sync frames of the recording: 80 s for the felix hour, 12 s for golden's 10 min; otherwise the Python tracker: 13 min for the felix hour, 2.5 min for golden's 10 min); input: the kept detections plus `evidence/autofit/extra.npz` (recovered poses) | - |
 | `solve` | every round; again as an identity lap when `recover` measured positions that make more tracks linkable (association reused from `solve_state/`) | `solution.npz`, `tracks3d.npz`, `solve.json`, `alignment_check.json`, `swap_check.json` | `association`, `identity_link`, `unassigned`, `pose_ownership`, `tracklet_purity`, `coverage`, `alignment`, `identity_swap`, `identity_conflict`, `pose_quality` |
 | `recover` | every round, after `solve` | `tracks3d_recovered.npz` (positions triangulated from poses read at each track's expected place), `recover_rejected.npz`, `recover.json` (incl. the decisions about an Autofit lap and an identity lap); crop poses cached in `recovered/`. After an identity lap it keeps its previous positions and looks again only around the people whose tracks were joined | - |
 | `tasks` | every round | human tasks | - |
@@ -583,6 +583,16 @@ would close `pose_quality`.
   images left out as "unsure" are not shown again where the track has others: the
   reviewer was flagging the same image of a candidate track in question after question
   (9 of 58 flags on felix), because answers take effect only at the next round.
+* **2026-11-21 - the Autofit stage tracks with Autofit's native (C++) tracker.** A port of
+  the replay path (`native/` in the Autofit repository) gives every detection the same
+  tracker id as the Python tracker on five full replays of the felix hour (1,631,820
+  detections each: plain, with hints, backwards, backwards with hints, forced assignment)
+  and on golden, in 80 s instead of 10 minutes alone. The Python tracker remains the
+  reference: each run first tracks the first 300 sync frames with both and uses the native
+  one only if every assignment is equal, else the Python one, with a warning (tested with
+  corrupted weights). Its ray-net weights are an export of the Python checkpoint
+  (`models.autofit_raynet_native`); the check is what catches a stale export. Not ported:
+  the global track merger (its ids are not used) and the progress file.
 * **2026-11-21 - an answer may contradict the tracks; the solver holds what would put one
   person in two places (answer model 6).** The re-identification screen refused to mark two
   candidates as the same person when the engine tracked them apart at the same time. The

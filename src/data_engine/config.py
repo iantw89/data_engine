@@ -48,6 +48,9 @@ SITE_DEFAULTS: dict[str, Any] = {
         "vitpose_onnx": str(GIT_ROOT / "data_management" / "models" / "vitpose-curated-v6.onnx"),
         "yolo_pt": str(GIT_ROOT / "cvat_labeling" / "finetuning" / "runs" / "curated_v7_al" / "weights" / "best.pt"),
         "reid_fastreid": str(GIT_ROOT / "fast-reid" / "pretrained_download" / "msmt_sbs_R50.pth"),
+        # Ray-net weights for Autofit's native (C++) tracker: `native/tools/export_raynet_weights.py --output ...`
+        # run from the Autofit repository. Missing or stale weights make the stage use the Python tracker.
+        "autofit_raynet_native": r"C:\data_engine_data\_models\autofit\camera_ray_net.afw",
         "vitpose_hf": r"C:\cvat_labeling_data\20250505071549\pilot\vitpose_curated_v6_20261101\training\best",
     },
     "cvat": {
