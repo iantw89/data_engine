@@ -402,6 +402,35 @@ def link_appearance(context: Context, scene: Scene, bad_pose=()) -> tuple[object
         return None, recipe
 
 
+def note_both_orders(context: Context, scene: Scene, solved: Solved, ranked: dict[int, list[dict]], recipe: dict) -> None:
+    """Every candidate gets its ``place`` in the order used; where the recording's own model ordered them, also
+    the place fast-reid would have given it (``place_general``, ``similarity_general``).
+
+    Each answered re-identification question then measures both orders on a question neither model has seen
+    (``experiments/reid_finetune/REPORT.md``, section 7). Only what is recorded changes; never fails the solve."""
+    for options in ranked.values():
+        for place, option in enumerate(options, start=1):
+            option["place"] = place
+            option["ordered_by"] = "fast_reid" if recipe is RECIPE["link_ranking"] else "recording_model"
+    if recipe is RECIPE["link_ranking"] or not ranked:
+        return
+    try:
+        from .. import appearance
+
+        general = appearance.embedder(context.workspace, [camera.camera for camera in scene.cameras], context.log,
+                                      directory="appearance_links", incremental=True)
+        other = rank_link_candidates(solved, general, lambda *_, **__: None, RECIPE["link_ranking"])
+    except Exception as exc:
+        context.log(f"fast-reid's order of the link candidates was not recorded ({type(exc).__name__}: {exc})", level="warning")
+        return
+    for later, options in ranked.items():
+        placed = {option["component"]: (place, option.get("similarity"))
+                  for place, option in enumerate(other.get(later, []), start=1)}
+        for option in options:
+            if option["component"] in placed:
+                option["place_general"], option["similarity_general"] = placed[option["component"]]
+
+
 def rank_link_candidates(solved: Solved, embed=None, log=print, recipe: dict | None = None) -> dict[int, list[dict]]:
     """For every track that starts inside the recording: its feasible earlier tracks, likeliest first.
 
@@ -856,7 +885,8 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
                                    "gap_s": option["gap_s"], "distance_m": option["distance_m"], "keys": other_keys,
                                    "tracked_t": identity_span.get(int(identity[other.label])),
                                    **{name: option[name] for name in ("score", "motion", "appearance", "similarity",
-                                                                      "compared", "speed_mps", "clear_views")
+                                                                      "compared", "speed_mps", "clear_views", "place",
+                                                                      "ordered_by", "place_general", "similarity_general")
                                       if name in option}})
         proposal = proposed.get(label)
         if proposal is not None and proposal["from"] in summaries:
@@ -1081,6 +1111,7 @@ def run(context: Context) -> StageResult:
 
     embed_links, link_recipe = link_appearance(context, scene, constraints.bad_pose)
     ranked = rank_link_candidates(solved, embed_links, context.log, link_recipe)
+    note_both_orders(context, scene, solved, ranked, link_recipe)
     answered = context.db.tasks(status="answered") + context.db.tasks(status="applied")
     unknowns = extract_unknowns(solved, info["resolved_keys"], ranked=ranked, avoid=flagged_unsure(answered),
                                 same=constraints.same)
