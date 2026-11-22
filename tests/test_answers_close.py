@@ -339,7 +339,16 @@ def test_someone_else_in_a_triage_settles_the_triage_of_that_image(workspace):
                                 detail={"task_type": "reidentify", "image_flag": "other_person"})
     context = SimpleNamespace(db=workspace.db)
     _, info = stage.load_constraints(context, scene.scene)
-    assert info["resolved_keys"] == set(flagged)
+    assert info["resolved_keys"] == set(flagged) == info["closed"]["piece"] and not info["closed"]["start"]
+    # which question a closing answer closes: the piece's ("real person", "none of the tracked people") or the
+    # track's start ("nobody tracked before") - a swap check's "neither" closes neither of the two
+    for task_type, reason, key in (("detection_triage", "single_view_person", "0/1/0"), ("cross_view_match", "none_of_candidates", "0/2/0"),
+                                   ("reidentify", "no_predecessor", "0/3/0"), ("swap_check", "neither_candidate", "0/4/0")):
+        workspace.db.add_constraint("undeterminable", [key], None, source="human", round_number=1,
+                                    detail={"task_type": task_type, "reason": reason})
+    _, info = stage.load_constraints(context, scene.scene)
+    assert info["closed"] == {"piece": set(flagged) | {"0/1/0", "0/2/0"}, "start": {"0/3/0"}}
+    assert {"0/1/0", "0/2/0", "0/3/0", "0/4/0"} <= info["resolved_keys"]
 
 
 # --------------------------------------------------------------------------- which questions are open

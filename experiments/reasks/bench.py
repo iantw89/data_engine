@@ -147,8 +147,9 @@ def setup(which: str = "felix", evidence: str = "round19", *, name: str = "bench
         given = constraints if use is None else use
         solved = identify(units, associated, RECIPE, given, recovered=recovered, log=quiet)
         ranked = stage.rank_link_candidates(solved, embedder(ws, names, directory="appearance_links"), quiet)
+        closed = {"closed": info["closed"]} if "closed" in info else {}  # (the code before the change has none)
         unknowns = stage.extract_unknowns(solved, info["resolved_keys"], ranked=ranked, avoid=flagged_unsure(answered),
-                                          same=given.same)
+                                          same=given.same, **closed)
         unknowns.update(stage.human_unknowns(solved, given))
         swaps = stage.swap_unknowns(context, scene, solved, given, info["resolved_keys"], recovered)
         unknowns["identity_swap"] = swaps["unknowns"]

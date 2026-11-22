@@ -287,6 +287,10 @@ def load_constraints(context: Context, scene: Scene) -> tuple[Constraints, dict]
     constraints = Constraints()
     used = {"same": 0, "different": 0, "duplicate": 0, "not_person": 0, "split": 0, "undeterminable": 0, "bad_pose": 0}
     resolved_keys: set[str] = set()
+    # The same keys by what the answer closed: a single-camera piece ("a real person seen by this camera only",
+    # "none of the tracked people") or the start of a track ("nobody tracked before"). ``extract_unknowns`` closes
+    # those questions also when the pieces were cut differently since (it looks for the judged detection).
+    closed: dict[str, set[str]] = {"piece": set(), "start": set()}
     for row in context.db.constraints():
         kind = row["kind"]
         a, b = rows(row["a"]) if kind in used else [], rows(row["b"]) if kind in used else []
@@ -305,6 +309,7 @@ def load_constraints(context: Context, scene: Scene) -> tuple[Constraints, dict]
                     # person, seen by this camera only?") it answers the same question for that image's piece:
                     # it is not asked again as a triage of its own.
                     resolved_keys.update(row["a"])
+                    closed["piece"].update(row["a"])
         elif kind == "duplicate" and a and b:
             constraints.duplicate.append((a, b))
             constraints.same.append((a, b))
@@ -335,10 +340,15 @@ def load_constraints(context: Context, scene: Scene) -> tuple[Constraints, dict]
                 constraints.different.append((a, b))
         elif kind == "undeterminable":
             resolved_keys.update(row["a"])
+            reason, task_type = row["detail"].get("reason"), row["detail"].get("task_type")
+            if task_type in ("detection_triage", "cross_view_match") or reason in ("single_view_person", "none_of_candidates"):
+                closed["piece"].update(row["a"])
+            elif task_type == "reidentify" or reason == "no_predecessor":
+                closed["start"].update(row["a"])
         else:
             continue
         used[kind] += 1
-    return constraints, {"used": used, "resolved_keys": resolved_keys}
+    return constraints, {"used": used, "resolved_keys": resolved_keys, "closed": closed}
 
 
 def representative_keys(scene: Scene, camera_index: int, rows: np.ndarray, count: int = 3, *,
@@ -904,10 +914,13 @@ def merge_same_person(candidates: list[dict]) -> list[dict]:
 
 
 def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[int, list[dict]] | None = None,
-                     avoid: frozenset[str] | set[str] = frozenset(), same: list = ()) -> dict[str, list[dict]]:
+                     avoid: frozenset[str] | set[str] = frozenset(), same: list = (),
+                     closed: dict[str, set[str]] | None = None) -> dict[str, list[dict]]:
     """``ranked``: ``rank_link_candidates`` (without it, candidates are ordered by distance). ``avoid``:
     detections a person left out as "unsure"; other images are shown where there are any. ``same``: the human
-    "same" answers (``Constraints.same``), to show the images that were judged when one of them is held."""
+    "same" answers (``Constraints.same``), to show the images that were judged when one of them is held.
+    ``closed``: ``load_constraints``' keys by what the answer closed ({"piece", "start"}; without it every
+    resolved key counts for both)."""
     scene, labels, association = solved.scene, solved.labels, solved.association
     ranked = ranked or {}
 
@@ -932,14 +945,19 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
     # tracks, a new cut) those change, although the judged detection still lies in the piece. So a question is
     # also closed when its piece - or, for a track's start, the track near its start - HOLDS a judged detection.
     cameras = {camera.camera: camera for camera in scene.cameras}
-    judged_rows: dict[int, list[int]] = {}
-    for key in resolved_keys:
-        try:
-            name, frame, det = parse_det_key(key)
-            judged_rows.setdefault(cameras[name].index, []).append(cameras[name].detections.row(frame, det))
-        except (KeyError, ValueError, IndexError):
-            pass  # a policy key, or not a detection of this scene
-    judged = {index: np.unique(np.asarray(rows, dtype=np.int64)) for index, rows in judged_rows.items()}
+
+    def rows_of(keys) -> dict[int, np.ndarray]:
+        found: dict[int, list[int]] = {}
+        for key in keys:
+            try:
+                name, frame, det = parse_det_key(key)
+                found.setdefault(cameras[name].index, []).append(cameras[name].detections.row(frame, det))
+            except (KeyError, ValueError, IndexError):
+                pass  # a policy key, or not a detection of this scene
+        return {index: np.unique(np.asarray(rows, dtype=np.int64)) for index, rows in found.items()}
+
+    judged = rows_of(resolved_keys if closed is None else closed["piece"])
+    judged_starts = rows_of(resolved_keys if closed is None else closed["start"])
 
     def judged_in(camera_index: int, rows: np.ndarray) -> bool:
         return camera_index in judged and bool(np.isin(judged[camera_index], rows).any())
@@ -947,7 +965,7 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
     def judged_at_start(label: int, t: int, reach: int = 80) -> bool:
         """A judged detection of this track within ``reach`` frames of its start (the images of the question are
         taken within 40 frames of it, and exchanged for a clearer view within another 40)."""
-        for camera_index, rows in judged.items():
+        for camera_index, rows in judged_starts.items():
             camera = scene.cameras[camera_index]
             if ((labels.label[camera_index][rows] == label) & (np.abs(camera.t[rows] - t) <= reach)).any():
                 return True
@@ -1429,7 +1447,7 @@ def run(context: Context) -> StageResult:
     ranked = rank_link_candidates(solved, embed_links, context.log, link_recipe)
     answered = context.db.tasks(status="answered") + context.db.tasks(status="applied")
     unknowns = extract_unknowns(solved, info["resolved_keys"], ranked=ranked, avoid=flagged_unsure(answered),
-                                same=constraints.same)
+                                same=constraints.same, closed=info["closed"])
     unknowns.update(human_unknowns(solved, constraints))
     (workspace.round_dir(context.round) / "alignment_check.json").write_text(json.dumps(checked, indent=1), encoding="utf-8")
     unknowns["alignment"] = []
