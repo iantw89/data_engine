@@ -448,3 +448,13 @@ def test_swap_check_both_the_follow_up_binds_only_the_before_images_left(workspa
     assert validate_answer(payload["ui"], payload, {**gone, "other_before": "different"})["other_before"] is None
     result, rows = applied(workspace, (task_type, payload), gone, subject="gone")
     assert result["decided"] and kinds(rows)[4:] == [("not_person", [before[0]], []), ("same", REF, CAND_B), ("same", REF, CAND_C)]
+
+
+def test_one_track_offered_twice_in_an_older_task_can_be_answered_same_for_both(workspace, context):
+    task_type, payload = cross_view(context)
+    payload["candidates"][1]["track"] = payload["candidates"][0]["track"]  # created before the engine merged them
+    cleaned = validate_answer(payload["ui"], payload, {"candidates": {"B": "same", "C": "same"}})
+    assert cleaned["candidates"] == {"B": "same", "C": "same"}
+    payload["candidates"][1]["track"] = 99  # two different tracks: still a single choice
+    with pytest.raises(AnswerError, match="only one candidate"):
+        validate_answer(payload["ui"], payload, {"candidates": {"B": "same", "C": "same"}})

@@ -626,3 +626,59 @@ def test_strip_answers_given_before_several_switches_existed_keep_their_meaning(
     assert strip_segments(5, {"verdict": "break", "first_different": 3})[1]["start"] == 3
     cleaned = validate_answer("strip", payload, {"verdict": "break", "first_different": 3})
     assert cleaned["switches"] == [3] and cleaned["first_different"] == 3 and cleaned["not_person"] == []
+
+
+# --------------------------------------------------------------------------- one track is offered once
+
+
+def hypothesis(component, identity, keys, **facts):
+    return {"component": component, "identity": identity, "evidence": "projected 3D pose", "keys": keys, **facts}
+
+
+def test_two_components_of_one_identity_are_one_candidate():
+    from data_engine.stages.solve import merge_same_person
+
+    b, c, d, e = ["1/10/0", "2/12/1"], ["3/11/2", "4/11/1"], ["1/30/0", "2/31/1"], ["5/40/0"]
+    merged = merge_same_person([hypothesis(272, 1959, c, frames_matching=7), hypothesis(1214, 1963, b, frames_matching=14),
+                                hypothesis(1213, 1959, d, frames_matching=3), hypothesis(9, 5, e)])
+    assert [m["identity"] for m in merged] == [1959, 1963, 5]  # order of first appearance (best supported first)
+    first = merged[0]
+    assert first["component"] == 272 and first["components"] == [272, 1213]
+    assert first["keys"] == c + d and first["frames_matching"] == 7  # images of both; numbers are not combined
+    assert first["merged"] == [{"component": 1213, "evidence": "projected 3D pose", "frames_matching": 3}]
+    assert "components" not in merged[1] and merged[1]["keys"] == b  # a genuinely different person is untouched
+
+
+def test_shared_images_are_not_repeated_when_merging():
+    from data_engine.stages.solve import merge_same_person
+
+    merged = merge_same_person([hypothesis(1, 7, ["a/1/0", "b/2/0"]), hypothesis(2, 7, ["b/2/0", "c/3/0"])])
+    assert len(merged) == 1 and merged[0]["keys"] == ["a/1/0", "b/2/0", "c/3/0"]
+
+
+def test_association_task_shows_one_track_once_and_binds_the_answer_to_all_its_images(workspace, context):
+    unknown = {"detail": {"camera": "0", "detections": 30, "t": 100, "reference_keys": REF, "candidates": [
+        hypothesis(4, 1, CAND_B, frames_matching=9), hypothesis(5, 2, CAND_C, frames_matching=8),
+        hypothesis(6, 1, ["7/50/0"], frames_matching=4)]}}  # an unknown stored before the merge existed
+    task_type, payload = stage_tasks.association_task(context, unknown)
+    assert [(c["id"], c["track"]) for c in payload["candidates"]] == [("B", 1), ("C", 2)]
+    assert len({c["track"] for c in payload["candidates"]}) == len(payload["candidates"])
+    one = payload["candidates"][0]
+    assert one["keys"] == CAND_B + ["7/50/0"] and one["components"] == [4, 6] and "1 more piece" in one["caption"]
+    assert [p["highlight"][0] for p in one["panels"]] == one["keys"]
+    assert payload["evidence"]["candidates"] == 2
+    task = make_task(workspace, task_type, "association:0/10/0", payload,
+                     {"candidates": {"B": "same", "C": "different"}})
+    apply_task_answer(workspace, task, 2)
+    assert [(r["kind"], r["a"], r["b"]) for r in constraints(workspace)] == [
+        ("same", REF, CAND_B + ["7/50/0"]), ("different", REF, CAND_C)]
+
+
+def test_candidates_without_an_identity_are_never_merged():
+    from data_engine.stages.solve import merge_same_person
+
+    loose = [{"component": 4, "identity": -1, "keys": ["c0/1/0"]}, {"component": 9, "identity": -1, "keys": ["c0/2/0"]},
+             {"component": 5, "identity": 3, "keys": ["c0/3/0"]}, {"component": 6, "identity": 3, "keys": ["c0/4/0"]}]
+    merged = merge_same_person(loose)
+    assert [c["component"] for c in merged] == [4, 9, 5], "no identity: nothing says they are one person"
+    assert merged[2]["keys"] == ["c0/3/0", "c0/4/0"] and merged[2]["components"] == [5, 6]

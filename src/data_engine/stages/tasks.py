@@ -59,26 +59,31 @@ def answers(payload: dict, mode: str, *, multiple: bool = False, more_candidates
 
 
 def association_task(context: Context, unknown: dict) -> tuple[str, dict]:
+    from .solve import merge_same_person  # an unknown stored before the solve merged them: still one entry per track
+
     detail = unknown["detail"]
     seconds, clock = time_text(context, detail.get("t"))
     payload = base_payload(
         "cross_view_match", f"Who is this in {detail['camera']} at {clock}?",
         "Geometry alone could not decide: more than one tracked person is consistent with this detection, "
         "or its only match is not confirmed by the person's other views.",
-        {"detections in this piece": detail["detections"], "candidates": len(detail["candidates"])}, seconds)
+        {"detections in this piece": detail["detections"], "candidates": len(merge_same_person(detail["candidates"]))}, seconds)
     payload["reference"] = {"id": "A", "caption": f"{detail['camera']} - the piece in question",
                             "panels": [panel(context, key, label="A") for key in detail["reference_keys"]]}
     payload["candidates"] = []
-    for index, candidate in enumerate(detail["candidates"]):
+    for index, candidate in enumerate(merge_same_person(detail["candidates"])):
         letter = chr(ord("B") + index)
         facts = ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in candidate.items()
                           if k in ("share_within_gate", "samples", "frames_matching", "frames_compared"))
+        more = len(candidate.get("merged", ()))
         payload["candidates"].append({
             "id": letter, "track": candidate["identity"],
-            "caption": f"person {candidate['identity']} ({candidate['evidence']}; {facts})",
+            "caption": f"person {candidate['identity']} ({candidate['evidence']}; {facts}"
+                       + (f"; {more} more piece{'s' if more > 1 else ''} of this person's track" if more else "") + ")",
             "panels": [panel(context, key, label=letter, color=COLORS[index % len(COLORS)])
                        for key in candidate["keys"]],
-            "keys": candidate["keys"], "component": candidate["component"]})
+            "keys": candidate["keys"], "component": candidate["component"],
+            **({"components": candidate["components"]} if "components" in candidate else {})})
     payload["reference_keys"] = detail["reference_keys"]
     answers(payload, "match", more_candidates=detail.get("more_candidates", 0),
             same="{ref} is {ids}: this piece joins that person's track.",

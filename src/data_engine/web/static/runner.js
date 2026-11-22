@@ -712,7 +712,17 @@ document.addEventListener('click', () => { if (closeFlagMenu) closeFlagMenu(); }
 
 function buildReference(ctx, task, sizes) {
   const p = task.payload;
-  const candidates = p.candidates || [];
+  // A cross-camera match created before the engine merged them can offer one track twice (two components of one
+  // identity): shown once, with the images of both. The answer still covers every entry (see answer()).
+  const repeats = {};  // id of the entry that is shown -> ids of its repeats
+  const candidates = (p.candidates || []).reduce((shown, c) => {
+    const first = task.type === 'cross_view_match' && Number.isInteger(c.track) && c.track >= 0 ? shown.find((o) => o.track === c.track) : null;
+    if (!first) return shown.concat([{ ...c }]);
+    const have = new Set((first.panels || []).map((q) => q.highlight && q.highlight[0]));
+    first.panels = (first.panels || []).concat((c.panels || []).filter((q) => !have.has(q.highlight && q.highlight[0])));
+    (repeats[String(first.id)] = repeats[String(first.id)] || []).push(String(c.id));
+    return shown;
+  }, []);
   const ref = p.reference || null;
   const refId = ref ? String(ref.id || 'A') : 'A';
   // What is asked: 'match' (is each candidate the reference's person), 'person' (is the reference a real
@@ -820,8 +830,17 @@ function buildReference(ctx, task, sizes) {
     h('button', { type: 'button', class: `choice ${cls}`, 'aria-pressed': 'false', dataset: { value: v }, onclick: () => { s.verdict = s.verdict === v ? null : v; refresh(); } }, label));
   // Better, in order: the box holds the whole person and no one else; then, if both do, the better keypoints.
   const betterHint = '1. Whole person in the box, no one else · 2. If both, better keypoints · Keypoints still wrong? Also flag Bad pose (P)';
-  const betterBtns = mode !== 'duplicate' || !ids.length ? [] : [[refId, `${refId} is better`], [ids[0], `${ids[0]} is better`], ['equal', 'No difference']].map(([v, label]) =>
-    h('button', { type: 'button', class: 'choice better', 'aria-pressed': 'false', title: betterHint, dataset: { value: v }, onclick: () => { s.better = v; refresh(); } }, label));
+  // The letter of a pose's label chooses it, while the row is shown. A label whose letter this view already uses
+  // (X M N Q P flag an image, U is unsure; the runner has S Z C L) is not offered: those keys keep their meaning.
+  const betterKey = (label) => { const k = String(label).toLowerCase(); return k.length === 1 && /[a-z]/.test(k) && !'xmnqpuszcl'.includes(k) ? k : null; };
+  const betterKeys = {};
+  const betterBtns = mode !== 'duplicate' || !ids.length ? [] : [[refId, `${refId} is better`], [ids[0], `${ids[0]} is better`], ['equal', 'No difference']].map(([v, label]) => {
+    const k = v === 'equal' ? null : betterKey(v);
+    if (k && !(k in betterKeys)) betterKeys[k] = v;
+    return h('button', { type: 'button', class: 'choice better', 'aria-pressed': 'false', title: k ? `${betterHint} · Key: ${k.toUpperCase()}` : betterHint, dataset: { value: v }, onclick: () => { s.better = v; refresh(); } },
+      label, betterKeys[k] === v ? [' ', h('kbd', {}, k.toUpperCase())] : null);
+  });
+  const betterKeyList = Object.keys(betterKeys).map((k) => k.toUpperCase()).join(' / ');
   const betterRow = betterBtns.length ? h('div', { class: 'better-row' }, h('span', {}, 'They are one person. Which is better?'),
     h('div', { class: 'seg', role: 'group', 'aria-label': 'Which pose is better' }, betterBtns),
     h('div', { class: 'better-hint muted' }, betterHint)) : null;
@@ -955,9 +974,10 @@ function buildReference(ctx, task, sizes) {
     el,
     outcome: status,  // what the answer will do: shown in the footer, where it stays visible
     hints: mode === 'person' ? [['1', 'real person'], ['2', 'not a person'], ['U', 'unsure'], ['X M N Q P', 'flag the image under the pointer']]
-      : [['1-9', multiple ? 'same / different / unsure (several can be same)' : 'same / different / unsure'], ['Shift+1-9', 'this one, the rest different'], ['U', 'unsure for the rest'], ['X M N Q P', 'flag the image under the pointer']],
+      : [['1-9', multiple ? 'same / different / unsure (several can be same)' : 'same / different / unsure'], ['Shift+1-9', 'this one, the rest different'], ['U', 'unsure for the rest'], ['X M N Q P', 'flag the image under the pointer'],
+        ...(betterKeyList ? [[betterKeyList, 'which is better, once "one person"']] : [])],
     help: mode === 'person' ? [['1', 'A real person'], ['2', 'Not a person'], ['U', 'Unsure'], ...flagHelp]
-      : [['1 ... 6', `Cycle that candidate: ${LABEL.same.toLowerCase()}, ${LABEL.different.toLowerCase()}, unsure`], ['Shift + 1 ... 6', 'That candidate is the person; undecided others become different'], ['U', 'Mark every undecided candidate "unsure"'], ...flagHelp],
+      : [['1 ... 6', `Cycle that candidate: ${LABEL.same.toLowerCase()}, ${LABEL.different.toLowerCase()}, unsure`], ['Shift + 1 ... 6', 'That candidate is the person; undecided others become different'], ['U', 'Mark every undecided candidate "unsure"'], ...(betterKeyList ? [[betterKeyList, 'Which is better, once the answer is "one person": the letter of the better pose (the row under the answer)']] : []), ...flagHelp],
     onKey(e) {
       const k = e.key.toLowerCase();
       if (hovered && 'xmnqp'.includes(k) && k.length === 1) {
@@ -969,6 +989,7 @@ function buildReference(ctx, task, sizes) {
         closeMenu();
         return true;
       }
+      if (betterRow && !betterRow.hidden && k in betterKeys && !e.repeat) { s.better = betterKeys[k]; refresh(); return true; }
       const m = /^Digit([1-9])$/.exec(e.code);
       if (m && mode === 'person') { const v = { 1: 'person', 2: 'not_person' }[m[1]]; if (v && refAlive()) { s.verdict = v; refresh(); } return true; }
       if (m) { const i = Number(m[1]) - 1; if (i < ids.length) { e.shiftKey ? only(i) : cycle(i); } return true; }
@@ -987,6 +1008,11 @@ function buildReference(ctx, task, sizes) {
       const flagged = {};
       for (const [key, f] of Object.entries(s.images)) if (f.exclude || f.bad_pose) flagged[key] = { exclude: f.exclude || null, bad_pose: !!f.bad_pose };
       const out = { images: flagged, candidates: Object.fromEntries(ids.map((id) => [id, alive(id) ? s.values[id] : null])) };
+      // A repeat of a shown track gets the answer of that track (an image of it taken out leaves it nothing to judge).
+      for (const [id, again] of Object.entries(repeats)) for (const r of again) {
+        const own = ((p.candidates || []).find((c) => String(c.id) === r).panels || []).map(keyOf).filter(Boolean);
+        out.candidates[r] = alive(id) && own.some((key) => !flagOf(key)) ? s.values[id] : null;
+      }
       if (mode === 'person') out.verdict = refAlive() ? s.verdict : null;
       if (mode === 'duplicate') out.better = ids.length && s.values[ids[0]] === 'same' ? (s.better || 'equal') : null;
       if (otherBefore) out.other_before = bothSame() && beforeAlive() ? s.otherBefore : null;

@@ -611,6 +611,28 @@ def human_unknowns(solved: Solved, constraints: Constraints) -> dict[str, list[d
     return {"tracklet_purity": purity, "pose_quality": quality}
 
 
+def merge_same_person(candidates: list[dict]) -> list[dict]:
+    """One candidate per track: components the solver joined into one identity are one person to a human.
+
+    Hypotheses are made per component, and a person whose track broke has several components under one
+    identity: offered separately they would show the same track twice, and a person could not say "same" to both
+    of a single-choice question. The first (best supported) entry stands for the identity; the images of the
+    others are added to it (an answer binds to every image shown) and their evidence is kept under ``merged``.
+    Order and everything else is unchanged; nothing is dropped and no number is combined."""
+    merged: dict[object, dict] = {}
+    for position, candidate in enumerate(candidates):
+        who = candidate["identity"] if candidate["identity"] >= 0 else ("no identity", position)  # never merged
+        first = merged.get(who)
+        if first is None:
+            merged[who] = {**candidate}
+            continue
+        first["keys"] = first["keys"] + [key for key in candidate["keys"] if key not in first["keys"]]
+        first.setdefault("components", [first["component"]]).append(candidate["component"])
+        first.setdefault("merged", []).append(
+            {name: value for name, value in candidate.items() if name not in ("keys", "identity")})
+    return list(merged.values())
+
+
 def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[int, list[dict]] | None = None,
                      avoid: frozenset[str] | set[str] = frozenset(), same: list = ()) -> dict[str, list[dict]]:
     """``ranked``: ``rank_link_candidates`` (without it, candidates are ordered by distance). ``avoid``:
@@ -698,7 +720,7 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
             candidates = [{"component": int(label), "identity": int(identity[label]), **info,
                            "keys": component_keys_at(scene, labels, label, middle, clear=clear)}
                           for label, info in sorted(options.items(), key=lambda kv: -kv[1].get("samples", kv[1].get("frames_matching", 0)))]
-            candidates = [c for c in candidates if c["keys"]]
+            candidates = merge_same_person([c for c in candidates if c["keys"]])
             held_back, candidates = max(0, len(candidates) - 4), candidates[:4]
             if candidates:
                 unknowns["association"].append({

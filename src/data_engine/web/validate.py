@@ -238,7 +238,11 @@ def _groups(payload: dict, answer: dict, problems: list[str]) -> dict:
         else:
             cleaned_values[cid] = None  # nothing left to compare: no answer is needed, and none is recorded
     same = [cid for cid, value in cleaned_values.items() if value == "same"]
-    if len(same) > 1 and not several_allowed(payload):
+    # Entries of one track (a task created before the engine merged them) are one person: "same" to both is one answer.
+    track_of = {str(c["id"]): c.get("track") for c in payload.get("candidates") or []}
+    people = {("track", track_of[cid]) if isinstance(track_of.get(cid), int) and track_of[cid] >= 0 else ("entry", cid)
+              for cid in same}
+    if len(people) > 1 and not several_allowed(payload):
         problems.append(f"only one candidate can be 'same' (got {', '.join(same)})")
     cleaned = {"images": cleaned_images, "candidates": cleaned_values, "notes": _notes(answer, problems)}
     # Two candidates the engine tracks at the same time in different places can both be the reference: the
