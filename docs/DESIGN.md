@@ -381,8 +381,14 @@ would close `pose_quality`.
   fine-tuning itself stays in `cvat_labeling/finetuning` (its rule); a new checkpoint is
   adopted by changing the site model path, which invalidates `detect` and everything after
   it through the input hash.
-* Re-identification answers are positive/negative fragment pairs for a ReID model of this
-  camera set (planned: use it to pre-rank and to auto-accept above a validated margin).
+* The recording's own ReID model (`reid_finetune/`, `data-engine reid-finetune DATASET`, an
+  explicit GPU job): a copy of fast-reid fine-tuned on what the engine knows about the
+  recording - detections of one identity are the same person, identities that coexist or
+  that a reviewer called different are different people, everything else is unknown and never
+  a negative. It sees each person with the other people's bodies blanked (drawn from their
+  skeletons). Where a workspace has one, it orders the candidates of re-identification
+  questions. It never joins, cuts or verifies anything: trained on a track that mixes two
+  people it gets exactly those two wrong (`experiments/reid_finetune/REPORT.md`).
 
 ## 6. Known limits of this version
 
@@ -758,3 +764,22 @@ would close `pose_quality`.
   the stage does not rerun by itself afterwards (`run --force calibration`). A `use_corrected`
   decision whose correction the stored calibration already carries is satisfied
   (`applied: stored ...`), since measured against it the camera is no longer shifted.
+
+* **2026-11-22 - the recording's own ReID model, as an order only.** Fine-tuning fast-reid
+  on the engine's own tracks of one recording (`src/data_engine/reid_finetune/`; fine-tuning
+  this one model lives here by the owner's decision, detector and pose fine-tuning stay in
+  `cvat_labeling/finetuning`). Measured (`experiments/part_appearance`,
+  `experiments/reid_finetune`): golden held out by time, decisions between two people whose
+  boxes overlap 92.9% -> 99.1% right (three seeds 98.6-99.2); most of what is gained under
+  heavy overlap comes from blanking the other people in the crop, which needs no training
+  (95.4%). In the engine's re-identification questions on felix the gain is small: the right
+  earlier track among the four shown in 33 of 34 questions (29 with fast-reid), wrongly
+  ordered pairs 12 instead of 25 of 481, no fewer answers for a simulated reviewer. New recipe
+  `reid_finetune` (sampling and training) and `link_ranking.recording_model` (on: a workspace
+  that has a trained model orders its link candidates with it, on the same clear views, with
+  the similarity curve fitted on golden; without a model nothing changes). Rejected: comparing
+  unclear views with it (worse: 32 of 34), and any use that checks the tracks it was trained on
+  - with identity switches written into its training tracks it gets 94.5% / 91.5% of the
+  decisions between the switched people right against 100% / 98.4% trained on the right ones.
+  Crops are kept under `evidence/reid_crops` (about 6 GB for the felix hour) so that a newly
+  trained model does not cost another decoding pass.

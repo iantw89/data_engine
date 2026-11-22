@@ -369,14 +369,47 @@ def component_keys_at(scene: Scene, labels: recover.Labels, label: int, t: int, 
     return [key for _, key in sorted(options, reverse=True)[:count]]
 
 
-def rank_link_candidates(solved: Solved, embed=None, log=print) -> dict[int, list[dict]]:
+def link_appearance(context: Context, scene: Scene) -> tuple[object, dict]:
+    """(embedder or None, ranking recipe): the appearance that orders the candidates of re-identification questions.
+
+    The recording's own model (``reid_finetune``, trained with ``data-engine reid-finetune``) where the workspace has
+    one and ``RECIPE["link_ranking"]["recording_model"]["use"]`` is on: it sees each person with the other people
+    blanked and has its own similarity curve. Otherwise fast-reid. Either way only clear views are compared, the
+    result only orders candidates, and a failure here never fails the solve."""
+    from .. import appearance
+
+    workspace, recipe = context.workspace, RECIPE["link_ranking"]
+    own = recipe.get("recording_model") or {}
+    if own.get("use"):
+        try:
+            from ..reid_finetune import model as recording
+
+            trained = recording.manifest(workspace)
+            embed = recording.embedder(workspace, scene, context.log, directory="appearance_links_recording")                 if trained is not None else None
+            if embed is not None:
+                context.log(f"link candidates: ordered with the recording's own model (trained on {trained.get('labels_from')}, "
+                            f"{trained.get('crops_used')} crops of {trained.get('identities')} identities)")
+                return embed, {**recipe, **own["views"], "appearance": own["appearance"]}
+        except Exception as exc:
+            context.log(f"the recording's own model is unavailable ({type(exc).__name__}: {exc}); fast-reid orders the "
+                        "link candidates", level="warning")
+    try:
+        return appearance.embedder(workspace, [camera.camera for camera in scene.cameras], context.log,
+                                   directory="appearance_links", incremental=True), recipe
+    except Exception as exc:  # optional evidence: never fail the solve over it
+        context.log(f"appearance for ranking link candidates unavailable ({exc})", level="warning")
+        return None, recipe
+
+
+def rank_link_candidates(solved: Solved, embed=None, log=print, recipe: dict | None = None) -> dict[int, list[dict]]:
     """For every track that starts inside the recording: its feasible earlier tracks, likeliest first.
 
     ``{later component: [{"component", "gap_s", "distance_m", "score", "motion", "appearance", "similarity",
     "compared", "speed_mps", "clear_views"}, ...]}``. The order is by ``solve/link_ranking.py``: motion, plus
     appearance where both tracks have clear views next to the gap (``embed``: ``appearance.embedder``; without
-    it, or without clear views, appearance is unknown and motion alone orders). Nothing is decided here."""
-    recipe = RECIPE["link_ranking"]
+    it, or without clear views, appearance is unknown and motion alone orders). Nothing is decided here.
+    ``recipe``: ``RECIPE["link_ranking"]`` unless given."""
+    recipe = recipe or RECIPE["link_ranking"]
     scene, labels = solved.scene, solved.labels
     summaries = {s.label: s for s in solved.summaries if s is not None}
     starts = [end for end in solved.links.open_ends if end["end"] == "start" and end["candidates"]]
@@ -1021,16 +1054,10 @@ def run(context: Context) -> StageResult:
     outputs = save_solution(context, solved, {
         "association_reused": state is not None,
         "recovered": {"positions_sha256": recovered["positions_sha256"], "count": recovered["count"]} if recovered else None})
-    from .. import appearance
     from ..tasks.carry import flagged_unsure
 
-    try:
-        embed_links = appearance.embedder(workspace, [camera.camera for camera in scene.cameras], context.log,
-                                          directory="appearance_links", incremental=True)
-    except Exception as exc:  # optional evidence: never fail the solve over it
-        context.log(f"appearance for ranking link candidates unavailable ({exc})", level="warning")
-        embed_links = None
-    ranked = rank_link_candidates(solved, embed_links, context.log)
+    embed_links, link_recipe = link_appearance(context, scene)
+    ranked = rank_link_candidates(solved, embed_links, context.log, link_recipe)
     answered = context.db.tasks(status="answered") + context.db.tasks(status="applied")
     unknowns = extract_unknowns(solved, info["resolved_keys"], ranked=ranked, avoid=flagged_unsure(answered),
                                 same=constraints.same)

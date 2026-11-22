@@ -196,6 +196,44 @@ def cmd_publish(args) -> int:
         runlock.release(workspace)
 
 
+def cmd_reid_finetune(args) -> int:
+    """Explicit operator action (a GPU job): fine-tune the re-identification model on this recording."""
+    from . import runlock
+    from .config import RECIPE
+    from .engine import Context
+    from .reid_finetune import model
+    from .solve.scene import load_scene
+    from .stages import solve as stage
+    workspace = _existing(args.dataset_id)
+    if workspace is None:
+        return REFUSED
+    solution = workspace.round_dir(args.round) / "solution.npz" if args.round is not None \
+        else workspace.latest_round_file("solution.npz")
+    if solution is None or not solution.is_file() or not (solution.parent / "tracks3d.npz").is_file():
+        print("refused: no solved round to learn from (run a round first)", file=sys.stderr)
+        return REFUSED
+    if not runlock.acquire(workspace, "data-engine " + args.command_line):
+        print("refused: a run is already in progress", file=sys.stderr)
+        return REFUSED
+    try:
+        scene = load_scene(workspace, joint_peak=RECIPE["geometry"]["joint_peak"], rays=False)
+        constraints, _ = stage.load_constraints(Context(workspace, 0, "solve"), scene)
+        recipe = dict(RECIPE["reid_finetune"])
+        if args.steps is not None:
+            recipe["steps"] = args.steps
+        info = model.train_workspace(workspace, scene, recipe, round_dir=solution.parent,
+                                     human_different=constraints.different, seed=args.seed)
+        print(f"reid-finetune: {info['crops_used']} crops of {info['identities']} identities from {info['labels_from']}, "
+              f"{info['pairs_known_different']} pairs known different; loss {info['loss_first_100']:.2f} -> "
+              f"{info['loss_last_100']:.2f} in {_duration(info['train_seconds'])}; model in {workspace.path(model.DIRECTORY)}")
+        return OK
+    except Exception:
+        traceback.print_exc()
+        return FAILED
+    finally:
+        runlock.release(workspace)
+
+
 def cmd_store_calibration(args) -> int:
     """Explicit operator action: store the workspace's decided calibration as the dataset's in data_management."""
     from . import runlock
@@ -270,6 +308,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("dataset_id")
     p.add_argument("--replace", action="store_true", help="replace a calibration data_management already stores for the dataset")
     p.set_defaults(func=cmd_store_calibration)
+
+    p = sub.add_parser("reid-finetune",
+                       help="fine-tune the re-identification model on this recording (GPU, explicit; the model only "
+                            "orders candidates and offers guesses)")
+    p.add_argument("dataset_id")
+    p.add_argument("--round", type=int, default=None, help="learn from this round's solution (default: the latest)")
+    p.add_argument("--steps", type=int, default=None, help="training steps (default: the recipe's)")
+    p.add_argument("--seed", type=int, default=0)
+    p.set_defaults(func=cmd_reid_finetune)
 
     p = sub.add_parser("serve", help="start the web UI")
     p.add_argument("--host", default="127.0.0.1")

@@ -54,6 +54,12 @@ occlusion. Where the tracklet has no detection the frame is shown at the spot it
 nearest in time, without a skeleton, marked "not tracked". The slider only changes what is shown;
 answers are about the images of the moment itself.
 
+Once a recording has a solved round, `data-engine reid-finetune DATASET` trains its own
+re-identification model (GPU, a few minutes plus one pass over the video): fast-reid fine-tuned on
+the engine's tracks of this recording, each person seen with the others blanked. From the next round
+on it orders the candidates of re-identification questions; it decides nothing
+([experiments/reid_finetune/REPORT.md](experiments/reid_finetune/REPORT.md)).
+
 A pilot on a slice of a recording uses a tagged workspace:
 
 ```powershell
@@ -68,6 +74,7 @@ A pilot on a slice of a recording uses a tagged workspace:
 | `data-engine status DATASET [--json]` | Phase, stages, unknowns, tasks, next actions |
 | `data-engine tasks DATASET` | List human tasks |
 | `data-engine serve` | Web dashboard and task runner |
+| `data-engine reid-finetune DATASET [--round N]` | Fine-tune the re-identification model on this recording (GPU, a few minutes; explicit). It only orders candidates and offers guesses |
 | `data-engine publish DATASET` | Build and validate label-set drafts at 10 Hz (every frame); publish only when enabled |
 
 ## How it decides when it is done
@@ -92,6 +99,7 @@ src/data_engine/
   workers/         steps that run in another repository's interpreter (TensorRT, catalog, label store)
   solve/           evidence, clustering, 3D tracks, refinement, identity, swap check, coverage recovery
   tasks/apply.py   answers -> constraints
+  reid_finetune/   the recording's own re-identification model: training data from the solution, fine-tuning, embedding
   web/             dashboard + task runner (FastAPI, static JS)
 tests/             pytest (no GPU or recordings needed, except the calibration file for geometry tests)
 docs/DESIGN.md     design, taxonomy, algorithms, decision log

@@ -223,6 +223,28 @@ RECIPE: dict[str, Any] = {
         # Motion: the same person stayed (displacement about stay_m) or walked (walk_m + walk_mps x gap); a
         # different person's track ended anywhere within room_m. Round numbers, checked not fitted.
         "motion": {"stay": 0.5, "stay_m": 0.3, "walk_m": 0.5, "walk_mps": 0.5, "room_m": 8.0},
+        # NEW 2026-11-22 (reid_finetune/, experiments/reid_finetune/REPORT.md): where the workspace has its own
+        # fine-tuned model (the operator ran `data-engine reid-finetune`), that model orders the candidates instead
+        # of fast-reid: same clear views ("views" may override the gate; an "any view" gate was measured and was not
+        # better), each person shown with the others blanked, on the similarity curve fitted for such a model on
+        # golden. Felix, 34 questions whose right track is known: right track among the four shown 33 (fast-reid 29),
+        # a right track above a wrong one 97.5% of 481 pairs (94.8%). It still only orders.
+        "recording_model": {"use": True, "views": {},
+                            "appearance": {"same_camera": [24.0, 0.40], "cross_camera": [12.0, 0.39], "limit": 6.0}},
+    },
+    "reid_finetune": {
+        # NEW 2026-11-22 (reid_finetune/, experiments/part_appearance and experiments/reid_finetune): a copy of the
+        # fast-reid model fine-tuned on one recording, from what the engine knows about it. Nothing here decides
+        # a label: the model only orders candidates and offers guesses.
+        # Training detections: tracked identities on every step_frames-th sync frame, clear enough to trust the
+        # label (gate), at most max_crops. Two identities are known to differ when they are measured at
+        # coexist_frames common instants (or a reviewer said so).
+        "step_frames": 30, "max_crops": 14000, "coexist_frames": 5,
+        "gate": {"min_joints": 9, "max_overlap": 0.2, "min_height_px": 64},
+        # Fine-tuning: steps of batch crops (crops_per_identity of each identity, identities alive within
+        # near_frames of each other); blank_share of the crops are shown with the other people blanked.
+        "steps": 1500, "batch": 64, "crops_per_identity": 4, "lr": 1e-4, "temperature": 0.1, "near_frames": 600,
+        "blank_share": 0.5,
     },
     "coverage": {
         # NEW 2026-11-18 (solve/coverage.py, experiments/coverage): recover positions inside and next
