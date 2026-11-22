@@ -49,6 +49,30 @@ def untrusted_rows(constraints) -> dict[int, np.ndarray]:
     return {camera: np.array(sorted(found), np.int64) for camera, found in rows.items()}
 
 
+def rule_closed_rows(scene, keys, round_dir: Path | None = None) -> dict[int, np.ndarray]:
+    """Rows per camera index of the single-camera pieces a machine rule closed as "a person seen by one camera,
+    identity unknown" (``tasks/triage_rule.py``; ``keys``: the detection keys of its closures). The rule says
+    nothing about who they are, so they are never training labels. They carry no identity today (``choose`` only
+    takes detections of 3D identities); this keeps them out whatever a later solution does with them."""
+    from ..tasks import triage_rule
+
+    atoms = None
+    if round_dir is not None and (Path(round_dir) / "solution.npz").is_file():
+        with np.load(Path(round_dir) / "solution.npz") as solution:
+            if all(f"atom_{camera.camera}" in solution.files for camera in scene.cameras):
+                atoms = [solution[f"atom_{camera.camera}"] for camera in scene.cameras]
+    return triage_rule.closed_rows(scene, keys, atoms)
+
+
+def merge_rows(*parts: dict[int, np.ndarray]) -> dict[int, np.ndarray]:
+    """Union of rows per camera index."""
+    rows: dict[int, set] = {}
+    for part in parts:
+        for camera, found in (part or {}).items():
+            rows.setdefault(int(camera), set()).update(int(row) for row in found)
+    return {camera: np.array(sorted(found), np.int64) for camera, found in rows.items()}
+
+
 def image_sizes(scene) -> list[tuple[int, int]]:
     cameras = scene.workspace.dataset.cameras
     return [(int(cameras[c.camera].width), int(cameras[c.camera].height)) for c in scene.cameras]

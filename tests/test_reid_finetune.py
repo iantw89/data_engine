@@ -231,6 +231,27 @@ def test_the_recordings_model_orders_link_candidates_only_where_the_workspace_ha
     assert solve_stage.link_appearance(context, scene)[0] is general, "switched off in the recipe"
 
 
+def test_both_orders_are_recorded_where_the_recordings_model_orders(monkeypatch):
+    from data_engine import appearance
+    from data_engine.stages import solve as solve_stage
+
+    context = SimpleNamespace(workspace=SimpleNamespace(), log=lambda *a, **k: None)
+    scene = SimpleNamespace(cameras=[])
+    ranked = {7: [{"component": 3, "score": 2.0}, {"component": 5, "score": 1.0}]}
+    solve_stage.note_both_orders(context, scene, None, ranked, RECIPE["link_ranking"])
+    assert [(o["place"], o["ordered_by"]) for o in ranked[7]] == [(1, "fast_reid"), (2, "fast_reid")]
+    assert "place_general" not in ranked[7][0], "one order only: nothing to compare"
+    monkeypatch.setattr(appearance, "embedder", lambda *a, **k: object())
+    monkeypatch.setattr(solve_stage, "rank_link_candidates", lambda solved, embed, log, recipe: {
+        7: [{"component": 5, "similarity": 0.8}, {"component": 9}, {"component": 3, "similarity": 0.2}]})
+    own = {**RECIPE["link_ranking"], "appearance": RECIPE["link_ranking"]["recording_model"]["appearance"]}
+    solve_stage.note_both_orders(context, scene, None, ranked, own)
+    assert [(o["component"], o["place"], o["place_general"], o["similarity_general"], o["ordered_by"]) for o in ranked[7]] == [
+        (3, 1, 3, 0.2, "recording_model"), (5, 2, 1, 0.8, "recording_model")]
+    monkeypatch.setattr(appearance, "embedder", lambda *a, **k: 1 / 0)  # fast-reid unavailable: the solve goes on
+    solve_stage.note_both_orders(context, scene, None, {7: [{"component": 3}]}, own)
+
+
 def test_the_command_exists():
     from data_engine import cli
 

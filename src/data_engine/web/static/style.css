@@ -300,3 +300,18 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; white-space: nowrap
   .action-buttons { width: 100%; } .action-buttons .btn { flex: 1; justify-content: center; } .keybar { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* head first: the phase of task creation above the task, a pre-selected answer on its candidate, the dashboard block */
+.phase-line { padding: 5px 18px; font-size: 13px; background: #16304d; border-bottom: 1px solid #254d7a; }
+.phase-line.phase-tail { background: var(--bg2); border-bottom-color: var(--line); }
+.phase-line[hidden] { display: none; }
+.preselect-note { margin: 0 0 6px; padding: 6px 10px; border-radius: 6px; border-left: 4px solid var(--violet); background: #2b2347; font-size: 13px; }
+.preselect-note.changed { border-left-color: var(--line2); background: var(--bg3); color: var(--muted); }
+.head-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+.head-bar { display: flex; height: 18px; border-radius: 4px; border: 1px solid var(--line2); background: var(--bg); position: relative; margin: 6px 0 4px; }
+.head-bar span { display: block; height: 100%; } .head-bar .settled { background: var(--same); } .head-bar .open-head { background: var(--amber); } .head-bar .open-other { background: var(--dim); }
+.head-bar .gate { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--text); }
+.head-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); }
+.head-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; }
+.rule-box.suspended { border-color: var(--red); } .rule-box .state { font-weight: 600; }
+.rule-box.suspended .state { color: var(--red); } .rule-box.adopting .state { color: var(--green); }

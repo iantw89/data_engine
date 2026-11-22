@@ -41,7 +41,7 @@ export async function renderDataset(root, id) {
   const q = encodeURIComponent(id);
   const sections = {};
   const layout = h('div', { class: 'page dashboard' });
-  const order = ['banner', 'timeline', 'history', 'pipeline', 'chart', 'unknowns', 'tasks', 'coverage', 'cameras', 'events'];
+  const order = ['banner', 'head', 'timeline', 'history', 'pipeline', 'chart', 'unknowns', 'tasks', 'coverage', 'cameras', 'events'];
   for (const name of order) layout.append((sections[name] = h('section', { class: 'dash-section', dataset: { section: name } })));
   root.replaceChildren(layout);
 
@@ -85,6 +85,7 @@ export async function renderDataset(root, id) {
     patch('banner', [s.phase, s.phase_detail, s.next_actions, s.run.running, s.run.reason, state.logOpen, state.run && state.run.tail, s.round,
       running ? s.events.slice(0, 14) : null],
       () => banner(s, id, startRun, state));
+    patch('head', [s.head, s.task_phase, s.rules], () => headFirst(s));
     patch('timeline', [s.timeline, s.run.running, second], () => timeline(s));
     // its own section: it changes only when a round ends, so an opened list stays open while a run ticks
     patch('history', [(s.timeline || {}).history, (s.timeline || {}).round], () => roundHistory(s));
@@ -135,6 +136,61 @@ function banner(s, id, startRun, state) {
       actions),
     h('div', { class: 'banner-buttons' }, runButton, reviewButton),
     logBox);
+}
+
+// ------------------------------------------------------------------ head first
+// How far the head (clear views of people seen by 2+ cameras) is settled, which phase the tasks are in and why,
+// how many people the tracks could be, and the machine rules that close questions (solve/head.py,
+// stages/tasks.py, tasks/triage_rule.py).
+const pct = (v) => (v === null || v === undefined ? '-' : `${(100 * v).toFixed(1)}%`);
+
+function ruleBox(r, id) {
+  const stateText = { collecting: 'collecting answers (not deciding)', adopting: 'deciding', suspended: 'SUSPENDED', revoked: 'revoked by an operator', off: 'switched off' }[r.state] || r.state;
+  const audits = r.audits || { passed: [], failed: [], open: 0 };
+  const bound = r.error_bound_95 !== null && r.error_bound_95 !== undefined ? `; error rate below ${pct(r.error_bound_95)} at 95%` : '';
+  return h('div', { class: `panel rule-box ${r.state}`, role: r.state === 'suspended' ? 'alert' : null },
+    h('h3', { style: { margin: '0 0 6px', fontSize: '14px' } }, 'Rule: single-camera pieces are "a person seen by one camera" ', h('span', { class: 'state' }, `- ${stateText}`)),
+    r.state === 'suspended' && r.suspended_by ? h('p', { class: 'state' }, `Suspended in round ${r.suspended_by.round}: ${r.suspended_by.what}. ${r.suspended_by.reopened} question(s) it had closed are open again and are asked first, nearest to the failure. ` +
+      `It decides nothing until an operator resumes it (data-engine triage-rule ${id} --resume).`) : null,
+    h('p', { class: 'muted small' }, `Rests on ${r.agreeing_in_a_row} reviewer answers "a person" in a row (starts at ${r.warmup}${bound}); exceptions: ${r.exceptions.length ? r.exceptions.map((x) => `#${x}`).join(', ') : 'none'}. ` +
+      `Closed by the rule: ${r.closed}${r.withdrawn ? ` (${r.withdrawn} withdrawn)` : ''}, recorded as ${r.source}, never as a human answer. ` +
+      `Audit: ${Math.round(100 * r.audit_share)}% of the class is still asked - ${audits.passed.length} passed, ${audits.failed.length} failed, ${audits.open} open. ` +
+      `Never for pieces cut by the image border.`));
+}
+
+function headFirst(s) {
+  const head = s.head, phase = s.task_phase, rules = s.rules || [];
+  const title = h('h2', {}, 'Head first ', h('span', { class: 'count' }, 'clear views of people seen by 2+ cameras are settled before the rest is asked'));
+  if (!head && !phase && !rules.length) return h('div', {});
+  const parts = [];
+  if (phase) {
+    parts.push(h('div', { class: 'panel' },
+      h('div', {}, h('span', { class: `pill ${phase.phase === 'head' ? 'phase-answers_pending' : ''}` }, `${phase.phase} phase`), ' ', h('strong', {}, phase.text)),
+      h('p', { class: 'muted small', style: { margin: '6px 0 0' } }, `Decided in round ${phase.round}: ${phase.why}. `,
+        phase.phase === 'head' ? `The head phase ends at ${pct(phase.coverage_gate)} coverage, when no head question is left, or after ${phase.max_head_rounds} rounds of answers (${phase.head_rounds} so far). ` : '',
+        `New tasks of that round: ${Object.entries(phase.created_by_class || {}).map(([k, v]) => `${v} ${k}`).join(', ') || 'none'}; ${phase.waiting_total} unknowns wait, listed as open.`)));
+  } else parts.push(h('div', { class: 'panel muted' }, 'The tasks stage has not recorded a phase yet (it will at the next round).'));
+  if (head) {
+    const people = head.people || {};
+    const gate = phase ? phase.coverage_gate : null;
+    parts.push(h('div', { class: 'panel' },
+      h('div', {}, h('strong', {}, `Head coverage ${pct(head.settled_share)}`), h('span', { class: 'muted' }, ` of ${fmtNumber(head.head)} head detections lie in settled identities (no open identity question is about them)`)),
+      h('div', { class: 'head-bar', role: 'img', 'aria-label': `settled ${pct(head.settled_share)}, open head questions ${pct(head.open_head_share)}, other open identity questions ${pct(head.open_other_share)}` },
+        h('span', { class: 'settled', style: { width: `${100 * head.settled_share}%` } }), h('span', { class: 'open-head', style: { width: `${100 * head.open_head_share}%` } }),
+        h('span', { class: 'open-other', style: { width: `${100 * head.open_other_share}%` } }),
+        gate ? h('span', { class: 'gate', style: { left: `${100 * gate}%` }, title: `gate ${pct(gate)}` }) : null),
+      h('div', { class: 'head-legend' },
+        h('span', {}, h('i', { style: { background: 'var(--same)' } }), `settled ${pct(head.settled_share)}`),
+        h('span', {}, h('i', { style: { background: 'var(--amber)' } }), `in identities with an open head question ${pct(head.open_head_share)} (${head.open_head_unknowns} questions)`),
+        h('span', {}, h('i', { style: { background: 'var(--dim)' } }), `only other identity questions open ${pct(head.open_other_share)}`),
+        gate ? h('span', {}, `| gate ${pct(gate)}`) : null),
+      h('p', { class: 'muted small', style: { margin: '8px 0 0' } },
+        h('strong', {}, `People: ${people.lower} to ${people.upper}. `),
+        `At most the ${people.upper} identities the tracks have now; at least ${people.lower}, the fewest people that could be all of them (two identities can be one person unless they are measured apart at the same time, a reviewer called them different, or one starts out of reach of where the other ended). ` +
+        `Up to ${people.at_once_max} identities are measured at one instant. People seen by one camera only are not counted. The range narrows as questions are answered. ` +
+        `Head detections are ${pct(head.head_share)} of all; ${head.identities_settled} of ${head.identities} identities are settled.`)));
+  } else parts.push(h('div', { class: 'panel muted' }, 'The last solve ran before the head was measured; the next round measures it.'));
+  return h('div', {}, title, h('div', { class: 'head-grid' }, parts), rules.filter((r) => r.state !== 'off').map((r) => h('div', { style: { marginTop: '12px' } }, ruleBox(r, s.dataset_id))));
 }
 
 // ------------------------------------------------------------------ this round, step by step

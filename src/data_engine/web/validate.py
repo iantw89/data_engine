@@ -177,6 +177,13 @@ def other_before(payload: dict) -> dict | None:
     return {"track": given.get("track", others[0].get("track")), "keys": keys, "id": str(others[0]["id"])}
 
 
+def preselection(payload: dict) -> dict[str, str]:
+    """Candidate id -> the answer the task shows pre-selected (``payload["preselect"]``); empty when none."""
+    offered = (payload.get("preselect") or {}).get("candidates") or {}
+    known = {str(candidate["id"]) for candidate in payload.get("candidates") or []}
+    return {str(cid): value for cid, value in offered.items() if str(cid) in known and value in REFERENCE_VALUES}
+
+
 def several_allowed(payload: dict) -> bool:
     """Several candidates can be the reference's person: a track that broke more than once (re-identification),
     or two tracks on one person (swap check; payloads built before that was allowed do not say so)."""
@@ -245,6 +252,14 @@ def _groups(payload: dict, answer: dict, problems: list[str]) -> dict:
     if len(people) > 1 and not several_allowed(payload):
         problems.append(f"only one candidate can be 'same' (got {', '.join(same)})")
     cleaned = {"images": cleaned_images, "candidates": cleaned_values, "notes": _notes(answer, problems)}
+    offered = preselection(payload)
+    if offered and answer.get("preselected"):
+        # The screen showed these candidates pre-selected (stages/tasks.py: preselected). Recorded with the
+        # answer, so that a confirmed pre-selection can be told from an answer nobody prompted: ``confirmed``
+        # says whether every pre-selected value is the value that was sent.
+        cleaned["preselected"] = {
+            "class": payload["preselect"].get("class"), "version": payload["preselect"].get("version"), "offered": offered,
+            "confirmed": all(cleaned_values.get(cid) == value for cid, value in offered.items())}
     # Two candidates the engine tracks at the same time in different places can both be the reference: the
     # person judges images, and a track can be wrong. The answer is taken and says what it contradicts.
     contradicts = [{"ids": [str(cid) for cid in pair["ids"]], "why": pair.get("why", "")}

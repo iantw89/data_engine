@@ -96,7 +96,7 @@ CREATE TABLE IF NOT EXISTS constraints (
                                     -- | 'alignment' | 'undeterminable'
     a TEXT NOT NULL,                -- JSON list of detection keys (or a camera id for alignment)
     b TEXT NOT NULL DEFAULT '[]',   -- JSON list of detection keys
-    source TEXT NOT NULL,           -- 'human' | 'machine:<rule>'
+    source TEXT NOT NULL,           -- 'human' | 'machine:<rule>' (e.g. 'machine:triage_rule:v1')
     task_id INTEGER REFERENCES tasks(id),
     detail TEXT NOT NULL DEFAULT '{}',
     round INTEGER NOT NULL,
@@ -105,6 +105,20 @@ CREATE TABLE IF NOT EXISTS constraints (
     superseded_by INTEGER REFERENCES constraints(id)
 );
 CREATE INDEX IF NOT EXISTS constraints_kind ON constraints(kind, active);
+
+-- A machine rule that decides a class of unknowns the way reviewers' answers to that class have always
+-- decided it (data_engine.tasks.triage_rule). The row is the evidence and the state; what the rule closed
+-- are the constraints with source 'machine:<rule>:v<version>' (deactivated when revoked, never deleted).
+CREATE TABLE IF NOT EXISTS adoptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    rule TEXT NOT NULL UNIQUE,      -- e.g. 'triage_rule'
+    version INTEGER NOT NULL,
+    state TEXT NOT NULL,            -- 'collecting' | 'adopting' | 'suspended' | 'revoked'
+    evidence TEXT NOT NULL DEFAULT '{}',  -- JSON: the human answers the class rests on, exceptions, audits
+    history TEXT NOT NULL DEFAULT '[]',   -- JSON: every change of state with round, time and reason
+    created REAL NOT NULL,
+    updated REAL NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -363,3 +377,31 @@ class Database:
     def supersede_constraint(self, constraint_id: int, by: int) -> None:
         """Human evidence is never deleted; a later explicit answer supersedes it with provenance."""
         self.execute("UPDATE constraints SET active = 0, superseded_by = ? WHERE id = ?", (by, constraint_id))
+
+    def revoke_machine_constraint(self, constraint_id: int, reason: str, by: int | None = None) -> bool:
+        """Withdraw a MACHINE decision: the row stays, inactive, with the reason (and the human constraint that
+        overrode it, if one did). Human evidence cannot be withdrawn this way. Returns whether a row changed."""
+        cursor = self.execute(
+            "UPDATE constraints SET active = 0, superseded_by = ?, detail = json_set(detail, '$.revoked', ?) "
+            "WHERE id = ? AND active = 1 AND source LIKE 'machine:%'", (by, reason, int(constraint_id)))
+        return cursor.rowcount == 1
+
+    def reopen_unknown(self, kind: str, subject: str, resolution: str) -> bool:
+        """Re-open an unknown a machine rule had closed (only while it still carries that rule's resolution)."""
+        cursor = self.execute(
+            "UPDATE unknowns SET status = 'open', closed_round = NULL, resolution = NULL "
+            "WHERE kind = ? AND subject = ? AND status = 'resolved' AND resolution = ?", (kind, subject, resolution))
+        return cursor.rowcount == 1
+
+    # ------------------------------------------------------------------ adoptions (machine rules backed by answers)
+    def adoption(self, rule: str) -> dict | None:
+        rows = self.query("SELECT * FROM adoptions WHERE rule = ?", (rule,))
+        return {**dict(rows[0]), "evidence": _loads(rows[0]["evidence"], {}), "history": _loads(rows[0]["history"], [])}             if rows else None
+
+    def save_adoption(self, rule: str, version: int, state: str, evidence: dict, history: list) -> None:
+        now = time.time()
+        self.execute(
+            "INSERT INTO adoptions(rule, version, state, evidence, history, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(rule) DO UPDATE SET version = excluded.version, state = excluded.state, "
+            "evidence = excluded.evidence, history = excluded.history, updated = excluded.updated",
+            (rule, int(version), state, json.dumps(evidence), json.dumps(history), now, now))

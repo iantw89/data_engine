@@ -43,7 +43,7 @@ from its previous result: seconds to minutes).
 | `autofit` | whenever reviewer answers change its hints (a *replay*); again as a lap when `recover` produced enough detections it has not seen | `evidence/autofit/labels.npz` and `evidence/autofit/reverse/labels.npz`: Autofit raw track id per detection from a forward and a backward pass, `hints.npz` (what reviewers said, as the tracker takes it), `tracker.json` (CPU; per pass Autofit's native C++ tracker when it reproduces the Python one on 300 sync frames of the recording with the same hints and direction: 80 s per pass for the felix hour, 12 s for golden's 10 min; otherwise the Python tracker: 13 min per pass for the felix hour, 2.5 min for golden's 10 min); input: the kept detections minus those reviewers rejected, plus `evidence/autofit/extra.npz` (recovered poses). Autofit's global track merger is not run | - |
 | `solve` | every round; again as an identity lap when `recover` measured positions that make more tracks linkable (association reused from `solve_state/`) | `solution.npz`, `tracks3d.npz`, `solve.json` (with `answer_check`: did the answers take effect), `alignment_check.json`, `swap_check.json` | `association`, `identity_link`, `unassigned`, `pose_ownership`, `tracklet_purity`, `coverage`, `alignment`, `identity_swap`, `identity_conflict`, `answer_conflict`, `pose_quality` |
 | `recover` | every round, after `solve` | `tracks3d_recovered.npz` (positions triangulated from poses read at each track's expected place), `recover_rejected.npz`, `recover.json` (incl. the decisions about an Autofit lap and an identity lap); crop poses cached in `recovered/`. After an identity lap it keeps its previous positions and looks again only around the people whose tracks were joined | - |
-| `tasks` | every round | human tasks | - |
+| `tasks` | every round | human tasks: head questions first while the head is not settled (phases, below); closes single-camera triage by rule once the recording has earned it | - |
 | `publish` | on request | label-set drafts / published sets | - |
 
 The dashboard shows the round as it happens ("This round"): every stage run in the order
@@ -59,7 +59,8 @@ Dataset phases (dashboard banner): `new` → `machine_pending` → `running` →
 
 Data structures (SQLite, `engine.sqlite3`): `rounds` (with the open-unknown summary per
 round), `stage_runs` (status, input hash, metrics, manifest), `unknowns`, `tasks`,
-`constraints`, `events`. Every stage run also writes a manifest under `manifests/` with the
+`constraints`, `events`, `adoptions` (a machine rule that rests on reviewers' answers: its
+state and evidence). Every stage run also writes a manifest under `manifests/` with the
 recipe, input identities, outputs and code identity.
 
 ## 3. Taxonomy
@@ -105,9 +106,102 @@ it needs a skeleton editor.
 | `pose_correction` | Fix the skeleton (CVAT) | corrected keypoints, training data |
 | `audit` | Is this label correct? | `different` / `not_person`; precision estimate |
 
-Tasks are generated one per unknown, largest label volume first, with a per-round budget:
-the next round usually resolves many remaining unknowns by itself. Open tasks are rebuilt
-from the current solve at the end of every round; answered ones are never touched.
+Tasks are generated one per unknown, with a per-round budget: the next round usually
+resolves many remaining unknowns by itself. Open tasks are rebuilt from the current solve at
+the end of every round; answered ones are never touched. Which unknowns are asked first is
+decided by the phase of the round (next).
+
+**Head first** (`solve/head.py`, `stages/tasks.py`, `RECIPE["head"]`, `RECIPE["task_phases"]`,
+`experiments/head_first/REPORT.md`). The *head* is the clear, matchable part of the recording:
+detections that are clear views (the rule of the link ranking below: 13 of 17 joints, not cut
+by the image border, not overlapped, 96 px tall) of a person seen by two or more cameras at
+that instant in the current solution - 62% of the felix detections. A box cut by the border is
+never head. Everything else is the *tail* (single-camera pieces, slivers, overlapped and small
+boxes). On felix 46% of the reviewer's minutes had gone to tail questions that barely move the
+head, because every task type had its own budget per round.
+
+Every solve therefore measures (written to `solve.json` under `head`, to the stage's metrics
+and shown on the dashboard):
+
+* per unknown, the detections it puts *at stake* and how many of them are head detections
+  (`detail["head"]`: `n_head`, `n_stake`, `share`, `class`). At stake: for an identity link every
+  detection of the identity whose start is in question (so long fragments join first); for a
+  swap check both identities for 5 minutes from the moment; for a held answer the tracks
+  involved; for a continuity question the stretch shown; for a single-camera piece the piece.
+  A *head question* has at least 100 head detections at stake and they are at least half of
+  the stake; a swap check only between identities of 60 s or more; a held answer always; a
+  continuity question when its stretch lies in an identity with 100 head detections (it
+  protects the purity of a head track). Grouped and operator questions are class `policy`.
+* *head coverage*: the share of head detections in **settled** identities - identities no
+  open identity question is about: not the track whose start is in question (`identity_link`),
+  not a party of an open swap check, not a track of a held answer. Being offered as the earlier
+  track in somebody else's question does not unsettle an identity. A short track is settled as
+  soon as its question is closed, by a join or by "none of these": someone who walks out after
+  a minute does not count against the measure. Next to it: the share in identities with an open
+  head question (what the head phase works off) and with only other identity questions open.
+* a *people range* instead of an expected number of people (an hour can hold one class, or a
+  class leaving, another arriving, staff and passers-by). At most: the identities the solution
+  has. At least: the fewest people that could be all of them - two identities can be one person
+  unless they are measured apart at the same instants (`temporal.apart_*`), a reviewer called
+  them different, or the later one starts out of reach of where the earlier one ended
+  (`temporal.max_speed_mps`); the fewest chains of identities, each next allowed after the one
+  before, is a minimum path cover (identities minus a maximum matching). It is a true lower
+  bound for the tracks as they are (the 120 s window for link candidates is deliberately not
+  used: someone can come back later), people seen by one camera only are not counted, and it
+  narrows from both sides: a join removes an identity, a "different" or "none of these"
+  removes a way two identities could be one person. Felix round 19: 14 to 240.
+
+The tasks stage is in one of two phases, recorded every round with the reason
+(`task_phase` in the database, the stage's metrics; shown on the dashboard and above every
+task: "Head phase: joining long tracks. 342 other questions wait (...)"):
+
+* **head phase** - the round holds `round_tasks` (150) questions about people and tracks:
+  the head questions, largest head stake first, and `tail_share` (10%) for everything else,
+  one of each task type in turn, so that nothing starves. Head tasks also come first in the
+  task runner. Unknowns that are not asked stay open in the ledger; they wait.
+* **tail phase** - the behaviour before: a budget per task type (`ROUND_BUDGET`), largest
+  label volume first.
+
+The head phase ends when head coverage reaches `coverage_gate` (80%), or no head question
+is open or can be asked, or after `max_head_rounds` (6) rounds of reviewer answers in the
+head phase - people seen by one camera never reach the head, so the tail must not wait for
+ever. Operator decisions (calibration, alignment, policy) are asked in both phases. Order
+and selection change no label.
+
+**Single-camera triage closed by rule, with an audit** (`tasks/triage_rule.py`,
+`RECIPE["triage_rule"]`, `experiments/answer_generalisation/REPORT.md`). The reviewer answered
+"a person" to 74 of 74 decided triage questions on felix; the answer adds no identity. Once
+reviewers have answered `warmup` (60) triage questions "a person" in a row on the recording,
+the rule gives that answer itself: for an open `unassigned` unknown it records what the human
+answer records (`tasks/apply.py`) - an `undeterminable` constraint with reason
+`single_view_person` on the same detection keys - with source `machine:triage_rule:v1`, and
+closes the unknown with that resolution. Nothing is joined, nothing gets an identity, and it
+never says the pieces of a chain show one person. The constraint is *ledger only*: it closes a
+question and is no input of any stage, so nothing goes out of date. What keeps it honest, as
+one camera offers no logical net for a wrong closure:
+
+| Guard | What it does |
+|---|---|
+| warm-up | 60 agreeing answers in a row, no exception: with 0 exceptions in n answers the error rate is below about 3/n at 95% (5%). Every triage answer counts, also about pieces the rule leaves alone |
+| audit | 10% of the class is still asked, drawn by a hash of dataset and subject (reproducible). The payload says it is an audit (`unknown.audit`); the screen does not. Audits are always asked, whatever the budget |
+| suspension | an audit answered anything but "a person", or any "not a person" to a triage question, suspends the rule: its closures since the last passed audit (the rounds after the one that audit was drawn in, and the failed question's own round) are deactivated, their unknowns are open again and asked nearest in evidence first (same camera and place in the image, then time). Reported as an error event and as an alert on the dashboard. Only an operator resumes it (`data-engine triage-rule DATASET --resume`); `--revoke` switches it off and re-opens everything |
+| border-cut pieces | a piece with more than 20% of its detections cut by the image border is never closed by the rule (a cut box holds a skeleton fitted into a limb) |
+| human answers | a question a person answered in any way is never the rule's; a human constraint that names a detection of a closure withdraws it, and a "not a person" among those suspends the rule |
+| training | detections of closed pieces are kept out of the re-identification training sample (`reid_finetune/sample.py: rule_closed_rows`); they have no identity anyway |
+
+State and evidence (`collecting`, `adopting`, `suspended`, `revoked`; the answers it rests on,
+exceptions, audits, every change) are one row of `adoptions`; what it closed are its
+constraints (kept, inactive, when withdrawn).
+
+**A pre-selected candidate** (`stages/tasks.py: preselected`, `RECIPE["preselect"]`). A
+cross-camera match with exactly one candidate (none held back), found by projecting that
+person's 3D pose into the camera, compared on at least 10 frames with at least half of them
+matching, was confirmed 92 of 92 times on felix and 11 of 11 against the golden reference. It
+is not closed automatically. The task says so (`payload["preselect"]`: class, numbers, why)
+and opens with the candidate set to "same" next to a note with the reason; the reviewer
+confirms with Enter or changes it, and flags images as in any task. The stored answer records
+`preselected`: the class, what was offered, and whether it was sent as offered - so that
+confirmed pre-selections can be told from unprompted answers when the class is validated.
 
 **An applied answer closes its question** (`experiments/reasks`). Once a person has answered, the engine
 does not ask the same thing again unless what the answer rested on has changed (candidates that were not
@@ -513,6 +607,16 @@ would close `pose_quality`.
   implemented.
 * `coverage`, `pose_quality`, `continuity` and `audit` tasks have UI and answer handling
   but no generator yet; the CVAT pose-correction hand-off is not implemented.
+* Head first: the people range is wide (felix 14 to 240): the lower bound only uses what
+  makes two tracks certainly two people, and nothing says yet that two tracks minutes apart
+  are different people. Head coverage counts an identity as unsettled while its own start is
+  in question, however long it is (felix round 19: 20% settled, although 82% of the head is
+  in identities of 5 minutes or more). The gate, the round size and the round limit are first
+  values, not measured ones.
+* Triage rule: the class and its warm-up were found on one recording; an automatic "a
+  person" loses the image flags a reviewer would have given (31 "someone else" in 75 triage
+  answers) and would have closed the one piece the reviewer could not judge ("unsure").
+  Nothing but the audit can expose a wrong closure.
 * Appearance ReID was tested and is not reliable enough to decide (0.5-1% wrong in its best
   case, `experiments/reid/REPORT.md`): identity across long gaps goes to a human. It orders
   the candidates that person is shown (above), on clear views only.
@@ -842,6 +946,58 @@ would close `pose_quality`.
   decisions between the switched people right against 100% / 98.4% trained on the right ones.
   Crops are kept under `evidence/reid_crops` (about 6 GB for the felix hour) so that a newly
   trained model does not cost another decoding pass.
+* **2026-11-22 - the head is asked about first: phases instead of a budget per task type.**
+  The head-first study (`experiments/head_first/REPORT.md`): 62% of the felix detections are
+  clear views of people seen by 2+ cameras, 46% of the reviewer's minutes went to tail
+  questions that barely move them, and in round 19 the fixed budgets asked 108 tail tasks of
+  165 while 54 head re-identification questions were held back. Now every unknown carries its
+  head detections at stake and a class, and while the head is not settled the round is filled
+  with head questions by stake, with 10% for the rest (section 3). New recipe sections `head`
+  (what a head question is: 100 head detections at stake and half of the stake; swaps between
+  identities of 60 s or more) and `task_phases` (150 tasks a round, 10% tail share, gate 80%,
+  at most 6 rounds of answers in the head phase). Order and selection change no label, so
+  these are not label thresholds; they are in the recipe to be recorded with every tasks run.
+  Replayed on the stored rounds of felix (`experiments/task_creation/replay_phases.py`): round
+  18 would have asked 135 head and 15 other questions instead of 60 and 90 (head detections at
+  stake of the head questions 713 k instead of 518 k), round 19 125 and 15 instead of 72 and 93
+  (684 k instead of 540 k); both rounds are in the head phase. A rehearsal of the next
+  round's tasks stage on a copy of the workspace (`rehearse_next_round.py`, no solve): head
+  phase, 58 new head questions, the 9 audits of the triage rule, and no other new question,
+  because the 16 cross-camera tasks still open fill the 10% share (4 of them open with their
+  candidate pre-selected). The tasks stage now has recipe sections among its inputs, so on an
+  existing workspace it shows as out of date once and runs again in the next round.
+* **2026-11-22 - no expected number of people; a range and a coverage that need none.** The
+  study measured the head against "the 30 largest identities". The owner: the count cannot be
+  given - a group leaving and another arriving, staff and passers-by can be 60 people in an
+  hour. So the solve estimates a range from its own tracks (at most the identities, at least a
+  minimum path cover of "could be the same person"; felix round 18: 14 to 271, round 19: 14 to
+  240) and coverage is the share of head detections in settled identities (round 18: 14.1%,
+  round 19: 20.5%; 82.3% and 74.5% in identities with an open head question). The "K largest
+  identities" figure is still written for K at both ends of the range, for comparison only.
+  A coverage by duration (head in identities of 5 minutes or more: 82%) was not used for the
+  gate: it would call a recording settled whose long tracks all still have open questions.
+* **2026-11-22 - single-camera triage is closed by a machine rule with an audit.** 74 of 74
+  decided triage answers on felix were "a person" (20 of them about pieces cut by the border).
+  The owner accepts a low failure rate of automatic decisions and prefers ones a later
+  inconsistency would expose; this class has no such net, hence the audit (section 3). Chosen:
+  warm-up 60 (bound 4.9%, what the study reported when the rule was accepted; felix has 74),
+  audit share 10% (owner), no closure above 20% border-cut detections (the answered pieces are
+  bimodal: 55 of 75 at most 20% cut, 17 more than half), an audit answered "unsure" fails like
+  one answered "not a person", and only an operator resumes a suspended rule. New recipe
+  section `triage_rule`; a new table `adoptions`; closures are `ledger_only` constraints that
+  the input hashes leave out. Replayed on felix (`replay_triage.py`): in answer order the rule
+  would have started after the 61st answer and decided 11 of the remaining 14 itself (all 11
+  "a person"; 3 border-cut pieces stay with the reviewer); of the 146 unassigned unknowns open
+  after round 19 it would close 90 and leave 15 border-cut, 9 audits, 25 already answered and
+  7 policy questions.
+* **2026-11-22 - a cross-camera match with one candidate by pose is pre-selected, not closed.**
+  The class (one candidate, projected 3D pose, at least 10 frames compared, at least half
+  matching) was confirmed 92 of 92 times on felix (`replay_preselect.py`: 94 answered tasks of
+  the class, 2 of them answered with flags only) and 11 of 11 on golden; outside it 6 of 15
+  answers were something else. The owner's decision: make it fast, do not close it. New
+  recipe section `preselect`; the answer records whether the pre-selection was kept, which is
+  what a later decision to close the class would be validated on. 22 open questions on felix
+  are in the class.
 * **2026-11-22 - an applied answer closes its question.** The answer-generalisation study found the same
   question asked again after its answer had been applied: 76 of 461 felix answers went to a subject that had
   been answered, 50 of them after an answer that decided the question (swap check 30, cross-view 12, pose

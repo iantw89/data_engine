@@ -141,6 +141,23 @@ def make_tasks(workspace: Workspace, round_number: int, rng: random.Random) -> l
                       "none_closed": "{ref} is none of the tracked people shown: it stays a single-camera track of its own."}},
             priority=9 - n)
 
+    # cross-view match with one candidate found by projected pose: opens with the candidate pre-selected
+    ref = pick(need=1, min_score=0.7)[0]
+    other = next((dets.at(camera, ref["frame"], 0.5)[0] for camera in cams if camera != ref["camera"] and dets.at(camera, ref["frame"], 0.5)), ref)
+    add("cross_view_match", "demo/cross/preselected", {**common(
+        "reference_candidates", "Who is A?", "Which tracked person, if any, is the person in reference A?",
+        "Its only match is not confirmed by the person's other views.", {"detections in this piece": 41, "candidates": 1}, ref["frame"] / FPS),
+        "reference": {"id": "A", "caption": f"{ref['camera']} f{ref['frame']}", "panels": [panel(ref, "A", "green")]},
+        "candidates": [{"id": "B", "caption": "person 104 (projected 3D pose; frames matching 34, frames compared 41)",
+                        "panels": [panel(other, "B", COLORS[0])], "track": 104}],
+        "answer_model": 2, "mode": "match", "multiple": False, "single_choice": True, "more_candidates": 0,
+        "texts": {"same": "{ref} is {ids}: this piece joins that person's track.",
+                  "none_closed": "{ref} is none of the tracked people shown: it stays a single-camera track of its own."},
+        "preselect": {"class": "cross_view_one_candidate_by_pose", "version": 1, "frames_compared": 41, "frames_matching": 34,
+                      "candidates": {"B": "same"},
+                      "why": "the only candidate, found by projecting this person's 3D pose into the camera: 34 of 41 frames "
+                             "match (the class: at least 10 frames compared, at least 50% matching)"}}, priority=9.5)
+
     # re-identification across a gap
     for n in range(2):
         ref = pick(min_frame=200, min_score=0.7)[0]
@@ -265,7 +282,13 @@ def fake_state(workspace: Workspace, *, running: bool = False) -> None:
         "align": {"cameras": cams, "offset_span_s": 0.82, "unstable_cameras": 1},
         "tracklets": {"tracklets": 412, "mean_length_frames": 38.4},
         "solve": {"tracks": 14, "association_pairs": 96, "coverage": {
-            "triangulated_fraction": 0.71, "assigned_fraction": 0.83, "persons_tracked": 14, "mean_views_per_pose": 3.4, "frames_covered_ratio": 0.97}},
+            "triangulated_fraction": 0.71, "assigned_fraction": 0.83, "persons_tracked": 14, "mean_views_per_pose": 3.4, "frames_covered_ratio": 0.97},
+            # the head measure of the solve stage (solve/head.py), as the dashboard's "Head first" block reads it
+            "head": {"detections": 1_204_331, "head": 743_000, "head_share": 0.617, "identities": 41, "identities_settled": 9,
+                     "settled": 311_000, "settled_share": 0.4186, "open_head": 395_000, "open_head_share": 0.5316,
+                     "open_other": 37_000, "open_other_share": 0.0498, "open_head_unknowns": 17,
+                     "people": {"lower": 12, "upper": 41, "identities_with_head": 38, "at_once_max": 14,
+                                "pairs": {"measured_apart": 310, "called_different": 6, "out_of_reach": 1}}}},
         "tasks": {"tasks_created": 52, "dedupe_skipped": 7},
     }
     durations = {"ingest": 41, "detect": 2480, "calibration": 95, "align": 310, "tracklets": 188, "solve": 420, "tasks": 6}
@@ -335,6 +358,12 @@ def fake_state(workspace: Workspace, *, running: bool = False) -> None:
                        ("info", "[tasks] 52 tasks created, 7 deduplicated"), ("warning", "[align] felix-4 offset unstable over 10 min"),
                        ("info", "[detect] 35099 frames x 7 cameras in 41m")]:
         db.execute("INSERT INTO events(time, level, stage, message) VALUES (?, ?, ?, ?)", (now - 600 - 60 * len(text) % 500, kind, "", text))
+    db.set_meta("task_phase", {
+        "round": 2, "phase": "head", "why": "42% of the head detections are in settled identities (gate 80%); 17 head question(s) are open",
+        "text": "Head phase: joining long tracks. 53 other questions wait (28 cross-camera matches, 19 single-camera pieces, 6 double poses).",
+        "waiting": {"association": 28, "unassigned": 19, "pose_ownership": 6}, "waiting_total": 53, "head_rounds": 1,
+        "max_head_rounds": 6, "coverage_gate": 0.8, "settled_share": 0.4186, "created_by_class": {"head": 17, "tail": 5},
+        "head_detections_at_stake": 395_000, "answers_applied": 31})
     if running:
         run_id = db.start_stage("solve", 3, "running-demo")
         _insert_round(db, 3, now - 400, None, "human_answers", {})
