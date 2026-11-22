@@ -87,6 +87,12 @@ assumes a value to close an unknown. Each round's open set is recorded; a round 
 not shrink it is flagged on the dashboard, because the recursion is only justified while
 it converges.
 
+An answer closes its question. After every solve the stage checks that (`answer_check` in
+the round's `solve.json`, counted in the stage's metrics and message): answered questions
+that are open all the same, and human constraints the solution does not honour. Where the
+solver cannot do what an answer says, it asks about what stands in the way (two poses of
+one camera: pose ownership; another answer: an `answer_conflict`), not the question again.
+
 ## Layout
 
 ```
