@@ -19,13 +19,16 @@ from __future__ import annotations
 
 import collections
 import json
+import os
 import pickle
 import sys
 from dataclasses import replace
 from pathlib import Path
 
-import numpy as np
-from scipy.optimize import linear_sum_assignment
+sys.path.insert(0, os.getcwd())  # Autofit's imports are flat: run from its repository root
+
+import numpy as np  # noqa: E402
+from scipy.optimize import linear_sum_assignment  # noqa: E402
 
 from streaming.global_track_merger import _DEFAULT_REID_CONFIG
 from streaming.rerun_global_tracking import _MIN_TRACK_LENGTH, _SEND_EVERY, _DirectGlobalTrackMerger
