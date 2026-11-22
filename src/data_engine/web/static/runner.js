@@ -1000,8 +1000,7 @@ function buildReference(ctx, task, sizes) {
     outcome: status,  // what the answer will do: shown in the footer, where it stays visible
     hints: mode === 'person' ? [['1', 'real person'], ['2', 'not a person'], ['U', 'unsure'], ['X M N Q P', 'flag the image under the pointer']]
       : [['1-9', multiple ? 'same / different / unsure (several can be same)' : 'same / different / unsure'], ['Shift+1-9', 'this one, the rest different'], ['U', 'unsure for the rest'], ['X M N Q P', 'flag the image under the pointer'],
-        ...(betterKeyList ? [[betterKeyList, 'which is better, once "one person"']] : []),
-        ...(preselect ? [['Enter', 'confirm the pre-selected answer']] : [])],
+        ...(betterKeyList ? [[betterKeyList, 'which is better, once "one person"']] : [])],
     help: mode === 'person' ? [['1', 'A real person'], ['2', 'Not a person'], ['U', 'Unsure'], ...flagHelp]
       : [['1 ... 6', `Cycle that candidate: ${LABEL.same.toLowerCase()}, ${LABEL.different.toLowerCase()}, unsure`], ['Shift + 1 ... 6', 'That candidate is the person; undecided others become different'], ['U', 'Mark every undecided candidate "unsure"'], ...(betterKeyList ? [[betterKeyList, 'Which is better, once the answer is "one person": the letter of the better pose (the row under the answer)']] : []), ...flagHelp],
     onKey(e) {
