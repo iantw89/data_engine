@@ -156,6 +156,60 @@ def test_a_human_confirmation_closes_the_moment():
     assert result["entries"][0]["status"] == "verified" and "human" in result["entries"][0]["stay_cues"]
 
 
+def same_across(world: World, who: int, before_t: int = 20, after_t: int = 380) -> tuple[list, list]:
+    """A person's "same" between a detection of ``who`` before the moment and one after it (camera 0)."""
+    camera = world.cameras[0]
+    before = int(np.flatnonzero((world.row_identity[0] == who) & (camera.t == before_t))[0])
+    after = int(np.flatnonzero((world.row_identity[0] == who) & (camera.t == after_t))[0])
+    return [(0, before)], [(0, after)]
+
+
+def checked(world: World, same: list) -> dict:
+    return swap_check.check(world.scene, world.row_identity, world.tr_identity, world.tr_t, world.tr_root,
+                            world.tr_xyz, RECIPE_SWAP, same_rows=same)["entries"][0]
+
+
+def test_the_answer_about_one_of_the_two_closes_the_moment():
+    """The question shows ONE identity before and both after. "It stays" is a "same" across the moment for that
+    identity only - and the moment was asked again in every round, because both identities were required."""
+    world = passing_world()
+    world.exchange_labels(1, 2, T // 2)
+    assert checked(world, [])["status"] == "flagged"
+    for who in (1, 2):  # after a confirmed swap the re-labelled person can be either of the pair
+        entry = checked(world, [same_across(world, who)])
+        assert entry["status"] == "verified" and entry["human_same"] == [who] and "human" in entry["stay_cues"]
+        assert entry["machine_status"] == "flagged" and entry["swap_cues"]  # what the cues said is kept
+        assert "reference_keys" not in entry  # nothing to show: no question
+
+
+def test_a_same_that_does_not_span_the_moment_closes_nothing():
+    world = passing_world()
+    world.exchange_labels(1, 2, T // 2)
+    entry = checked(world, [same_across(world, 1, before_t=20, after_t=150)])  # both before the pass at t = 200
+    assert entry["status"] == "flagged" and "human_same" not in entry
+
+
+def test_a_person_overrules_an_exchange_of_places():
+    """Position continuity says the two tracks exchanged places; a person who compared the images says the
+    track stayed on its person. The answer stands, and the moment is not asked a second time."""
+    world = World({1: line((0, 0, 1), (0.2, 0, 1)), 2: line((0.8, 0, 1), (0.9, 0, 1))}, {1: 1.0, 2: 1.0})
+    world.exchange_labels(1, 2, 150)
+    entry = checked(world, [same_across(world, 1)])
+    assert entry["kind"] == "exchange" and entry["status"] == "verified" and entry["machine_status"] == "flagged"
+    assert entry["swap_cues"][0] == "exchanged places" and entry["stay_cues"][-1] == "human"
+
+
+def test_only_the_survivor_can_be_confirmed_at_an_ending():
+    present = {1: np.ones(T, bool), 2: np.arange(T) < 200}
+    world = World({1: line((0, 0, 1), (0, 0, 1)), 2: line((3, 0, 1), (-2.6, 0, 1))}, {1: 1.0, 2: 1.2}, present=present)
+    ending = next(e for e in world.check()["entries"] if e["kind"] == "ending")
+    index = SimpleNamespace(scene=world.scene)
+    survivor = [same_across(world, 1, before_t=150, after_t=250)]
+    ended = [same_across(world, 2, before_t=100, after_t=199)]  # the track that ended has no "after"
+    assert swap_check.human_verified(index, ending, survivor, world.row_identity) == [1]
+    assert swap_check.human_verified(index, ending, ended, world.row_identity) == []
+
+
 def test_verdict_rules():
     quiet = {"tracklet": {"contradict": 0, "agree": 0}}
     judge = lambda **cues: swap_check.judge({**quiet, **cues}, RECIPE_SWAP)["status"]  # noqa: E731
