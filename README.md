@@ -47,6 +47,17 @@ Then open <http://127.0.0.1:8600>: the dashboard shows the state of every datase
 pipeline, the open unknowns and the human tasks; **Review tasks** opens the task runner.
 After answering, press **Run next round** (or `data-engine run <dataset>` again).
 
+**Head first.** The questions about long, clear tracks come first: while less than 80% of the
+*head* detections (clear views of people seen by two or more cameras) lie in settled
+identities, a round asks the head questions - who a long track is - largest stake first, and
+only a tenth of the round goes to everything else. The dashboard ("Head first") shows the
+coverage against the gate, how many people the tracks could be (a range estimated from the
+tracks; nobody enters a number), and the phase with its reason; the task runner shows the
+phase above every task ("Head phase: joining long tracks. 342 other questions wait"). What
+waits stays listed as open. A cross-camera match whose only candidate has strong pose evidence
+opens with that candidate pre-selected as "same" and says why: check the images and press
+Enter, or change the answer.
+
 In a task, the **Time** slider (keys `,` `.` one step of 0.1 s, `<` `>` one second, `;` back) moves
 every image earlier or later, up to 10 s, each along the single-camera tracklet of its person:
 what happened before and after the moment in question, e.g. someone walking into or out of an
@@ -75,6 +86,7 @@ A pilot on a slice of a recording uses a tagged workspace:
 | `data-engine tasks DATASET` | List human tasks |
 | `data-engine serve` | Web dashboard and task runner |
 | `data-engine reid-finetune DATASET [--round N]` | Fine-tune the re-identification model on this recording (GPU, a few minutes; explicit). It only orders candidates and offers guesses |
+| `data-engine triage-rule DATASET [--resume \| --revoke]` | State and evidence of the rule that closes single-camera triage questions as "a person seen by one camera"; `--resume` after a suspension, `--revoke` switches it off and re-opens what it closed |
 | `data-engine publish DATASET` | Build and validate label-set drafts at 10 Hz (every frame); publish only when enabled |
 
 ## How it decides when it is done
@@ -82,7 +94,11 @@ A pilot on a slice of a recording uses a tagged workspace:
 Every stage reports the **complete set of things it could not decide** (the *unknown
 ledger*). A dataset is complete when no unknown is open: each one is resolved by a machine
 rule, resolved by a human answer, or explicitly marked *undeterminable* (occluded, out of
-view, too little evidence to measure). The engine never interpolates, extrapolates or
+view, too little evidence to measure). One machine rule rests on the reviewers' own answers:
+after 60 triage answers "a person" in a row on a recording, single-camera pieces are closed
+as "a person seen by one camera, identity unknown" - recorded as `machine:triage_rule`, never
+as a human answer; a tenth stays asked as an audit, and an audit answered anything else
+suspends the rule and re-opens what it closed (shown as an alert on the dashboard). The engine never interpolates, extrapolates or
 assumes a value to close an unknown. Each round's open set is recorded; a round that does
 not shrink it is flagged on the dashboard, because the recursion is only justified while
 it converges.
@@ -97,8 +113,10 @@ src/data_engine/
   config.py        site paths and the frozen machine recipe (hashed into every manifest)
   stages/          ingest, detect, calibration, align, tracklets, autofit, solve, recover, tasks, publish
   workers/         steps that run in another repository's interpreter (TensorRT, catalog, label store)
-  solve/           evidence, clustering, 3D tracks, refinement, identity, swap check, coverage recovery
+  solve/           evidence, clustering, 3D tracks, refinement, identity, swap check, coverage recovery,
+                   head measure (clear multi-view detections: coverage, stake per question, people range)
   tasks/apply.py   answers -> constraints
+  tasks/triage_rule.py  single-camera triage closed by rule, with warm-up, audit and suspension
   reid_finetune/   the recording's own re-identification model: training data from the solution, fine-tuning, embedding
   web/             dashboard + task runner (FastAPI, static JS)
 tests/             pytest (no GPU or recordings needed, except the calibration file for geometry tests)
