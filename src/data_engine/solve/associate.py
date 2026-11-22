@@ -75,7 +75,8 @@ def associate(scene: Scene, recipe: dict, *, step: int = 1, window: int = 20, ma
     Each pass builds atoms from the current cuts, pools evidence, grows components, then
     looks for identity switches by consensus; new cuts trigger another pass. ``constraints``
     maps human evidence onto the current atoms: ``(atom_rows, atom_camera) -> (must_link,
-    cannot_link, duplicates)`` as atom-index pairs. ``cuts`` seeds human-confirmed splits.
+    cannot_link, duplicates[, evidence links[, one_pose]])`` as atom-index pairs (``one_pose``: the test of
+    ``cluster.agglomerate``). ``cuts`` seeds human-confirmed splits.
     """
     association = recipe["association"]
     samples = samples if samples is not None else evidence.pair_samples(scene, recipe, step=step)
@@ -93,10 +94,11 @@ def associate(scene: Scene, recipe: dict, *, step: int = 1, window: int = 20, ma
         mapped = constraints(atom_rows, atom_camera) if constraints else ([], [], [], [])
         must_link, cannot_link, duplicates = mapped[:3]
         evidence_links = mapped[3] if len(mapped) > 3 else []
+        one_pose = mapped[4] if len(mapped) > 4 else None  # do two pieces of one camera show one pose where they overlap
         components.duplicates = {(min(a, b), max(a, b)) for a, b in duplicates}
         solution = cluster.agglomerate(edges, components, min_samples=min_samples,
                                        margin=association["margin_f2"], must_link=must_link,
-                                       cannot_link=cannot_link, evidence_links=evidence_links)
+                                       cannot_link=cannot_link, evidence_links=evidence_links, one_pose=one_pose)
         _, dense = np.unique(solution.labels, return_inverse=True)
         added, new_events = cluster.refine_cuts(cells, atoms, dense)
         if not added or iteration == max_passes:

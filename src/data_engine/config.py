@@ -98,6 +98,18 @@ RECIPE: dict[str, Any] = {
         # .025 box height, runner-up margin >= .05. NEW: evidence is accumulated per pair.
         "min_shared_frames": 10, "accept_p80_px": 5.0, "accept_p80_rel": 0.025,
         "review_p80_px": 10.0, "review_p80_rel": 0.05, "margin": 0.05, "margin_f2": 0.25,
+        # NEW 2026-11-22 (solve/pipeline.one_pose_test, experiments/reasks): a person's "same" joins two groups
+        # of pieces although one camera shows both at some instants, when at every such instant the two
+        # detections show one pose - the detector reported the person twice while the single-camera tracker
+        # handed over from one box to the other. The measure and both numbers are those publication uses for
+        # two readings of one pose (workers/publish_dm.same_pose): median distance of the body joints both
+        # detections found, as a share of the (smaller) box height. Golden: of 15,326 pairs of two different
+        # people with overlapping boxes in one frame none is within 10% (closest 11%; experiments/reasks/
+        # pose_gate.py). Felix, round 19: of the 33 overlaps behind held answers, 1 to 8 frames long, 5 are
+        # within 5% at every frame, 15 within 10%, 26 within 20% - the others are joined by the identity
+        # step only (the piece carries the identity, stages/solve.identified). Machine links are not
+        # affected: for them one camera at one instant is still one person.
+        "double_detection": {"pose_tolerance": 0.05, "min_joints": 4},
     },
     "refine": {
         # NEW, adopted 2026-11-18 on the golden bench (see docs/DESIGN.md decision log).

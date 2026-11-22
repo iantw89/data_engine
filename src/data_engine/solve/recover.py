@@ -36,6 +36,12 @@ class Labels:
     source: list[np.ndarray] = None  # per camera (M,) uint8: how the row got its label
     rejected: list[np.ndarray] = None  # per camera (M,) bool: a human said this is not a person
     duplicate_of: list[np.ndarray] = None  # per camera (M,) int32: component this row is a second detection of
+    # What people said about pairs of detections, on raw rows ((camera index, row) lists per side): "one person
+    # detected twice" and "different people". ``forbidden`` / ``duplicates`` say the same for tracklet pieces;
+    # a detection without a tracklet (attached to a track by projection) is in no piece, and an answer about it
+    # reaches the solver only through these.
+    said_duplicate: list = field(default_factory=list)
+    said_different: list = field(default_factory=list)
 
     SOURCE = {"none": 0, "pairwise": 1, "colocated": 2, "projection_atom": 3, "projection_row": 4, "human": 5}
 
@@ -49,6 +55,16 @@ class Labels:
 
     def next_label(self) -> int:
         return max((int(lab.max()) for lab in self.label if len(lab)), default=-1) + 1
+
+    def said(self, statements: list, first: int, second: int) -> bool:
+        """Does one of the statements have a detection of component ``first`` on one side and one of
+        ``second`` on the other (as the rows are labelled now)?"""
+        for rows_a, rows_b in statements:
+            labels_a = {int(self.label[c][r]) for c, r in rows_a}
+            labels_b = {int(self.label[c][r]) for c, r in rows_b}
+            if (first in labels_a and second in labels_b) or (second in labels_a and first in labels_b):
+                return True
+        return False
 
     def members(self) -> dict[int, set[int]]:
         """label -> atoms."""
@@ -89,7 +105,13 @@ def occupancy(scene: Scene, labels: Labels) -> dict[tuple[int, int], np.ndarray]
 
 def merge_colocated(scene: Scene, labels: Labels, frames: PersonFrames, *, radius_in: float = 10.0,
                     p80_in: float = 18.0, min_frames: int = 10) -> list[dict]:
-    """Merge components whose measured 3D roots coincide over their common frames."""
+    """Merge components whose measured 3D roots coincide over their common frames.
+
+    Two components that also show one camera at the same time are not merged by the machine: that is two
+    poses claiming one person, a pose-ownership question (``reason: same_camera_overlap``). Its answers are
+    honoured here, on the detections that were judged: "one person detected twice" merges the two
+    components (the camera then holds two detections of the person at those instants; the better one is
+    used for 3D); "two people" keeps them apart for good (``reason: human_different`` - nothing to ask)."""
     measured = np.isfinite(frames.root[:, 0])
     if not measured.any():
         return []
@@ -132,10 +154,13 @@ def merge_colocated(scene: Scene, labels: Labels, frames: PersonFrames, *, radiu
             if first is not None and second is not None and len(np.intersect1d(first, second, assume_unique=True)):
                 clash = True
                 break
-        if clash or any((min(x, y), max(x, y)) in labels.forbidden
-                        for x in members.get(ra, ()) for y in members.get(rb, ())):
+        different = any((min(x, y), max(x, y)) in labels.forbidden
+                        for x in members.get(ra, ()) for y in members.get(rb, ())) \
+            or labels.said(getattr(labels, "said_different", ()), ra, rb)
+        twice = clash and not different and labels.said(getattr(labels, "said_duplicate", ()), ra, rb)
+        if different or (clash and not twice):
             merged.append({"a": ra, "b": rb, "median_in": round(median, 1), "frames": len(distances),
-                           "merged": False, "reason": "same_camera_overlap" if clash else "human_different"})
+                           "merged": False, "reason": "human_different" if different else "same_camera_overlap"})
             continue
         parent[rb] = ra
         for camera in scene.cameras:
@@ -148,7 +173,7 @@ def merge_colocated(scene: Scene, labels: Labels, frames: PersonFrames, *, radiu
             labels.source[camera.index][moved] = np.maximum(labels.source[camera.index][moved], Labels.SOURCE["colocated"])
         members.setdefault(ra, set()).update(members.pop(rb, set()))
         merged.append({"a": ra, "b": rb, "median_in": round(median, 1), "p80_in": round(p80, 1),
-                       "frames": len(distances), "merged": True})
+                       "frames": len(distances), "merged": True, **({"human_duplicate": True} if twice else {})})
     return merged
 
 
@@ -184,7 +209,8 @@ def merge_handoffs(scene: Scene, labels: Labels, frames: PersonFrames, *, max_ov
             first, second = occupied.get((a, camera.index)), occupied.get((b, camera.index))
             if first is not None and second is not None and len(np.intersect1d(first, second, assume_unique=True)):
                 return True
-        return any((min(x, y), max(x, y)) in labels.forbidden for x in members.get(a, ()) for y in members.get(b, ()))
+        return any((min(x, y), max(x, y)) in labels.forbidden for x in members.get(a, ()) for y in members.get(b, ())) \
+            or labels.said(getattr(labels, "said_different", ()), a, b)
 
     by_label = {s.label: s for s in summaries}
     # rows of every component per camera, for the tracklet-continuity test
@@ -460,8 +486,17 @@ def projection_attach(scene: Scene, labels: Labels, frames: PersonFrames, *, min
         for c, r, l, tt in row_matches:
             per_row.setdefault((c, r), set()).add(l)
             per_slot.setdefault((c, l, tt), set()).add(r)
+        # A detection a person called someone else than a detection of this track is never attached to it. (A
+        # detection without a tracklet is in no piece, so the pieces' ``forbidden`` pairs do not cover it.)
+        not_with: dict[tuple[int, int], list[tuple[int, int]]] = {}
+        for rows_a, rows_b in getattr(labels, "said_different", ()):
+            for one, others in ((rows_a, rows_b), (rows_b, rows_a)):
+                for row in one:
+                    not_with.setdefault((int(row[0]), int(row[1])), []).extend(others)
         for c, r, l, tt in row_matches:
             if len(per_row[(c, r)]) != 1 or len(per_slot[(c, l, tt)]) != 1:
+                continue
+            if any(int(labels.label[oc][orow]) == l for oc, orow in not_with.get((c, r), ())):
                 continue
             taken = occupied.get((l, c))
             if taken is not None and tt in taken:

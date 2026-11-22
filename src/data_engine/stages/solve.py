@@ -37,7 +37,9 @@ from ..workspace import stable_hash
 # Layout of the kept association AND the code that builds it: a change makes every kept state unusable. Raise
 # it whenever associate_and_refine would group differently on the same inputs (the key hashes inputs, not code).
 # 2: re-identification answers no longer join detections (commit 351e98c); states kept before that still had them.
-STATE_VERSION = 2
+# 3: a person's "same" joins across a double detection, a "duplicate" / "different" about a detection without a
+#    tracklet takes effect, and held answers carry the pieces that clash (2026-11-22).
+STATE_VERSION = 3
 ASSOCIATION_RECIPE = ("geometry", "association", "refine")  # what associate_and_refine and the alignment check read
 
 
@@ -81,6 +83,29 @@ def multi_camera(scene: Scene, labels: recover.Labels) -> np.ndarray:
     for label, cameras in recover.camera_counts(scene, labels).items():
         multi[label] = len(cameras) >= 2
     return multi
+
+
+def identified(scene: Scene, solved: Solved) -> np.ndarray:
+    """Per component: does it carry its identity in the solution?
+
+    A component seen by two cameras does (a 3D track). So does a component a person's answer joined to such
+    a track's identity (``Links.accepted``, source "human"): a single-camera piece a reviewer assigned. The
+    association may have been unable to take the piece into the track itself - the track already has a
+    detection of that camera at some of its instants - but who it shows was said by a person, and the
+    identity step joined it. Without this the piece stayed without identity, counted as free, and was asked
+    about again in every round. It has no 3D positions of its own (one view cannot measure them)."""
+    multi = multi_camera(scene, solved.labels)
+    identity = solved.identity_of_label
+    known = min(len(multi), len(identity))
+    tracked = {int(identity[label]) for label in np.flatnonzero(multi[:known]) if identity[label] >= 0}
+    result = multi.copy()
+    for link in solved.links.accepted:
+        if link.get("source") != "human":
+            continue
+        for label in (int(link["from"]), int(link["to"])):
+            if 0 <= label < known and int(identity[label]) in tracked:
+                result[label] = True
+    return result
 
 
 def recovered_positions(context: Context, scene: Scene, associated: Associated) -> dict | None:
@@ -262,6 +287,10 @@ def load_constraints(context: Context, scene: Scene) -> tuple[Constraints, dict]
     constraints = Constraints()
     used = {"same": 0, "different": 0, "duplicate": 0, "not_person": 0, "split": 0, "undeterminable": 0, "bad_pose": 0}
     resolved_keys: set[str] = set()
+    # The same keys by what the answer closed: a single-camera piece ("a real person seen by this camera only",
+    # "none of the tracked people") or the start of a track ("nobody tracked before"). ``extract_unknowns`` closes
+    # those questions also when the pieces were cut differently since (it looks for the judged detection).
+    closed: dict[str, set[str]] = {"piece": set(), "start": set()}
     for row in context.db.constraints():
         kind = row["kind"]
         a, b = rows(row["a"]) if kind in used else [], rows(row["b"]) if kind in used else []
@@ -275,6 +304,12 @@ def load_constraints(context: Context, scene: Scene) -> tuple[Constraints, dict]
             constraints.different.append((a, b))
             if row["detail"].get("image_flag") == "other_person":
                 constraints.flagged.append((a, b))
+                if row["detail"].get("task_type") == "detection_triage":
+                    # "Someone else" is a clean detection of another person. Said in a triage ("is this a real
+                    # person, seen by this camera only?") it answers the same question for that image's piece:
+                    # it is not asked again as a triage of its own.
+                    resolved_keys.update(row["a"])
+                    closed["piece"].update(row["a"])
         elif kind == "duplicate" and a and b:
             constraints.duplicate.append((a, b))
             constraints.same.append((a, b))
@@ -305,10 +340,15 @@ def load_constraints(context: Context, scene: Scene) -> tuple[Constraints, dict]
                 constraints.different.append((a, b))
         elif kind == "undeterminable":
             resolved_keys.update(row["a"])
+            reason, task_type = row["detail"].get("reason"), row["detail"].get("task_type")
+            if task_type in ("detection_triage", "cross_view_match") or reason in ("single_view_person", "none_of_candidates"):
+                closed["piece"].update(row["a"])
+            elif task_type == "reidentify" or reason == "no_predecessor":
+                closed["start"].update(row["a"])
         else:
             continue
         used[kind] += 1
-    return constraints, {"used": used, "resolved_keys": resolved_keys}
+    return constraints, {"used": used, "resolved_keys": resolved_keys, "closed": closed}
 
 
 def representative_keys(scene: Scene, camera_index: int, rows: np.ndarray, count: int = 3, *,
@@ -641,6 +681,245 @@ def human_unknowns(solved: Solved, constraints: Constraints) -> dict[str, list[d
     return {"tracklet_purity": purity, "pose_quality": quality}
 
 
+def held_answers(solved: Solved, resolved_keys: set[str] = frozenset()) -> dict:
+    """A person's "same" that neither the association (``Solution.blocked``, source "human") nor the identity
+    step could apply, as the unknowns that say what stands in its way - instead of the question the person
+    already answered. (Most answers the association holds are applied by the identity step: the two tracks
+    become one identity, ``identified``.)
+
+    * The two groups of pieces show one camera at the same instants with poses that differ: one person
+      detected twice, or two people? A ``pose_ownership`` unknown about that pair of detections. "One person"
+      lets the join through (a confirmed duplicate may share instants); "two people" keeps the two apart.
+    * A person's "different" stands between the two groups: two answers contradict each other as the
+      engine has the pieces. The "different" stands, the "same" is held: an ``answer_conflict`` unknown.
+
+    Returns {"pose_ownership": [...], "answer_conflict": [...], "atoms": pieces whose answer is held}."""
+    scene, labels, association = solved.scene, solved.labels, solved.association
+    found = {"pose_ownership": [], "answer_conflict": [], "atoms": set()}
+    subjects = set()
+    carries, identity = identified(scene, solved), solved.identity_of_label
+
+    def piece(atom: int) -> tuple[int, np.ndarray]:
+        camera_index = int(association.atom_camera[atom])
+        rows = association.atom_rows[atom]
+        return camera_index, rows[scene.cameras[camera_index].t[rows] >= 0]
+
+    def label_of(atom: int) -> int:
+        camera_index, rows = piece(atom)
+        return int(labels.label[camera_index][rows[0]]) if len(rows) else -1
+
+    def shared(pair) -> np.ndarray:
+        (camera_index, rows_a), (_, rows_b) = piece(int(pair[0])), piece(int(pair[1]))
+        t = scene.cameras[camera_index].t
+        return np.intersect1d(t[rows_a], t[rows_b])
+
+    for entry in association.solution.blocked:
+        if entry.get("source") != "human":
+            continue
+        a, b = int(entry["a"]), int(entry["b"])
+        if label_of(a) >= 0 and label_of(a) == label_of(b):
+            continue  # joined after all by a later step
+        if min(label_of(a), label_of(b)) >= 0 and carries[label_of(a)] and carries[label_of(b)] \
+                and identity[label_of(a)] == identity[label_of(b)] >= 0:
+            continue  # the identity step joined the two tracks: the answer took effect, nothing is in its way
+        (camera_a, rows_a), (camera_b, rows_b) = piece(a), piece(b)
+        if not len(rows_a) or not len(rows_b):
+            continue
+        found["atoms"].update((a, b))
+        if entry["reason"].endswith("same_camera_overlap") and entry.get("clash"):
+            # The pair of pieces that shares the most instants stands for the clash; one question per pair.
+            first, second = max(entry["clash"], key=lambda pair: len(shared(pair)))
+            instants = shared((first, second))
+            if not len(instants):
+                continue
+            found["atoms"].update((int(first), int(second)))
+            (camera_index, rows_first), (_, rows_second) = piece(int(first)), piece(int(second))
+            camera = scene.cameras[camera_index]
+            t = int(instants[len(instants) // 2])
+            keys = [camera.detections.key(int(rows[camera.t[rows] == t][0])) for rows in (rows_first, rows_second)]
+            subject = f"pose_ownership:{keys[0]}|{keys[1]}"
+            if subject in subjects or resolved_keys & set(keys):
+                continue
+            subjects.add(subject)
+            found["pose_ownership"].append({
+                "subject": subject, "severity": float(len(instants)),
+                "detail": {"camera": camera.camera, "t": t, "keys": keys, "frames_shared": int(len(instants)),
+                           "components": [label_of(int(first)), label_of(int(second))], "median_distance_in": None,
+                           "held_answer": True,
+                           "why": "a reviewer said two pieces of track are one person, but this camera shows both "
+                                  f"at the same time ({len(instants)} frame{'s' if len(instants) != 1 else ''}) with "
+                                  "poses that differ: either the person is detected twice here, or one of the "
+                                  "two is somebody else. The join is held until this is answered",
+                           "resolve_by": "a human says whether the two poses are one person (duplicate) or two"}})
+        elif entry["reason"].endswith("contradicted"):
+            keys = [scene.cameras[c].detections.key(int(rows[len(rows) // 2]))
+                    for c, rows in ((camera_a, rows_a), (camera_b, rows_b))]
+            subject = f"answer_conflict:{keys[0]}|{keys[1]}"
+            groups = ("groups", *sorted((label_of(a), label_of(b))))  # one conflict per pair of tracks
+            if subject in subjects or groups in subjects or resolved_keys & set(keys):
+                continue
+            subjects.update((subject, groups))
+            found["answer_conflict"].append({
+                "subject": subject, "severity": float(min(len(rows_a), len(rows_b))),
+                "detail": {"conflict": "same_vs_different", "keys": keys,
+                           "cameras": [scene.cameras[camera_a].camera, scene.cameras[camera_b].camera],
+                           "t": int(scene.cameras[camera_a].t[rows_a[len(rows_a) // 2]]),
+                           "components": [label_of(a), label_of(b)],
+                           "why": "a reviewer said these two pieces of track are one person, and a reviewer said "
+                                  "detections of the same two groups of pieces are different people. Both cannot "
+                                  "hold for the pieces as the engine has them: the 'different' stands and the "
+                                  "'same' is held. One of the pieces holds two people, or one answer is wrong",
+                           "resolve_by": "no question is built for this yet: look at the two pieces (a continuity "
+                                         "check of each), or correct one of the answers"}})
+    return found
+
+
+# --------------------------------------------------------------------------- did the answers take effect
+
+# The unknown kinds a task type answers. An answered question "is still open" when an open unknown of such a
+# kind has the task's subject, or is anchored on one of the detections the task's reference showed.
+ANSWERS = {"cross_view_match": ("association",), "reidentify": ("identity_link", "identity_conflict"),
+           "swap_check": ("identity_swap",), "detection_triage": ("unassigned",), "pose_ownership": ("pose_ownership",),
+           "continuity": ("tracklet_purity",)}
+
+
+def violated_constraints(rows: list[dict], scene: Scene, solved: Solved) -> dict:
+    """Human constraints (database rows: id, kind, a, b, detail, task_id) that the solution does not honour.
+
+    A detection's person is its identity, or its component while that has no identity (a single-camera piece);
+    a detection in no component is not judged. ``same`` / ``duplicate``: the detections named are in more than
+    one person. ``different`` / ``split``: a detection of one side shares a person with one of the other.
+    ``not_person``: the detection is still in a track. Other kinds say nothing a solution could violate.
+    {"checked", "violated", "by_kind", "items": [{"id", "kind", "task", "why"}]}"""
+    labels, identity = solved.labels, solved.identity_of_label
+    multi = identified(scene, solved)
+    index = {camera.camera: camera for camera in scene.cameras}
+
+    def people(keys) -> set:
+        found = set()
+        for key in keys:
+            try:
+                camera, frame, det = parse_det_key(key)
+                row = index[camera].detections.row(frame, det)
+            except (KeyError, ValueError, IndexError):
+                continue
+            label = int(labels.label[index[camera].index][row])
+            if label >= 0:
+                found.add(("identity", int(identity[label])) if multi[label] and identity[label] >= 0 else ("component", label))
+        return found
+
+    checked, items, by_kind = 0, [], {}
+    for row in rows:
+        kind, why = row["kind"], None
+        if kind not in ("same", "duplicate", "different", "split", "not_person"):
+            continue
+        a, b = people(row["a"]), people(row["b"])
+        if kind in ("same", "duplicate"):
+            if not a or not b:
+                continue
+            checked += 1
+            if len(a | b) > 1:
+                loose = sum(1 for what, _ in a | b if what == "component")
+                why = f"the detections are in {len(a | b)} tracks" + (f" ({loose} of them a single-camera piece without identity)" if loose else "")
+        elif kind in ("different", "split"):
+            if not a or not b:
+                continue
+            checked += 1
+            if a & b:
+                why = "detections of both sides are in one track"
+        else:
+            checked += 1
+            if a:
+                why = "the detection is still in a track"
+        if why:
+            name = "different (someone else flag)" if row["detail"].get("image_flag") == "other_person" else kind
+            by_kind[name] = by_kind.get(name, 0) + 1
+            items.append({"id": int(row["id"]), "kind": name, "task": row.get("task_id"), "why": why})
+    return {"checked": checked, "violated": len(items), "by_kind": by_kind, "items": items}
+
+
+def answer_check(db, scene: Scene, solved: Solved, unknowns: dict[str, list[dict]]) -> dict:
+    """The discrepancy measures of a solve: did what people answered take effect?
+
+    ``still_open``   questions whose answer was applied and decided something, and whose unknown is open
+                     all the same (same subject, or anchored on a detection the question's reference showed):
+                     the engine would ask again what it was told. Counted by kind and listed with the task and,
+                     where known, the reason. Should be zero.
+    ``left_open``    the same for answers that decided nothing on purpose ("unsure", "keep open", "none of
+                     these" while further candidates are held back): open is what the answer said.
+    ``constraints``  ``violated_constraints``: human constraints the solution does not honour, by kind."""
+    from ..tasks.apply import outcome
+
+    constraints = violated_constraints(db.constraints(), scene, solved)
+    broken: dict[int, list[dict]] = {}
+    for item in constraints["items"]:
+        if item["task"] is not None:
+            broken.setdefault(int(item["task"]), []).append(item)
+    by_subject: dict[str, tuple[str, dict]] = {}
+    by_key: dict[tuple[str, str], list[dict]] = {}
+    for kind, items in unknowns.items():
+        for item in items:
+            by_subject[item["subject"]] = (kind, item)
+            detail = item.get("detail") or {}
+            if kind in ("pose_ownership", "tracklet_purity") or detail.get("policy") or detail.get("policy_question"):
+                continue  # a pair or a strip of detections, or a policy: the subject is the question
+            anchors = set(detail.get("reference_keys") or []) | {item["subject"].split(":", 1)[-1].split("|")[0]}
+            for key in anchors:
+                by_key.setdefault((kind, key), []).append(item)
+    still, left = [], []
+    for task in sorted(db.tasks(status="applied"), key=lambda task: task["id"]):
+        kinds = ANSWERS.get(task["type"], ())
+        if task["type"] == "reidentify":  # the question about a held join is a question of its own
+            kinds = ("identity_conflict",) if task["payload"].get("conflict") else ("identity_link",)
+        found = {}
+        if task["subject"] in by_subject:
+            found[task["subject"]] = by_subject[task["subject"]]
+        for kind in kinds:
+            for key in task["payload"].get("reference_keys") or []:
+                for item in by_key.get((kind, key), []):
+                    found.setdefault(item["subject"], (kind, item))
+        if not found:
+            continue
+        try:
+            said = outcome(task)
+        except Exception as exc:  # an answer this code cannot read is reported, never fatal to a solve
+            said = {"decided": True, "constraints": [], "error": f"{type(exc).__name__}: {exc}"}
+        answer = task.get("answer") or {}
+        verdicts = list((answer.get("candidates") or {}).values()) + [answer.get("choice"), answer.get("verdict")]
+        verdicts += [flags.get("exclude") for flags in (answer.get("images") or {}).values() if isinstance(flags, dict)]
+        for subject, (kind, item) in found.items():
+            entry = {"task": int(task["id"]), "type": task["type"], "kind": kind, "subject": subject,
+                     "applied_round": task.get("applied_round")}
+            if not said["decided"]:
+                entry["why"] = ("the answer was 'unsure' about an image or a candidate" if "unsure" in verdicts
+                                else "kept open by the operator" if "keep_open" in verdicts
+                                else "none of the candidates shown; further candidates are held back"
+                                if task["payload"].get("more_candidates") else "the answer decided nothing")
+                left.append(entry)
+                continue
+            reasons = [f"constraint {c['id']} ({c['kind']}): {c['why']}" for c in broken.get(int(task["id"]), [])]
+            detail = item.get("detail") or {}
+            if kind == "identity_swap":
+                reasons.append(f"the moment is {detail.get('status')} again (sync {detail.get('span_t')}): no person "
+                               "compared either identity before it with the same identity after it - the tracks or "
+                               "the extent of the moment changed since the answer")
+            if kind == "association" and detail.get("candidates"):
+                reasons.append("the piece is free again; candidates open because: " + ", ".join(sorted(
+                    {str(candidate.get("why_open")) for candidate in detail["candidates"]})))
+            entry["why"] = "; ".join(reasons) or "not known: the unknown is reported again although the answer was applied"
+            still.append(entry)
+
+    def summary(entries: list[dict]) -> dict:
+        """Counted in open unknowns (one question can have been answered in several rounds: ``answers``)."""
+        kinds = {entry["subject"]: entry["kind"] for entry in entries}
+        by_kind: dict[str, int] = {}
+        for kind in kinds.values():
+            by_kind[kind] = by_kind.get(kind, 0) + 1
+        return {"count": len(kinds), "answers": len(entries), "by_kind": by_kind, "items": entries}
+
+    return {"still_open": summary(still), "left_open": summary(left), "constraints": constraints}
+
+
 def merge_same_person(candidates: list[dict]) -> list[dict]:
     """One candidate per track: components the solver joined into one identity are one person to a human.
 
@@ -664,10 +943,13 @@ def merge_same_person(candidates: list[dict]) -> list[dict]:
 
 
 def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[int, list[dict]] | None = None,
-                     avoid: frozenset[str] | set[str] = frozenset(), same: list = ()) -> dict[str, list[dict]]:
+                     avoid: frozenset[str] | set[str] = frozenset(), same: list = (),
+                     closed: dict[str, set[str]] | None = None) -> dict[str, list[dict]]:
     """``ranked``: ``rank_link_candidates`` (without it, candidates are ordered by distance). ``avoid``:
     detections a person left out as "unsure"; other images are shown where there are any. ``same``: the human
-    "same" answers (``Constraints.same``), to show the images that were judged when one of them is held."""
+    "same" answers (``Constraints.same``), to show the images that were judged when one of them is held.
+    ``closed``: ``load_constraints``' keys by what the answer closed ({"piece", "start"}; without it every
+    resolved key counts for both)."""
     scene, labels, association = solved.scene, solved.labels, solved.association
     ranked = ranked or {}
 
@@ -677,8 +959,46 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
     cams = recover.camera_counts(scene, labels)
     multi = {label for label, cameras in cams.items() if len(cameras) >= 2}
     identity = solved.identity_of_label
+    assigned = multi | {int(label) for label in np.flatnonzero(identified(scene, solved))}  # incl. pieces a person assigned
     unknowns: dict[str, list[dict]] = {"association": [], "unassigned": [], "identity_link": [], "pose_ownership": [],
                                        "tracklet_purity": [], "coverage": []}
+    # Answers the association could not apply (``held_answers``): each is its own unknown - about what stands
+    # in its way - and the piece it was given for is not asked about again.
+    held = held_answers(solved, resolved_keys)
+    unknowns["pose_ownership"].extend(held["pose_ownership"])
+    unknowns["answer_conflict"] = held["answer_conflict"]
+    members = labels.members()
+    # The detections a person's closing answer named ("a real person seen by this camera only", "none of the
+    # candidates", "nobody tracked before"), as rows. A question is recognised by a few representative
+    # detections of its piece or track; when the pieces are cut differently in a later solve (other Autofit
+    # tracks, a new cut) those change, although the judged detection still lies in the piece. So a question is
+    # also closed when its piece - or, for a track's start, the track near its start - HOLDS a judged detection.
+    cameras = {camera.camera: camera for camera in scene.cameras}
+
+    def rows_of(keys) -> dict[int, np.ndarray]:
+        found: dict[int, list[int]] = {}
+        for key in keys:
+            try:
+                name, frame, det = parse_det_key(key)
+                found.setdefault(cameras[name].index, []).append(cameras[name].detections.row(frame, det))
+            except (KeyError, ValueError, IndexError):
+                pass  # a policy key, or not a detection of this scene
+        return {index: np.unique(np.asarray(rows, dtype=np.int64)) for index, rows in found.items()}
+
+    judged = rows_of(resolved_keys if closed is None else closed["piece"])
+    judged_starts = rows_of(resolved_keys if closed is None else closed["start"])
+
+    def judged_in(camera_index: int, rows: np.ndarray) -> bool:
+        return camera_index in judged and bool(np.isin(judged[camera_index], rows).any())
+
+    def judged_at_start(label: int, t: int, reach: int = 80) -> bool:
+        """A judged detection of this track within ``reach`` frames of its start (the images of the question are
+        taken within 40 frames of it, and exchanged for a clearer view within another 40)."""
+        for camera_index, rows in judged_starts.items():
+            camera = scene.cameras[camera_index]
+            if ((labels.label[camera_index][rows] == label) & (np.abs(camera.t[rows] - t) <= reach)).any():
+                return True
+        return False
 
     # Hypotheses per free atom: partners from ambiguous pairwise edges and from projection voting.
     atom_label = {}
@@ -732,8 +1052,10 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
         camera_index = int(association.atom_camera[atom])
         camera = scene.cameras[camera_index]
         rows = rows[(labels.atom[camera_index][rows] == atom) & (camera.t[rows] >= 0)]
-        if not len(rows) or atom_label.get(atom, -1) in multi:
+        if not len(rows) or atom_label.get(atom, -1) in assigned:
             continue
+        if atom in held["atoms"]:
+            continue  # a person already said who this is; what keeps the answer from being applied is asked instead
         if (labels.duplicate_of[camera_index][rows] >= 0).mean() > 0.5:
             continue  # a second detection of an already tracked person: nothing to ask
         # ``keys``: the detections the question is anchored on (its closure is recognised by them);
@@ -742,10 +1064,20 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
         subject_key = camera.detections.key(int(rows[0]))
         clear = clear_for(subject_key)
         shown = representative_keys(scene, camera_index, rows, clear=clear) if clear else keys
-        if not keys or resolved_keys & (set(keys) | set(shown)):
+        if not keys:
+            continue
+        closed = bool(resolved_keys & (set(keys) | set(shown))) or judged_in(camera_index, rows)
+        if closed:
+            # Not asked about. It stays in the chain of pieces below: an answer covers the whole chain.
+            loose.setdefault(camera_index, []).append({
+                "rows": rows, "keys": keys, "shown": shown, "t0": int(camera.t[rows[0]]), "t1": int(camera.t[rows[-1]]),
+                "first_box": camera.detections.boxes[rows[0], :4], "last_box": camera.detections.boxes[rows[-1], :4],
+                "closed": True})
             continue
         middle = int(camera.t[rows[len(rows) // 2]])
-        options = hypotheses.get(atom, {})
+        # A person who a reviewer said this piece is NOT is no candidate any more.
+        options = {label: info for label, info in hypotheses.get(atom, {}).items()
+                   if not any((min(atom, other), max(atom, other)) in labels.forbidden for other in members.get(label, ()))}
         if options:
             candidates = [{"component": int(label), "identity": int(identity[label]), **info,
                            "keys": component_keys_at(scene, labels, label, middle, clear=clear)}
@@ -790,6 +1122,8 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
             else:
                 chains.append([piece])
         for chain in chains:
+            if any(piece.get("closed") for piece in chain):
+                continue  # a person answered for one piece of the chain: the same person staying in place
             total = int(sum(len(piece["rows"]) for piece in chain))
             if total < MIN_TASK_DETECTIONS:
                 short[camera.camera] += total
@@ -850,10 +1184,19 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
     brief = {"count": 0, "detections": 0, "examples": []}
     # Links only the recovered positions make decidable, not applied (RECIPE["relink"]["apply"]): later component -> link
     proposed = {link["to"]: link for event in solved.log for link in event.get("links_proposed_after_recovery", [])}
+    # A track a person already identified, whose join is held (it contradicts another answer or the measured
+    # positions): the held join is the open matter (identity_conflict / answer_conflict), not "who is this?".
+    answered_starts = set()
+    for conflict in getattr(solved.links, "conflicts", []):
+        pair = [x for x in (conflict["from"], conflict["to"]) if x in summaries]
+        if len(pair) == 2:
+            answered_starts.add(max(pair, key=lambda x: summaries[x].t_first))  # the later track was the one asked about
     for end in solved.links.open_ends:
         if end["end"] != "start":
             continue
         label = end["component"]
+        if label in answered_starts:
+            continue
         # ``anchor``: what the question is recognised by; ``keys``: what is shown and answered about.
         anchor = component_keys_at(scene, labels, label, end["t"] + 5, count=3, tolerance=40)
         if not anchor:
@@ -862,7 +1205,7 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
         keys = anchor
         if clear or avoid & set(anchor):
             keys = component_keys_at(scene, labels, label, end["t"] + 5, count=3, tolerance=40, avoid=avoid, clear=clear)
-        if resolved_keys & (set(anchor) | set(keys)):
+        if resolved_keys & (set(anchor) | set(keys)) or judged_at_start(label, int(end["t"])):
             continue
         size = identity_size.get(int(identity[label]), 0)
         if size < MIN_IDENTITY_DETECTIONS and "policy:review_short_identities" not in resolved_keys:
@@ -946,7 +1289,27 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
     asked = set()
     for conflict in getattr(solved.links, "conflicts", []):
         if conflict.get("kind") == "different":
-            continue  # held by a person's own "different": nothing to ask
+            # Held by a person's own "different" between the same two tracks: the two answers contradict each
+            # other. Not asked as the original question again; listed as what it is.
+            said = next(((on_label(a, conflict["from"]), on_label(b, conflict["to"])) for a, b in same
+                         if on_label(a, conflict["from"]) and on_label(b, conflict["to"])), None) or \
+                next(((on_label(b, conflict["from"]), on_label(a, conflict["to"])) for a, b in same
+                      if on_label(b, conflict["from"]) and on_label(a, conflict["to"])), None)
+            if said is not None and not resolved_keys & {said[0][0], said[1][0]}:
+                subject = f"answer_conflict:{said[0][0]}|{said[1][0]}"
+                if subject not in {item["subject"] for item in unknowns["answer_conflict"]}:
+                    unknowns["answer_conflict"].append({
+                        "subject": subject, "severity": 1.0,
+                        "detail": {"conflict": "same_vs_different", "keys": [said[0][0], said[1][0]],
+                                   "said_same_keys": [said[0], said[1]],
+                                   "components": [int(conflict["from"]), int(conflict["to"])],
+                                   "why": "a reviewer said these two tracks are one person, and a reviewer said "
+                                          "detections of the same two tracks are different people. The "
+                                          "'different' stands and the join is held: one of the tracks holds two "
+                                          "people, or one answer is wrong",
+                                   "resolve_by": "no question is built for this yet: look at the two tracks, or "
+                                                 "correct one of the answers"}})
+            continue
         x, y = conflict["x"], conflict["y"]
         if (min(x, y), max(x, y)) in asked:
             continue  # several held answers about the same two tracks: one question
@@ -1040,9 +1403,10 @@ def save_solution(context: Context, solved: Solved, notes: dict | None = None) -
     directory = context.workspace.round_dir(context.round)
     arrays = {"cameras": np.array([c.camera for c in scene.cameras]), "component_identity": solved.identity_of_label}
     multi = multi_camera(scene, solved.labels)
+    carries = identified(scene, solved)  # 3D tracks, and single-camera pieces a person assigned to one
     for camera in scene.cameras:
         component = solved.labels.label[camera.index]
-        identity = np.where((component >= 0) & multi[np.clip(component, 0, None)],
+        identity = np.where((component >= 0) & carries[np.clip(component, 0, None)],
                             solved.identity_of_label[np.clip(component, 0, None)], -1).astype(np.int32)
         arrays[f"component_{camera.camera}"] = component
         arrays[f"identity_{camera.camera}"] = identity
@@ -1146,7 +1510,7 @@ def run(context: Context) -> StageResult:
     note_both_orders(context, scene, solved, ranked, link_recipe)
     answered = context.db.tasks(status="answered") + context.db.tasks(status="applied")
     unknowns = extract_unknowns(solved, info["resolved_keys"], ranked=ranked, avoid=flagged_unsure(answered),
-                                same=constraints.same)
+                                same=constraints.same, closed=info["closed"])
     unknowns.update(human_unknowns(solved, constraints))
     (workspace.round_dir(context.round) / "alignment_check.json").write_text(json.dumps(checked, indent=1), encoding="utf-8")
     unknowns["alignment"] = []
@@ -1190,9 +1554,32 @@ def run(context: Context) -> StageResult:
     swaps = swap_unknowns(context, scene, solved, constraints, info["resolved_keys"], recovered)
     unknowns["identity_swap"] = swaps["unknowns"]
     context.log(f"swap check: {swaps['summary']}")
+    # Did the answers take effect? (The discrepancy measures of the round; listed in solve.json.)
+    try:
+        check = answer_check(context.db, scene, solved, unknowns)
+    except Exception as exc:  # a measure of the round: reported, never a reason to lose the solve
+        context.log(f"the check of the answers failed ({type(exc).__name__}: {exc})", level="error")
+        empty = {"count": 0, "answers": 0, "by_kind": {}, "items": []}
+        check = {"still_open": dict(empty), "left_open": dict(empty), "error": f"{type(exc).__name__}: {exc}",
+                 "constraints": {"checked": 0, "violated": 0, "by_kind": {}, "items": []}}
+    log_path = workspace.round_dir(context.round) / "solve.json"
+    log = json.loads(log_path.read_text(encoding="utf-8"))
+    log["answer_check"] = check
+    log_path.write_text(json.dumps(log, indent=1, default=int), encoding="utf-8")
+    still, left, broken = check["still_open"], check["left_open"], check["constraints"]
+    context.log(f"answers: {still['count']} applied answers did not close their question {still['by_kind'] or ''}; "
+                f"{left['count']} questions are open because the answer left them open {left['by_kind'] or ''}; "
+                f"{broken['violated']} of {broken['checked']} human constraints are not honoured by the solution "
+                f"{broken['by_kind'] or ''}", level="warning" if still["count"] or broken["violated"] else "info")
+    for entry in still["items"][:40]:
+        context.log(f"still open after its answer: task {entry['task']} ({entry['type']}), {entry['subject']}: {entry['why']}",
+                    level="warning")
     head = head_measure(context, solved, unknowns, constraints)
     coverage = coverage_metrics(solved)
     metrics = {"coverage": coverage, "head": head, "constraints_used": info["used"], "alignment_check": alignment_summary,
+               "answer_check": {"answers_still_open": still["count"], "still_open_by_kind": still["by_kind"],
+                                "left_open_by_the_answer": left["count"], "constraints_checked": broken["checked"],
+                                "constraints_violated": broken["violated"], "violated_by_kind": broken["by_kind"]},
                "swap_check": swaps["summary"], "association_reused": state is not None,
                "identity_after_recovery": {
                    "recovered_positions_used": identity_event.get("recovered_positions_used", 0),
@@ -1210,6 +1597,9 @@ def run(context: Context) -> StageResult:
         message += f"; {len(after_recovery)} tracks linked through recovered positions"
     elif recovered:
         message += f"; {len(proposed_links)} links proposed for review through recovered positions"
+    if still["count"] or broken["violated"]:
+        message += (f"; {still['count']} answered questions still open, {broken['violated']} human constraints not "
+                    "honoured (solve.json: answer_check)")
     return StageResult(metrics=metrics, message=message, outputs=outputs,
                        inputs={"constraints": info["used"], "evidence_step": 2 if long_recording else 1},
                        unknowns=unknowns)

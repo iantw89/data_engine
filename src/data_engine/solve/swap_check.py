@@ -32,6 +32,21 @@ A crossing is ``flagged`` when two cues say swap, or one does and none says stay
 ``verified`` when at least two cues say stay and none says swap; ``unverified`` otherwise.
 Flagged and unverified crossings become review questions; nothing is relabelled here.
 
+A person's answer outranks the cues (``human_verified``). The question shows one identity just before the
+moment and both just after. Whatever is answered, the answer is recorded on the detections shown, and after
+the next solve one of the two identities of the moment is held together across it by a human "same":
+
+* "stays" - the identity that was asked about;
+* "swapped" - the track is cut and re-joined, and the person asked about now carries one identity through
+  the moment (the same "same", on re-labelled tracks);
+* "both" (one person tracked twice afterwards) - the identity asked about, as for "stays".
+
+Two tracks can only have exchanged people if neither of them kept its person. So one identity that a person
+compared before and after the moment, and found the same, settles the moment for the pair, for crossings and
+for exchanges of places alike (there the continuity of the 3D positions says "swapped" and the person, who saw the images, says
+"no"). What the answer does not say - whether the other track changed person - is not a question about this
+pair of tracks. "Neither" cuts the track and marks the reference as judged (``undeterminable``).
+
 Two identities that sit on the same spot for their whole common life are one person tracked
 twice (a duplicate-pose problem with its own unknown kind), not a swap risk; they are counted
 and skipped. A track that *ends* within reach of another that continues is checked like a
@@ -470,6 +485,41 @@ def _human_verified(index: Index, who: int, s: int, e: int, same_rows: list[tupl
     return False
 
 
+def _compared_across(index: Index, who: int, s: int, e: int, same_rows: list[tuple[list, list]],
+                     row_identity: list[np.ndarray]) -> bool:
+    """A person compared this identity before the moment with this identity after it and said "same": one
+    side of the answer lies wholly before the moment, the other wholly after, and both carry the identity.
+    That is the swap question's own answer (reference before, candidate after), and a re-identification across
+    the moment; an answer about detections spread over one single-camera piece is not such a comparison."""
+    for first, second in same_rows:
+        sides = []
+        for rows in (first, second):
+            sides.append([int(index.scene.cameras[camera_index].t[row]) for camera_index, row in rows
+                          if row_identity[camera_index][row] == who])
+        before, after = sides
+        # The moment is the steps from instant s to instant e: a detection AT s is still "before", one at e "after".
+        if before and after and ((max(before) <= s and min(after) >= e) or (max(after) <= s and min(before) >= e)):
+            return True
+    return False
+
+
+def human_verified(index: Index, entry: dict, same_rows: list[tuple[list, list]],
+                   row_identity: list[np.ndarray]) -> list[int]:
+    """The identities of a moment that a person's "same" holds together across it (empty: nobody answered).
+
+    One identity that a person compared before and after the moment is enough to settle it (module
+    docstring): the two tracks did not exchange people if one of them kept its person. As before, the moment
+    is also settled when every party is spanned by some "same" of a person (``_human_verified``): both
+    identities of a crossing, the survivor of an ending (the track that ended has no "after")."""
+    s, e = entry["t"]
+    parties = [entry["a"]] if entry["kind"] == "ending" else [entry["a"], entry["b"]]
+    compared = [who for who in parties if _compared_across(index, who, s, e, same_rows, row_identity)]
+    if compared:
+        return compared
+    spanned = [who for who in parties if _human_verified(index, who, s, e, same_rows, row_identity)]
+    return spanned if len(spanned) == len(parties) and entry["kind"] != "exchange" else []
+
+
 def _keys(index: Index, who: int, lo: int, hi: int, *, nearest_to: int, count: int = 3,
           prefer: list[int] | None = None, clear: dict | None = None, reach: int = 40) -> list[str]:
     """Up to ``count`` detections of an identity in [lo, hi], one per camera, nearest to ``nearest_to``;
@@ -578,10 +628,12 @@ def check(scene: Scene, row_identity: list[np.ndarray], tr_identity: np.ndarray,
         entry = evaluate(index, moment, recipe, embeddings if moment.get("_with_appearance", True) else None)
         a, b = entry["a"], entry["b"]
         s, e = entry["t"]
-        if entry["status"] != "verified" and entry["kind"] != "exchange" and same_rows and \
-                _human_verified(index, a, s, e, same_rows, row_identity) and \
-                (entry["kind"] == "ending" or _human_verified(index, b, s, e, same_rows, row_identity)):
-            entry.update(status="verified", stay_cues=entry["stay_cues"] + ["human"])
+        if entry["status"] != "verified" and same_rows:
+            held = human_verified(index, entry, same_rows, row_identity)
+            if held:
+                # What the cues said stays in the entry (``machine_status``, the cue lists): a person answered.
+                entry.update(machine_status=entry["status"], status="verified", human_same=held,
+                             stay_cues=entry["stay_cues"] + ["human"])
         if entry["status"] != "verified":
             # Reviewer evidence: the reference is identity a just before; candidates are a and b just after.
             prefer = [index.scene.camera_index(c["camera"]) for c in entry["cues"]["contradicting_tracklets"]]
@@ -603,6 +655,7 @@ def check(scene: Scene, row_identity: list[np.ndarray], tr_identity: np.ndarray,
     summary = {**skipped, "moments": len(entries),
                **{kind: kinds.count(kind) for kind in ("crossing", "exchange", "ending")},
                **{status: statuses.count(status) for status in ("verified", "flagged", "unverified")},
+               "verified_by_a_person": sum("human_same" in entry for entry in entries),
                "appearance_available": embeddings is not None}
     return {"entries": entries, "summary": summary}
 

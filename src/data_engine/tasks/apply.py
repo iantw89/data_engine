@@ -350,6 +350,46 @@ def _decision(workspace: Workspace, task: dict, round_number: int) -> tuple[int,
     return 0, False
 
 
+class _Recorded:
+    """Stands in for a workspace's database: takes what an answer would record, writes nothing."""
+
+    def __init__(self):
+        self.added: list[dict] = []
+        self.db = self
+
+    def add_constraint(self, kind, a, b, *, source, round_number, task_id=None, detail=None) -> int:
+        self.added.append({"kind": kind, "a": list(a), "b": list(b or []), "detail": dict(detail or {})})
+        return -len(self.added)
+
+    def constraints(self, kind=None, active_only=True) -> list:
+        return []
+
+    def supersede_constraint(self, constraint_id, by) -> None:
+        pass
+
+    def task_unknown_ids(self, task_id) -> list:
+        return []
+
+    def close_unknown(self, *args, **kwargs) -> None:
+        pass
+
+    def log(self, *args, **kwargs) -> None:
+        pass
+
+
+def outcome(task: dict) -> dict:
+    """What a task's answer says, without recording it: ``{"constraints": [...], "decided": bool}``.
+
+    ``decided``: the answer settles the question (as ``apply_task_answer`` reports it). False for "unsure",
+    "keep open", and "none of these" while the engine holds further candidates back: those answers leave the
+    question open on purpose. The check after a solve (``stages/solve.answer_check``) uses this to tell an
+    answered question that should be closed from one the answer itself left open. Works for every stored
+    answer, whichever round applied it."""
+    recorded = _Recorded()
+    result = apply_task_answer(recorded, {**task, "answer": task.get("answer") or {}}, -1)
+    return {"constraints": recorded.added, "decided": bool(result["decided"])}
+
+
 def apply_task_answer(workspace: Workspace, task: dict, round_number: int) -> dict:
     """Record the constraints of one answered task. Returns what was created."""
     ui = task["payload"].get("ui")

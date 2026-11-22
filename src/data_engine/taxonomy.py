@@ -68,6 +68,13 @@ KINDS: dict[str, UnknownKind] = {kind.name: kind for kind in [
         ("the join is held instead of applied",),
         "reidentify", ()),
     UnknownKind(
+        "answer_conflict", "Answers contradict each other",
+        "A person said two pieces of track are one person, and a person said detections of the same two "
+        "groups of pieces are different people. The 'different' stands and the 'same' is held: a piece holds "
+        "two people, or one of the answers is wrong.",
+        ("the 'same' is held, never joined over a 'different'",),
+        None, ()),
+    UnknownKind(
         "identity_swap", "Possible identity swap",
         "Two tracked people came within reach of each other (or their tracks exchanged places) and nothing "
         "independent of the 3D tracker confirms who is who afterwards.",
