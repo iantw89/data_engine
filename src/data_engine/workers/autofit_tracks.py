@@ -23,6 +23,13 @@ and the 3D poses: pose_tid, pose_t, pose_state (0 tracked 1 tentative(back-fille
 crops): arrays ``camera`` (name), ``frame``, ``box`` (N, 4), ``keypoints`` (N, 17, 3), ``score``. They are fed
 like any detection of their frame - without an identity: Autofit associates them itself - and their tracker
 ids are written as ``extra_raw`` / ``extra_global`` / ``extra_t`` in the order of the file.
+
+``--hints FILE.npz`` replays the recording with what people said (Autofit's ``trackers/assignment_hints.py``).
+Per camera name, over the raw detection rows: ``drop_<cam>`` (bool: the detection is not fed at all - rejected
+by a reviewer) and ``group_<cam>`` (int32, -1 none: detections with one label show one person); ``different``
+(K, 2) pairs of group labels that are different people; ``bind`` (0/1): a detection whose group a live track
+holds is forced into that track. ``--reverse`` runs the recording backwards (last sync frame first): a
+correction then also reaches the frames before it. The global merger is not run backwards.
 """
 from __future__ import annotations
 
@@ -162,7 +169,18 @@ def main() -> int:
     parser.add_argument("--out", type=Path, help="write labels.npz/meta.json here instead of <out-root>/<workspace>/<variant>")
     parser.add_argument("--progress", type=Path, help="JSON progress file updated while tracking")
     parser.add_argument("--extra", type=Path, help="npz of additional detections (camera, frame, box, keypoints, score)")
+    parser.add_argument("--hints", type=Path, help="npz of reviewer knowledge: drop_<cam>, group_<cam>, different, bind")
+    parser.add_argument("--reverse", action="store_true", help="track from the last sync frame to the first")
+    parser.add_argument("--dump-tracks", type=Path,
+                        help="also write the tracker's tracks (what the global merger reads) to this pickle")
     args = parser.parse_args()
+    hints_file = dict(np.load(args.hints)) if args.hints else None
+    relations, bind = None, False
+    if hints_file is not None:
+        from trackers.assignment_hints import AssignmentHints, GroupRelations  # needs an Autofit with the interface
+        relations = GroupRelations((int(a), int(b)) for a, b in hints_file.get("different", np.zeros((0, 2), np.int64)))
+        bind = bool(int(hints_file["bind"])) if "bind" in hints_file else False
+    dropped = 0
     extra = dict(np.load(args.extra)) if args.extra else None
     extra_rows = {}  # camera index -> rows of the extra file, in the order they were appended
 
@@ -212,10 +230,19 @@ def main() -> int:
         else:
             use = kept & (score > 0.25)
         use &= t_of_row >= 0
+        group = np.full(len(boxes), -1, np.int64)
+        if hints_file is not None:
+            if f"drop_{names[i]}" in hints_file:
+                drop = hints_file[f"drop_{names[i]}"].astype(bool)
+                dropped += int((use[:len(drop)] & drop).sum())
+                use[:len(drop)] &= ~drop
+            if f"group_{names[i]}" in hints_file:
+                given = hints_file[f"group_{names[i]}"]
+                group[:len(given)] = given
         rows = np.flatnonzero(use)
         rows = rows[np.argsort(t_of_row[rows], kind="stable")]
         row_start = np.searchsorted(t_of_row[rows], np.arange(len(native) + 1))
-        cams[i] = dict(boxes=boxes, keypoints=keypoints, rows=rows, row_start=row_start, t_of_row=t_of_row,
+        cams[i] = dict(boxes=boxes, keypoints=keypoints, rows=rows, row_start=row_start, t_of_row=t_of_row, group=group,
                        covered=covered, sync_of_frame=sync_of_frame, n_rows=len(boxes), base_rows=base_rows,
                        frame_count=len(start) - 1)
 
@@ -234,9 +261,9 @@ def main() -> int:
     frame_times, det_counts = [], []
     repro = []  # reprojection check samples
     t0_all = time.time()
-    for t in range(args.t_start, T):
+    for t in (range(T - 1, args.t_start - 1, -1) if args.reverse else range(args.t_start, T)):
         tick = time.perf_counter()
-        detections, sources = [], []
+        detections, sources, groups = [], [], []
         n_det = 0
         for i in used:
             c = cams[i]
@@ -247,6 +274,7 @@ def main() -> int:
             if f < 0 or not fresh:
                 detections.append(None)
                 sources.append(np.empty(0, np.int64))
+                groups.append(None)
                 continue
             rows = c["rows"][lo:hi]
             boxes_native = c["boxes"][rows]
@@ -257,9 +285,13 @@ def main() -> int:
                 [BoundingBox(tuple(bx[k, 0]), tuple(bx[k, 1]), -1, k) for k in range(len(rows))],
                 [float(s) for s in boxes_native[:, 4]], [kp[k] for k in range(len(rows))]))
             sources.append(rows)
+            groups.append(c["group"][rows])
             tfed[i][rows] = t
             n_det += len(rows)
-        tracker.update(detections)
+        if relations is not None:
+            tracker.update(detections, hints=AssignmentHints(groups, relations, bind=bind))
+        else:
+            tracker.update(detections)
         for track in tracker.tracked_stracks:
             refs = [(used[k], t, int(sources[k][r.detection_idx]))
                     for k, r in enumerate(track.result.camera_tracks) if r.detection_idx is not None]
@@ -315,8 +347,17 @@ def main() -> int:
                     "eta_minutes": round((T - t - 1) * recent / 60, 1), "message": f"{recent:.3f} s/frame"}))
     wall_tracking = time.time() - t0_all
 
+    if args.dump_tracks:
+        # Per tracker id: (sync index, 3D keypoints, Kalman state) per frame - to try merger settings without tracking again.
+        import pickle
+        args.dump_tracks.parent.mkdir(parents=True, exist_ok=True)
+        with open(args.dump_tracks, "wb") as handle:
+            pickle.dump({"frames": T, "tracks": {int(tid): [(int(f.frame_idx), np.asarray(f.keypoints_3d, np.float32),
+                                                             None if f.kalman_state is None else np.asarray(f.kalman_state, np.float32))
+                                                            for f in frames] for tid, frames in track_frames.items()}},
+                        handle, protocol=pickle.HIGHEST_PROTOCOL)
     tick = time.time()
-    snapshots, sent = run_global_merger(track_frames, T)
+    snapshots, sent = ([], {}) if args.reverse else run_global_merger(track_frames, T)
     merger_s = time.time() - tick
     glob = {i: np.full(cams[i]["n_rows"], -1, np.int32) for i in used}
     for cam, row, tt, tid in assignments:
@@ -362,6 +403,10 @@ def main() -> int:
         "reprojection_px_median_of_medians": round(float(np.median(repro)), 2) if repro else None,
         "reprojection_px_p90": round(float(np.percentile(repro, 90)), 2) if repro else None,
         "reprojection_samples": len(repro),
+        "reverse": bool(args.reverse), "hints": str(args.hints) if args.hints else None,
+        "hints_dropped_detections": dropped, "hints_bind": bind,
+        "hints_different_pairs": len(relations) if relations is not None else 0,
+        "hints_effect": dict(getattr(tracker, "hint_stats", {})),
     }
     (out / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
     print(json.dumps({k: v for k, v in meta.items() if k not in ("tracker_config", "final_tracker_to_global")}, indent=1))
