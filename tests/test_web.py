@@ -252,6 +252,11 @@ def test_panel_endpoint_returns_jpeg_or_placeholder(env):
     overlay = client.get(url("/panel_overlay"), params={"spec": spec, "w": 300})
     assert overlay.status_code == 200 and overlay.json()["skeletons"] == []  # failed render: nothing to draw
     assert client.get(url("/panel_overlay"), params={"spec": "{not json"}).status_code == 422
+    # the time slider: nothing to follow in this workspace, so no steps (the image stays), never a 5xx
+    timeline = client.get(url("/panel_timeline"), params={"spec": spec, "seconds": 2})
+    assert timeline.status_code == 200 and timeline.json()["steps"] == []
+    assert client.get(url("/panel_timeline"), params={"spec": "{not json"}).status_code == 422
+    assert client.get(url("/panel_timeline"), params={"spec": spec, "seconds": 3000}).status_code == 422
 
 
 def test_pages_and_static(env):

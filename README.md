@@ -47,6 +47,13 @@ Then open <http://127.0.0.1:8600>: the dashboard shows the state of every datase
 pipeline, the open unknowns and the human tasks; **Review tasks** opens the task runner.
 After answering, press **Run next round** (or `data-engine run <dataset>` again).
 
+In a task, the **Time** slider (keys `,` `.` one step of 0.1 s, `<` `>` one second, `;` back) moves
+every image earlier or later, up to 10 s, each along the single-camera tracklet of its person:
+what happened before and after the moment in question, e.g. someone walking into or out of an
+occlusion. Where the tracklet has no detection the frame is shown at the spot it is tracked
+nearest in time, without a skeleton, marked "not tracked". The slider only changes what is shown;
+answers are about the images of the moment itself.
+
 A pilot on a slice of a recording uses a tagged workspace:
 
 ```powershell

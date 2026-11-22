@@ -26,6 +26,7 @@ from ..config import Site, load_site
 from ..engine import STAGES, Engine
 from ..render import error_image, panel_overlay, render_panel
 from ..taxonomy import ANSWER_MODEL, IMAGE_FLAGS, KINDS, TASK_TYPES, UI_KINDS
+from ..timeline import panel_timeline
 from ..workspace import Workspace, list_workspaces
 from .validate import AnswerError, validate_answer
 
@@ -389,6 +390,16 @@ def create_app(site: Site | None = None) -> FastAPI:
             return panel_overlay(registry.get(dataset_id), parsed, max_side=w, full=bool(full))
         except Exception:
             return {"skeletons": []}  # the image shows the render error; nothing to draw
+
+    @app.get("/api/datasets/{dataset_id}/panel_timeline")
+    def panel_timeline_route(dataset_id: str, spec: str, seconds: float = Query(10.0, ge=0.0, le=30.0),
+                             step: float = Query(0.1, ge=0.02, le=5.0), _workspace: Workspace = WS) -> dict:
+        """The frames around a panel along the single-camera tracklet of its person (the time slider)."""
+        parsed = _panel_spec(spec)
+        try:
+            return panel_timeline(registry.get(dataset_id), parsed, seconds=seconds, step=step)
+        except Exception:
+            return {"steps": []}  # no detections or tracklets to follow: the image stays as it is
 
     # ------------------------------------------------------------------ unknowns / constraints
     @app.get("/api/datasets/{dataset_id}/unknowns")

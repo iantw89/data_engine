@@ -1,5 +1,5 @@
 // Task runner: one task at a time, keyboard first, images load progressively.
-import { h, setChildren, api, ApiError, panelUrl, panelOverlayUrl, toast, setCrumbs, reviewer, fmtDuration } from './util.js';
+import { h, setChildren, api, ApiError, panelUrl, panelOverlayUrl, panelTimelineUrl, toast, setCrumbs, reviewer, fmtDuration } from './util.js';
 
 const PREF = {
   get(key, fallback) { try { const v = localStorage.getItem(`de.${key}`); return v === null ? fallback : JSON.parse(v); } catch (_) { return fallback; } },
@@ -33,6 +33,7 @@ export async function renderRunner(root, id) {
     id, q, type: params.get('type') || '', context: false, lens: PREF.get('lens', true),
     current: null, view: null, history: [], answered: 0, skipped: 0, remaining: null, byType: {},
     prefetch: null, busy: false, figures: new Set(), taxonomy: {}, readOnly: false,
+    shift: 0,  // time slider: every image this many steps of 0.1 s earlier (-) or later (+)
   };
   setCrumbs([{ text: 'Datasets', href: '/' }, { text: id, href: `/d/${q}` }, { text: 'Review tasks' }]);
 
@@ -47,8 +48,27 @@ export async function renderRunner(root, id) {
   const chips = h('div', { class: 'chips', 'aria-live': 'polite' });
   const stage = h('div', { class: 'task-stage' });
   const keybar = h('div', { class: 'keybar', 'aria-label': 'Keyboard shortcuts' });
+  // Time slider: all images move together, each along the single-camera tracklet of its person.
+  const SHIFT_MAX = 100;
+  const shiftInput = h('input', { type: 'range', min: -SHIFT_MAX, max: SHIFT_MAX, step: 1, value: 0, id: 'time-shift',
+    'aria-label': 'Move all images earlier or later in time', oninput: () => setShift(Number(shiftInput.value)), onchange: () => shiftInput.blur() });
+  const shiftValue = h('button', { type: 'button', class: 'btn small shift-value', title: 'Back to the moment of the question (;)', onclick: () => setShift(0) }, '0.0 s');
+  const shiftBox = h('div', { class: 'time-shift', title: 'Move every image earlier or later, following the tracklet of its person. Keys: , and . one step (0.1 s), < and > one second, ; back.' },
+    h('label', { for: 'time-shift' }, 'Time'), shiftInput, shiftValue);
+  let shiftTimer = null, shiftFrame = 0;
+  function setShift(k) {
+    if (shiftBox.hidden) return;
+    k = Math.max(-SHIFT_MAX, Math.min(SHIFT_MAX, Math.round(k)));
+    ctx.shift = k; shiftInput.value = k;
+    shiftValue.textContent = `${k > 0 ? '+' : k < 0 ? '−' : ''}${(Math.abs(k) / 10).toFixed(1)} s`;
+    shiftBox.classList.toggle('active', k !== 0);
+    // While the slider moves only the quick image is fetched; the sharp one follows when it rests.
+    cancelAnimationFrame(shiftFrame); clearTimeout(shiftTimer);
+    shiftFrame = requestAnimationFrame(() => ctx.figures.forEach((fig) => fig.setShift(k, true)));
+    shiftTimer = setTimeout(() => ctx.figures.forEach((fig) => fig.setShift(k, false)), 250);
+  }
   const bar = h('div', { class: 'runner-bar' },
-    h('label', { class: 'type-filter' }, h('span', {}, 'Task type'), typeSelect), chips, h('div', { class: 'grow' }),
+    h('label', { class: 'type-filter' }, h('span', {}, 'Task type'), typeSelect), chips, h('div', { class: 'grow' }), shiftBox,
     h('button', { type: 'button', class: 'btn small', id: 'btn-context', 'aria-pressed': 'false', title: 'Show the whole frame with the box (C)', onclick: toggleContext }, 'Room view (C)'),
     h('button', { type: 'button', class: 'btn small', id: 'btn-lens', 'aria-pressed': String(ctx.lens), title: 'Hover magnifier (L)', onclick: toggleLens }, 'Magnifier (L)'),
     h('button', { type: 'button', class: 'btn small', onclick: () => toggleHelp(), 'aria-label': 'Show keyboard help', title: 'Keyboard help (?)' }, '? Keys'));
@@ -120,7 +140,7 @@ export async function renderRunner(root, id) {
   }
 
   function showEmpty() {
-    ctx.current = null; ctx.view = null; ctx.figures.clear();
+    ctx.current = null; ctx.view = null; ctx.figures.clear(); shiftBox.hidden = true;
     keybar.replaceChildren(h('span', {}, 'Backspace undo last'));
     stage.replaceChildren(h('div', { class: 'panel empty' },
       h('h2', {}, ctx.type ? `No open ${titleOf(ctx.type)} tasks` : 'No open tasks'),
@@ -144,6 +164,9 @@ export async function renderRunner(root, id) {
   // ---------------------------------------------------------------- show a task
   function show(task, restoreAnswer) {
     ctx.current = task; ctx.figures.clear(); closeLightbox();
+    // The slider follows tracklets: offered where an image shows a detection (not for frame pickers).
+    shiftBox.hidden = false; setShift(0);
+    shiftBox.hidden = task.ui === 'frame_picker' || !allPanels(task).some((p) => (p.highlight || []).length);
     const builder = BUILDERS[task.ui] || buildUnknown;
     const view = builder(ctx, task, plan(task));
     ctx.view = view;
@@ -170,7 +193,7 @@ export async function renderRunner(root, id) {
     stage.replaceChildren(h('article', { class: `task ui-${task.ui}`, dataset: { taskId: task.id, ui: task.ui } },
       info, view.el,
       h('footer', { class: 'actions' }, view.outcome || null, message, notes, h('div', { class: 'action-buttons' }, backBtn, skipBtn, submitBtn))));
-    setChildren(keybar, [...(view.hints || []), ['Enter', 'submit'], ['S', 'skip'], ['Bksp', 'undo previous'], ['C', 'room view'], ['/', 'notes'], ['?', 'help']]
+    setChildren(keybar, [...(view.hints || []), ['Enter', 'submit'], ['S', 'skip'], ['Bksp', 'undo previous'], ['C', 'room view'], ...(shiftBox.hidden ? [] : [[', .', 'earlier / later']]), ['/', 'notes'], ['?', 'help']]
       .map(([k, l]) => h('span', { class: 'hint' }, h('kbd', {}, k), ' ', l)));
     const answer = restoreAnswer || (task.status === 'answered' ? task.answer : null);
     if (answer && view.restore) { view.restore(answer); if (answer.notes) notes.value = answer.notes; }
@@ -260,7 +283,8 @@ export async function renderRunner(root, id) {
     if (helpNode) { helpNode.remove(); helpNode = null; if (!force) return; }
     if (force === false) return;
     const rows = [...(ctx.view && ctx.view.help ? ctx.view.help : []), ['Enter', 'Submit the answer'], ['S', 'Skip this task'], ['Backspace / Z', 'Reopen the previous task (answer prefilled)'],
-      ['C', 'Toggle room view (whole frame with the box) for all images'], ['L', 'Toggle hover magnifier'], ['/', 'Focus notes (Esc leaves)'], ['?', 'This help']];
+      ['C', 'Toggle room view (whole frame with the box) for all images'], ['L', 'Toggle hover magnifier'],
+      [', / .', 'All images 0.1 s earlier / later, each along the tracklet of its person (< / > one second, ; back to the moment)'], ['/', 'Focus notes (Esc leaves)'], ['?', 'This help']];
     helpNode = h('div', { class: 'overlay', role: 'dialog', 'aria-label': 'Keyboard help', onclick: () => toggleHelp() },
       h('div', { class: 'help-card', onclick: (e) => e.stopPropagation() }, h('h2', {}, 'Keyboard'),
         h('table', {}, rows.map(([k, d]) => h('tr', {}, h('th', {}, h('kbd', {}, k)), h('td', {}, d)))),
@@ -290,6 +314,9 @@ export async function renderRunner(root, id) {
     else if (e.key === 'Backspace' || key === 'z') { e.preventDefault(); undo(); }
     else if (key === 'c') { e.preventDefault(); toggleContext(); }
     else if (key === 'l') { e.preventDefault(); toggleLens(); }
+    else if (e.key === ',' || e.key === '.') { e.preventDefault(); setShift(ctx.shift + (e.key === '.' ? 1 : -1)); }
+    else if (e.key === '<' || e.key === '>') { e.preventDefault(); setShift(ctx.shift + (e.key === '>' ? 10 : -10)); }
+    else if (e.key === ';') { e.preventDefault(); setShift(0); }
     else if (key === '/') { e.preventDefault(); if (ctx.view) ctx.view.notes.focus(); }
     else if (e.key === '?') { e.preventDefault(); toggleHelp(); }
   });
@@ -410,21 +437,28 @@ function skeletonLayer(img) {
 function panelFigure(ctx, panel, o = {}) {
   const lo = o.lo || 480, hi = o.hi || 800;
   let full = ctx.context, token = 0;
+  // ``shown`` is the panel as displayed: ``panel`` itself, or the same view moved in time by the slider.
+  let shown = panel, shift = 0, timeline = null, sharp = true;
+  const shiftTag = h('span', { class: 'shift-tag', hidden: true });
   const img = h('img', { alt: `${panel.camera} frame ${panel.frame}${panel.label ? ', ' + panel.label : ''}`, draggable: 'false', class: 'loading' });
   const layer = skeletonLayer(img), svg = layer.svg;
   const roomBtn = h('button', { type: 'button', class: 'fig-btn', title: 'Toggle room view for this image', 'aria-label': 'Toggle room view for this image', 'aria-pressed': String(full),
     onclick: (e) => { e.stopPropagation(); fig.setFull(!full); } }, '▣');
-  const zoomBtn = h('button', { type: 'button', class: 'fig-btn zoom', title: 'Enlarge', 'aria-label': 'Enlarge image', onclick: (e) => { e.stopPropagation(); openLightbox(ctx, panel, full); } }, '⤢');
-  const fig = h('figure', { class: `pfig ${o.cls || ''}` }, img, svg, o.noButtons ? null : [roomBtn, zoomBtn]);
+  const zoomBtn = h('button', { type: 'button', class: 'fig-btn zoom', title: 'Enlarge', 'aria-label': 'Enlarge image', onclick: (e) => { e.stopPropagation(); openLightbox(ctx, shown, full); } }, '⤢');
+  const fig = h('figure', { class: `pfig ${o.cls || ''}` }, img, svg, shiftTag, o.noButtons ? null : [roomBtn, zoomBtn]);
 
-  function load() {
+  // ``quick``: only the first, smaller image (the slider is moving). ``soft``: keep the image on screen until
+  // the new one has arrived, so that stepping through time does not flicker.
+  function load({ quick = false, soft = false } = {}) {
     const t = ++token;
     const scale = full ? 1.5 : 1;
     const loW = Math.round((o.lo || lo) * scale);
-    const loUrl = panelUrl(ctx.id, panel, { w: loW, full });
-    const hiUrl = hi > lo ? panelUrl(ctx.id, panel, { w: Math.round(hi * scale), full }) : null;
-    img.classList.add('loading'); img.classList.remove('failed'); img.dataset.res = 'lo';
-    layer.load(panelOverlayUrl(ctx.id, panel, { w: loW, full }));
+    const loUrl = panelUrl(ctx.id, shown, { w: loW, full });
+    const hiUrl = hi > lo && !quick ? panelUrl(ctx.id, shown, { w: Math.round(hi * scale), full }) : null;
+    sharp = !quick;
+    if (!soft) img.classList.add('loading');
+    img.classList.remove('failed'); img.dataset.res = 'lo';
+    layer.load(panelOverlayUrl(ctx.id, shown, { w: loW, full }));
     const pre = new Image();
     pre.onload = () => { if (t === token) { img.dataset.res = 'hi'; img.src = hiUrl; } };
     img.onload = () => {
@@ -437,6 +471,32 @@ function panelFigure(ctx, panel, o = {}) {
   }
   fig.setFull = (value) => { if (value === full) return; full = value; roomBtn.setAttribute('aria-pressed', String(full)); fig.classList.toggle('room', full); load(); };
   if (full) fig.classList.add('room');
+  // Time slider: this image ``k`` steps (0.1 s) earlier or later, following the single-camera tracklet of the
+  // panel's detection. Where the tracklet has no detection the frame is shown at the spot it is tracked
+  // nearest in time, without a skeleton, and marked "not tracked".
+  fig.setShift = async (k, quick = false) => {
+    shift = k;
+    let next = panel, text = '', tracked = true;
+    if (k) {
+      if (!timeline) timeline = fetch(panelTimelineUrl(ctx.id, panel)).then((r) => (r.ok ? r.json() : { steps: [] })).catch(() => ({ steps: [] }));
+      const data = await timeline;
+      if (shift !== k) return;  // the slider has moved on
+      const steps = data.steps || [];
+      if (!steps.length) return;  // nothing to follow (an older server, or no detections): the image stays
+      const step = steps.reduce((best, s) => (Math.abs(s.k - k) < Math.abs(best.k - k) ? s : best));  // the recording ends somewhere
+      if (step.k) {
+        next = { ...panel, frame: step.frame, box: step.box || panel.box, highlight: step.key ? [step.key] : [] };
+        tracked = !!step.key || !(panel.highlight || []).length;
+        text = `${step.k > 0 ? '+' : '−'}${(Math.abs(step.k) * (data.step_seconds || 0.1)).toFixed(1)} s${tracked ? '' : ' · not tracked'}`;
+      }
+    }
+    shiftTag.textContent = text; shiftTag.hidden = !text;
+    fig.classList.toggle('shifted', next !== panel); fig.classList.toggle('untracked', !tracked);
+    const same = next === shown || (next.frame === shown.frame && JSON.stringify(next) === JSON.stringify(shown));
+    if (same && (quick || sharp)) return;
+    shown = next; hideLens();
+    load({ quick, soft: true });
+  };
 
   fig.addEventListener('mousemove', (e) => {
     const r = img.getBoundingClientRect();
@@ -448,7 +508,7 @@ function panelFigure(ctx, panel, o = {}) {
     if (!ctx.lens || !inside || !img.complete || img.classList.contains('loading') || img.classList.contains('failed')) return hideLens();
     const Z = 2.6, size = 230;
     if (!lensNode) { lensNode = h('div', { class: 'lens', 'aria-hidden': 'true' }); document.body.append(lensNode); }
-    const zoomUrl = panelUrl(ctx.id, panel, { w: 1800, full });
+    const zoomUrl = panelUrl(ctx.id, shown, { w: 1800, full });
     if (lensNode.dataset.src !== zoomUrl) { lensNode.dataset.src = zoomUrl; lensNode.style.backgroundImage = `url("${zoomUrl}")`; }
     const ox = -(x * Z - size / 2), oy = -(y * Z - size / 2);
     lensNode.style.backgroundSize = `${r.width * Z}px ${r.height * Z}px`;
@@ -468,9 +528,10 @@ function panelFigure(ctx, panel, o = {}) {
     lensNode.style.left = `${left}px`; lensNode.style.top = `${top}px`;
   });
   fig.addEventListener('mouseleave', () => { layer.setHidden(false); if (!o.noLens) hideLens(); });
-  if (o.clickZoom !== false) fig.addEventListener('click', () => openLightbox(ctx, panel, full));
+  if (o.clickZoom !== false) fig.addEventListener('click', () => openLightbox(ctx, shown, full));
   ctx.figures.add(fig);
   load();
+  if (ctx.shift) fig.setShift(ctx.shift);  // a figure built while the slider is away from the moment
   return fig;
 }
 

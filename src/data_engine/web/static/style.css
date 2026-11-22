@@ -190,6 +190,15 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; white-space: nowrap
 .fig-btn.zoom { top: 34px; } .pfig:hover .fig-btn, .fig-btn:focus-visible, .pfig.room .fig-btn:first-of-type { opacity: 1; }
 .fig-btn[aria-pressed="true"] { background: #2b6cd4; }
 .pfig.room { outline: 2px solid #2b6cd4; outline-offset: -2px; }
+.time-shift { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted, #9aa4b2); }
+.time-shift[hidden] { display: none; }
+.time-shift input[type=range] { width: 220px; accent-color: #2b6cd4; }
+.time-shift .shift-value { min-width: 62px; font-variant-numeric: tabular-nums; }
+.time-shift.active .shift-value { background: #2b6cd4; color: #fff; border-color: #2b6cd4; }
+.pfig .shift-tag { position: absolute; top: 4px; left: 50%; transform: translateX(-50%); padding: 1px 7px; border-radius: 9px; font-size: 11px; line-height: 16px; background: rgba(43,108,212,.92); color: #fff; pointer-events: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pfig .shift-tag[hidden] { display: none; }
+.pfig.untracked .shift-tag { background: rgba(190,120,20,.95); }
+.pfig.shifted { outline: 1px solid #2b6cd4; outline-offset: -1px; } .pfig.untracked { outline: 1px dashed #c8861e; outline-offset: -1px; }
 .pfig svg.skel, .lens svg.skel { position: absolute; pointer-events: none; overflow: visible; stroke-linecap: round; }
 .pfig svg.skel.hidden, .pfig svg.skel.pending, .lightbox svg.skel.hidden, .lightbox svg.skel.pending { visibility: hidden; }
 .lightbox-stage { position: relative; line-height: 0; }

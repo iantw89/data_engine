@@ -67,6 +67,11 @@ export function panelOverlayUrl(datasetId, panel, { w = 720, full = false } = {}
   return `/api/datasets/${encodeURIComponent(datasetId)}/panel_overlay?spec=${encodeURIComponent(JSON.stringify(panel))}&full=${full ? 1 : 0}&w=${w}`;
 }
 
+// The frames around a panel along its person's single-camera tracklet: steps of 0.1 s, both directions.
+export function panelTimelineUrl(datasetId, panel, { seconds = 10 } = {}) {
+  return `/api/datasets/${encodeURIComponent(datasetId)}/panel_timeline?spec=${encodeURIComponent(JSON.stringify(panel))}&seconds=${seconds}&step=0.1`;
+}
+
 // ---- formatting
 export function fmtDuration(seconds) {
   if (seconds === null || seconds === undefined || !isFinite(seconds)) return '-';
