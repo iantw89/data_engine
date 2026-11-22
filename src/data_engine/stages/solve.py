@@ -34,7 +34,10 @@ from ..solve.scene import Scene, load_scene
 from ..store import parse_det_key
 from ..workspace import stable_hash
 
-STATE_VERSION = 1  # layout of the kept association; a change makes every kept state unusable
+# Layout of the kept association AND the code that builds it: a change makes every kept state unusable. Raise
+# it whenever associate_and_refine would group differently on the same inputs (the key hashes inputs, not code).
+# 2: re-identification answers no longer join detections (commit 351e98c); states kept before that still had them.
+STATE_VERSION = 2
 ASSOCIATION_RECIPE = ("geometry", "association", "refine")  # what associate_and_refine and the alignment check read
 
 
