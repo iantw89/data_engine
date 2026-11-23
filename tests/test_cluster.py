@@ -222,6 +222,17 @@ def test_a_screen_is_a_task_made_on_demand(workspace, monkeypatch):
     assert cluster.open_or_next(workspace)["payload"]["reference"]["tracks"][0] not in (10, 20)
 
 
+def test_a_crop_flagged_on_a_screen_is_not_shown_on_the_next_one(workspace, monkeypatch):
+    monkeypatch.setitem(RECIPE["cluster"], "candidates", 3)
+    monkeypatch.setitem(RECIPE["cluster"], "anchor_crops", 2)
+    task = cluster.open_or_next(workspace)
+    flagged = task["payload"]["reference_keys"][0]
+    answer(workspace, task, {by_track(task)[11]: "in"}, images={flagged: {"bad_pose": True}})
+    following = cluster.open_or_next(workspace)
+    shown_keys = following["payload"]["reference_keys"] + [k for c in following["payload"]["candidates"] for k in c["keys"]]
+    assert following["payload"]["reference"]["tracks"] == [10, 11] and flagged not in shown_keys
+
+
 def test_a_screen_of_an_older_solution_is_withdrawn(workspace):
     task = cluster.open_or_next(workspace)
     stale = dict(task["payload"], cluster={**task["payload"]["cluster"], "round": -5})

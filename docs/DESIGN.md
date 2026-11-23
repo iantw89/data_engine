@@ -86,10 +86,11 @@ recipe, input identities, outputs and code identity.
 
 ### Human task types (`taxonomy.TASK_TYPES`)
 
-Four UI kinds render all types: **decision** (pick an option), **strip** (a time-ordered row
+Five UI kinds render all types: **decision** (pick an option), **strip** (a time-ordered row
 of crops; click the first different one), **groups of images** (a reference group and
-candidate groups; below), **frame picker**. Pose correction is carried out in CVAT because
-it needs a skeleton editor.
+candidate groups; below), **frame picker**, **cluster** (the person built so far and the
+tracks that look most like it: rule in, rule out, or leave). Pose correction is carried out
+in CVAT because it needs a skeleton editor.
 
 | Task type | Question | Answer becomes |
 |---|---|---|
@@ -98,6 +99,7 @@ it needs a skeleton editor.
 | `alignment_review` | Which frame shows the same instant? | `alignment` constraint |
 | `continuity` | Do all crops show one person? If not, where does a different person start (several places possible)? | `same`; per switch `split` (+ `different`), `same` within each run and for a person who comes back; `not_person` for marked crops |
 | `cross_view_match` | Which tracked person, if any, is the person in A? (one) | `same` / `different`; none and no further candidate: single-camera track |
+| `cluster` | Build a person: which of these tracks show the same person as A, the person built so far? Each is ruled in, ruled out, or left. Made on demand by the web server (`tasks/cluster.py`), one screen at a time, not by the tasks stage | in: `same` between the crops shown (it joins identities, like a re-identification); out: `different`; left: nothing. Any crop - also of a track's popup - can be flagged as on the groups screen |
 | `reidentify` | Which earlier tracks are A's person? (several possible) | `same` / `different`; none and no further candidate: separate person |
 | `swap_check` | Which candidate (after) is A (before)? (one, neither, or both) | no swap: `same`; swap: `same` + `split`; neither: `split`; both: `same` twice, then for the other track before the moment `same` (one person tracked twice) or `split` (it moved onto this person) |
 | `detection_triage` | Is this a real person? | `not_person`, or single-view person |
@@ -1011,6 +1013,63 @@ would close `pose_quality`.
   it, and the round summary names what was held. What the stage produced before is kept: with `recover`
   held, the solve keeps using the positions recovered earlier where they still belong to today's tracks,
   and nothing new is recovered until the entry is removed.
+* **2026-11-22 - build people first: screens that gather one person's tracks.** The owner's decision: do
+  this up front, to build the head as fast as possible, and because the people built are the corpus the
+  recording's ReID model is fine-tuned on next. Felix had 290 identities for an expected 20 to 30 people;
+  a re-identification question joins at most one track, under half of them joined any (55 of 120), and it
+  only looks 120 s back.
+  *The screen* (`tasks/cluster.py`, ui `cluster`): the anchor - the largest group of tracks that is not
+  finished, by head detections - and the `candidates` (8) tracks most similar to it by the recording's own
+  model among those that can be the same person: never tracked at the same time as a track of the group
+  (the fine-tune's rule: 5 common instants), not called different from it by a reviewer, and not left
+  undecided for it in this pass. The reviewer rules tracks in or out and leaves the rest. Hovering a track
+  (or V) opens a popover with up to 12 more of its crops over time; every crop on the screen can be flagged
+  (someone else / two people in one pose / not a person / bad pose), which is how a track that holds a wrong
+  detection is corrected where it is seen. Defaults, each an owner's or a recorded choice: **unmarked means
+  unsure** - nothing is recorded, and the track is not offered to that person again in this pass; **what is
+  ruled in joins at once** (in the generator's state; the labels change at the next round) and the next
+  screen is about the same person, until a screen adds nothing - then the next person; **no engine round in
+  between**: the server makes the next screen from the index and everything answered since
+  (`GET .../cluster/next`), so a person is built in one sitting; **joins are identity-level**: a cluster
+  "same" is applied where identities are linked, like a re-identification answer, never forced into the
+  association; a join between tracks that are tracked at the same time, or that a "different" stands
+  against, is held by the solver and asked about (`identity_conflict`, `answer_conflict`) - the generator
+  does not make it either. Reopening a screen withdraws the screens made after it.
+  *Who takes part* (`solve/cluster_index.py`, written next to the solution after every solve, or by
+  `data-engine cluster-index`): an identity with at least `min_crops` (4) crops that pass the fine-tune's
+  gate on its grid; at most 24 are embedded, crops the store already holds first. Felix round 22: 196 of 290
+  tracks, holding 865,644 of 867,694 head detections (99.8%); 3,795 crops, 718 of them cut anew; 2,409 of
+  19,110 pairs of tracks coexist. Without a recording model there is no index and no screen. The embedder
+  runs on the GPU when torch sees one and else on the CPU (about 3 crops per second on the day it was
+  measured, with the machine busy: 20 minutes for felix where nothing is cached).
+  *Decoys.* One track per screen that IS tracked at the same time as the anchor - the most similar one - is
+  shown like a candidate. Cluster members never coexist, so a wrong join here cannot show up later as one
+  person in two places: the decoy is the only running check of the reviewer's care. Ruled in, it is
+  recorded as said (marked `decoy`, counted in the stored answer) and the solver holds the join. It is a
+  signal, not a proof: of the 24 pairs of round-19 identities that felix's round-20 answers call the same,
+  7 are tracked at the same time (one person tracked twice).
+  *Replay* (`experiments/cluster_build/REPORT.md`; the GPU was not available, so no model was trained for
+  it and everything ran on the CPU). Golden, engine identities cut into fragments of 20 to 120 s, the last
+  300 s: 80 fragments of 14 people, 66 joins needed. An oracle reviewer, 8 candidates per screen, score
+  `mean`: with fast-reid as it comes (no training: the lower bracket) 16 screens, 115 decisions, 65 of the
+  66 joins, 98.9% of the detections gathered (4.1 joins per screen; 57% of the tracks offered are the
+  person's); with the model fine-tuned on the first 300 s (it knows the people, not these moments: the upper
+  bracket) 14 screens - one per person - 109 decisions, every join, 100% (4.7 joins per screen), and the
+  decoy never scores above a track of the person (lower bracket: above 12% of them). Candidates per screen,
+  upper bracket: 4 -> 22 screens, 71 decisions, 99.5%; 6 -> 16, 87, 100%; 8 -> 14, 109, 100%; 12 and 16 ->
+  the same 14 screens with 160 and 203 decisions. Eight is where a person fits one screen.
+  Felix, the workspace's model (trained on round 19) against the answers of round 20 it never saw: of the
+  17 pairs called the same that are not tracked at the same time, the other track is among the first 8
+  candidates of the larger one's first screen in 15 or 16, by any score (median place 3 to 5 of 114); of the
+  69 called different, 3 are. The scores differ little: `mean` (cosine of the mean embeddings) is as good as the median or upper quartile of the crop pairs with a fine-tuned model and the cheapest; preferring pairs of one camera helps the untrained model (14 screens, 109 decisions, 100%) and not the fine-tuned one (15 screens). `mean` it is.
+  *The corpus.* Nothing else is needed for the fine-tune to learn from the people built: after a round has
+  applied the answers, a built person is one identity (one class of `reid_finetune/sample.py`), every "out"
+  is a reviewer's "different" (a known negative), and flagged crops are left out. Retrain with
+  `data-engine reid-finetune DATASET` (a GPU job, explicit); the next solve's index then uses that model.
+  *Not decided here:* whether a screen may show more than one decoy or none when the most similar coexisting
+  track looks like the anchor (it would be among the first 8 on a third of felix's first screens - often
+  the same person tracked twice); single-camera pieces take no part (they have no identity); the index is
+  rebuilt by every solve, also the identity lap's.
 * **2026-11-22 - answers that contradict each other are a question.** A "same" that a "different" stands
   against was held and listed (`answer_conflict`) with nothing to answer; the owner asked for a task. The
   solver reports the pair of tracks (the association and the identity step each, in both directions: 26

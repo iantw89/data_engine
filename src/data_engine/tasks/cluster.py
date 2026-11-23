@@ -56,6 +56,7 @@ class State:
         self.unsure: set[frozenset] = set()
         self.finished: set[int] = set()  # roots
         self.held: list[tuple[int, int]] = []  # joins said but not made: the two groups are tracked at the same time
+        self.avoid: set[str] = set()  # crops flagged on a screen of this pass: not shown again (keys)
         self.asked: dict[int, int] = {}  # root -> screens answered about that group
         for a, b in different:
             self.apart.add(frozenset((int(a), int(b))))
@@ -196,15 +197,24 @@ def _clock(t: int) -> str:
     return f"{int(seconds // 60)}:{seconds % 60:04.1f}"
 
 
-def payload(workspace, index: ClusterIndex, screen: dict, settings: dict | None = None) -> dict:
+def payload(workspace, index: ClusterIndex, screen: dict, settings: dict | None = None, avoid: Iterable[str] = ()) -> dict:
+    """``avoid``: keys of crops a reviewer flagged on an earlier screen of this pass - other crops are shown where
+    there are any (the flag itself takes effect with the next round)."""
     from ..stages.tasks import COLORS, panel
     from ..taxonomy import TASK_TYPES
 
     settings = settings or recipe()
     context = type("Context", (), {"workspace": workspace})()
+    avoid = set(avoid)
+
+    def usable(tracks) -> np.ndarray:
+        crops = index.crops(tracks)
+        clean = np.array([c for c in crops if index.crop_key[int(c)] not in avoid], np.int64)
+        return clean if len(clean) else crops
+
     anchor = screen["anchor"]
     identities = [int(index.track[k]) for k in anchor]
-    anchor_crops = _pick(index, index.crops(anchor), int(settings["anchor_crops"]))
+    anchor_crops = _pick(index, usable(anchor), int(settings["anchor_crops"]))
     head, detections = int(index.head[anchor].sum()), int(index.detections[anchor].sum())
     first, last = int(index.first[anchor].min()), int(index.last[anchor].max())
     spec = TASK_TYPES[TASK_TYPE]
@@ -231,7 +241,7 @@ def payload(workspace, index: ClusterIndex, screen: dict, settings: dict | None 
         cid = str(position + 1)
         tracks = candidate["tracks"]
         color = COLORS[position % len(COLORS)]
-        crops = index.crops(tracks)
+        crops = usable(tracks)
         tile = _pick(index, crops, int(settings["tile_crops"]))
         more = [c for c in _pick(index, crops, int(settings["more_crops"])) if c not in tile]
         t0, t1 = int(index.first[tracks].min()), int(index.last[tracks].max())
@@ -295,11 +305,17 @@ def state_of(workspace, index: ClusterIndex) -> State:
     screens = []
     pending = [task for status in ("answered", "skipped") for task in db.tasks(status=status, task_type=TASK_TYPE)
                if int((task["payload"].get("cluster") or {}).get("round", -1)) == index.round]
+    flagged: set[str] = set()
     for task in sorted(pending, key=lambda task: task["id"]):
         screen = screen_of(workspace, index, task)
         if screen is not None:
             screens.append(screen)
-    return State(index, same, different, screens)
+        for key, flags in ((task.get("answer") or {}).get("images") or {}).items():
+            if isinstance(flags, dict) and (flags.get("exclude") or flags.get("bad_pose")):
+                flagged.add(key)
+    state = State(index, same, different, screens)
+    state.avoid = flagged
+    return state
 
 
 _INDEX_CACHE: dict[str, tuple[float, ClusterIndex]] = {}
@@ -355,7 +371,7 @@ def open_or_next(workspace, round_number: int | None = None) -> dict | None:
     screen = next_screen(state)
     if screen is None:
         return None
-    task_payload = payload(workspace, index, screen)
+    task_payload = payload(workspace, index, screen, avoid=state.avoid)
     first_key = task_payload["cluster"]["anchor_key"]
     number = 1 + len(db.query("SELECT id FROM tasks WHERE type = ? AND subject LIKE ?", (TASK_TYPE, f"cluster:{first_key}:%")))
     head = int(index.head[screen["anchor"]].sum())

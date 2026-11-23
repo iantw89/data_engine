@@ -65,6 +65,17 @@ occlusion. Where the tracklet has no detection the frame is shown at the spot it
 nearest in time, without a skeleton, marked "not tracked". The slider only changes what is shown;
 answers are about the images of the moment itself.
 
+**Build people.** With the recording's own model in place, the task runner offers *Build people*
+(first in the head phase; also on the dashboard): the largest track not yet finished and the eight
+tracks that look most like it and are never tracked at the same time. Click a track (or press its
+number) to rule it in, Shift+number to rule it out, leave the rest - they stay open. Hover a track
+(or V) for more of its crops; any crop can be flagged. Enter takes the answer and shows the next
+screen for the same person with what was ruled in, until a screen adds nothing; then the next
+person. The next round joins what was ruled in; afterwards `data-engine reid-finetune` learns from
+the people built. One track on every screen is a check: it is tracked at the same time as the
+person, so it should not be ruled in unless that person is tracked twice
+([experiments/cluster_build/REPORT.md](experiments/cluster_build/REPORT.md)).
+
 Once a recording has a solved round, `data-engine reid-finetune DATASET` trains its own
 re-identification model (GPU, a few minutes plus one pass over the video): fast-reid fine-tuned on
 the engine's tracks of this recording, each person seen with the others blanked. From the next round
@@ -86,6 +97,7 @@ A pilot on a slice of a recording uses a tagged workspace:
 | `data-engine tasks DATASET` | List human tasks |
 | `data-engine serve` | Web dashboard and task runner |
 | `data-engine reid-finetune DATASET [--round N]` | Fine-tune the re-identification model on this recording (GPU, a few minutes; explicit). It only orders candidates and offers guesses |
+| `data-engine cluster-index DATASET [--round N]` | Build the index of the *Build people* screens for a solved round (the solve stage does it after every solve; needs the recording's model) |
 | `data-engine triage-rule DATASET [--resume \| --revoke]` | State and evidence of the rule that closes single-camera triage questions as "a person seen by one camera"; `--resume` after a suspension, `--revoke` switches it off and re-opens what it closed |
 | `data-engine publish DATASET` | Build and validate label-set drafts at 10 Hz (every frame); publish only when enabled |
 
