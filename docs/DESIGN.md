@@ -1013,6 +1013,21 @@ would close `pose_quality`.
   it, and the round summary names what was held. What the stage produced before is kept: with `recover`
   held, the solve keeps using the positions recovered earlier where they still belong to today's tracks,
   and nothing new is recovered until the entry is removed.
+* **2026-11-23 - the detect worker uploads a frame once; the pose refiner stays ViTPose-B for now.** The owner
+  asked for a comparison of the refiner (ViTPose-Base, fine-tuned "curated v6") with ViT-H, a switch "if the
+  improvement is compelling", and the best throughput. Measured (`experiments/vitpose_h/REPORT.md`):
+  *Throughput.* `workers/detect_trt.py`: the decode thread stages the frame on the GPU and both models read
+  that one upload (the live path already did; the worker uploaded every frame twice). Not a label change:
+  boxes and keypoints identical on 2,100 felix frames, the worker's shards identical on 320 frames; 59 -> 89
+  frames per second with B on a felix slice (a one-hour, 7-camera recording: about 70 -> 47 minutes).
+  `--no-gpu-staging` gives the earlier behaviour.
+  *Accuracy.* On felix people no model saw (448 people) joints off by more than 10% of the box: 4.5% with the
+  current B, 2.2% with H+ fine-tuned on v6, 1.6% with an unfinished H+ fine-tune that saw felix images (v7);
+  B retrained on v7: 2.8-3.5%. The engine's triangulation keeps about one point more joints with H+ - and the
+  same with B on v7. H+ costs 1.8 times the detect time (staged) and 4-5 times the recovery pose time.
+  *Not switched.* Nothing in production was changed; the model is a site setting (`models.vitpose_onnx`) and
+  a switch on a processed dataset would mix models between detect and recovery (the detect stage's input
+  hash does not hold the model). Open for the owner: a completed B fine-tune on v7 first, then L+ or H+.
 * **2026-11-23 - a person's page and the board, for every role; skip is the flag; signals for the admin.**
   The owner: the validator is a final checker, not a live helper, so labelers must not wait on them; the
   person review and the completeness board are tools for all three roles; per-labeler signals are for the
