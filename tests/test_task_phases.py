@@ -50,6 +50,18 @@ def test_the_head_phase_fills_the_round_with_head_questions_by_stake_and_a_small
     assert len(held) == 65 + 78 and len(chosen) + len(held) == 295, "the others wait; none is dropped"
 
 
+def test_contradicting_answers_are_asked_although_the_round_is_full_of_head_questions():
+    conflicts = [candidate("answer_conflict", "answer_conflict", "head", n_head=k) for k in range(25)]
+    heads = [candidate("identity_link", "reidentify", "head", n_head=100 + k) for k in range(10)]
+    full = {"by_type": {"reidentify": 135}, "head": 135, "other": 15}
+    chosen, held = stage_tasks.choose(conflicts + heads, "head", full, PHASES)
+    budget = stage_tasks.ROUND_BUDGET["answer_conflict"]
+    assert [item["task_type"] for item in chosen] == ["answer_conflict"] * budget, "their own budget, in every phase"
+    assert len(held) == 25 - budget + 10
+    chosen, _ = stage_tasks.choose(conflicts, "tail", {"by_type": {"answer_conflict": budget - 2}}, PHASES)
+    assert len(chosen) == 2, "open ones count against it"
+
+
 def test_tasks_already_open_count_against_the_round():
     heads = [candidate("identity_link", "reidentify", "head", n_head=100 + k) for k in range(200)]
     tails = [candidate("association", "cross_view_match", "tail") for _ in range(50)]

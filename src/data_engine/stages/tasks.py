@@ -37,6 +37,10 @@ ROUND_BUDGET = {"cross_view_match": 40, "reidentify": 40, "detection_triage": 25
                 "calibration_review": 10, "alignment_review": 10, "operator_decision": 10, "continuity": 20}
 # Decisions about the input and the configuration: asked in every phase, with their own budget.
 OPERATOR_TYPES = ("calibration_review", "alignment_review", "operator_decision")
+# Asked in every phase with their own budget: those, and answers that contradict each other - there are few, and
+# an answer a reviewer gave is held until each is answered. (As a head question it would wait whenever the
+# round's head questions are already open as tasks: felix round 22 created none of its 10 for that reason.)
+OWN_BUDGET_TYPES = (*OPERATOR_TYPES, "answer_conflict")
 HEAD_PRIORITY = 1e7  # head phase: head questions come before every other task in the runner, largest stake first
 PHASE_KEY, PHASE_HISTORY_KEY = "task_phase", "task_phase_history"
 WAITING = {"unassigned": "single-camera pieces", "association": "cross-camera matches", "pose_ownership": "double poses",
@@ -567,7 +571,8 @@ def choose(candidates: list[dict], phase: str, open_tasks: dict, settings: dict,
     Tail phase: ``budgets`` per task type, in the given order; questions the triage rule re-opened come first
     among theirs, nearest in evidence first. Head phase: ``round_tasks`` questions about people and tracks -
     head questions by head detections at stake, and ``tail_share`` of the round for the rest: re-opened
-    questions first, then one of each type in turn. Operator decisions keep their budgets in both phases.
+    questions first, then one of each type in turn. Operator decisions and contradicting answers
+    (``OWN_BUDGET_TYPES``) keep their budgets in both phases.
     Audits of the triage rule are always asked, in both phases (they take a place of their budget where one is
     left): what the rule closed is vouched for only by their answers. Pure: the replay of earlier rounds calls
     it too."""
@@ -594,8 +599,8 @@ def choose(candidates: list[dict], phase: str, open_tasks: dict, settings: dict,
             left[item["task_type"]] = left.get(item["task_type"], 0) - 1
         by_type_budget(urgent_first(candidates))
         return chosen, held
-    by_type_budget([item for item in candidates if item["task_type"] in OPERATOR_TYPES])
-    people = [item for item in candidates if item["task_type"] not in OPERATOR_TYPES]
+    by_type_budget([item for item in candidates if item["task_type"] in OWN_BUDGET_TYPES])
+    people = [item for item in candidates if item["task_type"] not in OWN_BUDGET_TYPES]
     total = int(settings["round_tasks"])
     tail_budget = int(round(total * float(settings["tail_share"])))
     head_left = max((total - tail_budget) - int(open_tasks.get("head", 0)), 0)
@@ -705,7 +710,7 @@ def run(context: Context) -> StageResult:
     counts = {"by_type": {}, "head": 0, "other": 0}
     for task in open_tasks:
         counts["by_type"][task["type"]] = counts["by_type"].get(task["type"], 0) + 1
-        if task["type"] not in OPERATOR_TYPES:
+        if task["type"] not in OWN_BUDGET_TYPES:
             known = by_subject.get(task["subject"])
             info = head_of(known) if known is not None else (task["payload"].get("unknown") or {}).get("head") or {}
             counts["head" if info.get("class") == "head" else "other"] += 1

@@ -1024,9 +1024,11 @@ would close `pose_quality`.
   *explained* and not asked again (2 of the 12 pairs on felix were explained by earlier answers), listed as
   held until the track is separated. Rules that stay: a "different" is never joined over and never dropped by
   the engine; the engine draws no conclusion from two answers that share a detection, it asks.
-  Asked with the head (class "head" in the head measure: a held join keeps both tracks open; both identities
-  count as unsettled: felix round 21, head detections in settled identities 34.2% -> 31.2%), with a budget of
-  20 per round in the tail phase. Severity: the detections of the
+  In the head measure the question is a head question (a held join keeps both tracks open; both identities
+  count as unsettled: felix round 21, head detections in settled identities 34.2% -> 31.2%), so it is shown
+  among the head questions by its stake. It is asked in every phase with a budget of its own (20 per round,
+  like operator decisions): taken from the round's head questions, none of felix's 10 was created, because
+  the 135 head tasks of the round were already open. Severity: the detections of the
   smaller track (what the join would add).
 * **2026-11-22 - an applied answer closes its question.** The answer-generalisation study found the same
   question asked again after its answer had been applied: 76 of 461 felix answers went to a subject that had
