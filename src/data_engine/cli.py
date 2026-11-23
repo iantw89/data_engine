@@ -85,6 +85,8 @@ def cmd_init(args) -> int:
 def summary_text(summary: dict) -> str:
     lines = []
     lines.append("stages run:      " + (", ".join(summary["stages_run"]) or "none (everything up to date)"))
+    if summary.get("stages_held"):
+        lines.append("stages held:     " + ", ".join(summary["stages_held"]) + "  (hold_stages in engine.local.json; not run)")
     lines.append(f"answers applied: {summary['answers_applied']}")
     by_kind = summary["open_by_kind"]
     lines.append("open unknowns:   " + (", ".join(f"{k} {v}" for k, v in sorted(by_kind.items())) or "none")

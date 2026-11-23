@@ -230,11 +230,19 @@ class Engine:
         triage_rule.review(self.workspace, round_number)
         ran, stopped, laps = [], None, 0
         forced, every_round = set(force), bool(applied)
+        held = [name for name in (self.workspace.site.values.get("hold_stages") or []) if name in STAGE]
+        for name in held:
+            self.db.log(f"round {round_number}: {name} is held on this machine (hold_stages in engine.local.json) and "
+                        "is not run; what it produced before stays as it is", level="warning", stage=name)
         while True:
             lap_from = None
             for stage in STAGES:
                 if stage.name == "publish":
                     continue  # publication is an explicit action, never a side effect of a round
+                if stage.name in held:
+                    if until == stage.name:
+                        break
+                    continue  # the round goes on without it (a stage that requires it waits, as for any unfinished one)
                 state = self.stage_state(stage)
                 blocked_by = [name for name in stage.requires if self.stage_state(STAGE[name]) != "done"]
                 if blocked_by:
@@ -270,6 +278,7 @@ class Engine:
                         f"{', '.join(self.db.get_meta(RERUN_KEY, []))}")
         summary = self.round_summary(round_number, ran, applied, stopped)
         summary["laps"] = laps
+        summary["stages_held"] = held
         self.db.close_round(round_number, summary)
         return summary
 

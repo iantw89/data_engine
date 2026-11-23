@@ -1004,6 +1004,13 @@ would close `pose_quality`.
   recipe section `preselect`; the answer records whether the pre-selection was kept, which is
   what a later decision to close the class would be validated on. 22 open questions on felix
   are in the class.
+* **2026-11-22 - a stage can be held on a machine.** The owner asked that no detection recovery runs
+  while the GPU is occupied by other work. `hold_stages` in the machine's `engine.local.json` (not in the
+  recipe: it is about the machine, not about how labels are made) lists stages every round skips; the round
+  goes on, a stage that requires a held one waits as for any unfinished stage, `--force` does not override
+  it, and the round summary names what was held. What the stage produced before is kept: with `recover`
+  held, the solve keeps using the positions recovered earlier where they still belong to today's tracks,
+  and nothing new is recovered until the entry is removed.
 * **2026-11-22 - answers that contradict each other are a question.** A "same" that a "different" stands
   against was held and listed (`answer_conflict`) with nothing to answer; the owner asked for a task. The
   solver reports the pair of tracks (the association and the identity step each, in both directions: 26

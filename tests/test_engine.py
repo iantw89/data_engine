@@ -148,6 +148,22 @@ def test_every_round_stage_reruns_after_answers_applied(env):
     assert env.db.task(task["id"])["status"] == "applied" and env.db.task(task["id"])["applied_round"] == 1
 
 
+def test_a_held_stage_is_not_run_and_the_round_goes_on(env):
+    env.workspace.site.values["hold_stages"] = ["calibration", "tasks"]
+    summary = env.engine.advance(force=("tasks",))  # forcing does not override a hold
+    assert "tasks" not in env.harness.calls and "calibration" not in env.harness.calls
+    assert env.harness.calls == ["ingest", "detect"] and summary["stages_held"] == ["calibration", "tasks"]
+    assert "solve waits for calibration" in summary["stopped"], "what requires a held stage waits, like for any unfinished one"
+    env.workspace.site.values["hold_stages"] = ["tasks"]
+    env.harness.calls.clear()
+    summary = env.engine.advance()
+    assert env.harness.calls == ["calibration", "solve"] and summary["stopped"] is None
+    env.workspace.site.values["hold_stages"] = []
+    env.harness.calls.clear()
+    env.engine.advance()
+    assert env.harness.calls == ["tasks"], "taken off the list, it runs again"
+
+
 def test_until_stops_after_stage(env):
     summary = env.engine.advance(until="detect")
     assert env.harness.calls == ["ingest", "detect"] and summary["stopped"] is None

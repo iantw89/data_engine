@@ -27,6 +27,10 @@ def _venv_python(repo: Path) -> Path:
 
 
 SITE_DEFAULTS: dict[str, Any] = {
+    # Stages the engine does not run on this machine until they are taken off the list (``engine.local.json``:
+    # e.g. ["recover"] while the GPU is needed for something else). A held stage is skipped and the round goes on;
+    # what it produced before stays as it is. ``--force`` does not override a hold.
+    "hold_stages": [],
     # Where per-dataset workspaces live (state database, detections, manifests, task media).
     "data_root": r"C:\data_engine_data",
     "repos": {

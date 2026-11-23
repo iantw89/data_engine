@@ -132,7 +132,11 @@ docs/DESIGN.md     design, taxonomy, algorithms, decision log
 
 Workspaces live under `C:\data_engine_data\<dataset>[@tag]\` (state database, immutable
 detection shards, per-round artifacts, one run manifest per stage run). Site paths and
-interpreters are in `config.py` and can be overridden with `engine.local.json`.
+interpreters are in `config.py` and can be overridden with `engine.local.json`. The same file can
+hold stages back on this machine: `{"hold_stages": ["recover"]}` makes every round skip coverage
+recovery (the pose detector on the GPU) until the entry is removed; the positions recovered before
+stay as they are, the round goes on, and `--force` does not override it. The solve still uses the GPU
+briefly for the ReID embeddings of new crops.
 
 ## Evidence for the solver's rules
 
