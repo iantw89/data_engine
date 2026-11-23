@@ -41,7 +41,13 @@ def pending_shards(camera: Camera, out: Path) -> list[tuple[int, int]]:
     return shards
 
 
-def decode_camera(camera: Camera, shards, sink: queue.Queue, stop: threading.Event, errors: list) -> None:
+def decode_camera(camera: Camera, shards, sink: queue.Queue, stop: threading.Event, errors: list, stage=None) -> None:
+    """Decode the camera's pending frames in order into ``sink`` as (camera id, frame, image, staged).
+
+    ``stage`` (the detector's ``gpu_preparer.stage``): upload the frame to the GPU here, in the decode thread.
+    The detector and the pose refiner then both read that one upload (``VideoFrame.gpu``); without it YOLO
+    uploads the frame in its own thread and ViTPose uploads it a second time (4 ms a frame each at 2048x1536).
+    The pixels are the same either way, so the result is."""
     from data_management.frame_index import ExactFrameReader
 
     reader = None
@@ -58,14 +64,14 @@ def decode_camera(camera: Camera, shards, sink: queue.Queue, stop: threading.Eve
                 image = reader.read(local)
                 if image.shape[1] != camera.width or image.shape[0] != camera.height:
                     raise RuntimeError(f"{camera.camera_id} frame {frame}: unexpected size {image.shape}")
-                sink.put((camera.camera_id, frame, image))
+                sink.put((camera.camera_id, frame, image, stage(image) if stage is not None else None))
     except Exception as exc:  # surfaced by the main thread; never swallowed
         errors.append(f"{camera.camera_id}: {type(exc).__name__}: {exc}")
         stop.set()
     finally:
         if reader is not None:
             reader.close()
-        sink.put((camera.camera_id, None, None))
+        sink.put((camera.camera_id, None, None, None))
 
 
 def write_shard(out: Path, camera_id: str, start: int, rows: dict) -> None:
@@ -92,6 +98,8 @@ def main() -> None:
     parser.add_argument("--cameras", nargs="*")
     parser.add_argument("--limit", type=int, help="process only the first N frames per camera (smoke test)")
     parser.add_argument("--batch", type=int, default=8)
+    parser.add_argument("--no-gpu-staging", action="store_true",
+                        help="do not upload frames to the GPU in the decode threads (the earlier behaviour)")
     parser.add_argument("--progress", help="JSON progress file updated while running")
     args = parser.parse_args()
 
@@ -123,8 +131,9 @@ def main() -> None:
     stop = threading.Event()
     errors: list[str] = []
     sink: queue.Queue = queue.Queue(maxsize=8 * len(cameras))
+    stage = None if args.no_gpu_staging or detector.gpu_preparer is None else detector.gpu_preparer.stage
     threads = [
-        threading.Thread(target=decode_camera, args=(camera, plan[camera.camera_id], sink, stop, errors), daemon=True)
+        threading.Thread(target=decode_camera, args=(camera, plan[camera.camera_id], sink, stop, errors, stage), daemon=True)
         for camera in cameras if plan[camera.camera_id]
     ]
     for thread in threads:
@@ -135,12 +144,12 @@ def main() -> None:
     def batches():
         alive, counter, current, ids = len(threads), 0, [], []
         while alive:
-            camera_id, frame, image = sink.get()
+            camera_id, frame, image, staged = sink.get()
             if frame is None:
                 alive -= 1
                 continue
             counter += 1
-            current.append(VideoFrame(float(counter), b"", pixels=image))
+            current.append(VideoFrame(float(counter), b"", pixels=image, gpu=staged))
             ids.append((camera_id, frame))
             if len(current) == args.batch:
                 meta.append(ids)
