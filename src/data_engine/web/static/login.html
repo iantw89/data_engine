@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data Engine - sign in</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='12' fill='none' stroke='%237cc4ff' stroke-width='4'/%3E%3Ccircle cx='16' cy='16' r='4' fill='%237cc4ff'/%3E%3C/svg%3E">
+</head>
+<body class="login-page">
+<main class="login-box panel">
+  <div class="login-brand"><span class="brand-mark" aria-hidden="true"></span>Data Engine</div>
+  <h1 id="title"></h1>
+  <form id="form" autocomplete="on">
+    <label><span id="l-name"></span><input id="name" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="40"></label>
+    <label><span id="l-password"></span><input id="password" name="password" type="password" autocomplete="current-password" required></label>
+    <p id="error" class="login-error" role="alert" hidden></p>
+    <button id="button" class="btn primary big" type="submit"></button>
+  </form>
+  <p id="help" class="muted small"></p>
+  <p class="login-languages"><button type="button" class="btn small" data-language="en">English</button> <button type="button" class="btn small" data-language="es">Español</button></p>
+</main>
+<script type="module">
+import { t, setLanguage, language } from '/static/i18n.js';
+
+const $ = (id) => document.getElementById(id);
+let chosen = 'en';
+try { chosen = localStorage.getItem('de.language') || ((navigator.language || 'en').toLowerCase().startsWith('es') ? 'es' : 'en'); } catch (_) { /* private mode */ }
+
+function paint() {
+  setLanguage(chosen);
+  $('title').textContent = t('login.title');
+  $('l-name').textContent = t('login.name');
+  $('l-password').textContent = t('login.password');
+  $('button').textContent = t('login.button');
+  $('help').textContent = t('login.help');
+  for (const button of document.querySelectorAll('[data-language]')) button.classList.toggle('active', button.dataset.language === language());
+}
+for (const button of document.querySelectorAll('[data-language]')) {
+  button.addEventListener('click', () => { chosen = button.dataset.language; try { localStorage.setItem('de.language', chosen); } catch (_) { /* ignore */ } paint(); });
+}
+paint();
+
+// Only a path of this site is followed after signing in.
+const wanted = new URLSearchParams(location.search).get('next') || '/';
+const next = /^\/(?!\/)[\w\-./@%]*$/.test(wanted) ? wanted : '/';
+
+$('form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  $('error').hidden = true;
+  $('button').disabled = true;
+  try {
+    const response = await fetch('/api/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'data-engine' },
+      body: JSON.stringify({ name: $('name').value, password: $('password').value }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.detail || response.statusText);
+    location.replace(next);
+  } catch (error) {
+    $('error').textContent = error.message;
+    $('error').hidden = false;
+    $('button').disabled = false;
+    $('password').value = '';
+    $('password').focus();
+  }
+});
+$('name').focus();
+</script>
+</body>
+</html>

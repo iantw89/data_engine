@@ -13,6 +13,7 @@ import pytest
 
 from synthetic_scene import HAVE_CALIBRATION, SceneBuilder, stationary
 
+from webclient import admin_client
 from data_engine.config import RECIPE
 from data_engine.solve import cluster_index
 from data_engine.solve.cluster_index import ClusterIndex
@@ -493,7 +494,7 @@ def client(tmp_path, monkeypatch):
     cluster._INDEX_CACHE.clear()
     monkeypatch.setitem(RECIPE["cluster"], "candidates", 2)
     monkeypatch.setattr(web_app.RenderRegistry, "get", lambda self, dataset_id: SimpleNamespace(detections=Detections(index)))
-    test_client = TestClient(web_app.create_app(site))
+    test_client = admin_client(site)
     yield test_client
     test_client.close()
 

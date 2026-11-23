@@ -28,6 +28,7 @@ from ..render import error_image, panel_overlay, render_panel
 from ..taxonomy import ANSWER_MODEL, IMAGE_FLAGS, KINDS, TASK_TYPES, UI_KINDS
 from ..timeline import panel_timeline
 from ..workspace import Workspace, list_workspaces
+from . import access
 from .validate import AnswerError, validate_answer
 
 STATIC = Path(__file__).parent / "static"
@@ -194,9 +195,26 @@ def _task_detail(workspace: Workspace, task: dict) -> dict:
             "unknown_ids": workspace.db.task_unknown_ids(task["id"])}
 
 
-def _open_by_type(workspace: Workspace) -> dict[str, int]:
+def _open_by_type(workspace: Workspace, scope: "access.Scope | None" = None) -> dict[str, int]:
+    """Open tasks per type; with a ``scope``, only the types that user is offered on this dataset."""
     return {row["type"]: int(row["n"]) for row in workspace.db.query(
-        "SELECT type, COUNT(*) AS n FROM tasks WHERE status = 'open' GROUP BY type")}
+        "SELECT type, COUNT(*) AS n FROM tasks WHERE status = 'open' GROUP BY type")
+        if scope is None or scope.offered(row["type"])}
+
+
+def start_round(workspace: Workspace, dataset_id: str, by: str) -> dict:
+    """Start ``data-engine run`` for a dataset as a detached process. The caller has checked that none runs."""
+    logs = workspace.path("logs")
+    logs.mkdir(parents=True, exist_ok=True)
+    log_path = logs / f"run_{time.strftime('%Y%m%d_%H%M%S')}.log"
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1",
+           "PYTHONPATH": os.pathsep.join(filter(None, [str(SRC_ROOT), os.environ.get("PYTHONPATH", "")]))}
+    pid = spawn_process([sys.executable, "-m", "data_engine.cli", "run", dataset_id], log_path, env, SRC_ROOT.parent)
+    started = time.time()
+    (logs / "web_run.json").write_text(json.dumps(
+        {"pid": pid, "started": started, "log": str(log_path.relative_to(workspace.root))}), encoding="utf-8")
+    workspace.db.log(f"run started {by} (pid {pid})", stage="web")
+    return {"started": True, "pid": pid, "log": str(log_path.relative_to(workspace.root)), "started_at": started}
 
 
 # --------------------------------------------------------------------------- app
@@ -205,11 +223,25 @@ def create_app(site: Site | None = None) -> FastAPI:
     registry = RenderRegistry(site)
     @asynccontextmanager
     async def lifespan(_app):
+        # Datasets that wait for the engine are moved on without anybody having to press a button (conduct, below).
+        stop = threading.Event()
+
+        def keep_conducting() -> None:
+            while not stop.wait(30.0):
+                try:
+                    _app.state.conduct()
+                except Exception as exc:  # the next half minute tries again
+                    print(f"conduct: {type(exc).__name__}: {exc}", file=sys.stderr)
+
+        threading.Thread(target=keep_conducting, name="conduct", daemon=True).start()
         yield
+        stop.set()
         registry.close()
 
     app = FastAPI(title="Data Engine", docs_url="/api/docs", openapi_url="/api/openapi.json", lifespan=lifespan)
     app.state.site, app.state.registry = site, registry
+    # Who is asking: every route below is behind the sign-in; SC gives a dataset route the user's scope there.
+    SC = access.install(app, site, STATIC)
 
     def workspace_dep(dataset_id: str):
         if not ID_PATTERN.match(dataset_id) or not (site.data_root / dataset_id / "engine.sqlite3").is_file():
@@ -287,43 +319,44 @@ def create_app(site: Site | None = None) -> FastAPI:
         return workspace
 
     @app.get("/api/datasets/{dataset_id}/cluster/next")
-    def next_cluster(dataset_id: str, workspace: Workspace = WS) -> dict:
+    def next_cluster(dataset_id: str, workspace: Workspace = WS, scope: access.Scope = SC) -> dict:
         """Build a person: the open screen, or the next one, made now from everything answered so far
         (``tasks/cluster.py``). ``task`` is None when nobody is left to build in this pass - or there is no index."""
         from ..stages.tasks import phase_status
         from ..tasks import cluster
 
         db = workspace.db
-        info = cluster.available(workspace)
+        info = cluster.available(workspace) if scope.offered("cluster") else {"available": False}
         task = cluster.open_or_next(_cluster_workspace(dataset_id, workspace)) if info["available"] else None
         if info["available"] and task is None:  # the pass is through: how much was left undecided
             info = {**info, **cluster.progress(_cluster_workspace(dataset_id, workspace))}
-        return {"task": _task_detail(workspace, task) if task is not None else None, "remaining": 1 if task else 0,
-                "remaining_by_type": _open_by_type(workspace), "phase": phase_status(db), "cluster": info}
+        result = {"task": _task_detail(workspace, task) if task is not None else None, "remaining": 1 if task else 0,
+                  "remaining_by_type": _open_by_type(workspace, scope), "cluster": info}
+        if scope.admin:  # the engine's phase of task creation: not a worker's concern
+            result["phase"] = phase_status(db)
+        return result
 
     @app.post("/api/datasets/{dataset_id}/cluster/again")
-    def cluster_again(dataset_id: str, body: dict | None = None, workspace: Workspace = WS) -> dict:
+    def cluster_again(dataset_id: str, workspace: Workspace = WS, scope: access.Scope = SC) -> dict:
         """Build people: another pass over the tracks that were left undecided (``tasks/cluster.look_again``)."""
         from ..tasks import cluster
 
-        user = str((body or {}).get("user") or "web")[:80]
-        started = cluster.look_again(_cluster_workspace(dataset_id, workspace), user)
-        return {"started": started, **next_cluster(dataset_id, workspace)}
+        scope.need("cluster")
+        started = cluster.look_again(_cluster_workspace(dataset_id, workspace), scope.user["name"])
+        return {"started": started, **next_cluster(dataset_id, workspace, scope)}
 
     @app.get("/api/datasets/{dataset_id}/tasks/next")
     def next_task(dataset_id: str, type: str | None = None, after: int | None = None,
-                  workspace: Workspace = WS) -> dict:
+                  workspace: Workspace = WS, scope: access.Scope = SC) -> dict:
         if type == "cluster":
-            return next_cluster(dataset_id, workspace)
+            return next_cluster(dataset_id, workspace, scope)
+        if type in TASK_TYPES:
+            scope.need(type)  # a type nobody has is simply empty
         db = workspace.db
-        parameters: list[Any] = []
-        sql = "SELECT id, priority FROM tasks WHERE status = 'open'"
-        if type:
-            sql += " AND type = ?"
-            parameters.append(type)
-        else:
-            sql += " AND type != 'cluster'"  # a 'build a person' screen is made on demand, in its own queue
-        rows = db.query(sql + " ORDER BY priority DESC, id", parameters)
+        # a 'build a person' screen is made on demand, in its own queue; the rest: what this user is offered here
+        offered = [type] if type else [name for name in scope.types if name != "cluster"]
+        rows = db.query(f"SELECT id, priority FROM tasks WHERE status = 'open' AND type IN ({', '.join('?' for _ in offered)}) "
+                        "ORDER BY priority DESC, id", offered) if offered else []
         chosen = None
         if rows:
             ids = [row["id"] for row in rows]
@@ -342,53 +375,56 @@ def create_app(site: Site | None = None) -> FastAPI:
         task = _task_detail(workspace, db.task(chosen)) if chosen is not None else None
         from ..stages.tasks import phase_status  # head or tail phase, and why: shown above the task
         from ..tasks import cluster
-        return {"task": task, "remaining": len(rows), "remaining_by_type": _open_by_type(workspace),
-                "phase": phase_status(db), "cluster": cluster.available(workspace)}
+        result = {"task": task, "remaining": len(rows), "remaining_by_type": _open_by_type(workspace, scope),
+                  "cluster": cluster.available(workspace) if scope.offered("cluster") else {"available": False}}
+        if scope.admin:
+            result["phase"] = phase_status(db)
+        return result
 
-    @app.get("/api/datasets/{dataset_id}/tasks/{task_id}")
-    def get_task(dataset_id: str, task_id: int, workspace: Workspace = WS) -> dict:
+    def _own_task(workspace: Workspace, task_id: int, scope: access.Scope) -> dict:
+        """The task, when it exists and its type is among those this user is offered on the dataset."""
         task = workspace.db.task(task_id)
         if task is None:
             raise HTTPException(404, f"no task {task_id}")
-        return _task_detail(workspace, task)
+        scope.need(task["type"])
+        return task
+
+    @app.get("/api/datasets/{dataset_id}/tasks/{task_id}")
+    def get_task(dataset_id: str, task_id: int, workspace: Workspace = WS, scope: access.Scope = SC) -> dict:
+        return _task_detail(workspace, _own_task(workspace, task_id, scope))
 
     @app.post("/api/datasets/{dataset_id}/tasks/{task_id}/answer")
-    def answer_task(dataset_id: str, task_id: int, body: dict = Body(...), workspace: Workspace = WS) -> dict:
+    def answer_task(dataset_id: str, task_id: int, body: dict = Body(...), workspace: Workspace = WS,
+                    scope: access.Scope = SC) -> dict:
         db = workspace.db
-        task = db.task(task_id)
-        if task is None:
-            raise HTTPException(404, f"no task {task_id}")
+        task = _own_task(workspace, task_id, scope)
         if task["status"] not in ("open", "answered"):
             raise HTTPException(409, f"task {task_id} is '{task['status']}' and can no longer be answered")
-        user = str(body.get("user") or "web").strip()[:80] or "web"
         try:
             cleaned = validate_answer(_task_ui(task), task["payload"], body.get("answer"))
         except AnswerError as exc:
             raise HTTPException(422, str(exc)) from exc
-        db.answer_task(task_id, cleaned, user)
-        return {"task": _task_detail(workspace, db.task(task_id)), "remaining_by_type": _open_by_type(workspace)}
+        db.answer_task(task_id, cleaned, scope.user["name"])  # who answered is who is signed in
+        return {"task": _task_detail(workspace, db.task(task_id)), "remaining_by_type": _open_by_type(workspace, scope)}
 
     @app.post("/api/datasets/{dataset_id}/tasks/{task_id}/skip")
-    def skip_task(dataset_id: str, task_id: int, workspace: Workspace = WS) -> dict:
-        task = workspace.db.task(task_id)
-        if task is None:
-            raise HTTPException(404, f"no task {task_id}")
+    def skip_task(dataset_id: str, task_id: int, workspace: Workspace = WS, scope: access.Scope = SC) -> dict:
+        task = _own_task(workspace, task_id, scope)
         if task["status"] != "open":
             raise HTTPException(409, f"task {task_id} is '{task['status']}', only open tasks can be skipped")
         workspace.db.set_task_status(task_id, "skipped")
         return {"task": _task_detail(workspace, workspace.db.task(task_id)),
-                "remaining_by_type": _open_by_type(workspace)}
+                "remaining_by_type": _open_by_type(workspace, scope)}
 
     @app.post("/api/datasets/{dataset_id}/tasks/{task_id}/reopen")
-    def reopen_task(dataset_id: str, task_id: int, body: dict | None = Body(default=None),
-                    workspace: Workspace = WS) -> dict:
+    def reopen_task(dataset_id: str, task_id: int, workspace: Workspace = WS, scope: access.Scope = SC) -> dict:
         db = workspace.db
-        task = db.task(task_id)
-        if task is None:
-            raise HTTPException(404, f"no task {task_id}")
+        task = _own_task(workspace, task_id, scope)
         if task["status"] not in ("answered", "skipped"):
             raise HTTPException(409, f"task {task_id} is '{task['status']}'; only answered or skipped tasks "
                                      "can be reopened (applied answers are already constraints)")
+        if not scope.admin and task["status"] == "answered" and task["answered_by"] != scope.user["name"]:
+            raise HTTPException(403, "this answer is somebody else's")
         try:
             cursor = db.execute(
                 "UPDATE tasks SET status = 'open', answer = NULL, answered_by = NULL, answered = NULL "
@@ -396,14 +432,142 @@ def create_app(site: Site | None = None) -> FastAPI:
         except Exception as exc:  # a same-subject task was opened meanwhile (unique index)
             raise HTTPException(409, f"cannot reopen: {exc}") from exc
         if cursor.rowcount:
-            user = str((body or {}).get("user") or "web")[:80]
-            db.log(f"task {task_id} reopened by {user} (was {task['status']})", stage="tasks")
+            db.log(f"task {task_id} reopened by {scope.user['name']} (was {task['status']})", stage="tasks")
             if task["type"] == "cluster":
                 # The screens made after it were made from its answer: they are withdrawn and made again.
                 for later in db.tasks(status="open", task_type="cluster"):
                     if later["id"] != task_id:
                         db.set_task_status(later["id"], "superseded")
-        return {"task": _task_detail(workspace, db.task(task_id)), "remaining_by_type": _open_by_type(workspace)}
+        return {"task": _task_detail(workspace, db.task(task_id)), "remaining_by_type": _open_by_type(workspace, scope)}
+
+    # ------------------------------------------------------------------ a worker's view of their datasets
+    def _work(dataset_id: str, workspace: Workspace, scope: access.Scope) -> dict:
+        """What a dataset is to the signed-in user, in their terms: its stage, what they are offered there and how
+        much of it is open, the people as built so far. No paths, no engine stages, no counts they cannot act on."""
+        from ..tasks import cluster
+
+        open_by = _open_by_type(workspace, scope)
+        try:
+            people = cluster.overview(_cluster_workspace(dataset_id, workspace))
+        except Exception:  # the page does not depend on it
+            people = {"available": False}
+        user, assignment = scope.user, scope.assignment
+        types = [{"type": name, "title": TASK_TYPES[name].title, "question": TASK_TYPES[name].question,
+                  "open": int(people.get("to_build") or 0) if name == "cluster" else open_by.get(name, 0)}
+                 for name in scope.types if name != "cluster" or people.get("available")]
+        return {"dataset_id": dataset_id, "stage": assignment["stage"],
+                "as": "labeler" if assignment["labeler"] == user["id"] else "validator" if assignment["validator"] == user["id"] else "admin",
+                "in_hand": access.in_hand(assignment, user), "types": types, "people": people,
+                "undecided": int(people.get("undecided") or 0),
+                "answers_waiting": int(workspace.db.query("SELECT COUNT(*) AS n FROM tasks WHERE status = 'answered'")[0]["n"]),
+                "engine_running": bool(run_state(workspace)["running"])}
+
+    @app.get("/api/datasets/{dataset_id}/work")
+    def work(dataset_id: str, workspace: Workspace = WS, scope: access.Scope = SC) -> dict:
+        return _work(dataset_id, workspace, scope)
+
+    @app.get("/api/work")
+    def my_work(request: Request) -> dict:
+        """The signed-in user's datasets: the one in hand first, then the ones that wait for the engine or the check."""
+        from ..accounts import Accounts, task_types
+
+        user = request.state.user
+        with Accounts(site.data_root) as book:
+            mine = book.datasets_of(user) if user["role"] != "admin" else [
+                {**row, "as": "admin"} for row in book.assignments() if row["stage"] != "setup"]
+        found = []
+        for row in mine:
+            if not (site.data_root / row["dataset_id"] / "engine.sqlite3").is_file():
+                continue
+            workspace = Workspace(row["dataset_id"], site)
+            try:
+                found.append(_work(row["dataset_id"], workspace, access.Scope(user, row, task_types(user, row, TASK_TYPES))))
+            finally:
+                if "db" in workspace.__dict__:
+                    workspace.db.close()
+        found.sort(key=lambda item: (not item["in_hand"], item["dataset_id"]))
+        return {"user": user, "datasets": found}
+
+    @app.post("/api/datasets/{dataset_id}/done")
+    def done(dataset_id: str, request: Request, workspace: Workspace = WS, scope: access.Scope = SC) -> dict:
+        """The person whose turn it is says the step is finished: the dataset moves on and nobody has to be asked.
+        A labeler's people or questions -> the engine (it applies the answers; ``conduct`` starts the round);
+        the validator's check -> back to the admin. Refused while something they are offered is still open."""
+        from ..accounts import AccountError, Accounts
+
+        user, assignment = scope.user, scope.assignment
+        state = _work(dataset_id, workspace, scope)
+        left = sum(item["open"] for item in state["types"])
+        if access.in_hand(assignment, user):
+            if left:
+                raise HTTPException(409, f"{left} are still open")
+            target = "engine" if state["answers_waiting"] else "check"
+        elif assignment["validator"] == user["id"] and assignment["stage"] == "check" or (scope.admin and assignment["stage"] == "check"):
+            target = "handover"
+        else:
+            raise HTTPException(409, "this dataset is not waiting for you")
+        with Accounts(site.data_root) as book:
+            try:
+                book.assign(dataset_id, by=user["name"], stage=target, note="step finished")
+            except AccountError as exc:
+                raise HTTPException(409, str(exc)) from exc
+        workspace.db.log(f"{user['name']} finished '{assignment['stage']}': the dataset is now at '{target}'", stage="web")
+        conduct()
+        return {"stage": target}
+
+    def conduct() -> list[str]:
+        """Move on the datasets that wait for the engine. Where the answers have been applied (none waits and no
+        round runs), the dataset goes back to its labeler when the round left something for them - and they have no
+        other dataset in hand - or on to the final check. Where answers wait and nothing runs on this machine, the
+        round is started, one at a time, when the site allows it (``auto_rounds``; the recover stage and the GPU
+        stay the admin's: ``hold_stages``). Called by the server every half minute and after a step is finished."""
+        from ..accounts import LABELER_STAGES, AccountError, Accounts, task_types
+
+        moved: list[str] = []
+        with Accounts(site.data_root) as book:
+            waiting = [row for row in book.assignments() if row["stage"] == "engine"]
+            if not waiting:
+                return moved
+            busy = False
+            for other in list_workspaces(site):
+                try:
+                    busy = busy or bool(run_state(other)["running"])
+                finally:
+                    if "db" in other.__dict__:
+                        other.db.close()
+            for row in sorted(waiting, key=lambda item: item["updated"] or 0):
+                dataset_id = row["dataset_id"]
+                if not (site.data_root / dataset_id / "engine.sqlite3").is_file():
+                    continue
+                workspace = Workspace(dataset_id, site)
+                try:
+                    if run_state(workspace)["running"]:
+                        continue
+                    pending = int(workspace.db.query("SELECT COUNT(*) AS n FROM tasks WHERE status = 'answered'")[0]["n"])
+                    if pending:
+                        if not busy and site.values.get("auto_rounds", True):
+                            start_round(workspace, dataset_id, "by the server: the labeler finished a step")
+                            busy = True
+                            moved.append(f"{dataset_id}: round started")
+                        continue
+                    labeler = book.user(user_id=row["labeler"]) if row["labeler"] is not None else None
+                    left = 0
+                    if labeler is not None:
+                        as_questions = {**row, "stage": "questions"}
+                        scope = access.Scope(book.public(labeler), as_questions, task_types(book.public(labeler), as_questions, TASK_TYPES))
+                        left = sum(item["open"] for item in _work(dataset_id, workspace, scope)["types"])
+                    try:
+                        book.assign(dataset_id, by="server", stage="questions" if left else "check",
+                                    note=f"the engine's round is through; {left} open for the labeler")
+                        moved.append(f"{dataset_id}: {'questions' if left else 'check'}")
+                    except AccountError:  # the labeler has another dataset in hand: this one waits for them
+                        continue
+                finally:
+                    if "db" in workspace.__dict__:
+                        workspace.db.close()
+        return moved
+
+    app.state.conduct = conduct
 
     # ------------------------------------------------------------------ panels
     def _panel_spec(spec: str) -> dict:
@@ -417,7 +581,7 @@ def create_app(site: Site | None = None) -> FastAPI:
 
     @app.get("/api/datasets/{dataset_id}/panel")
     def panel(dataset_id: str, spec: str, full: int = 0, w: int = Query(720, ge=64, le=4096), skeletons: int = 1,
-              _workspace: Workspace = WS) -> Response:
+              _workspace: Workspace = WS, _scope: access.Scope = SC) -> Response:
         parsed = _panel_spec(spec)
         try:
             data = render_panel(registry.get(dataset_id), parsed, max_side=w, full=bool(full), skeletons=bool(skeletons))
@@ -429,7 +593,7 @@ def create_app(site: Site | None = None) -> FastAPI:
 
     @app.get("/api/datasets/{dataset_id}/panel_overlay")
     def panel_overlay_route(dataset_id: str, spec: str, full: int = 0, w: int = Query(720, ge=64, le=4096),
-                            _workspace: Workspace = WS) -> dict:
+                            _workspace: Workspace = WS, _scope: access.Scope = SC) -> dict:
         """Skeleton geometry for a panel; the UI draws it over the skeleton-free image and hides it on hover."""
         parsed = _panel_spec(spec)
         try:
@@ -439,7 +603,7 @@ def create_app(site: Site | None = None) -> FastAPI:
 
     @app.get("/api/datasets/{dataset_id}/panel_timeline")
     def panel_timeline_route(dataset_id: str, spec: str, seconds: float = Query(10.0, ge=0.0, le=30.0),
-                             step: float = Query(0.1, ge=0.02, le=5.0), _workspace: Workspace = WS) -> dict:
+                             step: float = Query(0.1, ge=0.02, le=5.0), _workspace: Workspace = WS, _scope: access.Scope = SC) -> dict:
         """The frames around a panel along the single-camera tracklet of its person (the time slider)."""
         parsed = _panel_spec(spec)
         try:
@@ -462,25 +626,14 @@ def create_app(site: Site | None = None) -> FastAPI:
 
     # ------------------------------------------------------------------ running rounds
     @app.post("/api/datasets/{dataset_id}/advance")
-    def advance(dataset_id: str, workspace: Workspace = WS) -> dict:
+    def advance(dataset_id: str, request: Request, workspace: Workspace = WS) -> dict:
         with _advance_lock:
             state = run_state(workspace)
             if state["running"]:
                 what = (f"process {state['pid']}" if state["reason"] == "process"
                         else f"stage(s) {', '.join(state['stages_running'])} marked running")
                 raise HTTPException(409, f"a run is already in progress ({what})")
-            logs = workspace.path("logs")
-            logs.mkdir(parents=True, exist_ok=True)
-            log_path = logs / f"run_{time.strftime('%Y%m%d_%H%M%S')}.log"
-            env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1",
-                   "PYTHONPATH": os.pathsep.join(filter(None, [str(SRC_ROOT), os.environ.get("PYTHONPATH", "")]))}
-            pid = spawn_process([sys.executable, "-m", "data_engine.cli", "run", dataset_id], log_path, env,
-                                SRC_ROOT.parent)
-            started = time.time()
-            (logs / "web_run.json").write_text(json.dumps(
-                {"pid": pid, "started": started, "log": str(log_path.relative_to(workspace.root))}), encoding="utf-8")
-            workspace.db.log(f"run started from the web UI (pid {pid})", stage="web")
-        return {"started": True, "pid": pid, "log": str(log_path.relative_to(workspace.root)), "started_at": started}
+            return start_round(workspace, dataset_id, f"from the web UI by {request.state.user['name']}")
 
     @app.get("/api/datasets/{dataset_id}/run")
     def run(dataset_id: str, workspace: Workspace = WS) -> dict:
@@ -500,6 +653,10 @@ def create_app(site: Site | None = None) -> FastAPI:
 
     @app.get("/d/{dataset_id}/tasks", include_in_schema=False)
     def tasks_page(dataset_id: str) -> FileResponse:
+        return page()
+
+    @app.get("/users", include_in_schema=False)
+    def users_page() -> FileResponse:
         return page()
 
     @app.middleware("http")

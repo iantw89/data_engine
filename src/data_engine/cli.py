@@ -339,6 +339,80 @@ def cmd_triage_rule(args) -> int:
     return OK
 
 
+def _ask_password(prompt: str = "Password") -> str | None:
+    """Typed twice, never echoed and never an argument (arguments end up in shell histories)."""
+    import getpass
+
+    from .accounts import MIN_PASSWORD
+    first = getpass.getpass(f"{prompt} ({MIN_PASSWORD} characters or more): ")
+    if first != getpass.getpass("Again: "):
+        print("refused: the two entries differ", file=sys.stderr)
+        return None
+    return first
+
+
+def cmd_user(args) -> int:
+    """Accounts of the web application (``accounts.py``): admin, validator, labeler. There is no sign-up."""
+    from .accounts import AccountError, Accounts
+
+    with Accounts(_site().data_root) as book:
+        try:
+            if args.action == "list":
+                for user in book.users():
+                    print(f"{user['name']:24s} {user['role']:10s} {user['language']}  {'active' if user['active'] else 'disabled':8s} {user['display']}")
+                if not book.any_users():
+                    print("no accounts yet: data-engine user add NAME --role admin")
+                return OK
+            if args.action == "add":
+                password = _ask_password()
+                if password is None:
+                    return REFUSED
+                user = book.add_user(args.name, password, args.role, display=args.display or "", language=args.language)
+                print(f"added {user['role']} '{user['name']}'")
+                return OK
+            if args.action == "passwd":
+                password = _ask_password("New password")
+                if password is None:
+                    return REFUSED
+                book.update_user(args.name, password=password)
+                print(f"password of '{args.name}' changed; they have to sign in again")
+                return OK
+            changes = {"disable": {"active": False}, "enable": {"active": True}}.get(args.action)
+            if changes is None:  # "set"
+                changes = {key: value for key, value in (("role", args.role), ("language", args.language), ("display", args.display)) if value}
+                if not changes:
+                    print("refused: nothing to change (--role, --language, --display)", file=sys.stderr)
+                    return REFUSED
+            user = book.update_user(args.name, **changes)
+            print(f"'{user['name']}': {user['role']}, {user['language']}, {'active' if user['active'] else 'disabled'}")
+            return OK
+        except AccountError as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return REFUSED
+
+
+def cmd_assign(args) -> int:
+    """Who works on a dataset and which stage it is in (``accounts.py``); without options: show it."""
+    from .accounts import AccountError, Accounts
+
+    workspace = _existing(args.dataset_id)
+    if workspace is None:
+        return REFUSED
+    with Accounts(_site().data_root) as book:
+        try:
+            if args.stage or args.labeler is not None or args.validator is not None:
+                book.assign(args.dataset_id, by="cli", stage=args.stage,
+                            labeler=(args.labeler or None) if args.labeler is not None else False,
+                            validator=(args.validator or None) if args.validator is not None else False)
+        except AccountError as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return REFUSED
+        row = book.assignment(args.dataset_id)
+        name = lambda user_id: (book.user(user_id=user_id) or {}).get("name", "-") if user_id is not None else "-"  # noqa: E731
+        print(f"{args.dataset_id}: stage {row['stage']}, labeler {name(row['labeler'])}, validator {name(row['validator'])}")
+    return OK
+
+
 def cmd_serve(args) -> int:
     from .web.app import serve  # lazy: the web module is optional for every other command
     serve(args.host, args.port)
@@ -413,6 +487,21 @@ def build_parser() -> argparse.ArgumentParser:
     group.add_argument("--resume", action="store_true", help="a suspended or revoked rule may start again (operator decision)")
     group.add_argument("--revoke", action="store_true", help="switch the rule off for this recording and re-open everything it closed")
     p.set_defaults(func=cmd_triage_rule)
+
+    p = sub.add_parser("user", help="accounts of the web application: add, list, passwd, set, disable, enable")
+    p.add_argument("action", choices=("add", "list", "passwd", "set", "disable", "enable"))
+    p.add_argument("name", nargs="?", default="")
+    p.add_argument("--role", choices=("admin", "validator", "labeler"), default=None)
+    p.add_argument("--language", choices=("en", "es"), default=None)
+    p.add_argument("--display", default=None, help="the name the pages show")
+    p.set_defaults(func=cmd_user)
+
+    p = sub.add_parser("assign", help="a dataset's stage, labeler and validator (no option: show them)")
+    p.add_argument("dataset_id")
+    p.add_argument("--stage", choices=("setup", "people", "engine", "questions", "check", "handover", "published"), default=None)
+    p.add_argument("--labeler", default=None, help="user name; an empty string clears it")
+    p.add_argument("--validator", default=None, help="user name; an empty string clears it")
+    p.set_defaults(func=cmd_assign)
 
     p = sub.add_parser("serve", help="start the web UI")
     p.add_argument("--host", default="127.0.0.1")

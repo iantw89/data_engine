@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from webclient import admin_client
 from data_engine.config import RECIPE, Site
 from data_engine.stages import tasks as stage_tasks
 from data_engine.tasks.apply import apply_task_answer
@@ -115,7 +116,7 @@ def env(tmp_path):
     db.close_round(round_number, {})
     db.set_meta(stage_tasks.PHASE_KEY, {"round": 0, "phase": "head", "why": "w", "text": "Head phase: joining long tracks."})
     db.close()
-    client = TestClient(web_app.create_app(site))
+    client = admin_client(site)
     yield client, task_id, site
     client.close()
 

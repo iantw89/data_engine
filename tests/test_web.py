@@ -5,6 +5,7 @@ import sys
 import pytest
 from fastapi.testclient import TestClient
 
+from webclient import admin_client
 from data_engine.config import Site
 from data_engine.web import app as web_app
 from data_engine.workspace import Workspace
@@ -50,7 +51,7 @@ def env(tmp_path):
                               priority=0, round_number=round_number)
     db.close_round(round_number, {})
     workspace.db.close()
-    client = TestClient(web_app.create_app(site))
+    client = admin_client(site)
     yield client, ids, site
     client.close()
 
@@ -123,7 +124,8 @@ def test_answer_strip_validation_and_storage(env):
     ok = answer(client, task, {"verdict": "break", "first_different": 3, "unclear": [1], "notes": "hat"})
     assert ok.status_code == 200
     stored = Workspace(DATASET, site).db.task(task)
-    assert stored["status"] == "answered" and stored["answered_by"] == "tester"
+    # who answered is who is signed in, whatever name the page sends (web/access.py)
+    assert stored["status"] == "answered" and stored["answered_by"] == "admin"
     assert stored["answer"]["first_different"] == 3 and stored["answer"]["unclear"] == [1]
     assert answer(client, ids["cvat"], {"verdict": "continuous"}).status_code == 422
     assert answer(client, task, {"verdict": "unclear", "unclear": [0, 1]}).status_code == 200  # re-answer allowed

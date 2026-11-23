@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
+from webclient import admin_client
 from data_engine.config import Site
 from data_engine.tasks.carry import carried_flags, flagged_unsure
 from data_engine.web import app as web_app
@@ -78,7 +79,7 @@ def test_the_server_sends_the_carried_flags_with_an_open_task(tmp_path):
     two = db.add_task("reidentify", "r2", task_payload(["0/99/0"], B=TRACK), priority=1, round_number=round_number)
     db.close_round(round_number, {})
     db.close()
-    client = TestClient(web_app.create_app(site))
+    client = admin_client(site)
     try:
         assert client.get(f"/api/datasets/{DATASET}/tasks/{two}").json()["known_flags"] == {}
         body = {"answer": {"images": {TRACK[1]: {"exclude": "other_person"}, TRACK[2]: {"bad_pose": True}},

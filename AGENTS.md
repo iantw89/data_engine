@@ -35,4 +35,9 @@ Read [README.md](README.md) and [docs/DESIGN.md](docs/DESIGN.md) first.
   store is an explicit operator action; machine provenance needs a commit of this repo.
 - Do not start GPU jobs or kill processes you did not start without asking; the detector
   stage is resumable and can be re-run.
+- The web application is reachable from outside (a tunnel). Every route is behind the sign-in
+  (`web/access.py`); a route is the admin's unless it is listed in `WORKER_API`, and a dataset route
+  for workers takes the `Scope` dependency and checks the task type against it. Nothing a labeler or
+  validator can fetch may carry file paths, engine internals or another person's work. Never log,
+  print or return a password or a session token; tests use throwaway accounts in a temporary directory.
 - Tests: `.venv\Scripts\python.exe -m pytest tests -q` (no GPU or recordings needed).

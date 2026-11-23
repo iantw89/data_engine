@@ -40,7 +40,8 @@ export class ApiError extends Error {
 }
 
 export async function api(path, options = {}) {
-  const init = { method: options.method || 'GET', headers: {} };
+  // the header says the call comes from the application's own pages (web/access.py)
+  const init = { method: options.method || 'GET', headers: { 'X-Requested-With': 'data-engine' } };
   if (options.body !== undefined) {
     init.body = JSON.stringify(options.body);
     init.headers['Content-Type'] = 'application/json';
@@ -48,6 +49,10 @@ export async function api(path, options = {}) {
   const response = await fetch(path, init);
   let data = null;
   try { data = await response.json(); } catch (_) { /* empty body */ }
+  if (response.status === 401 && !path.startsWith('/api/login')) {  // the session ended: sign in again, then come back
+    location.assign(`/login?next=${encodeURIComponent(location.pathname)}`);
+    throw new ApiError(401, 'signed out');
+  }
   if (!response.ok) {
     let detail = data && data.detail ? data.detail : response.statusText;
     if (Array.isArray(detail)) detail = detail.map((d) => d.msg || JSON.stringify(d)).join('; ');
@@ -110,20 +115,12 @@ export function fmtNumber(value, key = '') {
 
 export function prettyKey(key) { return String(key).replace(/_/g, ' '); }
 
-// ---- reviewer name, toasts
-export function reviewer() {
-  try { return (localStorage.getItem('de.reviewer') || '').trim() || 'reviewer'; } catch (_) { return 'reviewer'; }
-}
-
-export function setupReviewerInput() {
-  const input = document.getElementById('reviewer');
-  try { input.value = localStorage.getItem('de.reviewer') || ''; } catch (_) { /* private mode */ }
-  input.placeholder = 'your name';
-  input.addEventListener('input', () => {
-    try { localStorage.setItem('de.reviewer', input.value.trim()); } catch (_) { /* ignore */ }
-  });
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === 'Escape') input.blur(); });
-}
+// ---- who is signed in, toasts
+let signedIn = null;
+export function setMe(user) { signedIn = user; }
+export function me() { return signedIn; }
+// The name recorded with an answer is the signed-in user's; the server takes it from the session, not from here.
+export function reviewer() { return signedIn ? signedIn.name : ''; }
 
 export function toast(message, kind = 'info', ms = 2600) {
   const box = document.getElementById('toasts');

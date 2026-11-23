@@ -65,6 +65,29 @@ occlusion. Where the tracklet has no detection the frame is shown at the spot it
 nearest in time, without a skeleton, marked "not tracked". The slider only changes what is shown;
 answers are about the images of the moment itself.
 
+**Accounts and roles.** Every page needs a sign-in; there is no sign-up. Create the first admin on the
+computer that runs the server, then everything else on the *Users* page or with the same command:
+
+    data-engine user add NAME --role admin          (asks for the password twice; never an argument)
+    data-engine user add NAME --role labeler --language es
+    data-engine assign DATASET --stage people --labeler NAME --validator NAME
+
+* **admin** - sets a dataset up, runs the engine, publishes; sees everything (the pages described here).
+* **labeler** - external; sees only *My work*: the one dataset in their hands, what to do now, the people as
+  built so far, the task screens. One dataset at a time; English or Spanish.
+* **validator** - external; the final check once the labeler is done. May do everything a labeler does.
+
+A dataset moves through stages: `setup` (only the admin sees it) - `people` (the labeler builds people; all
+other questions are held back) - `engine` (the answers are applied) - `questions` (what the round raised) -
+`check` (the validator) - `handover` (back with the admin) - `published`. A labeler or validator presses "I
+have finished this step" and the dataset moves on by itself; nobody waits to be asked. At `engine` the server
+starts the round on its own, one at a time on the machine (`auto_rounds`, default true; set it false in
+`engine.local.json` to press "Run next round" yourself). `hold_stages` still decides what a round may run.
+While a dataset waits for the engine or the check, its labeler can be given the next one.
+For access from outside, keep the server on 127.0.0.1 and point a tunnel (cloudflared) at it: the session
+cookie is marked Secure when the tunnel says the page was served over https. Accounts and assignments live in
+`<data_root>/app.sqlite3`; passwords are stored as scrypt hashes.
+
 **Build people.** With the recording's own model in place, the task runner offers *Build people*
 (first in the head phase; also on the dashboard): the largest track not yet finished and the eight
 tracks that look most like it and are never tracked at the same time. Click a track (or press its

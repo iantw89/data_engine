@@ -1013,6 +1013,42 @@ would close `pose_quality`.
   it, and the round summary names what was held. What the stage produced before is kept: with `recover`
   held, the solve keeps using the positions recovered earlier where they still belong to today's tracks,
   and nothing new is recovered until the entry is removed.
+* **2026-11-23 - accounts and three roles; a dataset is one person's at a time.** The owner's design: the
+  owner is the *admin* (creates datasets, calibration, stream layout, time alignment, operator decisions, the
+  engine, publishing - knows everything); *labelers* and *validators* are external, know nothing of data
+  layouts or files, and need to be told what to do and in what order, in English or Spanish. The validator
+  is a final checker once the labeler is done, not a live helper: labelers must never wait on them. Access
+  is through a tunnel (cloudflared); accounts are made by the admin, with passwords.
+  *Accounts* (`accounts.py`, `<data_root>/app.sqlite3`): users with a role and a language, scrypt password
+  hashes, sessions kept as the SHA-256 of a random cookie token (HttpOnly, SameSite=Lax, Secure behind
+  https), five wrong passwords lock a name for five minutes, no sign-up. *The gate* (`web/access.py`): every
+  page and API call needs a session; with no account at all the server answers only how to make the first
+  admin (a tunnel's requests arrive from this computer like the owner's own, so "local" cannot be trusted);
+  an admin reaches everything; anybody else reaches an explicit list of routes - the task screens of a
+  dataset that is theirs, their home page, their own language and password - so a route added later is
+  closed to them until it is listed; a call that changes something must carry the application's own header.
+  Who answered is who is signed in (the free-text reviewer name is gone).
+  *One dataset per person, for people building and the tasks after it* (owner; the alternative, a shared
+  question queue, was set aside): a dataset has one labeler and one validator, and a labeler has at most one
+  dataset in hand - one in a stage that waits for them. *Stages:* setup - people - engine - questions -
+  check - handover - published. What a user is offered on a dataset follows its stage
+  (`accounts.task_types`): at `people` only Build people - **the other questions are held until the people
+  are built** (owner: most of them are withdrawn by the round that applies the people); at `questions` every
+  labeler type; the validator at `check` also gets the adjudication types (`answer_conflict`, `audit`);
+  operator decisions, calibration and alignment reviews are the admin's always.
+  *Nobody waits to be asked* (owner): "I have finished this step" moves the dataset on (`POST .../done`:
+  refused while something offered is still open); at `engine` the server starts the round itself
+  (`conduct`, every half minute and after each finished step; one round at a time on the machine;
+  `auto_rounds`, default true, with `hold_stages` still the admin's switch for what a round may use); when
+  no answer waits any more the dataset goes back to its labeler if the round left something for them - once
+  they have no other dataset in hand - else on to the check. While it waits, the labeler takes the next one.
+  *Pages:* a worker's home ("My work", `home.js`): for the dataset in hand, what to do now, the numbers, the
+  people chart, the open tasks; other datasets below, to look at. English and Spanish (`i18n.js`; the Spanish
+  is a first draft for a Spanish-speaking validator to correct). The admin keeps the dataset list and the
+  engine's dashboard, and has *Users* for accounts, stages and assignments.
+  *Not done yet:* the task screens themselves are still English; flags that set a task aside with a note;
+  the person review and completeness board for all roles; per-labeler signals for the admin; a how-to page
+  per task type.
 * **2026-11-22 - the main page is the labelling worker's page.** The owner: with the person as the main
   builder, the page had accumulated every kind of status over time and was cluttered; a worker who does not
   know the engine's details should see what to do and how far the work is. Now, in this order: *what to do

@@ -31,6 +31,10 @@ SITE_DEFAULTS: dict[str, Any] = {
     # e.g. ["recover"] while the GPU is needed for something else). A held stage is skipped and the round goes on;
     # what it produced before stays as it is. ``--force`` does not override a hold.
     "hold_stages": [],
+    # The web server starts the engine's round by itself when a labeler has finished a step and answers wait
+    # (web/app.py: conduct), one round at a time on this machine. False: a dataset then waits at "engine" until an
+    # admin presses "Run next round". What a round may use stays with hold_stages.
+    "auto_rounds": True,
     # Where per-dataset workspaces live (state database, detections, manifests, task media).
     "data_root": r"C:\data_engine_data",
     "repos": {

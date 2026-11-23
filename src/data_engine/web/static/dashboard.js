@@ -2,6 +2,7 @@
 import {
   h, svg, api, toast, setCrumbs, fmtDuration, fmtTime, fmtAgo, fmtNumber, prettyKey, PHASE_LABELS, PHASE_ACTOR,
 } from './util.js';
+import { peopleChart, pct } from './people.js';
 
 const KIND_COLORS = ['#5aa9ff', '#ff9f5a', '#6fd08c', '#e66fd2', '#f2d45c', '#4fd1c5', '#ff6b6b', '#a78bfa', '#9ccc65', '#ffb3c6', '#8d9db6'];
 const ACTOR_LABEL = { human: 'Human', machine: 'Machine', operator: 'Operator' };
@@ -216,7 +217,6 @@ function statTiles(s) {
 // How far the head (clear views of people seen by 2+ cameras) is settled, which phase the tasks are in and why,
 // how many people the tracks could be, and the machine rules that close questions (solve/head.py,
 // stages/tasks.py, tasks/triage_rule.py).
-const pct = (v) => (v === null || v === undefined ? '-' : `${(100 * v).toFixed(1)}%`);
 
 function ruleBox(r, id) {
   const stateText = { collecting: 'collecting answers (not deciding)', adopting: 'deciding', suspended: 'SUSPENDED', revoked: 'revoked by an operator', off: 'switched off' }[r.state] || r.state;
@@ -230,49 +230,6 @@ function ruleBox(r, id) {
       `Closed by the rule: ${r.closed}${r.withdrawn ? ` (${r.withdrawn} withdrawn)` : ''}, recorded as ${r.source}, never as a human answer. ` +
       `Audit: ${Math.round(100 * r.audit_share)}% of the class is still asked - ${audits.passed.length} passed, ${audits.failed.length} failed, ${audits.open} open. ` +
       `Never for pieces cut by the image border.`));
-}
-
-// mm:ss of a number of seconds
-const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
-
-// The people as built so far (tasks/cluster.overview): one lane per group of tracks that is tracked for five minutes
-// or more, with the stretches it is tracked in; the pieces that are left; and how much of the head lies in people
-// that are built. It includes the Build people answers no round has applied yet, so it moves with every screen.
-function peopleChart(build) {
-  const cover = build.coverage || {}, pieces = build.pieces || {}, lanes = build.lanes || [];
-  const total = cover.head || 1, T = build.duration_s || 1;
-  const share = (n) => (n || 0) / total;
-  const place = ([a, b]) => ({ left: `${100 * a / T}%`, width: `${Math.max(0.15, 100 * (b - a) / T)}%` });
-  const ticks = [];
-  for (let t = 0; t <= T; t += 600) ticks.push(t);
-  const axis = h('div', { class: 'pl-lane axis' }, h('div', { class: 'pl-label' }), h('div', { class: 'pl-bar' },
-    ticks.map((t) => h('span', { class: 'pl-tick', style: { left: `${100 * t / T}%` } }, `${t / 60} min`))));
-  const lane = (item, n) => h('div', { class: `pl-lane ${item.built ? 'built' : ''}`, title: `track ${item.track}${item.tracks > 1 ? ` and ${item.tracks - 1} more` : ''}: tracked ${fmtDuration(item.tracked_s)} in ${item.segments.length} stretch${item.segments.length > 1 ? 'es' : ''}; ${fmtNumber(item.head)} head detections; ${item.built ? 'built: its last screen added nothing' : item.screens ? 'being built' : 'not looked at yet'}` },
-    h('div', { class: 'pl-label' }, h('span', { class: 'pl-n' }, n + 1), `track ${item.track}`, item.tracks > 1 ? h('span', { class: 'muted' }, ` +${item.tracks - 1}`) : null,
-      item.built ? h('span', { class: 'pl-done', title: 'built: its last screen added nothing' }, ' \u2713') : null),
-    h('div', { class: 'pl-bar' }, item.segments.map((seg) => h('span', { class: 'pl-seg', style: place(seg), title: `${clock(seg[0])} to ${clock(seg[1])}` }))));
-  const loose = (pieces.with_clear_views || 0) + (pieces.without_clear_views || 0);
-  const rest = h('div', { class: 'pl-lane pieces', title: 'tracks and groups tracked for less than five minutes: where they are in time' },
-    h('div', { class: 'pl-label' }, `${fmtNumber(pieces.with_clear_views || 0)} pieces`),
-    h('div', { class: 'pl-bar' }, (pieces.segments || []).map((seg) => h('span', { class: 'pl-seg', style: place(seg) }))));
-  const builtLanes = lanes.filter((item) => item.built).length;
-  return h('div', { class: 'panel people-chart' },
-    h('div', {}, h('strong', {}, `${pct(share(cover.built))} done`),
-      h('span', { class: 'muted', title: `${fmtNumber(cover.head)} clear views (detections of a person seen clearly by two or more cameras). Finished: the last Build people screen about the person added nothing. The next round of the engine turns this into labels.` },
-        ' - the share of the clear views of people that belong to a finished person. It moves with every screen you answer.')),
-    h('div', { class: 'head-bar', role: 'img', 'aria-label': `built ${pct(share(cover.built))}, main tracks not built yet ${pct(share(cover.main_not_built))}, pieces ${pct(share(cover.pieces))}` },
-      h('span', { class: 'settled', style: { width: `${100 * share(cover.built)}%` } }), h('span', { class: 'open-head', style: { width: `${100 * share(cover.main_not_built)}%` } }),
-      h('span', { class: 'open-other', style: { width: `${100 * share(cover.pieces)}%` } })),
-    h('div', { class: 'head-legend' },
-      h('span', {}, h('i', { style: { background: 'var(--same)' } }), `finished people ${pct(share(cover.built))} (${builtLanes} of ${lanes.length})`),
-      h('span', {}, h('i', { style: { background: 'var(--amber)' } }), `people not finished yet ${pct(share(cover.main_not_built))}`),
-      h('span', {}, h('i', { style: { background: 'var(--dim)' } }), `pieces left over ${pct(share(cover.pieces))}`)),
-    h('div', { class: 'pl-lanes', role: 'img', 'aria-label': `${lanes.length} main tracks over ${fmtDuration(T)} and ${loose} pieces` }, axis, lanes.map(lane), rest),
-    h('p', { class: 'muted small', style: { margin: '8px 0 0' } },
-      `One row per person tracked for ${Math.round((build.min_seconds || 300) / 60)} minutes or more: when in the recording they are tracked, and +n for the tracks you joined to them. `,
-      h('strong', {}, `${fmtNumber(loose)} pieces are left over: `),
-      `${fmtNumber(pieces.with_clear_views || 0)} short tracks (${pct(share(pieces.head))} of the clear views) and ${fmtNumber(pieces.without_clear_views || 0)} too unclear to be shown (${pct(share(pieces.head_without_clear_views))}).` +
-      (build.undecided ? ` ${fmtNumber(build.undecided)} pairs of a person and a track were left undecided${build.pass > 1 ? ` (pass ${build.pass})` : ''}.` : '')));
 }
 
 function people(s) {

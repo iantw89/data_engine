@@ -1,5 +1,5 @@
 // Task runner: one task at a time, keyboard first, images load progressively.
-import { h, setChildren, api, ApiError, panelUrl, panelOverlayUrl, panelTimelineUrl, toast, setCrumbs, reviewer, fmtDuration } from './util.js';
+import { h, setChildren, api, ApiError, panelUrl, panelOverlayUrl, panelTimelineUrl, toast, setCrumbs, reviewer, fmtDuration, me } from './util.js';
 
 const PREF = {
   get(key, fallback) { try { const v = localStorage.getItem(`de.${key}`); return v === null ? fallback : JSON.parse(v); } catch (_) { return fallback; } },
@@ -38,7 +38,10 @@ export async function renderRunner(root, id) {
     prefetch: null, busy: false, figures: new Set(), taxonomy: {}, readOnly: false, cluster: null,
     shift: 0,  // time slider: every image this many steps of 0.1 s earlier (-) or later (+)
   };
-  setCrumbs([{ text: 'Datasets', href: '/' }, { text: id, href: `/d/${q}` }, { text: 'Review tasks' }]);
+  // a worker's way back is their home page: the dataset's dashboard is the admin's
+  const worker = !!me() && me().role !== 'admin';
+  const backHref = worker ? '/' : `/d/${q}`;
+  setCrumbs(worker ? [{ text: 'My work', href: '/' }, { text: 'Tasks' }] : [{ text: 'Datasets', href: '/' }, { text: id, href: `/d/${q}` }, { text: 'Review tasks' }]);
 
   try {
     const tax = await api('/api/taxonomy');
@@ -187,7 +190,7 @@ export async function renderRunner(root, id) {
         h('button', { class: 'btn primary', type: 'button', onclick: lookAgain }, `Go through the undecided again (${ctx.cluster.undecided})`),
         h('span', { class: 'muted' }, ` ${ctx.cluster.undecided} pair${ctx.cluster.undecided > 1 ? 's' : ''} of a person and a track were left open${ctx.cluster.pass > 1 ? ` after pass ${ctx.cluster.pass}` : ''}. They are shown again, and nothing else; everything you ruled in or out stays.`)) : null,
       h('p', { class: 'muted' }, `You answered ${ctx.answered} in this session. Answers wait for the next round, which turns them into constraints and may create new tasks.`),
-      h('p', {}, h('a', { class: 'btn primary', href: `/d/${q}` }, 'Back to dashboard'),
+      h('p', {}, h('a', { class: 'btn primary', href: backHref }, worker ? 'Back to my work' : 'Back to dashboard'),
         ctx.type ? h('button', { class: 'btn', type: 'button', onclick: () => { ctx.type = ''; syncUrl(); loadNext(null); } }, 'Show all types') : null)));
   }
 

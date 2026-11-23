@@ -30,8 +30,20 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; }
 .crumbs { display: flex; gap: 8px; color: var(--muted); align-items: center; min-width: 0; }
 .crumbs .here { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 46vw; }
 .crumbs .sep { color: var(--dim); }
-.reviewer { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
-.reviewer input { width: 130px; }
+.usermenu { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.usermenu select { font-size: 12px; padding: 2px 4px; } .menu-link { color: var(--muted); } .menu-user { color: var(--text); font-weight: 600; }
+/* signing in */
+.login-page { display: flex; min-height: 100vh; align-items: center; justify-content: center; padding: 18px; }
+.login-box { width: min(380px, 100%); padding: 22px 24px; } .login-box h1 { font-size: 20px; margin: 10px 0 14px; }
+.login-brand { display: flex; align-items: center; gap: 8px; font-weight: 700; }
+.login-box label { display: block; margin-bottom: 12px; font-size: 13px; color: var(--muted); }
+.login-box input { display: block; width: 100%; margin-top: 4px; padding: 8px 10px; font-size: 15px; }
+.login-box .btn { width: 100%; justify-content: center; margin: 4px 0 12px; } .login-error { color: var(--red); font-size: 13px; margin: 0 0 10px; }
+.login-languages { margin: 12px 0 0; text-align: right; } .login-languages .btn { width: auto; margin: 0; }
+/* a worker's home page */
+.work-card { margin-bottom: 30px; } .work-card h2 { border-bottom: 1px solid var(--line); padding-bottom: 6px; margin-top: 22px; }
+.work-card .stat-tiles { margin-top: 12px; } .work-name { color: var(--muted); font-size: 13px; margin-bottom: 4px; } .work-others { color: var(--muted); }
+.user-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .user-form input { padding: 6px 8px; }
 input, select, textarea { background: var(--bg3); color: var(--text); border: 1px solid var(--line2); border-radius: 6px; padding: 5px 8px; font: inherit; }
 textarea { resize: vertical; }
 
