@@ -6,6 +6,8 @@ const PREF = {
   set(key, value) { try { localStorage.setItem(`de.${key}`, JSON.stringify(value)); } catch (_) { /* ignore */ } },
 };
 
+const CLUSTER = 'cluster';  // task type and ui kind of the "build a person" screens
+
 // Image sizes: a moderate first request, then a sharper one; sized by how many images share the screen.
 function plan(task) {
   const p = task.payload;
@@ -14,6 +16,7 @@ function plan(task) {
     case 'decision': { const n = (p.panels || []).length; return n <= 1 ? { lo: 640, hi: 1100 } : n <= 2 ? { lo: 560, hi: 900 } : { lo: 420, hi: 700 }; }
     case 'reference_candidates': { const n = (p.candidates || []).length; return n <= 2 ? { lo: 520, hi: 880 } : { lo: 400, hi: 660 }; }
     case 'frame_picker': return { lo: 620, hi: 1000, thumb: 220 };
+    case 'cluster': return { lo: 260, hi: 520 };
     default: return { lo: 480, hi: 800 };
   }
 }
@@ -32,7 +35,7 @@ export async function renderRunner(root, id) {
   const ctx = {
     id, q, type: params.get('type') || '', context: false, lens: PREF.get('lens', true),
     current: null, view: null, history: [], answered: 0, skipped: 0, remaining: null, byType: {},
-    prefetch: null, busy: false, figures: new Set(), taxonomy: {}, readOnly: false,
+    prefetch: null, busy: false, figures: new Set(), taxonomy: {}, readOnly: false, cluster: null,
     shift: 0,  // time slider: every image this many steps of 0.1 s earlier (-) or later (+)
   };
   setCrumbs([{ text: 'Datasets', href: '/' }, { text: id, href: `/d/${q}` }, { text: 'Review tasks' }]);
@@ -92,13 +95,20 @@ export async function renderRunner(root, id) {
       h('span', { class: 'chip ok', title: 'Answered in this browser session' }, `answered ${ctx.answered}`),
       ctx.skipped ? h('span', { class: 'chip', title: 'Skipped in this session' }, `skipped ${ctx.skipped}`) : null,
       h('span', { class: 'chip hot', title: 'Open tasks remaining' }, `remaining ${total === null ? '-' : total}`),
-      Object.entries(ctx.byType).filter(([, n]) => n).map(([t, n]) => h('button', {
+      // Build people: screens made on demand from the tracks of the last solve (not a list of tasks).
+      ctx.cluster && ctx.cluster.available ? h('button', {
+        type: 'button', class: `chip link build ${ctx.type === CLUSTER ? 'active' : ''}`,
+        title: `Gather the tracks of one person at a time (${ctx.cluster.tracks} tracks with clear views in the last solve)`,
+        onclick: () => { ctx.type = ctx.type === CLUSTER ? '' : CLUSTER; typeSelect.value = ctx.type; syncUrl(); ctx.prefetch = null; loadNext(null); },
+      }, 'Build people') : null,
+      Object.entries(ctx.byType).filter(([t, n]) => n && t !== CLUSTER).map(([t, n]) => h('button', {
         type: 'button', class: `chip link ${ctx.type === t ? 'active' : ''}`, title: `Only ${titleOf(t)} tasks`,
         onclick: () => { ctx.type = ctx.type === t ? '' : t; typeSelect.value = ctx.type; syncUrl(); ctx.prefetch = null; loadNext(null); },
       }, `${titleOf(t)} ${n}`)));
-    const known = Object.keys(ctx.byType).filter((t) => ctx.byType[t]);
+    const known = Object.keys(ctx.byType).filter((t) => ctx.byType[t] && t !== CLUSTER);
+    if (ctx.cluster && ctx.cluster.available) known.unshift(CLUSTER);
     if (ctx.type && !known.includes(ctx.type)) known.push(ctx.type);
-    setChildren(typeSelect,h('option', { value: '' }, 'All types'), known.map((t) => h('option', { value: t }, `${titleOf(t)} (${ctx.byType[t] || 0})`)));
+    setChildren(typeSelect,h('option', { value: '' }, 'All types'), known.map((t) => h('option', { value: t }, t === CLUSTER ? titleOf(t) : `${titleOf(t)} (${ctx.byType[t] || 0})`)));
     typeSelect.value = ctx.type;
   }
   const titleOf = (t) => (ctx.taxonomy[t] ? ctx.taxonomy[t].title : t);
@@ -106,8 +116,9 @@ export async function renderRunner(root, id) {
   // ---------------------------------------------------------------- data flow
   function takeCounts(result) {
     if (!result) return;
-    if (result.remaining !== undefined) ctx.remaining = result.remaining_by_type && !ctx.type ? Object.values(result.remaining_by_type).reduce((a, b) => a + b, 0) : result.remaining;
+    if (result.remaining !== undefined) ctx.remaining = result.remaining_by_type && !ctx.type ? Object.entries(result.remaining_by_type).reduce((a, [t, n]) => a + (t === CLUSTER ? 0 : n), 0) : result.remaining;
     if (result.remaining_by_type) ctx.byType = result.remaining_by_type;
+    if (result.cluster !== undefined) ctx.cluster = result.cluster;
     if (result.phase !== undefined) renderPhase(result.phase);
     renderChips();
   }
@@ -123,6 +134,8 @@ export async function renderRunner(root, id) {
     const qs = new URLSearchParams();
     if (ctx.type) qs.set('type', ctx.type);
     if (after !== null && after !== undefined) qs.set('after', after);
+    // Build people: the server makes the next screen from everything answered so far.
+    if (ctx.type === CLUSTER) return api(`/api/datasets/${q}/cluster/next`);
     return api(`/api/datasets/${q}/tasks/next?${qs}`);
   }
 
@@ -153,13 +166,17 @@ export async function renderRunner(root, id) {
     ctx.current = null; ctx.view = null; ctx.figures.clear(); shiftBox.hidden = true;
     keybar.replaceChildren(h('span', {}, 'Backspace undo last'));
     stage.replaceChildren(h('div', { class: 'panel empty' },
-      h('h2', {}, ctx.type ? `No open ${titleOf(ctx.type)} tasks` : 'No open tasks'),
+      h('h2', {}, ctx.type === CLUSTER ? (ctx.cluster && ctx.cluster.available ? 'No more people to build this pass' : 'People cannot be built yet') : ctx.type ? `No open ${titleOf(ctx.type)} tasks` : 'No open tasks'),
+      ctx.type === CLUSTER ? h('p', { class: 'muted' }, ctx.cluster && ctx.cluster.available
+        ? 'Every person with tracks left to offer has had a screen on which nothing was added. The next round joins what you ruled in; after it the people are offered again with what is still open.'
+        : 'The last solve has no index of its tracks: the recording needs its own appearance model (data-engine reid-finetune) and a round, or data-engine cluster-index.') : null,
       h('p', { class: 'muted' }, `You answered ${ctx.answered} in this session. Answers wait for the next round, which turns them into constraints and may create new tasks.`),
       h('p', {}, h('a', { class: 'btn primary', href: `/d/${q}` }, 'Back to dashboard'),
         ctx.type ? h('button', { class: 'btn', type: 'button', onclick: () => { ctx.type = ''; syncUrl(); loadNext(null); } }, 'Show all types') : null)));
   }
 
   function preloadNext(task) {
+    if (task.ui === CLUSTER) return;  // the next screen depends on this answer: it is made after it
     fetchNext(task.id).then((result) => {
       if (ctx.current && ctx.current.id === task.id) {
         ctx.prefetch = { after: task.id, result };
@@ -551,6 +568,7 @@ const kbd = (k) => h('kbd', {}, k);
 // ====================================================================== UI builders
 const BUILDERS = {
   strip: buildStrip, reference_candidates: buildReference, decision: buildDecision, frame_picker: buildPicker, cvat: buildCvat,
+  cluster: buildCluster,
 };
 
 // ---------------------------------------------------------------- strip
@@ -1070,6 +1088,203 @@ function buildReference(ctx, task, sizes) {
         if (a.better) s.better = a.better;
         if (a.other_before) s.otherBefore = a.other_before;
       }
+      refresh();
+    },
+  };
+}
+
+// ---------------------------------------------------------------- build a person
+// The person so far (A) and the tracks that look most like it. A track is ruled in (the same person), ruled out
+// (clearly someone else) or left: what is left stays open. Hovering a track shows more of its crops; any crop
+// can be flagged like an image of the groups screen. Submitting with nothing ruled in finishes this person.
+function buildCluster(ctx, task, sizes) {
+  const p = task.payload;
+  const ref = p.reference || { id: 'A', panels: [] };
+  const refId = String(ref.id || 'A');
+  const candidates = p.candidates || [];
+  const ids = candidates.map((c) => String(c.id));
+  const cannotBoth = p.cannot_both || [];
+  const keyOf = (panel) => (panel.highlight && panel.highlight[0]) || null;
+  const judged = { [refId]: (ref.panels || []).map(keyOf).filter(Boolean) };  // the crops a verdict is about
+  candidates.forEach((c) => { judged[String(c.id)] = (c.panels || []).map(keyOf).filter(Boolean); });
+  const s = { values: Object.fromEntries(ids.map((id) => [id, null])), images: {} };
+  const flagOf = (key) => (s.images[key] || {}).exclude || null;
+  const kept = (gid) => (judged[gid] || []).filter((key) => !flagOf(key));
+  const nameOf = (gid) => (gid === refId ? 'the person so far' : `track ${gid}`);
+
+  // ---- images and their flags
+  const tiles = [];
+  let hovered = null, menu = null, focus = null, pop = null, popTimer = null;
+  const closeMenu = () => { if (menu) { menu.remove(); menu = null; } };
+  const closePop = () => { clearTimeout(popTimer); if (pop) { pop.node.hidden = true; pop.card.classList.remove('popped'); pop = null; } };
+  closeFlagMenu = () => { closeMenu(); closePop(); };  // Escape, and a click anywhere else
+  const entry = (key) => (s.images[key] = s.images[key] || { exclude: null, bad_pose: false });
+  // "Someone else" says the crop is not the person its track's always-shown crops show: one of those has to stay.
+  const canBeOther = (key, gid) => (judged[gid] || []).some((k) => k !== key && !flagOf(k));
+  function setFlag(key, flag) {
+    const e = entry(key);
+    e.exclude = e.exclude === flag ? null : flag;
+    if (e.exclude === 'mixed' || e.exclude === 'not_person') e.bad_pose = false;
+    refresh();
+  }
+  function toggleBad(key) {
+    const e = entry(key);
+    if (e.exclude === 'mixed' || e.exclude === 'not_person') return;
+    e.bad_pose = !e.bad_pose;
+    refresh();
+  }
+  function openMenu(key, gid, wrap) {
+    const again = menu && menu.dataset.key === key;
+    closeMenu();
+    if (again) return;
+    const cur = s.images[key] || {};
+    const item = (label, hint, on, act, k) => h('button', { type: 'button', class: `flag-item ${on ? 'on' : ''}`, role: 'menuitemcheckbox', 'aria-checked': String(!!on),
+      onclick: (e) => { e.stopPropagation(); act(); closeMenu(); } }, h('span', { class: 'flag-label' }, label), h('span', { class: 'flag-hint' }, hint), h('kbd', {}, k));
+    menu = h('div', { class: 'flag-menu', role: 'menu', dataset: { key }, onclick: (e) => e.stopPropagation() },
+      h('div', { class: 'flag-head' }, `Take this crop out of ${nameOf(gid)}`),
+      IMAGE_FLAGS.filter(([flag]) => !(flag === 'other_person' && !canBeOther(key, gid))).map(([flag, k, label, hint]) => item(label, hint, cur.exclude === flag, () => setFlag(key, flag), k)),
+      h('div', { class: 'flag-head' }, 'Or keep it, and report'),
+      item('Bad pose', 'right person, keypoints wrong', !!cur.bad_pose, () => toggleBad(key), 'P'));
+    wrap.append(menu);
+  }
+  function image(panel, gid, options) {
+    const key = keyOf(panel);
+    const fig = panelFigure(ctx, panel, { lo: sizes.lo, hi: sizes.hi, ...options });
+    if (!key) return fig;
+    const state = h('div', { class: 'img-state' });
+    const flagBtn = h('button', { type: 'button', class: 'flag-btn', title: 'Flag this crop: someone else (X), two people in one pose (M), not a person (N), unsure (Q), bad pose (P)', 'aria-label': 'Flag this crop', 'aria-haspopup': 'menu',
+      onclick: (e) => { e.stopPropagation(); openMenu(key, gid, wrap); } }, '⚑');
+    const wrap = h('div', { class: 'img-tile', dataset: { key } }, fig, flagBtn, state);
+    wrap.addEventListener('mouseenter', () => { hovered = { key, gid }; });
+    wrap.addEventListener('mouseleave', () => { if (hovered && hovered.key === key) hovered = null; });
+    tiles.push({ key, gid, wrap, state });
+    return wrap;
+  }
+
+  // ---- the tracks
+  const VALUE_TEXT = { in: 'IN', out: 'OUT' };
+  const cycle = (id) => { s.values[id] = s.values[id] === null ? 'in' : s.values[id] === 'in' ? 'out' : null; focus = id; refresh(); };
+  const toggle = (id, value) => { s.values[id] = s.values[id] === value ? null : value; focus = id; refresh(); };
+  const cards = {};
+  // More crops of a track, in a popover under (or over) its tile. Built when first opened; lives inside the tile,
+  // so the pointer can move into it, and a click in it does not rule the track in or out.
+  function openPop(id) {
+    const card = cards[id], c = candidates.find((x) => String(x.id) === id);
+    if (!card || (pop && pop.card === card)) return;
+    closePop();
+    if (!card._pop) {
+      const more = c.more || [];
+      card._pop = h('div', { class: 'cl-pop', role: 'dialog', 'aria-label': `More crops of track ${c.track}`, onclick: (e) => e.stopPropagation() },
+        h('div', { class: 'cl-pop-head' }, h('strong', {}, `More of track ${c.track}`),
+          h('span', { class: 'muted' }, more.length ? ` ${more.length} more crops over its time. Flag any that is not this track's person (X), or is no clean detection (M N P).` : ' No further clear crops of this track.')),
+        more.length ? h('div', { class: 'panel-row' }, more.map((panel) => image(panel, id, { lo: 200, hi: 420 }))) : null);
+      card.append(card._pop);
+      refresh();
+    }
+    const r = card.getBoundingClientRect();
+    card._pop.hidden = false;
+    card._pop.classList.toggle('up', r.bottom + 250 > innerHeight && r.top > 260);
+    card._pop.classList.toggle('right', r.left + 760 > innerWidth);
+    card.classList.add('popped');
+    pop = { card, node: card._pop };
+  }
+  const cardEls = candidates.map((c, idx) => {
+    const id = String(c.id);
+    const state = h('span', { class: 'ctile-state' });
+    const card = h('div', { class: 'ctile', dataset: { cand: id }, title: 'Click: in, out, clear. Hover (or V): more crops of this track.', onclick: () => cycle(id) },
+      h('div', { class: 'ctile-head' }, h('span', { class: 'num-badge' }, idx + 1), h('span', { class: 'chip small' }, `track ${c.track}`),
+        h('span', { class: 'muted cap' }, c.caption || ''), typeof c.score === 'number' ? h('span', { class: 'chip small', title: 'How alike this track and the person so far look to the recording\'s own model' }, c.score.toFixed(2)) : null, state),
+      h('div', { class: 'ctile-images' }, (c.panels || []).map((panel) => image(panel, id, { clickZoom: false }))));
+    card._state = state;
+    card.addEventListener('mouseenter', () => { focus = id; clearTimeout(popTimer); popTimer = setTimeout(() => openPop(id), 450); });
+    card.addEventListener('mouseleave', () => { clearTimeout(popTimer); if (pop && pop.card === card) closePop(); });
+    cards[id] = card;
+    return card;
+  });
+  const status = h('div', { class: 'cand-status', 'aria-live': 'polite' });
+
+  function summary() {
+    let warn = null;
+    for (const t of tiles) if (flagOf(t.key) === 'other_person' && !kept(t.gid).length) warn = `"Someone else" needs one of the crops of ${nameOf(t.gid)} that are always on screen left unflagged, to be the person the flagged crop differs from. Use "not a person" / "two people in one pose", or rule the track out.`;
+    const said = [];
+    const live = ids.filter((id) => kept(id).length && kept(refId).length);
+    const ins = live.filter((id) => s.values[id] === 'in'), outs = live.filter((id) => s.values[id] === 'out');
+    const open = ids.length - ins.length - outs.length;
+    if (!kept(refId).length) said.push('No crop of the person so far is left: only the flags are recorded.');
+    else {
+      said.push(ins.length ? `${ins.length} track${ins.length > 1 ? 's' : ''} join${ins.length > 1 ? '' : 's'} this person` : 'Nothing is ruled in: this person is finished for this pass');
+      if (outs.length) said.push(`${outs.length} kept apart`);
+      if (open) said.push(`${ins.length || outs.length ? 'the rest' : 'all ' + open} stay${open === 1 && !(ins.length || outs.length) ? 's' : ''} open`);
+    }
+    let text = said.join('; ') + '.';
+    const clash = cannotBoth.find((pair) => pair.ids.every((id) => ins.includes(String(id))));
+    if (clash) text += ` Note: ${clash.ids.join(' and ')} are tracked at the same time, so the engine has them as two people. Both are recorded; the engine joins one, holds the other and asks about the moment they are apart.`;
+    const counts = {};
+    let bad = 0;
+    Object.values(s.images).forEach((f) => { if (f.exclude) counts[f.exclude] = (counts[f.exclude] || 0) + 1; if (f.bad_pose) bad++; });
+    const out = Object.entries(counts).map(([flag, n]) => `${n} ${FLAG_TEXT[flag]}`);
+    if (out.length) text += ` Crops taken out: ${out.join(', ')}.`;
+    if (bad) text += ` ${bad} bad pose${bad > 1 ? 's' : ''} reported.`;
+    return { warn, text };
+  }
+
+  function refresh() {
+    tiles.forEach((t) => {
+      const f = s.images[t.key] || {};
+      t.wrap.classList.toggle('out', !!f.exclude);
+      t.wrap.classList.toggle('bad', !!f.bad_pose);
+      t.wrap.classList.toggle('flagged', !!(f.exclude || f.bad_pose));
+      t.state.textContent = [f.exclude ? FLAG_TEXT[f.exclude] : null, f.bad_pose ? 'bad pose' : null].filter(Boolean).join(' + ');
+    });
+    candidates.forEach((c) => {
+      const id = String(c.id), card = cards[id], live = kept(id).length > 0 && kept(refId).length > 0, v = live ? s.values[id] : null;
+      card.classList.toggle('v-in', v === 'in'); card.classList.toggle('v-out', v === 'out'); card.classList.toggle('void', !live);
+      card._state.textContent = live ? (VALUE_TEXT[v] || '') : 'no crop left';
+    });
+    const { warn, text } = summary();
+    status.className = `cand-status ${warn ? 'warn' : 'ok'}`;
+    status.textContent = warn || text;
+  }
+
+  const anchor = h('div', { class: 'cl-anchor' },
+    h('div', { class: 'cand-head' }, h('span', { class: 'ref-badge' }, refId), h('strong', {}, 'The person so far'), h('span', { class: 'muted cap' }, ref.caption || '')),
+    h('div', { class: 'panel-row' }, (ref.panels || []).map((panel) => image(panel, refId))));
+  const el = h('section', { class: 'cluster-ui' }, anchor, h('div', { class: 'cl-grid' }, cardEls));
+  refresh();
+
+  const flagHelp = [['⚑ or X / M / N / Q', 'on a crop: take it out (someone else / two people in one pose / not a person / unsure)'], ['P', 'on a crop: report a bad pose (the crop stays)']];
+  return {
+    el,
+    outcome: status,
+    hints: [['1-9', 'in'], ['Shift+1-9', 'out'], ['click', 'in / out / clear'], ['hover or V', 'more crops of a track'], ['X M N Q P', 'flag the crop under the pointer']],
+    help: [['1 ... 9', 'Rule that track in (again: clear)'], ['Shift + 1 ... 9', 'Rule that track out (again: clear)'], ['Click a track', 'In, out, clear'],
+      ['Hover a track, or V', 'More crops of that track over its time; Esc closes'], ['Enter', 'Submit. What is not ruled in or out stays open; with nothing ruled in, this person is finished for this pass'], ...flagHelp],
+    onKey(e) {
+      const k = e.key.toLowerCase();
+      if (hovered && 'xmnqp'.includes(k) && k.length === 1) {
+        if (k === 'p') toggleBad(hovered.key);
+        else if (!(FLAG_KEYS[k] === 'other_person' && !canBeOther(hovered.key, hovered.gid) && flagOf(hovered.key) !== 'other_person')) setFlag(hovered.key, FLAG_KEYS[k]);
+        closeMenu();
+        return true;
+      }
+      const m = /^Digit([1-9])$/.exec(e.code);
+      if (m) { const i = Number(m[1]) - 1; if (i < ids.length) toggle(ids[i], e.shiftKey ? 'out' : 'in'); return true; }
+      if (k === 'v') { if (pop) closePop(); else if (focus) openPop(focus); return true; }
+      return false;
+    },
+    check: () => summary().warn,
+    answer() {
+      const flagged = {};
+      for (const [key, f] of Object.entries(s.images)) if (f.exclude || f.bad_pose) flagged[key] = { exclude: f.exclude || null, bad_pose: !!f.bad_pose };
+      return { images: flagged, candidates: Object.fromEntries(ids.map((id) => [id, s.values[id] || 'unsure'])) };
+    },
+    restore(a) {
+      for (const [id, v] of Object.entries(a.candidates || {})) if (id in s.values) s.values[id] = v === 'in' || v === 'out' ? v : null;
+      // a flag on a crop of a popup: the popup is built so that the flag has its tile
+      const shown = new Set(tiles.map((t) => t.key));
+      for (const c of candidates) if ((c.more || []).some((panel) => (a.images || {})[keyOf(panel)]) && !cards[String(c.id)]._pop) { openPop(String(c.id)); closePop(); }
+      tiles.forEach((t) => shown.add(t.key));
+      for (const [key, f] of Object.entries(a.images || {})) if (shown.has(key)) s.images[key] = { exclude: f.exclude || null, bad_pose: !!f.bad_pose };
       refresh();
     },
   };

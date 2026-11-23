@@ -276,15 +276,37 @@ def create_app(site: Site | None = None) -> FastAPI:
         tasks = [_task_summary(workspace.db.task(row["id"])) for row in rows]
         return {"total": total, "offset": offset, "limit": limit, "tasks": tasks}
 
+    def _cluster_workspace(dataset_id: str, workspace: Workspace) -> Workspace:
+        """The request's workspace with the long-lived detection store (a cluster screen looks up many keys)."""
+        workspace.__dict__["detections"] = registry.get(dataset_id).detections
+        return workspace
+
+    @app.get("/api/datasets/{dataset_id}/cluster/next")
+    def next_cluster(dataset_id: str, workspace: Workspace = WS) -> dict:
+        """Build a person: the open screen, or the next one, made now from everything answered so far
+        (``tasks/cluster.py``). ``task`` is None when nobody is left to build in this pass - or there is no index."""
+        from ..stages.tasks import phase_status
+        from ..tasks import cluster
+
+        db = workspace.db
+        info = cluster.available(workspace)
+        task = cluster.open_or_next(_cluster_workspace(dataset_id, workspace)) if info["available"] else None
+        return {"task": _task_detail(workspace, task) if task is not None else None, "remaining": 1 if task else 0,
+                "remaining_by_type": _open_by_type(workspace), "phase": phase_status(db), "cluster": info}
+
     @app.get("/api/datasets/{dataset_id}/tasks/next")
     def next_task(dataset_id: str, type: str | None = None, after: int | None = None,
                   workspace: Workspace = WS) -> dict:
+        if type == "cluster":
+            return next_cluster(dataset_id, workspace)
         db = workspace.db
         parameters: list[Any] = []
         sql = "SELECT id, priority FROM tasks WHERE status = 'open'"
         if type:
             sql += " AND type = ?"
             parameters.append(type)
+        else:
+            sql += " AND type != 'cluster'"  # a 'build a person' screen is made on demand, in its own queue
         rows = db.query(sql + " ORDER BY priority DESC, id", parameters)
         chosen = None
         if rows:
@@ -303,8 +325,9 @@ def create_app(site: Site | None = None) -> FastAPI:
                 chosen = ids[0]
         task = _task_detail(workspace, db.task(chosen)) if chosen is not None else None
         from ..stages.tasks import phase_status  # head or tail phase, and why: shown above the task
+        from ..tasks import cluster
         return {"task": task, "remaining": len(rows), "remaining_by_type": _open_by_type(workspace),
-                "phase": phase_status(db)}
+                "phase": phase_status(db), "cluster": cluster.available(workspace)}
 
     @app.get("/api/datasets/{dataset_id}/tasks/{task_id}")
     def get_task(dataset_id: str, task_id: int, workspace: Workspace = WS) -> dict:
@@ -359,6 +382,11 @@ def create_app(site: Site | None = None) -> FastAPI:
         if cursor.rowcount:
             user = str((body or {}).get("user") or "web")[:80]
             db.log(f"task {task_id} reopened by {user} (was {task['status']})", stage="tasks")
+            if task["type"] == "cluster":
+                # The screens made after it were made from its answer: they are withdrawn and made again.
+                for later in db.tasks(status="open", task_type="cluster"):
+                    if later["id"] != task_id:
+                        db.set_task_status(later["id"], "superseded")
         return {"task": _task_detail(workspace, db.task(task_id)), "remaining_by_type": _open_by_type(workspace)}
 
     # ------------------------------------------------------------------ panels

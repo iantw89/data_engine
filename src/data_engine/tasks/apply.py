@@ -352,6 +352,58 @@ def _decision(workspace: Workspace, task: dict, round_number: int) -> tuple[int,
     return 0, False
 
 
+def _cluster(workspace: Workspace, task: dict, round_number: int) -> tuple[int, bool]:
+    """Build a person (``tasks/cluster.py``): tracks ruled in or out against the person so far.
+
+    * in     same(the person's crops, the track's crops) - the crops always on screen, minus flagged ones. It joins
+             identities, as a re-identification answer does (``stages/solve.load_constraints``)
+    * out    different(the person's crops, the track's crops)
+    * left   nothing: unknown is not negative
+    Flags on single crops (also those of a popup) are recorded as on any image: someone else -> different(crop,
+    the unflagged always-shown crops of its own track); two people in one pose / not a person -> not_person(that
+    detection); bad pose -> bad_pose. A decoy ruled in is recorded like any "in" (marked ``decoy``)."""
+    from .cluster import shown_groups
+
+    payload, answer = task["payload"], task["answer"] or {}
+    images = answer.get("images") or {}
+    groups = shown_groups(payload)
+
+    def excluded(key: str) -> str | None:
+        return (images.get(key) or {}).get("exclude")
+
+    kept = {gid: [key for key in part["judged"] if not excluded(key)] for gid, part in groups.items()}
+    created = 0
+    for gid, part in groups.items():
+        for key in part["judged"] + part["more"]:
+            flag = excluded(key)
+            if flag == "other_person" and kept[gid]:
+                _add(workspace, "different", [key], kept[gid], task, round_number, image_flag="other_person", group=gid)
+                created += 1
+            elif flag == "mixed":
+                _add(workspace, "not_person", [key], None, task, round_number, problem="mixed_pose", scope="detection")
+                created += 1
+            elif flag == "not_person":
+                _add(workspace, "not_person", [key], None, task, round_number, problem="not_person", scope="detection")
+                created += 1
+            if (images.get(key) or {}).get("bad_pose"):
+                _add(workspace, "bad_pose", [key], None, task, round_number)
+                created += 1
+    anchor = kept.get(str((payload.get("reference") or {}).get("id", "A"))) or []
+    values = answer.get("candidates") or {}
+    for candidate in payload.get("candidates") or []:
+        keys, value = kept.get(str(candidate["id"])) or [], values.get(str(candidate["id"]))
+        if not anchor or not keys:
+            continue
+        extra = {"decoy": True} if candidate.get("decoy") else {}
+        if value == "in":
+            _add(workspace, "same", anchor, keys, task, round_number, **extra)
+            created += 1
+        elif value == "out":
+            _add(workspace, "different", anchor, keys, task, round_number, **extra)
+            created += 1
+    return created, True
+
+
 def _contradiction(workspace: Workspace, task: dict, round_number: int, choice: str) -> tuple[int, bool]:
     """Two answers contradict each other and a person said which of the four statements is wrong
     (``stages/tasks.contradiction_task``; A, B said to be one person; C, D said to be different people).
@@ -447,6 +499,8 @@ def apply_task_answer(workspace: Workspace, task: dict, round_number: int) -> di
         created, decided = _strip(workspace, task, round_number)
     elif ui in ("decision", "frame_picker"):
         created, decided = _decision(workspace, task, round_number)
+    elif ui == "cluster":
+        created, decided = _cluster(workspace, task, round_number)
     else:
         created, decided = 0, bool((task["answer"] or {}).get("done"))
     # Unknowns that are not reported by a machine stage any more are closed there; policy

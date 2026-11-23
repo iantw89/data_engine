@@ -1,0 +1,351 @@
+"""Build a person: screens that gather the tracks of one person, a few candidates at a time.
+
+A screen shows an *anchor* - the largest group of tracks that is not finished - and the tracks most similar to it
+(the recording's own model, ``solve/cluster_index.py``) among those that can be the same person at all: never
+tracked at the same time as a track of the group, not called different from it by a reviewer, and not left
+undecided for it already. The reviewer rules tracks in or out and leaves the rest; what was ruled in joins the
+anchor at once and the next screen is about the same person, until a screen adds nothing. Then the next person.
+
+Nothing is decided here. The generator orders and selects what is shown; every join and every "different" is a
+reviewer's answer on the crops that were shown, recorded and applied by the next round like any other answer
+(``tasks/apply.py``; a "same" joins identities, as a re-identification answer does).
+
+``State``        the index's tracks grouped by what reviewers have said: active human constraints, and the cluster
+                 screens answered since the index was built (``screens``). In: joins the group. Out: kept apart.
+                 Unmarked or "unsure": not offered to that group again in this pass. A screen with nothing ruled
+                 in (or skipped) finishes its anchor for this pass. A join between groups that are tracked at the
+                 same time is not made here (the solver holds such an answer and asks about the moment).
+``next_screen``  the next screen as track positions and scores, or None when nobody is left to build. Pure and
+                 deterministic: the same state gives the same screen.
+``payload``      the task for that screen (crops as panels).
+``open_or_next`` what the web server calls: the open cluster task, or the next one, created on demand.
+
+A *decoy* is one track per screen that is tracked at the same time as the anchor - the most similar such track -
+shown like any candidate. Ruling it in is recorded with the answer; it is how a reviewer's care is measured where
+no other check exists. It is no proof of a mistake: one person is sometimes tracked twice.
+"""
+from __future__ import annotations
+
+import hashlib
+from typing import Iterable
+
+import numpy as np
+
+from ..config import RECIPE
+from ..solve.cluster_index import ClusterIndex, latest_directory
+
+TASK_TYPE, UI = "cluster", "cluster"
+VALUES = ("in", "out", "unsure")
+SAME_KINDS, DIFFERENT_KINDS = ("same", "duplicate"), ("different", "split")
+
+
+def recipe() -> dict:
+    return RECIPE["cluster"]
+
+
+class State:
+    def __init__(self, index: ClusterIndex, same: Iterable[tuple[int, int]] = (), different: Iterable[tuple[int, int]] = (),
+                 screens: Iterable[dict] = ()):
+        """``same`` / ``different``: pairs of track positions a reviewer's applied answers call one person / two.
+        ``screens``: the cluster screens answered since, in order: ``{"anchor": [positions], "in": [[positions]],
+        "out": [[positions]], "unsure": [[positions]], "skipped": bool}`` (one list of positions per candidate)."""
+        self.index = index
+        self.parent = list(range(len(index)))
+        self.apart: set[frozenset] = set()
+        self.unsure: set[frozenset] = set()
+        self.finished: set[int] = set()  # roots
+        self.held: list[tuple[int, int]] = []  # joins said but not made: the two groups are tracked at the same time
+        self.asked: dict[int, int] = {}  # root -> screens answered about that group
+        for a, b in different:
+            self.apart.add(frozenset((int(a), int(b))))
+        for a, b in same:
+            self.join(int(a), int(b))
+        self.finished.clear()
+        for screen in screens:
+            self.apply(screen)
+
+    # ---- groups
+    def find(self, k: int) -> int:
+        while self.parent[k] != k:
+            self.parent[k] = self.parent[self.parent[k]]
+            k = self.parent[k]
+        return k
+
+    def groups(self) -> dict[int, list[int]]:
+        found: dict[int, list[int]] = {}
+        for k in range(len(self.parent)):
+            found.setdefault(self.find(k), []).append(k)
+        return found
+
+    def members(self, k: int) -> list[int]:
+        root = self.find(k)
+        return [i for i in range(len(self.parent)) if self.find(i) == root]
+
+    def coexists(self, a: list[int], b: list[int]) -> bool:
+        return bool(self.index.coexist[np.ix_(a, b)].any())
+
+    def _between(self, pairs: set[frozenset], a: list[int], b: list[int]) -> bool:
+        if not pairs:
+            return False
+        inside = set(b)
+        return any(frozenset((i, j)) in pairs for i in a for j in inside)
+
+    def join(self, a: int, b: int) -> bool:
+        """One person, said by a reviewer. Not made (and noted) when the two groups are tracked at the same time."""
+        ra, rb = self.find(a), self.find(b)
+        if ra == rb:
+            return True
+        if self.coexists(self.members(ra), self.members(rb)):
+            self.held.append((a, b))
+            return False
+        root, other = (ra, rb) if ra < rb else (rb, ra)
+        self.parent[other] = root
+        self.asked[root] = self.asked.pop(ra, 0) + self.asked.pop(rb, 0)
+        self.finished -= {ra, rb}
+        return True
+
+    def apply(self, screen: dict) -> None:
+        anchor = [int(k) for k in screen.get("anchor") or []]
+        if not anchor:
+            return
+        joined = False
+        for candidate in screen.get("in") or []:
+            if candidate:
+                joined = self.join(anchor[0], int(candidate[0])) and self.find(int(candidate[0])) == self.find(anchor[0]) or joined
+        for candidate in screen.get("out") or []:
+            if candidate:
+                self.apart.add(frozenset((anchor[0], int(candidate[0]))))
+        for candidate in screen.get("unsure") or []:
+            if candidate:
+                self.unsure.add(frozenset((anchor[0], int(candidate[0]))))
+        root = self.find(anchor[0])
+        self.asked[root] = self.asked.get(root, 0) + 1
+        if joined and not screen.get("skipped"):
+            self.finished.discard(root)
+        else:
+            self.finished.add(root)
+
+    # ---- what can be offered
+    def weight(self, members: list[int]) -> tuple[int, int]:
+        return int(self.index.head[members].sum()), int(self.index.detections[members].sum())
+
+    def candidates(self, members: list[int], groups: dict[int, list[int]]) -> tuple[list[list[int]], list[list[int]]]:
+        """(groups that can be the same person and are still to be judged, groups tracked at the same time)."""
+        free, rivals = [], []
+        for other in groups.values():
+            if other[0] == members[0]:
+                continue
+            if self.coexists(members, other):
+                if not self._between(self.apart, members, other) and not self._between(self.unsure, members, other):
+                    rivals.append(other)
+            elif not self._between(self.apart, members, other) and not self._between(self.unsure, members, other):
+                free.append(other)
+        return free, rivals
+
+
+def next_screen(state: State, settings: dict | None = None) -> dict | None:
+    """``{"anchor": [positions], "candidates": [{"tracks": [positions], "score", "decoy"}], "cannot_both": [(i, j)],
+    "screen": n}`` (``cannot_both``: positions in ``candidates`` of two that are tracked at the same time), or None."""
+    settings = settings or recipe()
+    index, how = state.index, str(settings["score"])
+    groups = state.groups()
+    order = sorted((members for root, members in groups.items() if root not in state.finished),
+                   key=lambda members: (-state.weight(members)[0], -state.weight(members)[1], int(index.track[members[0]])))
+    for members in order:
+        free, rivals = state.candidates(members, groups)
+        if not free:
+            continue
+        scored = sorted(((index.score(members, other, how), other) for other in free),
+                        key=lambda item: (-item[0], int(index.track[item[1][0]])))[:int(settings["candidates"])]
+        shown = [{"tracks": other, "score": round(float(value), 4), "decoy": False} for value, other in scored]
+        number = state.asked.get(state.find(members[0]), 0) + 1
+        if int(settings.get("decoys", 0)) > 0 and rivals:
+            value, other = max(((index.score(members, other, how), other) for other in rivals),
+                               key=lambda item: (item[0], -int(index.track[item[1][0]])))
+            # where it stands among the tiles is fixed by the anchor and the screen's number, not by its score
+            digest = hashlib.sha256(f"{int(index.track[members[0]])}:{number}".encode()).digest()
+            shown.insert(digest[0] % (len(shown) + 1), {"tracks": other, "score": round(float(value), 4), "decoy": True})
+        cannot_both = [(i, j) for i in range(len(shown)) for j in range(i + 1, len(shown))
+                       if state.coexists(shown[i]["tracks"], shown[j]["tracks"])]
+        return {"anchor": members, "candidates": shown, "cannot_both": cannot_both, "screen": number}
+    return None
+
+
+# --------------------------------------------------------------------------- the task
+def _pick(index: ClusterIndex, crops: np.ndarray, count: int) -> list[int]:
+    """``count`` crops spread over time, a different camera each where there are several."""
+    crops = [int(c) for c in crops]
+    if len(crops) <= count:
+        return crops
+    chosen: list[int] = []
+    for k in range(count):
+        lo, hi = k * len(crops) // count, (k + 1) * len(crops) // count
+        window = crops[lo:hi]
+        seen = {int(index.crop_camera[c]) for c in chosen}
+        fresh = [c for c in window if int(index.crop_camera[c]) not in seen]
+        pool = fresh or window
+        chosen.append(pool[len(pool) // 2])
+    return chosen
+
+
+def _clock(t: int) -> str:
+    seconds = int(t) / 10.0
+    return f"{int(seconds // 60)}:{seconds % 60:04.1f}"
+
+
+def payload(workspace, index: ClusterIndex, screen: dict, settings: dict | None = None) -> dict:
+    from ..stages.tasks import COLORS, panel
+    from ..taxonomy import TASK_TYPES
+
+    settings = settings or recipe()
+    context = type("Context", (), {"workspace": workspace})()
+    anchor = screen["anchor"]
+    identities = [int(index.track[k]) for k in anchor]
+    anchor_crops = _pick(index, index.crops(anchor), int(settings["anchor_crops"]))
+    head, detections = int(index.head[anchor].sum()), int(index.detections[anchor].sum())
+    first, last = int(index.first[anchor].min()), int(index.last[anchor].max())
+    spec = TASK_TYPES[TASK_TYPE]
+    task = {
+        "ui": spec.ui, "question": spec.question, "time_seconds": first / 10.0,
+        "title": f"Build a person: track {identities[0]}" + (f" and {len(identities) - 1} more" if len(identities) > 1 else ""),
+        "why": "one person's track breaks many times in an hour; these are the tracks that look most like this person "
+               "and are never tracked at the same time as it. Rule in the ones that show this person, rule out the "
+               "ones that clearly do not, and leave the rest: they stay open",
+        "evidence": {"tracks of this person so far": len(identities), "its detections": detections,
+                     "of them clear views seen by 2+ cameras": head, "tracked": f"{_clock(first)} to {_clock(last)}",
+                     "screen for this person": int(screen["screen"])},
+        "reference": {"id": "A", "caption": f"the person so far ({len(identities)} track{'s' if len(identities) != 1 else ''})",
+                      "tracks": identities,
+                      "panels": [panel(context, index.crop_key[c], label="A") for c in anchor_crops]},
+        "candidates": [], "cannot_both": [],
+        # anchor_key: the first crop of the group's first track - the same for every screen about this person
+        "cluster": {"round": int(index.round), "weights_sha256": index.weights_sha256, "anchor_tracks": identities,
+                    "anchor_key": index.crop_key[int(index.crops_of(int(anchor[0]))[0])],
+                    "screen": int(screen["screen"]), "score": str(settings["score"])},
+    }
+    task["reference_keys"] = [index.crop_key[c] for c in anchor_crops]
+    for position, candidate in enumerate(screen["candidates"]):
+        cid = str(position + 1)
+        tracks = candidate["tracks"]
+        color = COLORS[position % len(COLORS)]
+        crops = index.crops(tracks)
+        tile = _pick(index, crops, int(settings["tile_crops"]))
+        more = [c for c in _pick(index, crops, int(settings["more_crops"])) if c not in tile]
+        t0, t1 = int(index.first[tracks].min()), int(index.last[tracks].max())
+        entry = {
+            "id": cid, "track": int(index.track[tracks[0]]), "tracks": [int(index.track[k]) for k in tracks],
+            "caption": f"{_clock(t0)} to {_clock(t1)}" + (f", {len(tracks)} tracks" if len(tracks) > 1 else ""),
+            "score": candidate["score"], "tracked_t": [t0, t1], "detections": int(index.detections[tracks].sum()),
+            "panels": [panel(context, index.crop_key[c], label=cid, color=color) for c in tile],
+            "keys": [index.crop_key[c] for c in tile],
+            "more": [panel(context, index.crop_key[c], label=cid, color=color) for c in more]}
+        if candidate.get("decoy"):
+            entry["decoy"] = True
+        task["candidates"].append(entry)
+    for i, j in screen["cannot_both"]:
+        task["cannot_both"].append({"ids": [str(i + 1), str(j + 1)], "why": "they are tracked at the same time: two people"})
+    return task
+
+
+def shown_groups(task_payload: dict) -> dict[str, dict[str, list[str]]]:
+    """Group id -> {"judged": keys the verdict is about (always on screen), "more": keys of the popup}."""
+    def keys(panels) -> list[str]:
+        return [item["highlight"][0] for item in panels or [] if item.get("highlight")]
+    reference = task_payload.get("reference") or {}
+    groups = {str(reference.get("id", "A")): {"judged": keys(reference.get("panels")), "more": []}}
+    for candidate in task_payload.get("candidates") or []:
+        groups[str(candidate["id"])] = {"judged": keys(candidate.get("panels")), "more": keys(candidate.get("more"))}
+    return groups
+
+
+# --------------------------------------------------------------------------- state from a workspace
+def screen_of(workspace, index: ClusterIndex, task: dict) -> dict | None:
+    """What an answered (or skipped) cluster task says, as track positions of this index."""
+    info = task["payload"]
+    answer = task.get("answer") or {}
+    anchor = index.tracks_of_keys(workspace, info.get("reference_keys") or [])
+    if not anchor:
+        return None
+    screen = {"anchor": anchor, "in": [], "out": [], "unsure": [], "skipped": task["status"] == "skipped"}
+    values = answer.get("candidates") or {}
+    for candidate in info.get("candidates") or []:
+        tracks = index.tracks_of_keys(workspace, candidate.get("keys") or [])
+        if not tracks:
+            continue
+        value = values.get(str(candidate["id"])) if task["status"] != "skipped" else "unsure"
+        screen[value if value in ("in", "out") else "unsure"].append(tracks)
+    return screen
+
+
+def state_of(workspace, index: ClusterIndex) -> State:
+    db = workspace.db
+    same, different = [], []
+    for row in db.constraints():
+        if row.get("source") != "human" or not row["a"] or not row["b"]:
+            continue
+        if row["kind"] in SAME_KINDS:
+            tracks = index.tracks_of_keys(workspace, list(row["a"]) + list(row["b"]))
+            same += [(tracks[0], other) for other in tracks[1:]]
+        elif row["kind"] in DIFFERENT_KINDS:
+            first, second = index.tracks_of_keys(workspace, row["a"]), index.tracks_of_keys(workspace, row["b"])
+            different += [(a, b) for a in first for b in second if a != b]
+    screens = []
+    pending = [task for status in ("answered", "skipped") for task in db.tasks(status=status, task_type=TASK_TYPE)
+               if int((task["payload"].get("cluster") or {}).get("round", -1)) == index.round]
+    for task in sorted(pending, key=lambda task: task["id"]):
+        screen = screen_of(workspace, index, task)
+        if screen is not None:
+            screens.append(screen)
+    return State(index, same, different, screens)
+
+
+_INDEX_CACHE: dict[str, tuple[float, ClusterIndex]] = {}
+
+
+def load_index(workspace) -> ClusterIndex | None:
+    """The index of the latest solved round (kept in memory while its file does not change), or None."""
+    if not recipe().get("enabled"):
+        return None
+    directory = latest_directory(workspace)
+    if directory is None:
+        return None
+    stamp = (directory / "cluster_index.npz").stat().st_mtime
+    held = _INDEX_CACHE.get(str(directory))
+    if held is None or held[0] != stamp:
+        index = ClusterIndex.load(directory)
+        if index is None:
+            return None
+        _INDEX_CACHE[str(directory)] = held = (stamp, index)
+    return held[1]
+
+
+def available(workspace) -> dict:
+    """For the task runner: can people be built, and from what."""
+    index = load_index(workspace)
+    if index is None:
+        return {"available": False}
+    return {"available": True, "round": int(index.round), "tracks": int(len(index))}
+
+
+def open_or_next(workspace, round_number: int | None = None) -> dict | None:
+    """The open cluster task, or the next screen as a new open task; None when there is nothing (left) to build."""
+    db = workspace.db
+    index = load_index(workspace)
+    if index is None:
+        return None
+    waiting = sorted(db.tasks(status="open", task_type=TASK_TYPE), key=lambda task: task["id"])
+    for task in waiting:
+        if int((task["payload"].get("cluster") or {}).get("round", -1)) == index.round:
+            return task
+        db.set_task_status(task["id"], "superseded")  # a screen of an older solution: its tracks no longer exist
+    state = state_of(workspace, index)
+    screen = next_screen(state)
+    if screen is None:
+        return None
+    task_payload = payload(workspace, index, screen)
+    first_key = task_payload["cluster"]["anchor_key"]
+    number = 1 + len(db.query("SELECT id FROM tasks WHERE type = ? AND subject LIKE ?", (TASK_TYPE, f"cluster:{first_key}:%")))
+    head = int(index.head[screen["anchor"]].sum())
+    task_id = db.add_task(TASK_TYPE, f"cluster:{first_key}:{number}", task_payload, priority=2e7 + head,
+                          round_number=db.current_round() if round_number is None else round_number)
+    return db.task(task_id) if task_id is not None else None

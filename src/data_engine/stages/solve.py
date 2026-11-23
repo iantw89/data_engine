@@ -296,8 +296,9 @@ def load_constraints(context: Context, scene: Scene) -> tuple[Constraints, dict]
         a, b = rows(row["a"]) if kind in used else [], rows(row["b"]) if kind in used else []
         if kind == "same" and a and b:
             constraints.same.append((a, b))
-            if row["detail"].get("task_type") == "reidentify":
-                constraints.across_time.append(constraints.same[-1])  # joins identities, not detections
+            if row["detail"].get("task_type") in ("reidentify", "cluster"):
+                # joins identities, not detections (a cluster answer rules whole tracks in: tasks/cluster.py)
+                constraints.across_time.append(constraints.same[-1])
             if row["detail"].get("despite_apart"):
                 constraints.together.append(constraints.same[-1])
         elif kind == "different" and a and b:
@@ -1563,6 +1564,28 @@ def head_measure(context: Context, solved: Solved, unknowns: dict[str, list[dict
     return result
 
 
+def build_cluster_index(context: Context, scene: Scene, constraints: Constraints) -> dict | None:
+    """The tracks of this solution for the "build a person" screens (``solve/cluster_index.py``): which have clear
+    crops, their embeddings by the recording's own model, who coexists. It selects what a reviewer is shown and
+    changes no label, so a failure here never fails the solve: the screens are then not offered this round."""
+    if not RECIPE["cluster"].get("enabled"):
+        return None
+    try:
+        from ..reid_finetune import sample
+        from ..solve import cluster_index
+
+        index = cluster_index.build(context.workspace, scene, context.workspace.round_dir(context.round),
+                                    exclude=sample.untrusted_rows(constraints), bad_pose=constraints.bad_pose,
+                                    log=context.log)
+    except Exception as exc:
+        context.log(f"cluster index not built ({type(exc).__name__}: {exc}); no 'build a person' screens this round",
+                    level="warning")
+        return None
+    if index is None:
+        return None
+    return {"tracks": int(len(index)), "crops": int(len(index.crop_row)), "head_detections": int(index.head.sum())}
+
+
 def run(context: Context) -> StageResult:
     workspace = context.workspace
     scene = load_scene(workspace, joint_peak=RECIPE["geometry"]["joint_peak"])
@@ -1679,7 +1702,8 @@ def run(context: Context) -> StageResult:
                     level="warning")
     head = head_measure(context, solved, unknowns, constraints)
     coverage = coverage_metrics(solved)
-    metrics = {"coverage": coverage, "head": head, "constraints_used": info["used"], "alignment_check": alignment_summary,
+    metrics = {"coverage": coverage, "head": head, "cluster_index": build_cluster_index(context, scene, constraints),
+               "constraints_used": info["used"], "alignment_check": alignment_summary,
                "answer_check": {"answers_still_open": still["count"], "still_open_by_kind": still["by_kind"],
                                 "left_open_by_the_answer": left["count"], "constraints_checked": broken["checked"],
                                 "constraints_violated": broken["violated"], "violated_by_kind": broken["by_kind"]},

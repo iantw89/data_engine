@@ -25,7 +25,14 @@ from .regions import INPUT_HW, model_input
 
 DIRECTORY = "reid_finetune"
 DIM = 2048
-_MODELS: dict[str, object] = {}  # state file hash -> model on the GPU
+_MODELS: dict[tuple[str, str], object] = {}  # (state file hash, device) -> model
+
+
+def device() -> str:
+    """Where the recording's model runs: the GPU when torch sees one, else the CPU (the one place that decides)."""
+    import torch
+
+    return "cuda" if torch.cuda.is_available() else "cpu"
 
 
 def manifest(workspace) -> dict | None:
@@ -73,6 +80,12 @@ class CropStore:
             np.save(temporary, value)
             os.replace(temporary, paths[name])
 
+    def usable(self, camera: str) -> np.ndarray:
+        """Rows whose crop is held and could be cut."""
+        paths = self._paths(camera)
+        rows = self.rows(camera)
+        return rows[np.load(paths["valid"])] if len(rows) else rows
+
     def get(self, camera: str, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """(images, others, valid) of ``rows`` (all must be held)."""
         paths = self._paths(camera)
@@ -95,21 +108,24 @@ class CropStore:
         return int(len(picked))
 
 
-def _load_model(workspace, state_file: Path, sha: str):
+def _load_model(workspace, state_file: Path, sha: str, where: str = "cuda"):
     import torch
 
-    if sha not in _MODELS:
-        model = train.base_model(workspace)
+    if (sha, where) not in _MODELS:
+        model = train.base_model(workspace, where)
         model.load_state_dict(torch.load(state_file, map_location="cpu", weights_only=True), strict=False)
-        _MODELS[sha] = model.cuda().eval()
-    return _MODELS[sha]
+        _MODELS[(sha, where)] = model.to(where).eval()
+    return _MODELS[(sha, where)]
 
 
 def embedder(workspace, scene, log: Callable[[str], None] = print, *, directory: str = "appearance_recording",
              state_file: Path | None = None, tracks3d: Path | dict | None = None, bad_pose=(),
-             batch: int = 128) -> Callable | None:
+             batch: int = 128, allow_cpu: bool = False) -> Callable | None:
     """``embed(rows by camera index) -> [(row -> slot or -1, unit vectors)] per camera`` with the recording's model,
     or None when the workspace has no such model, no GPU or no fast-reid (the reason is logged).
+
+    The device is ``device()``. Without a GPU the model is not used, unless ``allow_cpu``: what embeds a few
+    thousand crops once per round (the cluster index) can afford the CPU; what a solve embeds cannot.
 
     ``tracks3d`` says who is in front of whom when a crop is cut (default: the latest round's); the skeletons of
     ``bad_pose`` ((camera index, row), reported wrong by a reviewer) draw nothing. A crop is cut once and kept, so
@@ -118,8 +134,8 @@ def embedder(workspace, scene, log: Callable[[str], None] = print, *, directory:
     if not state_file.is_file():
         return None
     try:
-        import torch
-        if not torch.cuda.is_available():
+        where = device()
+        if where != "cuda" and not allow_cpu:
             log("recording's appearance model: no GPU; not used")
             return None
     except ImportError:
@@ -159,12 +175,13 @@ def embedder(workspace, scene, log: Callable[[str], None] = print, *, directory:
                 images, others, valid = store.get(camera.camera, need)
                 need, images, others = need[valid], images[valid], others[valid]
             if len(need):
-                model = _load_model(workspace, state_file, sha)
+                model = _load_model(workspace, state_file, sha, where)
                 new = np.zeros((len(need), DIM), np.float16)
+                step = batch if where == "cuda" else min(batch, 32)
                 with torch.inference_mode():
-                    for start in range(0, len(need), batch):
-                        x = np.stack([model_input(images[i], others[i]) for i in range(start, min(start + batch, len(need)))])
-                        z = torch.nn.functional.normalize(model(torch.from_numpy(x).cuda()).float(), dim=1)
+                    for start in range(0, len(need), step):
+                        x = np.stack([model_input(images[i], others[i]) for i in range(start, min(start + step, len(need)))])
+                        z = torch.nn.functional.normalize(model(torch.from_numpy(x).to(where)).float(), dim=1)
                         new[start:start + len(x)] = z.cpu().numpy().astype(np.float16)
                 rows, vectors = np.concatenate([rows, need]), np.concatenate([vectors, new])
                 order = np.argsort(rows, kind="stable")

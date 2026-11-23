@@ -198,6 +198,43 @@ def cmd_publish(args) -> int:
         runlock.release(workspace)
 
 
+def cmd_cluster_index(args) -> int:
+    """Build the index of the "build a person" screens for a solved round (the solve stage does it after a solve)."""
+    from . import runlock
+    from .config import RECIPE
+    from .engine import Context
+    from .reid_finetune import sample
+    from .solve import cluster_index
+    from .solve.scene import load_scene
+    from .stages import solve as stage
+    workspace = _existing(args.dataset_id)
+    if workspace is None:
+        return REFUSED
+    solution = workspace.round_dir(args.round) / "solution.npz" if args.round is not None \
+        else workspace.latest_round_file("solution.npz")
+    if solution is None or not solution.is_file() or not (solution.parent / "tracks3d.npz").is_file():
+        print("refused: no solved round (run a round first)", file=sys.stderr)
+        return REFUSED
+    if not runlock.acquire(workspace, "data-engine " + args.command_line):
+        print("refused: a run is already in progress", file=sys.stderr)
+        return REFUSED
+    try:
+        scene = load_scene(workspace, joint_peak=RECIPE["geometry"]["joint_peak"], rays=False)
+        constraints, _ = stage.load_constraints(Context(workspace, 0, "solve"), scene)
+        index = cluster_index.build(workspace, scene, solution.parent, exclude=sample.untrusted_rows(constraints),
+                                    bad_pose=constraints.bad_pose)
+        if index is None:
+            return REFUSED
+        print(f"cluster-index: {len(index)} tracks, {len(index.crop_row)} crops, for round {index.round} "
+              f"({solution.parent / cluster_index.FILE}). Build people in the task runner (task type 'Build people').")
+        return OK
+    except Exception:
+        traceback.print_exc()
+        return FAILED
+    finally:
+        runlock.release(workspace)
+
+
 def cmd_reid_finetune(args) -> int:
     """Explicit operator action (a GPU job): fine-tune the re-identification model on this recording."""
     from . import runlock
@@ -359,6 +396,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--steps", type=int, default=None, help="training steps (default: the recipe's)")
     p.add_argument("--seed", type=int, default=0)
     p.set_defaults(func=cmd_reid_finetune)
+
+    p = sub.add_parser("cluster-index",
+                       help="build the index of the 'build a person' screens for a solved round (needs the recording's "
+                            "own model: reid-finetune; the solve stage builds it after every solve)")
+    p.add_argument("dataset_id")
+    p.add_argument("--round", type=int, default=None, help="the round to index (default: the latest solved one)")
+    p.set_defaults(func=cmd_cluster_index)
 
     p = sub.add_parser("triage-rule",
                        help="state and evidence of the rule that closes single-camera triage questions as 'a person "

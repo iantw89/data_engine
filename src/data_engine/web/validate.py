@@ -370,8 +370,70 @@ def _cvat(payload: dict, answer: dict, problems: list[str]) -> dict:
     return {**{k: v for k, v in answer.items() if k != "notes"}, "done": True, "notes": _notes(answer, problems)}
 
 
+def _cluster(payload: dict, answer: dict, problems: list[str]) -> dict:
+    """Build a person (``tasks/cluster.py``): every candidate track is ruled ``in``, ``out`` or left (``unsure``);
+    any crop shown - the person so far, a candidate's two crops, the crops of its popup - can be flagged like
+    an image of answer model 2. A verdict is about the crops that are always on screen; "someone else" needs one
+    of those left in its group to be the person the flagged crop differs from."""
+    from ..tasks.cluster import VALUES, shown_groups
+
+    groups = shown_groups(payload)
+    group_of = {key: gid for gid, part in groups.items() for key in part["judged"] + part["more"]}
+    images = answer.get("images") or {}
+    if not isinstance(images, dict):
+        problems.append("images must be an object {detection key: {exclude, bad_pose}}")
+        images = {}
+    cleaned_images = {}
+    for key, flags in images.items():
+        if key not in group_of:
+            problems.append(f"'{key}' is not an image of this task")
+            continue
+        flags = flags if isinstance(flags, dict) else {}
+        exclude, bad_pose = flags.get("exclude"), flags.get("bad_pose", False)
+        if exclude is not None and exclude not in IMAGE_EXCLUSIONS:
+            problems.append(f"image flag must be one of {', '.join(IMAGE_EXCLUSIONS)} (got {exclude!r})")
+            exclude = None
+        if not isinstance(bad_pose, bool):
+            problems.append("bad_pose must be true or false")
+            bad_pose = False
+        if exclude or bad_pose:
+            cleaned_images[key] = {"exclude": exclude,
+                                   "bad_pose": bool(bad_pose) and exclude in (None, "other_person", "unsure")}
+    for key, flags in cleaned_images.items():
+        gid = group_of[key]
+        if flags["exclude"] == "other_person" and not [k for k in groups[gid]["judged"] if not cleaned_images.get(k, {}).get("exclude")]:
+            problems.append(f"'someone else' needs one of the crops of {gid} that are always shown left to be the "
+                            "person the flagged crop differs from; use 'not a person' / 'two people in one pose', "
+                            "or rule the track out")
+            break
+    values = answer.get("candidates") or {}
+    if not isinstance(values, dict):
+        problems.append("candidates must be an object {candidate id: in|out|unsure}")
+        values = {}
+    known = [str(candidate["id"]) for candidate in payload.get("candidates") or []]
+    for cid, value in values.items():
+        if str(cid) not in known:
+            problems.append(f"unknown candidate '{cid}'")
+        elif value is not None and value not in VALUES:
+            problems.append(f"candidate {cid}: in, out or unsure (got {value!r})")
+    cleaned_values = {cid: values.get(cid) if values.get(cid) in VALUES else "unsure" for cid in known}
+    ruled_in = [cid for cid in known if cleaned_values[cid] == "in"]
+    cleaned = {"images": cleaned_images, "candidates": cleaned_values, "notes": _notes(answer, problems)}
+    # A decoy is tracked at the same time as the person: ruled in, it is recorded as said (one person is sometimes
+    # tracked twice, and the solver holds a join that puts one person in two places) and counted here.
+    decoys = [str(candidate["id"]) for candidate in payload.get("candidates") or [] if candidate.get("decoy")]
+    if decoys:
+        cleaned["decoys"] = {"shown": decoys, "ruled_in": [cid for cid in decoys if cid in ruled_in],
+                             "ruled_out": [cid for cid in decoys if cleaned_values[cid] == "out"]}
+    contradicts = [{"ids": [str(cid) for cid in pair["ids"]], "why": pair.get("why", "")}
+                   for pair in payload.get("cannot_both") or [] if all(str(cid) in ruled_in for cid in pair["ids"])]
+    if contradicts:
+        cleaned["contradicts"] = contradicts
+    return cleaned
+
+
 VALIDATORS = {"strip": _strip, "reference_candidates": _reference_candidates, "decision": _decision,
-              "frame_picker": _frame_picker, "cvat": _cvat}
+              "frame_picker": _frame_picker, "cvat": _cvat, "cluster": _cluster}
 
 
 def validate_answer(ui: str, payload: dict, answer: Any) -> dict:

@@ -300,6 +300,19 @@ RECIPE: dict[str, Any] = {
         # the rule (a cut box holds a skeleton fitted into a limb; those stay questions for a person).
         "enabled": True, "version": 1, "warmup": 60, "audit_share": 0.1, "max_border_cut_share": 0.2,
     },
+    "cluster": {
+        # NEW 2026-11-22 (solve/cluster_index.py, tasks/cluster.py, experiments/cluster_build/REPORT.md): "build a
+        # person" screens. An anchor - the largest group of tracks not finished - and the `candidates` tracks most
+        # similar to it by the recording's own model (`score`: how the crops of two groups are compared) among those
+        # never tracked at the same time as it. A track takes part with min_crops or more crops that pass the
+        # fine-tune's gate; max_crops of them are embedded. decoys: tracks per screen that ARE tracked at the same
+        # time as the anchor, shown like a candidate (0: none). anchor_crops / tile_crops / more_crops: images of
+        # the anchor, of a candidate, and in a candidate's popup.
+        # All of this chooses and orders what a reviewer is shown. No label depends on any of it: a join and a
+        # "different" are only ever what the reviewer says about the crops shown.
+        "enabled": True, "min_crops": 4, "max_crops": 24, "score": "mean", "candidates": 8, "decoys": 1,
+        "anchor_crops": 6, "tile_crops": 2, "more_crops": 12,
+    },
     "preselect": {
         # NEW 2026-11-22 (stages/tasks.py: preselected, experiments/answer_generalisation/REPORT.md 3b): a
         # cross-camera match whose only candidate was found by projecting a tracked person's 3D pose, compared on

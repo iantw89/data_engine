@@ -225,6 +225,17 @@ TASK_TYPES: dict[str, TaskType] = {task.name: task for task in [
         ("same", "different", "not_person", "bad_pose", "undeterminable"),
         "Same/different pairs with their geometry features retrain the association accept/reject thresholds."),
     TaskType(
+        "cluster", "Build people",
+        "Which of these tracks show the same person as A? Rule in the ones that do, rule out the ones that "
+        "clearly do not, and leave the rest.",
+        "cluster",
+        {"candidates": "{candidate id: 'in' | 'out' | 'unsure'} - a candidate left out counts as 'unsure'",
+         "images": "{detection key: {'exclude': ..., 'bad_pose': bool}} - any crop shown, also in a popup",
+         "notes": "str"},
+        ("same", "different", "not_person", "bad_pose"),
+        "The joined tracks are the identities the recording's ReID model is fine-tuned on next; 'out' pairs are "
+        "its known negatives."),
+    TaskType(
         "reidentify", "Re-identification across a gap",
         "Which of these earlier tracks show the same person as reference A (seen again later)? More than one "
         "can be right when a person's track broke several times. Or 'none of these'.",
@@ -287,4 +298,4 @@ TASK_TYPES: dict[str, TaskType] = {task.name: task for task in [
         "Audit precision per stage is the publish gate and the regression metric for retrained models."),
 ]}
 
-UI_KINDS = ("decision", "strip", "reference_candidates", "frame_picker", "cvat")
+UI_KINDS = ("decision", "strip", "reference_candidates", "frame_picker", "cvat", "cluster")
