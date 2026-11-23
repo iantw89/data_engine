@@ -239,8 +239,11 @@ def identity_task(context: Context, unknown: dict) -> tuple[str, dict]:
                 looks = f"; appearance {word} ({candidate['similarity']:.2f}, {where})"
         payload["candidates"].append({
             "id": letter, "track": candidate["identity"],
+            # with the candidate's place in the order shown and in fast-reid's order (solve.note_both_orders):
+            # the answer is stored with the task, so each answer measures both orders
             "ranking": {name: candidate[name] for name in ("score", "motion", "appearance", "similarity", "compared",
-                                                           "speed_mps", "clear_views") if name in candidate},
+                                                           "speed_mps", "clear_views", "place", "ordered_by",
+                                                           "place_general", "similarity_general") if name in candidate},
             "caption": f"person {candidate['identity']}, last seen {candidate['gap_s']} s earlier, "
                        f"{candidate['distance_m']} m away{looks}{tracked}"
                        + (" - the only one that fits once recovered positions are known" if candidate.get("proposed_after_recovery") else ""),

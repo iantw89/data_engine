@@ -252,6 +252,25 @@ def test_both_orders_are_recorded_where_the_recordings_model_orders(monkeypatch)
     solve_stage.note_both_orders(context, scene, None, {7: [{"component": 3}]}, own)
 
 
+def test_the_question_keeps_both_places_of_every_candidate():
+    """The task is what is stored with the answer: without the places in its payload an answer measures nothing."""
+    from data_engine.stages import tasks as stage_tasks
+
+    class Detections:
+        def lookup(self, key):
+            return np.array([10.0, 20.0, 110.0, 220.0, 0.9]), None
+
+    context = SimpleNamespace(workspace=SimpleNamespace(detections=Detections()), round=1)
+    candidate = {"component": 4, "identity": 1, "gap_s": 3.0, "distance_m": 1.0, "keys": ["1/10/0"], "score": 2.0,
+                 "similarity": 0.7, "place": 1, "ordered_by": "recording_model", "place_general": 3, "similarity_general": 0.4}
+    unknown = {"detail": {"identity": 3, "t": 300, "reference_keys": ["0/10/0"], "feasible_candidates": 1, "why": "w",
+                          "candidates": [candidate]}}
+    _, payload = stage_tasks.identity_task(context, unknown)
+    ranking = payload["candidates"][0]["ranking"]
+    assert (ranking["place"], ranking["ordered_by"], ranking["place_general"], ranking["similarity_general"]) == (
+        1, "recording_model", 3, 0.4)
+
+
 def test_the_command_exists():
     from data_engine import cli
 
