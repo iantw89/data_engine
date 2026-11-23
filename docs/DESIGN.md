@@ -1028,6 +1028,14 @@ would close `pose_quality`.
   pointer elsewhere, until the pointer comes onto another image, a click lands outside the popup, or Escape
   is pressed again; Escape now closes the topmost thing only, on every screen. The gap between a tile and
   its popup belongs to the popup, so the pointer no longer closes it on the way in.
+  *Loading:* a popup made on the first hover filled in slowly - each crop is a video frame the server has to
+  decode (0.25 to 0.7 s a frame alone, about 0.2 s with eight at once; nothing in between is cached). The
+  runner now makes the popups ahead, hidden, one track after the other in the order of the tiles, once the
+  screen's own images are there: about 2 s a track on felix, 27 s for a whole screen of 94 crops from a cold
+  server; a popup hovered before its turn is made at once. The server keeps 1,024 rendered images instead
+  of 256 (a screen with its popups is about 250). Not done: rendering the index's crops to disk when the
+  index is built, which would also make the screen itself instant - it needs the track number drawn by the
+  browser instead of into the image, so that a crop does not depend on where its track stands on a screen.
 * **2026-11-22 - build people first: screens that gather one person's tracks.** The owner's decision: do
   this up front, to build the head as fast as possible, and because the people built are the corpus the
   recording's ReID model is fine-tuned on next. Felix had 290 identities for an expected 20 to 30 people;

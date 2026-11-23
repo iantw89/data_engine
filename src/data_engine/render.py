@@ -27,7 +27,7 @@ COLORS_BGR = {  # bright, readable on gym footage
 GREY = (150, 150, 150)
 PADDING = 0.25
 MAX_UPSCALE = 4.0
-CACHE_ITEMS = 256
+CACHE_ITEMS = 1024  # a "build a person" screen with its popups is about 250 images
 
 _cache: "OrderedDict[str, tuple[bytes, dict]]" = OrderedDict()
 _cache_lock = threading.Lock()

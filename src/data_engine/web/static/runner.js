@@ -1179,23 +1179,29 @@ function buildCluster(ctx, task, sizes) {
   // Built when first opened; lives inside the tile, so the pointer can move into
   // it, and a click in it does not rule the track in or out. A crop left unflagged here says nothing: only a flag
   // is recorded (the verdict on the track is about the crops that are always on screen).
-  function openPop(id) {
+  function buildPop(id) {
     const card = cards[id], c = candidates.find((x) => String(x.id) === id);
-    if (!card || (pop && pop.card === card)) return;
-    closePop();
     const more = c.more || [];
     if (!card._pop) {
-      card._pop = h('div', { class: 'cl-pop', role: 'dialog', 'aria-label': `More crops of track ${c.track}`, onclick: (e) => e.stopPropagation() },
+      card._pop = h('div', { class: 'cl-pop', hidden: true, role: 'dialog', 'aria-label': `More crops of track ${c.track}`, onclick: (e) => e.stopPropagation() },
         h('div', { class: 'cl-pop-head' }, h('strong', {}, `More of track ${c.track}`),
           h('span', { class: 'muted' }, more.length ? ` ${more.length} more crops over its time. Flag any that is not this track's person (X), or is no clean detection (M N P). A crop left unflagged says nothing.` : ' No further clear crops of this track.')),
         more.length ? h('div', { class: 'panel-row' }, more.map((panel) => image(panel, id, { lo: 280, hi: 640 }))) : null);
       card._pop.setAttribute('title', '');  // not the tile's tooltip
       // An image of the popup is enlarged (its button, or a click on it): the popup stays when that is closed.
       card._pop.addEventListener('click', () => setTimeout(() => { if (lightbox && pop && pop.card === card) pinned = true; }, 0), true);
+      card._pop.hidden = true;
       card.append(card._pop);
       refresh();
     }
-    const r = card.getBoundingClientRect(), node = card._pop;
+    return card._pop;
+  }
+  function openPop(id) {
+    const card = cards[id], c = candidates.find((x) => String(x.id) === id);
+    if (!card || (pop && pop.card === card)) return;
+    closePop();
+    const more = c.more || [];
+    const r = card.getBoundingClientRect(), node = buildPop(id);
     const GAP = 6, HEAD = 46, ASPECT = 0.6;  // HEAD: the popup's head line and padding; ASPECT: a crop's width for its height
     const screen = document.documentElement.clientWidth;  // without the scroll bar
     const wide = screen - 24 - 18;
@@ -1305,6 +1311,20 @@ function buildCluster(ctx, task, sizes) {
     h('div', { class: 'panel-row' }, (ref.panels || []).map((panel) => image(panel, refId))));
   const el = h('section', { class: 'cluster-ui' }, anchor, h('div', { class: 'cl-grid' }, cardEls));
   refresh();
+
+  // The popups are made ahead, hidden, one track after the other, once the screen's own images are there: a crop
+  // is a video frame the server has to decode, so a popup made on the first hover fills in slowly. A popup that is
+  // hovered before its turn is made at once (openPop).
+  const arrived = (node) => [...node.querySelectorAll('.pfig img')].every((img) => !img.classList.contains('loading'));
+  const until = async (node, limit) => { for (let waited = 0; waited < limit && !arrived(node); waited += 150) await new Promise((done) => setTimeout(done, 150)); };
+  (async () => {
+    await new Promise((done) => setTimeout(done, 300));  // the screen is on the page by then
+    await until(el, 8000);
+    for (const id of ids) {
+      if (!el.isConnected) return;  // another task is shown
+      await until(buildPop(id), 6000);
+    }
+  })();
 
   const flagHelp = [['⚑ or X / M / N / Q', 'on a crop: take it out (someone else / two people in one pose / not a person / unsure)'], ['P', 'on a crop: report a bad pose (the crop stays)']];
   return {
