@@ -107,7 +107,8 @@ An answer closes its question. After every solve the stage checks that (`answer_
 the round's `solve.json`, counted in the stage's metrics and message): answered questions
 that are open all the same, and human constraints the solution does not honour. Where the
 solver cannot do what an answer says, it asks about what stands in the way (two poses of
-one camera: pose ownership; another answer: an `answer_conflict`), not the question again.
+one camera: pose ownership; another answer: an `answer_conflict`, which shows the two answers
+and asks which statement is wrong), not the question again.
 
 ## Layout
 

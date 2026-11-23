@@ -76,7 +76,7 @@ recipe, input identities, outputs and code identity.
 | `association` | Which simultaneous tracklets are the same person is ambiguous | pairwise geometry with margin, pooled N-view support, elimination, projection | cross-view match |
 | `identity_link` | A track starts inside the recording without a unique predecessor | unique motion continuity | re-identification |
 | `identity_conflict` | Human answers make one person of two tracks that are measured at the same time in different places | the join is held, not applied | re-identification at the moment the two are apart |
-| `answer_conflict` | A person's "same" between two tracks is held because a person's "different" stands between detections of the same two tracks (as the engine has the pieces) | the "different" stands, the "same" is held | none yet (listed; a piece holds two people, or one answer is wrong) |
+| `answer_conflict` | A person's "same" between two tracks is held because a person's "different" stands between detections of the same two tracks (as the engine has the pieces) | the "different" stands, the "same" is held | `answer_conflict`: which of the four statements is wrong (one question per pair of tracks; none once a person said a track holds two people) |
 | `identity_swap` | Two tracks came within reach (or exchanged places) and nothing independent of the 3D tracker confirms who is who afterwards | step-by-step 3D continuity, heading, body proportions, 2D tracklets in separated views, (appearance) | swap check |
 | `unassigned` | A piece of confident detections belongs to no track | projection onto 3D tracks | detection triage / policy decision |
 | `pose_ownership` | Two poses in one camera claim one person: two tracks measured at one place share a camera, or a person's "same" joins two pieces that the camera shows at the same instants with different poses | pose suppression, 3D co-location, one pose at every shared instant (a double detection) | pose ownership |
@@ -101,6 +101,7 @@ it needs a skeleton editor.
 | `reidentify` | Which earlier tracks are A's person? (several possible) | `same` / `different`; none and no further candidate: separate person |
 | `swap_check` | Which candidate (after) is A (before)? (one, neither, or both) | no swap: `same`; swap: `same` + `split`; neither: `split`; both: `same` twice, then for the other track before the moment `same` (one person tracked twice) or `split` (it moved onto this person) |
 | `detection_triage` | Is this a real person? | `not_person`, or single-view person |
+| `answer_conflict` | A and B were said to be one person, C and D different people, but A and C are in one track and B and D in another. Which is wrong? | "same" wrong: `different`(A, B), the old `same` superseded; "different" wrong: `same`(C, D), the old `different` superseded and what it said about detections not shown recorded again; a track holds two people: `different`(A, C) or (B, D), both answers stand |
 | `pose_ownership` | One person detected twice, or two people? | `duplicate` (with the better pose): the two tracks are merged; or `different`: they stay apart and the question is closed |
 | `visibility_check` | Is the projected person visible here? | `undeterminable` (occluded / out of view) or a pose task |
 | `pose_correction` | Fix the skeleton (CVAT) | corrected keypoints, training data |
@@ -210,7 +211,7 @@ shown, other images). Where it cannot do what the answer says, it asks about wha
 | Answer | What stood in its way | What the engine does |
 |---|---|---|
 | cross-view "same", continuity "same", swap "same" | the two groups of pieces have detections of one camera at the same instants (the track already has a pose there), so the association did not join them; the identity step did, but a single-camera piece never carried an identity and counted as free | a piece a person's answer joined to a track's identity carries that identity (`stages/solve.identified`): it is in the person's 2D track, has no 3D positions of its own, and is not asked about. Where at every shared instant the two detections show one pose - the detector reported the person twice while the single-camera tracker handed over - the association takes the piece into the track itself (`association.double_detection`) |
-| any "same" | a person's "different" between the same two groups | held; an `answer_conflict` unknown (no question yet). Candidates a person rejected are not offered again |
+| any "same" | a person's "different" between the same two groups | held; an `answer_conflict` unknown, asked as the question of that name. Candidates a person rejected are not offered again |
 | any "same" | neither step can apply it and no other answer stands against it (not seen on felix) | the two poses of one camera that stand in the way are a `pose_ownership` question; the piece is not asked about again |
 | pose ownership "one person" / "two people" | one of the two detections has no tracklet (it was attached by projection), so no pair of pieces stood for the answer | answers about pairs of detections also reach the solver on the detections themselves (`Labels.said_duplicate`, `said_different`): the two tracks are merged, or kept apart and not asked about again; a detection called someone else is not attached to that track by projection |
 | swap check, any answer | the moment needed a "same" across it for BOTH identities; the question asks about one | one identity that a person compared before and after the moment settles it, also for an exchange of places (section 4, item 9) |
@@ -573,10 +574,15 @@ would close `pose_quality`.
 * The ranking's motion model uses round numbers and its appearance curve was fitted on
   the golden recording; on the felix answers appearance orders well and motion adds little
   beyond what distance already gave (`experiments/links/REPORT.md`).
-* Answers that contradict each other (`answer_conflict`: a "same" held by a "different" between the same
-  two tracks) are listed and counted but have no question yet; the track that was asked about is not asked
-  about again while its join is held, so such a track stays open until one of the answers is corrected or
-  the piece that holds two people is cut (a continuity question, where the engine can raise one).
+* Answers that contradict each other (`answer_conflict`) are asked about one pair of answers per pair of
+  tracks at a time; further pairs between the same two tracks follow in later rounds. The reviewer picks
+  one statement as wrong; where two are wrong (both tracks hold two people) the second shows up as a new
+  contradiction. After "this track holds two people" the "same" stays held until that track is separated:
+  by a continuity question where both detections lie in one single-camera tracklet, by the next association
+  where they lie in different pieces. Where neither happens the pair stays listed (not asked) and the two
+  constraints stay in `answer_check`. Where both answers name the same detection of a track, the two answers
+  together already imply that the other track holds two people; the engine does not conclude that by itself
+  (one of the answers may be the wrong one) - it asks.
 * The double-detection rule applies to a person's "same" only. For machine links one camera at one instant
   is still one person, so the first answer about one of two overlapping pieces of a camera frees the other
   piece, which is then asked about. Letting machine links pass a double detection would save those
@@ -998,6 +1004,30 @@ would close `pose_quality`.
   recipe section `preselect`; the answer records whether the pre-selection was kept, which is
   what a later decision to close the class would be validated on. 22 open questions on felix
   are in the class.
+* **2026-11-22 - answers that contradict each other are a question.** A "same" that a "different" stands
+  against was held and listed (`answer_conflict`) with nothing to answer; the owner asked for a task. The
+  solver reports the pair of tracks (the association and the identity step each, in both directions: 26
+  entries on felix round 21). `solve/contradiction.py` names the two ANSWERS from the constraint rows -
+  A, B: detections of the held "same"; C, D: detections of the standing "different"; A and C lie in one
+  track, B and D in the other (a track: the identity, or the component of a piece without one) - one pair of
+  answers per pair of tracks, the oldest that is not explained: 26 entries -> 12 pairs of tracks, 10 asked.
+  The question (`answer_conflict`, the decision screen with two captioned rows of images, one colour per
+  track) offers the four statements of which one must be wrong: "A and B are different people" (the "same"
+  was wrong), "C and D are the same person" (the "different" was wrong), "A and C are different people",
+  "B and D are different people" (that track holds two people; both answers stand). Where both answers name
+  the same detection of a track it is shown once and that track is not an option (5 of the 10).
+  What is recorded: a person takes an answer back by a new, opposite constraint that supersedes the old one
+  (kept, inactive, `superseded_by`; the new one carries `withdraws`). A withdrawn "different" often covers
+  more detections than the screen showed (a flagged image against 46 others): what it said about those is
+  recorded again (`carried_from`), so nothing a person said is dropped beyond what a person took back. "A
+  track holds two people" adds a `different` inside that track and supersedes nothing; the pair is then
+  *explained* and not asked again (2 of the 12 pairs on felix were explained by earlier answers), listed as
+  held until the track is separated. Rules that stay: a "different" is never joined over and never dropped by
+  the engine; the engine draws no conclusion from two answers that share a detection, it asks.
+  Asked with the head (class "head" in the head measure: a held join keeps both tracks open; both identities
+  count as unsettled: felix round 21, head detections in settled identities 34.2% -> 31.2%), with a budget of
+  20 per round in the tail phase. Severity: the detections of the
+  smaller track (what the join would add).
 * **2026-11-22 - an applied answer closes its question.** The answer-generalisation study found the same
   question asked again after its answer had been applied: 76 of 461 felix answers went to a subject that had
   been answered, 50 of them after an answer that decided the question (swap check 30, cross-view 12, pose
@@ -1039,5 +1069,5 @@ would close `pose_quality`.
   the three comparisons.
   Golden bench unchanged (no human constraints there: coverage 97.0%, 60 wrongly grouped observations, 31
   identities, 76 questions). After every solve `answer_check` counts both measures (solve.json, log, stage
-  metrics and message). Not done: a question for `answer_conflict`; the double-detection rule for machine
+  metrics and message). Not done: a question for `answer_conflict` (done since, see above); the double-detection rule for machine
   links (the first answer about one of two overlapping pieces still frees the other, which is then asked).

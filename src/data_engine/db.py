@@ -374,6 +374,9 @@ class Database:
                  "detail": _loads(row["detail"], {})}
                 for row in self.query(f"SELECT * FROM constraints{where} ORDER BY id", parameters)]
 
+    def constraint_active(self, constraint_id: int) -> bool:
+        return bool(self.query("SELECT 1 FROM constraints WHERE id = ? AND active = 1", (int(constraint_id),)))
+
     def supersede_constraint(self, constraint_id: int, by: int) -> None:
         """Human evidence is never deleted; a later explicit answer supersedes it with provenance."""
         self.execute("UPDATE constraints SET active = 0, superseded_by = ? WHERE id = ?", (by, constraint_id))

@@ -1088,8 +1088,13 @@ function buildDecision(ctx, task, sizes) {
   function pick(v) { s.choice = s.choice === v ? null : v; refresh(); }
   function refresh() { [...buttons, unsure].forEach((b) => { const on = b.dataset.value === s.choice; b.setAttribute('aria-pressed', String(on)); b.classList.toggle('on', on); }); }
   const panels = p.panels || [];
+  const grid = (list) => h('div', { class: `decision-panels n${Math.min(list.length, 4)}` }, list.map((x) => panelFigure(ctx, x, { lo: sizes.lo, hi: sizes.hi })));
+  // Rows of images with a caption each (two answers that contradict each other: what was said about which images).
+  const figures = (p.panel_groups || []).length
+    ? p.panel_groups.map((g) => h('div', { class: 'panel-group' }, h('div', { class: 'panel-group-caption' }, g.caption), grid(g.panels || [])))
+    : grid(panels);
   const el = h('section', { class: 'decision-ui' },
-    h('div', { class: `decision-panels n${Math.min(panels.length, 4)}` }, panels.map((x) => panelFigure(ctx, x, { lo: sizes.lo, hi: sizes.hi }))),
+    figures,
     h('div', { class: 'options', role: 'group', 'aria-label': 'Answer options' }, buttons, unsure));
   return {
     el,

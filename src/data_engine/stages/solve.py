@@ -783,6 +783,108 @@ ANSWERS = {"cross_view_match": ("association",), "reidentify": ("identity_link",
            "continuity": ("tracklet_purity",)}
 
 
+def track_lookup(scene: Scene, solved: Solved):
+    """(of_key, of_label): the track a detection key / a component lies in, as the solution has it - ("identity",
+    n) where the component carries an identity, ("component", n) for a single-camera piece without one, None for
+    a detection in no component (or not of this scene)."""
+    labels, identity = solved.labels, solved.identity_of_label
+    carries = identified(scene, solved)
+    index = {camera.camera: camera for camera in scene.cameras}
+
+    def of_label(label: int):
+        if label < 0:
+            return None
+        return ("identity", int(identity[label])) if carries[label] and identity[label] >= 0 else ("component", int(label))
+
+    def of_key(key: str):
+        try:
+            camera, frame, det = parse_det_key(key)
+            row = index[camera].detections.row(frame, det)
+        except (KeyError, ValueError, IndexError):
+            return None
+        return of_label(int(labels.label[index[camera].index][row]))
+
+    return of_key, of_label
+
+
+def answer_conflicts(rows: list[dict], scene: Scene, solved: Solved, reported: list[dict]) -> list[dict]:
+    """The ``answer_conflict`` unknowns as they are asked: one per pair of tracks, naming the two answers.
+
+    ``reported``: what ``extract_unknowns`` reports where the solver held a human "same" because of a human
+    "different" (the association and the identity step each report it, in both directions: 26 entries for 16
+    pairs of tracks on the first recording). ``rows``: the active constraints. ``solve/contradiction.py`` finds
+    the two answers of each pair; the unknown's detail holds the detections a question shows (A, B: said to be
+    one person; C, D: said to be different people; A and C lie in one track, B and D in the other).
+
+    A pair a person has explained ("that track holds two people") or whose answers cannot be named stays in
+    the ledger - the join is still held - but is not asked (``detail["not_askable"]``)."""
+    from ..solve import contradiction
+
+    of_key, of_label = track_lookup(scene, solved)
+    index = {camera.camera: camera for camera in scene.cameras}
+    size: dict = {}
+    for camera in scene.cameras:
+        component = solved.labels.label[camera.index]
+        counts = np.bincount(component[component >= 0])
+        for label in np.flatnonzero(counts):
+            who = of_label(int(label))
+            size[who] = size.get(who, 0) + int(counts[label])
+    first_of: dict = {}
+    for item in reported:
+        pair = tuple(of_label(int(label)) for label in item["detail"]["components"])
+        if None not in pair and pair[0] != pair[1]:
+            first_of.setdefault(frozenset(pair), (pair, item))
+    found = {frozenset(entry["tracks"]): entry for entry in contradiction.find(rows, of_key, [pair for pair, _ in first_of.values()])}
+
+    def instant(key: str) -> int | None:
+        try:
+            camera, frame, det = parse_det_key(key)
+            t = int(index[camera].t[index[camera].detections.row(frame, det)])
+        except (KeyError, ValueError, IndexError):
+            return None
+        return t if t >= 0 else None
+
+    def number(who) -> int | None:
+        return int(who[1]) if who[0] == "identity" else None
+
+    unknowns = []
+    for pair, (tracks, item) in first_of.items():
+        entry = found.get(pair)
+        stake = float(min(size.get(tracks[0], 1), size.get(tracks[1], 1)))  # the smaller track is what the join adds
+        if entry is None or entry.get("explained"):
+            waits = entry is not None
+            keys = [entry["same"]["a"][0], entry["same"]["b"][0]] if waits else list(item["detail"]["keys"])
+            unknowns.append({
+                "subject": f"answer_conflict:{'held' if waits else 'unnamed'}:{keys[0]}|{keys[1]}", "severity": stake,
+                "detail": {**item["detail"], "keys": keys,
+                           "not_askable": ("a reviewer said one of the two tracks holds two people: the 'same' is held "
+                                           "until that track is separated" if waits else
+                                           "the two answers that contradict each other could not be named from the "
+                                           "stored answers"),
+                           "resolve_by": ("the track that holds two people is separated (a continuity question, or "
+                                          "the next association)" if waits else "correct one of the answers")}})
+            continue
+        tracks = entry["tracks"]
+        same, different, shared = entry["same"], entry["different"], entry["shared"]
+        groups = {"A": same["a"], "B": same["b"], "C": different["a"], "D": different["b"]}
+        keys = list(dict.fromkeys(key for group in groups.values() for key in group))
+        unknowns.append({
+            "subject": "answer_conflict:" + "|".join(group[0] for group in groups.values()), "severity": stake,
+            "detail": {"conflict": "same_vs_different", "keys": keys, "groups": groups, "shared": shared,
+                       "same": same, "different": different, "t": instant(same["a"][0]),
+                       "tracks": [number(tracks[0]), number(tracks[1])],
+                       "detections": [size.get(tracks[0], 0), size.get(tracks[1], 0)],
+                       "components": item["detail"]["components"],
+                       "why": "two answers contradict each other as the engine has the tracks: A and B were said to be "
+                              "one person, C and D were said to be different people, and the engine has A and C in "
+                              "one track and B and D in another. The 'different' stands and the 'same' is held until "
+                              "a reviewer says which of the four is wrong",
+                       "resolve_by": "a human says which is wrong: the 'same', the 'different', or one of the two "
+                                     "tracks (it holds two people)"}})
+    unknowns.sort(key=lambda unknown: -unknown["severity"])
+    return unknowns
+
+
 def violated_constraints(rows: list[dict], scene: Scene, solved: Solved) -> dict:
     """Human constraints (database rows: id, kind, a, b, detail, task_id) that the solution does not honour.
 
@@ -1512,6 +1614,7 @@ def run(context: Context) -> StageResult:
     unknowns = extract_unknowns(solved, info["resolved_keys"], ranked=ranked, avoid=flagged_unsure(answered),
                                 same=constraints.same, closed=info["closed"])
     unknowns.update(human_unknowns(solved, constraints))
+    unknowns["answer_conflict"] = answer_conflicts(context.db.constraints(), scene, solved, unknowns.get("answer_conflict", []))
     (workspace.round_dir(context.round) / "alignment_check.json").write_text(json.dumps(checked, indent=1), encoding="utf-8")
     unknowns["alignment"] = []
     decided = {c["a"][0] for c in context.db.constraints("alignment") if c["a"]}

@@ -332,6 +332,8 @@ def _decision(workspace: Workspace, task: dict, round_number: int) -> tuple[int,
             _add(workspace, "alignment", [payload["camera"]], None, task, round_number, choice=choice)
             return 1, True
         return 0, False  # "keep open": no constraint, the unknown stays open
+    if task["type"] == "answer_conflict":
+        return _contradiction(workspace, task, round_number, choice)
     if task["type"] == "visibility_check":
         keys = payload.get("reference_keys") or [payload.get("subject_key", task["subject"])]
         if choice in ("occluded", "out_of_view"):
@@ -347,6 +349,49 @@ def _decision(workspace: Workspace, task: dict, round_number: int) -> tuple[int,
             _add(workspace, "different", keys, payload["other_keys"], task, round_number)
             return 1, True
         return 0, choice == "correct"
+    return 0, False
+
+
+def _contradiction(workspace: Workspace, task: dict, round_number: int, choice: str) -> tuple[int, bool]:
+    """Two answers contradict each other and a person said which of the four statements is wrong
+    (``stages/tasks.contradiction_task``; A, B said to be one person; C, D said to be different people).
+
+    * same_wrong        different(A, B); the earlier "same" is superseded by it
+    * different_wrong   same(C, D); the earlier "different" is superseded by it. What that answer said about
+                        detections that were not shown now is recorded again (``contradiction.remainder``):
+                        nothing a person said is dropped beyond what a person took back
+    * first_mixed       different(A, C): both answers stand, the track of A and C holds two people
+    * second_mixed      different(B, D)
+    An earlier answer is superseded only while it is still active (another answer may have superseded it)."""
+    from ..solve import contradiction
+
+    info = task["payload"]["contradiction"]
+    groups, same, different = info["groups"], info["same"], info["different"]
+    if choice == "same_wrong":
+        new = _add(workspace, "different", groups["A"], groups["B"], task, round_number, withdraws=same["constraint"],
+                   reason="the answer 'same' between these detections contradicted a 'different' and was taken back")
+        if workspace.db.constraint_active(same["constraint"]):
+            workspace.db.supersede_constraint(same["constraint"], new)
+        return 1, True
+    if choice == "different_wrong":
+        new = _add(workspace, "same", groups["C"], groups["D"], task, round_number, withdraws=different["constraint"],
+                   reason="the answer 'different' between these detections contradicted a 'same' and was taken back")
+        created = 1
+        if workspace.db.constraint_active(different["constraint"]):
+            workspace.db.supersede_constraint(different["constraint"], new)
+            for a, b in contradiction.remainder(different["all_a"], different["all_b"], groups["C"], groups["D"]):
+                _add(workspace, "different", a, b, task, round_number, carried_from=different["constraint"],
+                     reason="said by the answer that was taken back for other detections; not shown, so it stands")
+                created += 1
+        return created, True
+    if choice in ("first_mixed", "second_mixed"):
+        one, other = ("A", "C") if choice == "first_mixed" else ("B", "D")
+        if info["shared"]["first" if choice == "first_mixed" else "second"]:
+            return 0, False  # not an option of this question: the two are the same detections
+        _add(workspace, "different", groups[one], groups[other], task, round_number,
+             reason="said to be one person with / a different person from the same other track: the track that "
+                    "holds both holds two people")
+        return 1, True
     return 0, False
 
 
@@ -366,6 +411,9 @@ class _Recorded:
 
     def supersede_constraint(self, constraint_id, by) -> None:
         pass
+
+    def constraint_active(self, constraint_id) -> bool:
+        return True
 
     def task_unknown_ids(self, task_id) -> list:
         return []

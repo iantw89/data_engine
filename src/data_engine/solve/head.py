@@ -26,6 +26,7 @@ What is at stake, per kind of unknown (resolved through detection keys, so the s
   identity_swap      both identities from the moment on, ``swap_window_s`` long; a head question only between
                      two identities of ``long_identity_s`` or more
   identity_conflict  the identities of the two tracks and of the judged images; always a head question
+  answer_conflict    the identities of the two tracks; a head question where it can be asked
   tracklet_purity    the stretch of the single-camera tracklet shown; a head question when the stretch lies in an
                      identity with ``min_detections`` head detections (it protects the purity of a head track)
   association        the single-camera piece; unassigned: every piece of the chain; pose_ownership: the two poses
@@ -44,7 +45,8 @@ from . import link_ranking
 from .scene import Scene
 
 INCH = 0.0254
-IDENTITY_KINDS = ("identity_link", "identity_swap", "identity_conflict")  # questions about who a 3D track is
+# questions about who a 3D track is
+IDENTITY_KINDS = ("identity_link", "identity_swap", "identity_conflict", "answer_conflict")
 
 
 @dataclass
@@ -321,6 +323,13 @@ def annotate(unknowns: dict[str, list[dict]], view: View, head: Table, recipe: d
                     n, h = index.counts(who)
                     n_stake, n_head = n_stake + n, n_head + h
                 kind_class = "head"  # a held human answer about two tracks: always asked with the head
+            elif kind == "answer_conflict":
+                # A reviewer's "same" between two tracks is held by a reviewer's "different": both tracks are open.
+                named = index.identities(detail.get("keys"))
+                for who in named:
+                    n, h = index.counts(who)
+                    n_stake, n_head = n_stake + n, n_head + h
+                kind_class = "tail" if detail.get("not_askable") else "head"  # asked with the head, like the above
             elif kind == "tracklet_purity":
                 rows = index.rows(detail.get("keys") or anchor)
                 if rows:

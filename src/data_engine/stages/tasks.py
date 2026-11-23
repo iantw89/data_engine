@@ -33,7 +33,7 @@ from ..taxonomy import KINDS, TASK_TYPES
 
 # Tail phase (and every round before the head measure existed): new tasks per round and type.
 ROUND_BUDGET = {"cross_view_match": 40, "reidentify": 40, "detection_triage": 25, "pose_ownership": 15,
-                "swap_check": 30,
+                "swap_check": 30, "answer_conflict": 20,
                 "calibration_review": 10, "alignment_review": 10, "operator_decision": 10, "continuity": 20}
 # Decisions about the input and the configuration: asked in every phase, with their own budget.
 OPERATOR_TYPES = ("calibration_review", "alignment_review", "operator_decision")
@@ -41,7 +41,7 @@ HEAD_PRIORITY = 1e7  # head phase: head questions come before every other task i
 PHASE_KEY, PHASE_HISTORY_KEY = "task_phase", "task_phase_history"
 WAITING = {"unassigned": "single-camera pieces", "association": "cross-camera matches", "pose_ownership": "double poses",
            "identity_link": "short tracks", "identity_swap": "swap checks", "tracklet_purity": "continuity questions",
-           "identity_conflict": "held answers"}
+           "identity_conflict": "held answers", "answer_conflict": "contradicting answers"}
 COLORS = ["magenta", "cyan", "yellow", "orange"]
 
 
@@ -305,6 +305,65 @@ def conflict_task(context: Context, unknown: dict) -> tuple[str, dict]:
     return "reidentify", payload
 
 
+def contradiction_task(context: Context, unknown: dict) -> tuple[str, dict]:
+    """Two answers contradict each other (``solve/contradiction.py``): which of the four statements is wrong?
+
+    A, B: detections said to be one person (the held "same"). C, D: detections said to be different people (the
+    "different" that stands). A and C lie in one track, B and D in the other. Where both answers name the same
+    detection of a track it is shown once (C is A, or D is B) and that track cannot be what is wrong."""
+    detail = unknown["detail"]
+    if detail.get("not_askable"):
+        raise ValueError(detail["not_askable"])
+    groups, shared = detail["groups"], detail["shared"]
+    c, d = "A" if shared["first"] else "C", "B" if shared["second"] else "D"
+    seconds, clock = time_text(context, detail.get("t"))
+    payload = base_payload("answer_conflict", f"Two answers contradict each other ({clock})", detail["why"],
+                           {"detections in the two tracks": " and ".join(str(n) for n in detail["detections"])}, seconds)
+    said_same = "one person detected twice" if detail["same"]["kind"] == "duplicate" else "the same person"
+    said_different = ("a reviewer flagged an image as someone else" if detail["different"].get("flag") else
+                      "the track was cut between them" if detail["different"]["kind"] == "split" else
+                      "a reviewer said they are different people")
+    tracks = [f"track {n}" if n is not None else "a single-camera piece" for n in detail["tracks"]]
+    if shared["first"] and shared["second"]:
+        payload["question"] = (f"A and B were said to be {said_same} in one answer and different people in another "
+                               f"({said_different}). Which is right?")
+    else:
+        together = [f"{one} and {other} are in one track ({track})" for one, other, track, same in
+                    (("A", "C", tracks[0], shared["first"]), ("B", "D", tracks[1], shared["second"])) if not same]
+        payload["question"] = (f"A and B were said to be {said_same}. {c} and {d} were said to be different people "
+                               f"({said_different}). But {' and '.join(together)}, so these cannot all be true. "
+                               "Which one is wrong?")
+
+    def panels(letter: str, color: str) -> list[dict]:
+        return [panel(context, key, label=letter, color=color) for key in groups[letter]]
+
+    # One colour per track: A and C are drawn in the first, B and D in the second.
+    rows = [{"caption": f"Said to be {said_same}", "panels": panels("A", COLORS[0]) + panels("B", COLORS[1])}]
+    if not (shared["first"] and shared["second"]):
+        rows.append({"caption": "Said to be different people",
+                     "panels": ([] if shared["first"] else panels("C", COLORS[0])) + ([] if shared["second"] else panels("D", COLORS[1]))})
+        if shared["first"] or shared["second"]:
+            rows[-1]["caption"] += f" ({c} and {d})"
+    payload["panel_groups"] = rows
+    payload["panels"] = [figure for row in rows for figure in row["panels"]]
+    payload["options"] = [
+        {"value": "same_wrong", "hotkey": "1", "label": "A and B are different people",
+         "hint": "The answer 'same' was wrong: it is withdrawn and the two are kept apart."},
+        {"value": "different_wrong", "hotkey": "2", "label": f"{c} and {d} are the same person",
+         "hint": "The answer 'different' was wrong: it is withdrawn and the two are joined."}]
+    if not shared["first"]:
+        payload["options"].append(
+            {"value": "first_mixed", "hotkey": "3", "label": "A and C are different people",
+             "hint": f"Both answers were right: {tracks[0]} holds two people. They are kept apart."})
+    if not shared["second"]:
+        payload["options"].append(
+            {"value": "second_mixed", "hotkey": "4", "label": "B and D are different people",
+             "hint": f"Both answers were right: {tracks[1]} holds two people. They are kept apart."})
+    payload["contradiction"] = {"groups": groups, "shared": shared, "same": detail["same"], "different": detail["different"]}
+    payload["reference_keys"] = detail["keys"]
+    return "answer_conflict", payload
+
+
 def swap_task(context: Context, unknown: dict) -> tuple[str, dict]:
     detail = unknown["detail"]
     seconds, clock = time_text(context, detail.get("t"))
@@ -429,7 +488,7 @@ def alignment_task(context: Context, unknown: dict) -> tuple[str, dict]:
 
 
 BUILDERS = {"association": association_task, "unassigned": unassigned_task, "identity_link": identity_task,
-            "identity_conflict": conflict_task,
+            "identity_conflict": conflict_task, "answer_conflict": contradiction_task,
             "pose_ownership": ownership_task, "calibration": calibration_task, "alignment": alignment_task,
             "identity_swap": swap_task, "tracklet_purity": purity_task}
 
@@ -622,7 +681,7 @@ def run(context: Context) -> StageResult:
     asked = {task["subject"] for status in ("open", "answered") for task in db.tasks(status=status)}
     candidates = []
     for unknown in open_unknowns:  # ordered by severity
-        if unknown["kind"] not in BUILDERS or unknown["subject"] in asked:
+        if unknown["kind"] not in BUILDERS or unknown["subject"] in asked or (unknown.get("detail") or {}).get("not_askable"):
             continue
         try:
             task_type, payload = build(unknown)

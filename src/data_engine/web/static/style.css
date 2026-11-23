@@ -264,6 +264,7 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; white-space: nowrap
 
 /* decision */
 .decision-panels { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); margin-bottom: 10px; } .decision-panels.n1 { grid-template-columns: minmax(300px, 900px); justify-content: center; }
+.panel-group { margin-bottom: 4px; } .panel-group-caption { color: var(--muted); font-size: 13px; font-weight: 600; margin: 2px 0 4px; }
 .options { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }
 .option { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; background: var(--bg2); color: var(--text); border: 2px solid var(--line2); border-radius: 8px; padding: 10px 12px; cursor: pointer; font: inherit; }
 .option:hover { border-color: var(--blue); } .option.on { border-color: var(--blue); background: #1d3552; } .option.unsure.on { border-color: var(--unsure); background: #2a2212; }

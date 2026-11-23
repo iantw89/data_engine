@@ -73,7 +73,7 @@ KINDS: dict[str, UnknownKind] = {kind.name: kind for kind in [
         "groups of pieces are different people. The 'different' stands and the 'same' is held: a piece holds "
         "two people, or one of the answers is wrong.",
         ("the 'same' is held, never joined over a 'different'",),
-        None, ()),
+        "answer_conflict", ()),
     UnknownKind(
         "identity_swap", "Possible identity swap",
         "Two tracked people came within reach of each other (or their tracks exchanged places) and nothing "
@@ -193,6 +193,13 @@ TASK_TYPES: dict[str, TaskType] = {task.name: task for task in [
         {"choice": "index into payload.candidates | 'none' | 'unsure'", "notes": "str"},
         ("alignment",),
         "Human checkpoints are published as a human-confirmed frame_alignment set and bound the generator's search."),
+    TaskType(
+        "answer_conflict", "Answers that contradict each other",
+        "Two answers cannot both hold as the engine has the tracks. Which of these is wrong?",
+        "decision",
+        {"choice": "same_wrong | different_wrong | first_mixed | second_mixed | unsure", "notes": "str"},
+        ("different", "same"),
+        "Which kind of answer is taken back, and how often a track said to be one person holds two."),
     TaskType(
         "continuity", "Tracklet continuity",
         "Do all crops show the same person? If not, mark every crop at which a different person starts.",
