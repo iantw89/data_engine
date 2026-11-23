@@ -1028,6 +1028,10 @@ would close `pose_quality`.
   pointer elsewhere, until the pointer comes onto another image, a click lands outside the popup, or Escape
   is pressed again; Escape now closes the topmost thing only, on every screen. The gap between a tile and
   its popup belongs to the popup, so the pointer no longer closes it on the way in.
+  *The whole track in one strip:* the popup starts with the tile's own two crops, marked "on the tile",
+  followed by the others. Where one of the two is the crop that differs from all the rest, it is flagged
+  there like any other (one flag state per crop, shown on the tile too); the verdict then binds the tile
+  crop that is left. "No signal" is about the others only: the two on the tile are what a verdict is about.
   *Loading:* a popup made on the first hover filled in slowly - each crop is a video frame the server has to
   decode (0.25 to 0.7 s a frame alone, about 0.2 s with eight at once; nothing in between is cached). The
   runner now makes the popups ahead, hidden, one track after the other in the order of the tiles, once the

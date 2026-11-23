@@ -1181,12 +1181,16 @@ function buildCluster(ctx, task, sizes) {
   // is recorded (the verdict on the track is about the crops that are always on screen).
   function buildPop(id) {
     const card = cards[id], c = candidates.find((x) => String(x.id) === id);
-    const more = c.more || [];
+    const more = c.more || [], onTile = (c.panels || []).filter(keyOf);
     if (!card._pop) {
+      // The tile's own crops come first, marked: the whole track is in one strip, and the one crop that differs
+      // from all the others can be flagged here whichever it is. Their flags are the tile's (one state per crop).
+      const strip = (panel, own) => { const wrap = image(panel, id, { lo: 280, hi: 640 }); if (own) { wrap.classList.add('on-tile'); wrap.append(h('span', { class: 'on-tile-tag' }, 'on the tile')); } return wrap; };
       card._pop = h('div', { class: 'cl-pop', hidden: true, role: 'dialog', 'aria-label': `More crops of track ${c.track}`, onclick: (e) => e.stopPropagation() },
-        h('div', { class: 'cl-pop-head' }, h('strong', {}, `More of track ${c.track}`),
-          h('span', { class: 'muted' }, more.length ? ` ${more.length} more crops over its time. Flag any that is not this track's person (X), or is no clean detection (M N P). A crop left unflagged says nothing.` : ' No further clear crops of this track.')),
-        more.length ? h('div', { class: 'panel-row' }, more.map((panel) => image(panel, id, { lo: 280, hi: 640 }))) : null);
+        h('div', { class: 'cl-pop-head' }, h('strong', {}, `Track ${c.track}`),
+          h('span', { class: 'muted' }, more.length ? ` its ${onTile.length} crops on the tile and ${more.length} more over its time. Flag any that is not this track's person (X), or is no clean detection (M N P). A crop left unflagged among the ${more.length} says nothing.` : ' No further clear crops of this track.')),
+        more.length ? h('div', { class: 'panel-row' }, onTile.map((panel) => strip(panel, true)), more.map((panel) => strip(panel, false))) : null);
+      card._popCount = more.length ? onTile.length + more.length : 0;
       card._pop.setAttribute('title', '');  // not the tile's tooltip
       // An image of the popup is enlarged (its button, or a click on it): the popup stays when that is closed.
       card._pop.addEventListener('click', () => setTimeout(() => { if (lightbox && pop && pop.card === card) pinned = true; }, 0), true);
@@ -1197,18 +1201,17 @@ function buildCluster(ctx, task, sizes) {
     return card._pop;
   }
   function openPop(id) {
-    const card = cards[id], c = candidates.find((x) => String(x.id) === id);
+    const card = cards[id];
     if (!card || (pop && pop.card === card)) return;
     closePop();
-    const more = c.more || [];
-    const r = card.getBoundingClientRect(), node = buildPop(id);
+    const r = card.getBoundingClientRect(), node = buildPop(id), count = card._popCount;
     const GAP = 6, HEAD = 46, ASPECT = 0.6;  // HEAD: the popup's head line and padding; ASPECT: a crop's width for its height
     const screen = document.documentElement.clientWidth;  // without the scroll bar
     const wide = screen - 24 - 18;
     const fit = (room) => {  // the largest crops that fit into ``room`` pixels of height
       let found = null;
-      for (const rows of (more.length > 3 ? [1, 2] : [1])) {
-        const cols = Math.ceil(more.length / rows);
+      for (const rows of (count > 3 ? [1, 2] : [1])) {
+        const cols = Math.ceil(count / rows);
         const height = Math.min((room - HEAD - (rows - 1) * GAP) / rows, (wide - (cols - 1) * GAP) / cols / ASPECT, 520);
         if (!found || height > found.height + 12) found = { cols, height };
       }
@@ -1217,7 +1220,7 @@ function buildCluster(ctx, task, sizes) {
     const under = fit(innerHeight - r.bottom - 10), over = fit(r.top - 10);
     const up = !!over && over.height > under.height * 1.15;
     const best = up ? over : under;
-    if (best && more.length) {
+    if (best && count) {
       const height = Math.max(120, Math.floor(best.height));
       const width = Math.floor(Math.min(height * ASPECT, (wide - (best.cols - 1) * GAP) / best.cols));
       node.style.setProperty('--cl-h', `${height}px`);
@@ -1298,7 +1301,7 @@ function buildCluster(ctx, task, sizes) {
       const id = String(c.id), card = cards[id], live = kept(id).length > 0 && kept(refId).length > 0, v = live ? s.values[id] : null;
       card.classList.toggle('v-in', v === 'in'); card.classList.toggle('v-out', v === 'out'); card.classList.toggle('void', !live);
       // flags on crops of its popover are counted on the tile: the popover is closed most of the time
-      const flags = tiles.filter((x) => x.gid === id && card._pop && card._pop.contains(x.wrap) && (flagOf(x.key) || (s.images[x.key] || {}).bad_pose)).length;
+      const flags = tiles.filter((x) => x.gid === id && card._pop && card._pop.contains(x.wrap) && !judged[id].includes(x.key) && (flagOf(x.key) || (s.images[x.key] || {}).bad_pose)).length;
       card._state.textContent = (live ? (VALUE_TEXT[v] || '') : 'no crop left') + (flags ? ` ⚑${flags}` : '');
     });
     const { warn, text } = summary();
