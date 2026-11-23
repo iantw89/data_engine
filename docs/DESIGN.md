@@ -99,7 +99,7 @@ in CVAT because it needs a skeleton editor.
 | `alignment_review` | Which frame shows the same instant? | `alignment` constraint |
 | `continuity` | Do all crops show one person? If not, where does a different person start (several places possible)? | `same`; per switch `split` (+ `different`), `same` within each run and for a person who comes back; `not_person` for marked crops |
 | `cross_view_match` | Which tracked person, if any, is the person in A? (one) | `same` / `different`; none and no further candidate: single-camera track |
-| `cluster` | Build a person: which of these tracks show the same person as A, the person built so far? Each is ruled in, ruled out, or left. Made on demand by the web server (`tasks/cluster.py`), one screen at a time, not by the tasks stage | in: `same` between the crops shown (it joins identities, like a re-identification); out: `different`; left: nothing. Any crop - also of a track's popup - can be flagged as on the groups screen |
+| `cluster` | Build a person: which of these tracks show the same person as A, the person built so far? Each is ruled in, ruled out, or left. Made on demand by the web server (`tasks/cluster.py`), one screen at a time, not by the tasks stage | in: `same` between the crops shown (it joins identities, like a re-identification); out: `different`; left: nothing. Any crop - also of a track's popup - can be flagged as on the groups screen; a popup crop left unflagged records nothing |
 | `reidentify` | Which earlier tracks are A's person? (several possible) | `same` / `different`; none and no further candidate: separate person |
 | `swap_check` | Which candidate (after) is A (before)? (one, neither, or both) | no swap: `same`; swap: `same` + `split`; neither: `split`; both: `same` twice, then for the other track before the moment `same` (one person tracked twice) or `split` (it moved onto this person) |
 | `detection_triage` | Is this a real person? | `not_person`, or single-view person |
@@ -1013,6 +1013,21 @@ would close `pose_quality`.
   it, and the round summary names what was held. What the stage produced before is kept: with `recover`
   held, the solve keeps using the positions recovered earlier where they still belong to today's tracks,
   and nothing new is recovered until the entry is removed.
+* **2026-11-22 - a track's popup: larger, it stays after an enlarged image, and an unflagged crop in it says
+  nothing.** The owner, after the first screens on felix. *No signal:* the popup shows up to 12 more crops of
+  a track next to everything else on the screen, and a bad detection among them is easily missed. So the
+  absence of a flag there is not taken as approval of the track's grouping: a popup crop left alone is named
+  by no constraint (`tasks/apply._cluster`, a test), and nothing may later treat a track as checked because
+  its popup was open. What a verdict binds stays what it was: the crops always on screen (the person so far,
+  the track's two). A join is still identity-level - the track joins as the engine has it, on the engine's
+  word, as after a re-identification answer; purity questions about it are raised as before.
+  *The screen:* the popup is as large as the room under or over its tile allows, in one row or two (1680 x
+  1050, 12 crops: 202 x 338 px each, before 90 x 178); under the tile, where the person so far stays in
+  view, unless the crops get clearly (15%) larger over it. The magnifier works on its crops. After one of
+  them was enlarged, closing the enlarged image (its button or Escape) leaves the popup open, also with the
+  pointer elsewhere, until the pointer comes onto another image, a click lands outside the popup, or Escape
+  is pressed again; Escape now closes the topmost thing only, on every screen. The gap between a tile and
+  its popup belongs to the popup, so the pointer no longer closes it on the way in.
 * **2026-11-22 - build people first: screens that gather one person's tracks.** The owner's decision: do
   this up front, to build the head as fast as possible, and because the people built are the corpus the
   recording's ReID model is fine-tuned on next. Felix had 290 identities for an expected 20 to 30 people;

@@ -293,6 +293,20 @@ def test_what_an_answer_records(workspace):
     assert [c["kind"] for c in outcome(task)["constraints"]].count("same") == 2
 
 
+def test_a_popup_crop_left_unflagged_says_nothing(workspace):
+    """The popup shows more of a track than a reviewer checks one by one (the owner, 2026-11-22): a crop left alone
+    there is no approval of the track's grouping. It is named by no constraint, whatever is said about its track."""
+    task = cluster.open_or_next(workspace)
+    payload, tiles = task["payload"], by_track(task)
+    popups = {panel["highlight"][0] for c in payload["candidates"] for panel in c["more"]}
+    judged = set(payload["reference_keys"]) | {key for c in payload["candidates"] for key in c["keys"]}
+    assert popups and not popups & judged
+    task = answer(workspace, task, {cid: "in" if n % 2 else "out" for n, cid in enumerate(tiles.values())})
+    assert apply_task_answer(workspace, task, 1)["constraints"] == len(tiles)
+    named = {key for c in workspace.db.constraints() for key in list(c["a"]) + list(c["b"] or [])}
+    assert named <= judged and not named & popups
+
+
 def test_applied_answers_carry_into_the_next_index_as_constraints(workspace):
     """After a round the answers are constraints: 'out' still keeps the two apart, whatever the tracks are then."""
     task = cluster.open_or_next(workspace)

@@ -330,8 +330,8 @@ export async function renderRunner(root, id) {
     const tag = (e.target.tagName || '').toLowerCase();
     const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
     if (e.key === 'Escape') {
+      if (lightbox) return closeLightbox();  // the topmost thing only: what was open under the enlarged image stays
       if (closeFlagMenu) closeFlagMenu();
-      if (lightbox) return closeLightbox();
       if (helpNode) return toggleHelp();
       if (typing) e.target.blur();
       return;
@@ -740,7 +740,8 @@ const IMAGE_FLAGS = [
 const FLAG_KEYS = { x: 'other_person', m: 'mixed', n: 'not_person', q: 'unsure' };
 const FLAG_TEXT = { other_person: 'someone else', mixed: 'two people in one pose', not_person: 'not a person', unsure: 'unsure' };
 let closeFlagMenu = null;
-document.addEventListener('click', () => { if (closeFlagMenu) closeFlagMenu(); });
+// A click that closes the enlarged image is not a click on the page under it.
+document.addEventListener('click', (e) => { if (closeFlagMenu && !(e.target.closest && e.target.closest('.lightbox'))) closeFlagMenu(); });
 
 function buildReference(ctx, task, sizes) {
   const p = task.payload;
@@ -1119,8 +1120,11 @@ function buildCluster(ctx, task, sizes) {
   // ---- images and their flags
   const tiles = [];
   let hovered = null, menu = null, focus = null, pop = null, popTimer = null;
+  // pinned: an image of the popup was enlarged. The popup then stays, also with the pointer elsewhere, until the
+  // pointer comes onto another image, a click lands outside it, or Escape.
+  let pinned = false;
   const closeMenu = () => { if (menu) { menu.remove(); menu = null; } };
-  const closePop = () => { clearTimeout(popTimer); if (pop) { pop.node.hidden = true; pop.card.classList.remove('popped'); pop = null; } };
+  const closePop = () => { clearTimeout(popTimer); pinned = false; if (pop) { pop.node.hidden = true; pop.card.classList.remove('popped'); pop = null; } };
   closeFlagMenu = () => { closeMenu(); closePop(); };  // Escape, and a click anywhere else
   const entry = (key) => (s.images[key] = s.images[key] || { exclude: null, bad_pose: false });
   // "Someone else" says the crop is not the person its track's always-shown crops show: one of those has to stay.
@@ -1159,7 +1163,7 @@ function buildCluster(ctx, task, sizes) {
     const flagBtn = h('button', { type: 'button', class: 'flag-btn', title: 'Flag this crop: someone else (X), two people in one pose (M), not a person (N), unsure (Q), bad pose (P)', 'aria-label': 'Flag this crop', 'aria-haspopup': 'menu',
       onclick: (e) => { e.stopPropagation(); openMenu(key, gid, wrap); } }, '⚑');
     const wrap = h('div', { class: 'img-tile', dataset: { key } }, fig, flagBtn, state);
-    wrap.addEventListener('mouseenter', () => { hovered = { key, gid }; });
+    wrap.addEventListener('mouseenter', () => { hovered = { key, gid }; if (pinned && pop && !pop.card.contains(wrap)) closePop(); });
     wrap.addEventListener('mouseleave', () => { if (hovered && hovered.key === key) hovered = null; });
     tiles.push({ key, gid, wrap, state });
     return wrap;
@@ -1170,31 +1174,57 @@ function buildCluster(ctx, task, sizes) {
   const cycle = (id) => { s.values[id] = s.values[id] === null ? 'in' : s.values[id] === 'in' ? 'out' : null; focus = id; refresh(); };
   const toggle = (id, value) => { s.values[id] = s.values[id] === value ? null : value; focus = id; refresh(); };
   const cards = {};
-  // More crops of a track, in a popover under (or over) its tile. Built when first opened; lives inside the tile,
-  // so the pointer can move into it, and a click in it does not rule the track in or out.
+  // More crops of a track, in a popover under or over its tile, as large as the room on that side allows, in one
+  // row or two: under the tile (the person so far stays in view) unless the crops get clearly larger over it.
+  // Built when first opened; lives inside the tile, so the pointer can move into
+  // it, and a click in it does not rule the track in or out. A crop left unflagged here says nothing: only a flag
+  // is recorded (the verdict on the track is about the crops that are always on screen).
   function openPop(id) {
     const card = cards[id], c = candidates.find((x) => String(x.id) === id);
     if (!card || (pop && pop.card === card)) return;
     closePop();
+    const more = c.more || [];
     if (!card._pop) {
-      const more = c.more || [];
       card._pop = h('div', { class: 'cl-pop', role: 'dialog', 'aria-label': `More crops of track ${c.track}`, onclick: (e) => e.stopPropagation() },
         h('div', { class: 'cl-pop-head' }, h('strong', {}, `More of track ${c.track}`),
-          h('span', { class: 'muted' }, more.length ? ` ${more.length} more crops over its time. Flag any that is not this track's person (X), or is no clean detection (M N P).` : ' No further clear crops of this track.')),
-        more.length ? h('div', { class: 'panel-row' }, more.map((panel) => image(panel, id, { lo: 200, hi: 420 }))) : null);
+          h('span', { class: 'muted' }, more.length ? ` ${more.length} more crops over its time. Flag any that is not this track's person (X), or is no clean detection (M N P). A crop left unflagged says nothing.` : ' No further clear crops of this track.')),
+        more.length ? h('div', { class: 'panel-row' }, more.map((panel) => image(panel, id, { lo: 280, hi: 640 }))) : null);
+      card._pop.setAttribute('title', '');  // not the tile's tooltip
+      // An image of the popup is enlarged (its button, or a click on it): the popup stays when that is closed.
+      card._pop.addEventListener('click', () => setTimeout(() => { if (lightbox && pop && pop.card === card) pinned = true; }, 0), true);
       card.append(card._pop);
       refresh();
     }
-    const r = card.getBoundingClientRect();
-    card._pop.hidden = false;
-    card._pop.classList.remove('up');
-    card._pop.style.left = '-2px';
-    const size = card._pop.getBoundingClientRect();
-    card._pop.classList.toggle('up', r.bottom + size.height + 8 > innerHeight && r.top > size.height + 8);
+    const r = card.getBoundingClientRect(), node = card._pop;
+    const GAP = 6, HEAD = 46, ASPECT = 0.6;  // HEAD: the popup's head line and padding; ASPECT: a crop's width for its height
+    const screen = document.documentElement.clientWidth;  // without the scroll bar
+    const wide = screen - 24 - 18;
+    const fit = (room) => {  // the largest crops that fit into ``room`` pixels of height
+      let found = null;
+      for (const rows of (more.length > 3 ? [1, 2] : [1])) {
+        const cols = Math.ceil(more.length / rows);
+        const height = Math.min((room - HEAD - (rows - 1) * GAP) / rows, (wide - (cols - 1) * GAP) / cols / ASPECT, 520);
+        if (!found || height > found.height + 12) found = { cols, height };
+      }
+      return found;
+    };
+    const under = fit(innerHeight - r.bottom - 10), over = fit(r.top - 10);
+    const up = !!over && over.height > under.height * 1.15;
+    const best = up ? over : under;
+    if (best && more.length) {
+      const height = Math.max(120, Math.floor(best.height));
+      const width = Math.floor(Math.min(height * ASPECT, (wide - (best.cols - 1) * GAP) / best.cols));
+      node.style.setProperty('--cl-h', `${height}px`);
+      node.style.setProperty('--cl-cols', `repeat(${best.cols}, ${width}px)`);
+    }
+    node.hidden = false;
+    node.classList.toggle('up', up);
+    node.style.left = '-2px';
+    const size = node.getBoundingClientRect();
     // moved left just as far as it takes to stay on screen
-    card._pop.style.left = `${Math.max(8 - r.left, Math.min(-2, innerWidth - 12 - r.left - size.width))}px`;
+    node.style.left = `${Math.max(8 - r.left, Math.min(-2, screen - 12 - r.left - size.width))}px`;
     card.classList.add('popped');
-    pop = { card, node: card._pop };
+    pop = { card, node };
   }
   const cardEls = candidates.map((c, idx) => {
     const id = String(c.id);
@@ -1207,13 +1237,18 @@ function buildCluster(ctx, task, sizes) {
     // The popover follows a pointer that moves onto the tile and rests - not a tile that appears under a resting
     // pointer (the next screen after Enter), and not a pointer that is on its way to a click.
     let waiting = false;
-    card.addEventListener('mouseenter', () => { focus = id; });
+    card.addEventListener('mouseenter', () => { focus = id; if (pop && pop.card === card) pinned = false; });  // back on it: as before
     card.addEventListener('mousemove', () => {
       if (waiting || (pop && pop.card === card)) return;
       waiting = true; clearTimeout(popTimer);
       popTimer = setTimeout(() => { waiting = false; openPop(id); }, 450);
     });
-    card.addEventListener('mouseleave', () => { waiting = false; clearTimeout(popTimer); if (pop && pop.card === card) closePop(); });
+    card.addEventListener('mouseleave', () => {
+      waiting = false; clearTimeout(popTimer);
+      if (!pop || pop.card !== card) return;
+      if (lightbox) pinned = true;  // the pointer left for the enlarged image, not for another track
+      if (!pinned) closePop();
+    });
     card.addEventListener('click', () => { waiting = false; clearTimeout(popTimer); });
     cards[id] = card;
     return card;
@@ -1277,7 +1312,7 @@ function buildCluster(ctx, task, sizes) {
     outcome: status,
     hints: [['1-9', 'in'], ['Shift+1-9', 'out'], ['click', 'in / out / clear'], ['hover or V', 'more crops of a track'], ['X M N Q P', 'flag the crop under the pointer']],
     help: [['1 ... 9', 'Rule that track in (again: clear)'], ['Shift + 1 ... 9', 'Rule that track out (again: clear)'], ['Click a track', 'In, out, clear'],
-      ['Hover a track, or V', 'More crops of that track over its time; Esc closes'], ['Enter', 'Submit. What is not ruled in or out stays open; with nothing ruled in, this person is finished for this pass'], ...flagHelp],
+      ['Hover a track, or V', 'More crops of that track over its time; Esc closes. After enlarging one of them the popup stays until the pointer is on another image or you click outside it. A crop left unflagged there says nothing'], ['Enter', 'Submit. What is not ruled in or out stays open; with nothing ruled in, this person is finished for this pass'], ...flagHelp],
     onKey(e) {
       const k = e.key.toLowerCase();
       if (hovered && 'xmnqp'.includes(k) && k.length === 1) {

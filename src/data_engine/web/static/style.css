@@ -286,10 +286,14 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; white-space: nowrap
 .ctile-state { margin-left: auto; font-weight: 800; font-size: 12px; letter-spacing: .04em; } .ctile.v-in .ctile-state { color: var(--same); } .ctile.v-out .ctile-state { color: var(--diff); }
 .ctile-images { display: flex; gap: 4px; } .ctile-images .img-tile, .cl-pop .img-tile { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
 .ctile-images .pfig img { max-height: 17vh; cursor: pointer; }
-.cl-pop { position: absolute; z-index: 25; top: calc(100% + 3px); left: -2px; width: max-content; max-width: min(1180px, 94vw); background: var(--bg3); border: 1px solid var(--blue); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.65); padding: 6px 8px 8px; cursor: default; }
+.cl-pop { position: absolute; z-index: 25; top: calc(100% + 3px); left: -2px; width: max-content; max-width: calc(100vw - 24px); background: var(--bg3); border: 1px solid var(--blue); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.65); padding: 6px 8px 8px; cursor: default; }
 .cl-pop[hidden] { display: none; } .cl-pop.up { top: auto; bottom: calc(100% + 3px); }
-.cl-pop-head { font-size: 12px; margin-bottom: 4px; white-space: normal; } .cl-pop .panel-row { display: flex; flex-wrap: nowrap; gap: 4px; }
-.cl-pop .img-tile { flex: 0 1 90px; min-width: 60px; } .cl-pop .pfig img { max-height: 17vh; }
+/* the gap between the tile and its popup belongs to the popup: the pointer crosses it without leaving the tile */
+.cl-pop::before { content: ''; position: absolute; left: 0; right: 0; top: -8px; height: 8px; } .cl-pop.up::before { top: auto; bottom: -8px; }
+.cl-pop-head { font-size: 12px; line-height: 16px; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cl-pop .panel-row { display: grid; grid-template-columns: var(--cl-cols, repeat(6, 150px)); gap: 6px; }
+.cl-pop .img-tile { min-width: 0; } .cl-pop .pfig { height: var(--cl-h, 17vh); align-items: center; }
+.cl-pop .pfig img { max-height: var(--cl-h, 17vh); min-height: 0; } .cl-pop .pfig img.loading { min-width: 0; min-height: 0; width: 100%; height: 100%; }
 .chip.build { border-color: var(--green); color: var(--text); font-weight: 600; }
 
 /* frame picker */

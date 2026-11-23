@@ -359,6 +359,8 @@ def _cluster(workspace: Workspace, task: dict, round_number: int) -> tuple[int, 
              identities, as a re-identification answer does (``stages/solve.load_constraints``)
     * out    different(the person's crops, the track's crops)
     * left   nothing: unknown is not negative
+    A crop of a track's popup that is left unflagged says nothing: it is named by no constraint (there is a lot
+    to look at; a bad detection missed there is not an approval of the track's grouping).
     Flags on single crops (also those of a popup) are recorded as on any image: someone else -> different(crop,
     the unflagged always-shown crops of its own track); two people in one pose / not a person -> not_person(that
     detection); bad pose -> bad_pose. A decoy ruled in is recorded like any "in" (marked ``decoy``)."""

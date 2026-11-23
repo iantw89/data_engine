@@ -69,7 +69,9 @@ answers are about the images of the moment itself.
 (first in the head phase; also on the dashboard): the largest track not yet finished and the eight
 tracks that look most like it and are never tracked at the same time. Click a track (or press its
 number) to rule it in, Shift+number to rule it out, leave the rest - they stay open. Hover a track
-(or V) for more of its crops; any crop can be flagged. Enter takes the answer and shows the next
+(or V) for more of its crops; any crop can be flagged, and one left unflagged there says nothing
+(only the crops always on screen are judged). After enlarging one of them the popup stays open
+until the pointer is on another image or you click outside it. Enter takes the answer and shows the next
 screen for the same person with what was ruled in, until a screen adds nothing; then the next
 person. The next round joins what was ruled in; afterwards `data-engine reid-finetune` learns from
 the people built. One track on every screen is a check: it is tracked at the same time as the
