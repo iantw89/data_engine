@@ -131,6 +131,29 @@ def test_two_candidates_tracked_at_the_same_time_are_marked_and_everyone_gets_a_
     assert seen[:2] == [10, 20] and len(seen) == len(set(seen)) == len(TRACKS) and cluster.next_screen(state, SETTINGS) is None
 
 
+def test_another_pass_offers_what_was_left_undecided_and_nothing_else():
+    """A reviewer gets to know the people of a recording as the work goes on: what was left open can be gone through
+    again without a round. Everything ruled in or out stays; tracks that were never left open are not brought up."""
+    index = make_index()
+    first = {"anchor": [0], "in": [[1]], "out": [[2]], "unsure": [[3]]}  # 11 in, 12 out, 13 left
+    state = cluster.State(index, screens=[first, {"anchor": [0], "in": [], "out": [], "unsure": []}])
+    assert state.find(0) in state.finished and state.undecided() == 1 and state.passes == 1
+    again = cluster.State(index, screens=[first, {"anchor": [0], "in": [], "out": [], "unsure": []}, {"restart": True}])
+    assert again.passes == 2 and again.undecided() == 1 and not again.finished
+    assert again.find(0) == again.find(1) and frozenset((0, 2)) in again.apart, "what was said stays"
+    screen = cluster.next_screen(again, SETTINGS)
+    assert ids(index, screen["anchor"]) == [10, 11] and screen["pass"] == 2
+    assert [ids(index, c["tracks"]) for c in screen["candidates"]] == [[13]], "only the track left open; no decoy, nobody new"
+    # left open again: it stays undecided, and is offered again by a further pass; ruled in: nothing is left
+    again.apply({"anchor": screen["anchor"], "in": [], "out": [], "unsure": [[3]]})
+    assert cluster.next_screen(again, SETTINGS) is None and again.undecided() == 1
+    again.new_pass()
+    screen = cluster.next_screen(again, SETTINGS)
+    assert again.passes == 3 and [ids(index, c["tracks"]) for c in screen["candidates"]] == [[13]]
+    again.apply({"anchor": screen["anchor"], "in": [[3]], "out": [], "unsure": []})
+    assert again.find(3) == again.find(0) and again.undecided() == 0 and cluster.next_screen(again, SETTINGS) is None
+
+
 def test_scores_and_the_spread_of_crops():
     index = make_index()
     for how in cluster_index.SCORES:
@@ -231,6 +254,38 @@ def test_a_crop_flagged_on_a_screen_is_not_shown_on_the_next_one(workspace, monk
     following = cluster.open_or_next(workspace)
     shown_keys = following["payload"]["reference_keys"] + [k for c in following["payload"]["candidates"] for k in c["keys"]]
     assert following["payload"]["reference"]["tracks"] == [10, 11] and flagged not in shown_keys
+    assert following["payload"]["reference"]["flagged_before"] == 1, "the screen says that a crop of it was flagged before"
+    assert all(c["flagged_before"] == 0 for c in following["payload"]["candidates"])
+
+
+def test_the_undecided_are_gone_through_again_on_request(workspace, monkeypatch):
+    monkeypatch.setitem(RECIPE["cluster"], "candidates", 3)
+    task = cluster.open_or_next(workspace)
+    left = {track for track in by_track(task) if track != 11}  # shown with this person and left open
+    assert not cluster.look_again(workspace), "not while a screen is open"
+    answer(workspace, task, {by_track(task)[11]: "in"})  # the others are left open
+    for _ in range(30):  # every further screen is left as it is: the pass runs out
+        task = cluster.open_or_next(workspace)
+        if task is None:
+            break
+        assert task["payload"]["cluster"]["pass"] == 1
+        if 10 in task["payload"]["reference"]["tracks"]:
+            left |= set(by_track(task))
+        assert not cluster.look_again(workspace), "not while the pass has screens left"
+        answer(workspace, task, {})
+    assert task is None
+    before = cluster.progress(workspace)
+    assert before["pass"] == 1 and before["undecided"] > 0
+    joined = [c for c in workspace.db.constraints()]
+    assert cluster.look_again(workspace, "ian")
+    assert workspace.db.get_meta(cluster.RESTARTS)["round"] == 0 and len(workspace.db.constraints()) == len(joined)
+    task = cluster.open_or_next(workspace)
+    info = task["payload"]
+    assert info["cluster"]["pass"] == 2 and info["title"].endswith("the undecided again")
+    assert info["reference"]["tracks"] == [10, 11], "the person as built so far"
+    offered = {c["track"] for c in info["candidates"]}
+    assert offered and offered <= left, "only tracks that were left open for this person"
+    assert cluster.progress(workspace) == {"pass": 2, "undecided": before["undecided"]}
 
 
 def test_a_screen_of_an_older_solution_is_withdrawn(workspace):
@@ -442,3 +497,5 @@ def test_the_server_makes_the_next_screen_on_demand(client):
     assert client.get(url("/cluster/next")).json()["task"]["payload"]["reference"]["tracks"] == [20]
     names = [t["name"] for t in client.get("/api/taxonomy").json()["task_types"]]
     assert "cluster" in names and "cluster" in client.get("/api/taxonomy").json()["ui_kinds"]
+    again = client.post(url("/cluster/again"), json={"user": "ian"}).json()
+    assert again["started"] is False and again["task"] is not None, "another pass starts only when this one is through"

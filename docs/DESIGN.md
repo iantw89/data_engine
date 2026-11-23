@@ -1013,6 +1013,24 @@ would close `pose_quality`.
   it, and the round summary names what was held. What the stage produced before is kept: with `recover`
   held, the solve keeps using the positions recovered earlier where they still belong to today's tracks,
   and nothing new is recovered until the entry is removed.
+* **2026-11-22 - build people: the undecided can be gone through again; a track flagged before says so.**
+  The owner: a reviewer gets to know the people of a recording as the work goes on, so a track declined at
+  first may be decidable later. Until now a track left open for a person came back only after the next
+  round (the memory of "left open" belongs to one index). When a pass is through - nobody left with a
+  screen to make - the runner's empty page now shows how many pairs of a person and a track were left open
+  (felix scratch copy, every screen skipped: 1,549) and a button that starts another pass
+  (`tasks/cluster.look_again`, `POST .../cluster/again`; recorded in `meta` as `cluster_restarts`: the round
+  and the id of the last screen of each pass, so the state is still a replay of the screens in order).
+  Another pass keeps every join and every "out", forgets who was finished, and offers **only** what was
+  left open before - not tracks that were never shown with that person, and a track tracked at the same
+  time only if it was itself left open - marked in the title and the evidence line. Left open again, a pair
+  stays undecided and a further pass offers it again; nothing negative is ever recorded for it. A new index
+  (a round) starts from pass 1, as before.
+  *Flagged before.* The owner had the impression that a flagged crop was shown again. Checked on felix's 33
+  answered screens (25 flagged crops): none was shown again, but the same TRACK came back on later screens
+  with other crops of it - track 1024 on three screens, flagged each time - because a flag takes the crop
+  out of what is shown and the track itself stays as it is until a round has applied the flag. A tile now
+  carries "(flag) n before" where crops of its track were flagged on earlier screens of this pass.
 * **2026-11-22 - a track's popup: larger, it stays after an enlarged image, and an unflagged crop in it says
   nothing.** The owner, after the first screens on felix. *No signal:* the popup shows up to 12 more crops of
   a track next to everything else on the screen, and a bad detection among them is easily missed. So the

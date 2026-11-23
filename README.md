@@ -73,7 +73,8 @@ number) to rule it in, Shift+number to rule it out, leave the rest - they stay o
 (only the crops always on screen are judged). After enlarging one of them the popup stays open
 until the pointer is on another image or you click outside it. Enter takes the answer and shows the next
 screen for the same person with what was ruled in, until a screen adds nothing; then the next
-person. The next round joins what was ruled in; afterwards `data-engine reid-finetune` learns from
+person. When everybody has had a turn, *Go through the undecided again* starts another pass over
+the tracks that were left open - and only those; what was ruled in or out stays. The next round joins what was ruled in; afterwards `data-engine reid-finetune` learns from
 the people built. One track on every screen is a check: it is tracked at the same time as the
 person, so it should not be ruled in unless that person is tracked twice
 ([experiments/cluster_build/REPORT.md](experiments/cluster_build/REPORT.md)).

@@ -297,6 +297,7 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; white-space: nowrap
 .cl-pop .img-tile { position: relative; } .cl-pop .pfig { height: var(--cl-h, 17vh); align-items: center; }
 .cl-pop .pfig img { max-height: var(--cl-h, 17vh); min-height: 0; } .cl-pop .pfig img.loading { min-width: 0; min-height: 0; width: 100%; height: 100%; }
 .chip.build { border-color: var(--green); color: var(--text); font-weight: 600; }
+.chip.flagged-before { border-color: var(--unsure); color: var(--unsure); }
 
 /* frame picker */
 .picker-main { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }

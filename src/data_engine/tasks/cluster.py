@@ -13,7 +13,9 @@ reviewer's answer on the crops that were shown, recorded and applied by the next
 ``State``        the index's tracks grouped by what reviewers have said: active human constraints, and the cluster
                  screens answered since the index was built (``screens``). In: joins the group. Out: kept apart.
                  Unmarked or "unsure": not offered to that group again in this pass. A screen with nothing ruled
-                 in (or skipped) finishes its anchor for this pass. A join between groups that are tracked at the
+                 in (or skipped) finishes its anchor for this pass. A reviewer can ask for another pass
+                 (``look_again``): what was ruled in or out stays, and what was left undecided - only that - is
+                 offered again (a reviewer gets to know the people of a recording as the work goes on). A join between groups that are tracked at the
                  same time, or that a reviewer also called different, is not made here (the solver holds such an
                  answer and asks about it).
 ``next_screen``  the next screen as track positions and scores, or None when nobody is left to build. Pure and
@@ -36,6 +38,7 @@ from ..config import RECIPE
 from ..solve.cluster_index import ClusterIndex, latest_directory
 
 TASK_TYPE, UI = "cluster", "cluster"
+RESTARTS = "cluster_restarts"  # meta: {"round": the index's round, "after": [id of the last cluster task of a pass]}
 VALUES = ("in", "out", "unsure")
 SAME_KINDS, DIFFERENT_KINDS = ("same", "duplicate"), ("different", "split")
 
@@ -58,6 +61,8 @@ class State:
         self.held: list[tuple[int, int]] = []  # joins said but not made: the two groups are tracked at the same time
         self.avoid: set[str] = set()  # crops flagged on a screen of this pass: not shown again (keys)
         self.asked: dict[int, int] = {}  # root -> screens answered about that group
+        self.passes = 1  # 2 and more: a second look, at what was left undecided before (``revisit``) and nothing else
+        self.revisit: set[frozenset] = set()
         for a, b in different:
             self.apart.add(frozenset((int(a), int(b))))
         for a, b in same:
@@ -108,7 +113,30 @@ class State:
         self.finished -= {ra, rb}
         return True
 
+    def new_pass(self) -> None:
+        """Another look, asked for by a reviewer: what was ruled in or out stays; what was left undecided is
+        offered again, and only that."""
+        self.revisit |= self.unsure
+        self.unsure = set()
+        self.finished.clear()
+        self.passes += 1
+
+    def undecided(self) -> int:
+        """Pairs of groups that were shown together and left open, not decided since, that can be one person."""
+        groups = self.groups()
+        found = set()
+        for pair in self.unsure | self.revisit:
+            if len(pair) != 2:
+                continue
+            a, b = (self.find(k) for k in pair)
+            if a != b and not self._between(self.apart, groups[a], groups[b]) and not self.coexists(groups[a], groups[b]):
+                found.add(frozenset((a, b)))
+        return len(found)
+
     def apply(self, screen: dict) -> None:
+        if screen.get("restart"):
+            self.new_pass()
+            return
         anchor = [int(k) for k in screen.get("anchor") or []]
         if not anchor:
             return
@@ -139,6 +167,8 @@ class State:
         for other in groups.values():
             if other[0] == members[0]:
                 continue
+            if self.passes > 1 and not self._between(self.revisit, members, other):
+                continue  # a second look is at what was left undecided, not at tracks never offered
             if self.coexists(members, other):
                 if not self._between(self.apart, members, other) and not self._between(self.unsure, members, other):
                     rivals.append(other)
@@ -171,7 +201,7 @@ def next_screen(state: State, settings: dict | None = None) -> dict | None:
             shown.insert(digest[0] % (len(shown) + 1), {"tracks": other, "score": round(float(value), 4), "decoy": True})
         cannot_both = [(i, j) for i in range(len(shown)) for j in range(i + 1, len(shown))
                        if state.coexists(shown[i]["tracks"], shown[j]["tracks"])]
-        return {"anchor": members, "candidates": shown, "cannot_both": cannot_both, "screen": number}
+        return {"anchor": members, "candidates": shown, "cannot_both": cannot_both, "screen": number, "pass": state.passes}
     return None
 
 
@@ -212,7 +242,11 @@ def payload(workspace, index: ClusterIndex, screen: dict, settings: dict | None 
         clean = np.array([c for c in crops if index.crop_key[int(c)] not in avoid], np.int64)
         return clean if len(clean) else crops
 
+    def flagged(tracks) -> int:
+        return sum(1 for c in index.crops(tracks) if index.crop_key[int(c)] in avoid)
+
     anchor = screen["anchor"]
+    look = int(screen.get("pass", 1))
     identities = [int(index.track[k]) for k in anchor]
     anchor_crops = _pick(index, usable(anchor), int(settings["anchor_crops"]))
     head, detections = int(index.head[anchor].sum()), int(index.detections[anchor].sum())
@@ -220,21 +254,23 @@ def payload(workspace, index: ClusterIndex, screen: dict, settings: dict | None 
     spec = TASK_TYPES[TASK_TYPE]
     task = {
         "ui": spec.ui, "question": spec.question, "time_seconds": first / 10.0,
-        "title": f"Build a person: track {identities[0]}" + (f" and {len(identities) - 1} more" if len(identities) > 1 else ""),
+        "title": f"Build a person: track {identities[0]}" + (f" and {len(identities) - 1} more" if len(identities) > 1 else "")
+                 + (" - the undecided again" if look > 1 else ""),
         "why": "one person's track breaks many times in an hour; these are the tracks that look most like this person "
                "and are never tracked at the same time as it. Rule in the ones that show this person, rule out the "
                "ones that clearly do not, and leave the rest: they stay open",
         "evidence": {"tracks of this person so far": len(identities), "its detections": detections,
                      "of them clear views seen by 2+ cameras": head, "tracked": f"{_clock(first)} to {_clock(last)}",
-                     "screen for this person": int(screen["screen"])},
+                     "screen for this person": int(screen["screen"]),
+                     **({"pass": f"{look}: only tracks left undecided for this person before"} if look > 1 else {})},
         "reference": {"id": "A", "caption": f"{len(identities)} track{'s' if len(identities) != 1 else ''}, {_clock(first)} to {_clock(last)}",
-                      "tracks": identities,
+                      "tracks": identities, "flagged_before": flagged(anchor),
                       "panels": [panel(context, index.crop_key[c], label="A") for c in anchor_crops]},
         "candidates": [], "cannot_both": [],
         # anchor_key: the first crop of the group's first track - the same for every screen about this person
         "cluster": {"round": int(index.round), "weights_sha256": index.weights_sha256, "anchor_tracks": identities,
                     "anchor_key": index.crop_key[int(index.crops_of(int(anchor[0]))[0])],
-                    "screen": int(screen["screen"]), "score": str(settings["score"])},
+                    "screen": int(screen["screen"]), "score": str(settings["score"]), "pass": look},
     }
     task["reference_keys"] = [index.crop_key[c] for c in anchor_crops]
     for position, candidate in enumerate(screen["candidates"]):
@@ -249,6 +285,8 @@ def payload(workspace, index: ClusterIndex, screen: dict, settings: dict | None 
             "id": cid, "track": int(index.track[tracks[0]]), "tracks": [int(index.track[k]) for k in tracks],
             "caption": f"{_clock(t0)} to {_clock(t1)}" + (f", {len(tracks)} tracks" if len(tracks) > 1 else ""),
             "score": candidate["score"], "tracked_t": [t0, t1], "detections": int(index.detections[tracks].sum()),
+            # crops of it flagged on earlier screens of this pass: they are not shown again, the track is as it was
+            "flagged_before": flagged(tracks),
             "panels": [panel(context, index.crop_key[c], label=cid, color=color) for c in tile],
             "keys": [index.crop_key[c] for c in tile],
             "more": [panel(context, index.crop_key[c], label=cid, color=color) for c in more]}
@@ -306,16 +344,55 @@ def state_of(workspace, index: ClusterIndex) -> State:
     pending = [task for status in ("answered", "skipped") for task in db.tasks(status=status, task_type=TASK_TYPE)
                if int((task["payload"].get("cluster") or {}).get("round", -1)) == index.round]
     flagged: set[str] = set()
+    restarts = sorted(_restarts(db, index))
     for task in sorted(pending, key=lambda task: task["id"]):
+        while restarts and restarts[0] < task["id"]:
+            screens.append({"restart": True})  # the screens after it belong to the next pass
+            restarts.pop(0)
         screen = screen_of(workspace, index, task)
         if screen is not None:
             screens.append(screen)
         for key, flags in ((task.get("answer") or {}).get("images") or {}).items():
             if isinstance(flags, dict) and (flags.get("exclude") or flags.get("bad_pose")):
                 flagged.add(key)
+    screens += [{"restart": True} for _ in restarts]
     state = State(index, same, different, screens)
     state.avoid = flagged
     return state
+
+
+def _restarts(db, index: ClusterIndex) -> list[int]:
+    held = db.get_meta(RESTARTS, None) or {}
+    return [int(value) for value in held.get("after") or []] if int(held.get("round", -1)) == index.round else []
+
+
+def progress(workspace) -> dict:
+    """Where the building stands: the pass, and how many pairs were left undecided (for the runner's empty page)."""
+    index = load_index(workspace)
+    if index is None:
+        return {}
+    state = state_of(workspace, index)
+    return {"pass": state.passes, "undecided": state.undecided()}
+
+
+def look_again(workspace, user: str = "") -> bool:
+    """Start another pass over what was left undecided. Only once the current pass is through (no screen open,
+    none left to make) and something was left undecided; everything ruled in or out stays as it is."""
+    index = load_index(workspace)
+    if index is None:
+        return False
+    db = workspace.db
+    if any(int((task["payload"].get("cluster") or {}).get("round", -1)) == index.round
+           for task in db.tasks(status="open", task_type=TASK_TYPE)):
+        return False
+    state = state_of(workspace, index)
+    if next_screen(state) is not None or not state.undecided():
+        return False
+    last = db.query("SELECT MAX(id) AS id FROM tasks WHERE type = ?", (TASK_TYPE,))[0]["id"]
+    db.set_meta(RESTARTS, {"round": index.round, "after": _restarts(db, index) + [int(last or 0)]})
+    db.log(f"build people: pass {state.passes + 1} started{' by ' + user if user else ''}: "
+           f"{state.undecided()} pairs left undecided are offered again", stage="tasks")
+    return True
 
 
 _INDEX_CACHE: dict[str, tuple[float, ClusterIndex]] = {}

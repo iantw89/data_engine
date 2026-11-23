@@ -166,6 +166,14 @@ export async function renderRunner(root, id) {
     } catch (e) { toast(e.message, 'error'); }
   }
 
+  async function lookAgain() {
+    try {
+      const result = await api(`/api/datasets/${q}/cluster/again`, { method: 'POST', body: { user: reviewer() } });
+      takeCounts(result);
+      if (result.task) show(result.task); else showEmpty();
+    } catch (e) { toast(e.message, 'error'); }
+  }
+
   function showEmpty() {
     ctx.current = null; ctx.view = null; ctx.figures.clear(); shiftBox.hidden = true;
     keybar.replaceChildren(h('span', {}, 'Backspace undo last'));
@@ -174,6 +182,10 @@ export async function renderRunner(root, id) {
       ctx.type === CLUSTER ? h('p', { class: 'muted' }, ctx.cluster && ctx.cluster.available
         ? 'Every person with tracks left to offer has had a screen on which nothing was added. The next round joins what you ruled in; after it the people are offered again with what is still open.'
         : 'The last solve has no index of its tracks: the recording needs its own appearance model (data-engine reid-finetune) and a round, or data-engine cluster-index.') : null,
+      // What was left undecided can be gone through again without a round: what was ruled in or out stays.
+      ctx.type === CLUSTER && ctx.cluster && ctx.cluster.available && ctx.cluster.undecided > 0 ? h('p', {},
+        h('button', { class: 'btn primary', type: 'button', onclick: lookAgain }, `Go through the undecided again (${ctx.cluster.undecided})`),
+        h('span', { class: 'muted' }, ` ${ctx.cluster.undecided} pair${ctx.cluster.undecided > 1 ? 's' : ''} of a person and a track were left open${ctx.cluster.pass > 1 ? ` after pass ${ctx.cluster.pass}` : ''}. They are shown again, and nothing else; everything you ruled in or out stays.`)) : null,
       h('p', { class: 'muted' }, `You answered ${ctx.answered} in this session. Answers wait for the next round, which turns them into constraints and may create new tasks.`),
       h('p', {}, h('a', { class: 'btn primary', href: `/d/${q}` }, 'Back to dashboard'),
         ctx.type ? h('button', { class: 'btn', type: 'button', onclick: () => { ctx.type = ''; syncUrl(); loadNext(null); } }, 'Show all types') : null)));
@@ -1240,7 +1252,8 @@ function buildCluster(ctx, task, sizes) {
     const state = h('span', { class: 'ctile-state' });
     const card = h('div', { class: 'ctile', dataset: { cand: id }, title: 'Click: in, out, clear. Hover (or V): more crops of this track.', onclick: () => cycle(id) },
       h('div', { class: 'ctile-head' }, h('span', { class: 'num-badge' }, idx + 1), h('span', { class: 'chip small' }, `track ${c.track}`),
-        h('span', { class: 'muted cap' }, c.caption || ''), typeof c.score === 'number' ? h('span', { class: 'chip small', title: 'How alike this track and the person so far look to the recording\'s own model' }, c.score.toFixed(2)) : null, state),
+        h('span', { class: 'muted cap' }, c.caption || ''), typeof c.score === 'number' ? h('span', { class: 'chip small', title: 'How alike this track and the person so far look to the recording\'s own model' }, c.score.toFixed(2)) : null,
+        c.flagged_before ? h('span', { class: 'chip small flagged-before', title: `On earlier screens you flagged ${c.flagged_before} crop${c.flagged_before > 1 ? 's' : ''} of this track. Those are not shown again; the track itself is as it was until the next round takes them out, so other crops of it may show the same problem.` }, `\u2691 ${c.flagged_before} before`) : null, state),
       h('div', { class: 'ctile-images' }, (c.panels || []).map((panel) => image(panel, id, { clickZoom: false }))));
     card._state = state;
     // The popover follows a pointer that moves onto the tile and rests - not a tile that appears under a resting

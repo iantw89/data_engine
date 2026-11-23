@@ -291,8 +291,19 @@ def create_app(site: Site | None = None) -> FastAPI:
         db = workspace.db
         info = cluster.available(workspace)
         task = cluster.open_or_next(_cluster_workspace(dataset_id, workspace)) if info["available"] else None
+        if info["available"] and task is None:  # the pass is through: how much was left undecided
+            info = {**info, **cluster.progress(_cluster_workspace(dataset_id, workspace))}
         return {"task": _task_detail(workspace, task) if task is not None else None, "remaining": 1 if task else 0,
                 "remaining_by_type": _open_by_type(workspace), "phase": phase_status(db), "cluster": info}
+
+    @app.post("/api/datasets/{dataset_id}/cluster/again")
+    def cluster_again(dataset_id: str, body: dict | None = None, workspace: Workspace = WS) -> dict:
+        """Build people: another pass over the tracks that were left undecided (``tasks/cluster.look_again``)."""
+        from ..tasks import cluster
+
+        user = str((body or {}).get("user") or "web")[:80]
+        started = cluster.look_again(_cluster_workspace(dataset_id, workspace), user)
+        return {"started": started, **next_cluster(dataset_id, workspace)}
 
     @app.get("/api/datasets/{dataset_id}/tasks/next")
     def next_task(dataset_id: str, type: str | None = None, after: int | None = None,
