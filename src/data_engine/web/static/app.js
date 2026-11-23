@@ -21,6 +21,7 @@ function userMenu(user) {
   document.getElementById('usermenu').replaceChildren(...[
     admin ? h('a', { class: 'menu-link', href: '/' }, 'Datasets') : h('a', { class: 'menu-link', href: '/' }, t('menu.myWork')),
     admin ? h('a', { class: 'menu-link', href: '/users' }, 'Users') : null,
+    h('a', { class: 'menu-link', href: '/help' }, t('menu.help')),
     h('span', { class: 'menu-user', title: user.role }, user.display || user.name),
     admin ? null : language, signOut].filter(Boolean));
 }
@@ -38,7 +39,19 @@ async function boot() {
     setLanguage(user.role === 'admin' ? 'en' : user.language);  // the admin's pages are English
     userMenu(user);
     const admin = user.role === 'admin';
-    if ((match = path.match(/^\/d\/([^/]+)\/tasks$/))) {
+    if ((match = path.match(/^\/d\/([^/]+)\/people\/(\d+)$/))) {
+      const { renderPerson } = await import('./review.js');
+      document.body.dataset.page = 'person';
+      await renderPerson(main, match[1], match[2]);
+    } else if ((match = path.match(/^\/d\/([^/]+)\/people$/))) {
+      const { renderPeople } = await import('./review.js');
+      document.body.dataset.page = 'people';
+      await renderPeople(main, match[1]);
+    } else if (path === '/help') {
+      const { renderHelp } = await import('./help.js');
+      document.body.dataset.page = 'help';
+      await renderHelp(main);
+    } else if ((match = path.match(/^\/d\/([^/]+)\/tasks$/))) {
       const { renderRunner } = await import('./runner.js');
       document.body.dataset.page = 'runner';
       await renderRunner(main, match[1]);

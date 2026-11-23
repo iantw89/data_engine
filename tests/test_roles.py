@@ -188,3 +188,32 @@ def test_the_admin_makes_accounts_and_assignments(env):
     assert ana.post("/api/me", json={"language": "es"}).json()["user"]["language"] == "es"
     assert ana.post("/api/me", json={"language": "fr"}).status_code == 422
     assert ana.post("/api/me", json={"password": "another long password", "current": "wrong"}).status_code == 422
+
+
+def test_the_people_pages_are_for_everybody_who_may_see_the_dataset_and_signals_for_the_admin(env):
+    site, clients, ids = env
+    ana, luis, vera, root = clients["ana"], clients["luis"], clients["vera"], clients["root"]
+    assign(site, stage="questions", labeler="ana", validator="vera")
+    question = ids[(DATASET, "question")]
+    assert ana.post(url(f"/tasks/{question}/skip")).status_code == 200
+    board = ana.get(url("/people"))
+    assert board.status_code == 200 and board.json()["people"] == {"available": False} and board.json()["can_mark"]
+    aside = board.json()["set_aside"]
+    assert [(item["id"], item["by"]) for item in aside] == [(question, "ana")], "a skipped task is set aside, with who did it"
+    assert board.json()["set_aside_mine"] == [question] and board.json()["open"] == {"visibility_check": 1}
+    assert luis.get(url("/people")).status_code == 404 and vera.get(url("/people")).status_code == 404, "not theirs (yet)"
+    assert ana.get(url("/people/10")).status_code == 404, "no people index in this test dataset"
+    assert ana.post(url("/people/10/review"), json={"tracks": [11]}).status_code == 404
+    for path in ("/help", f"/d/{DATASET}/people", f"/d/{DATASET}/people/10"):
+        assert ana.get(path).status_code == 200, path
+    # how each person has been answering: the admin's
+    assert ana.get(url("/signals")).status_code == 403 and vera.get(url("/signals")).status_code == 403
+    people = root.get(url("/signals")).json()["people"]
+    assert [(who["name"], who["set_aside"], who["answered"]) for who in people] == [("ana", 1, 0)]
+    # at the final check the validator sees the board, what was set aside, and may answer it
+    assign(site, stage="check")
+    board = vera.get(url("/people")).json()
+    assert board["set_aside_mine"] == [question] and board["can_mark"]
+    assert vera.post(url(f"/tasks/{question}/reopen")).status_code == 200
+    assert vera.post(url(f"/tasks/{question}/answer"), json={"answer": {"choice": "visible"}}).json()["task"]["answered_by"] == "vera"
+    assert not ana.get(url("/people")).json()["can_mark"], "the labeler looks, no longer marks"

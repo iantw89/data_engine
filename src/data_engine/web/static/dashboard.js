@@ -42,7 +42,7 @@ const phasePill = (phase) => h('span', { class: `pill phase-${phase}` }, PHASE_L
 // and stages, what it cannot decide, its own measures, cameras, the log - is under "Engine details", closed until
 // somebody opens it (the browser remembers). While a round runs, its steps are shown on top.
 const WORK = ['now', 'live', 'stats', 'people', 'open'];
-const DETAIL = ['timeline', 'history', 'pipeline', 'chart', 'unknowns', 'tasks', 'head', 'coverage', 'cameras', 'events'];
+const DETAIL = ['signals', 'timeline', 'history', 'pipeline', 'chart', 'unknowns', 'tasks', 'head', 'coverage', 'cameras', 'events'];
 const remembered = (key, fallback) => { try { const v = localStorage.getItem(key); return v === null ? fallback : v === '1'; } catch (_) { return fallback; } };
 const remember = (key, value) => { try { localStorage.setItem(key, value ? '1' : '0'); } catch (_) { /* private mode */ } };
 
@@ -107,6 +107,13 @@ export async function renderDataset(root, id) {
     patch('stats', [s.tasks.open_total, s.tasks.answered_pending, build.coverage, (build.lanes || []).map((x) => x.built), build.pieces && [build.pieces.with_clear_views, build.pieces.without_clear_views],
       build.undecided, s.head && s.head.settled_share, s.tasks.by_type.map((t) => t.open)], () => statTiles(s));
     patch('people', [build], () => people(s));
+    // how each person has been answering (admin only; tasks/signals.py): asked for when the answers change
+    const answered = s.tasks.by_type.map((x) => [x.answered, x.applied, x.skipped]);
+    if (JSON.stringify(answered) !== state.signalsKey) {
+      state.signalsKey = JSON.stringify(answered);
+      try { state.signals = (await api(`/api/datasets/${q}/signals`)).people; } catch (_) { state.signals = null; }
+    }
+    patch('signals', [state.signals], () => signalsTable(state.signals));
     patch('open', [s.tasks, buildKey], () => openTasks(s, id));
     patch('timeline', [running, running ? null : s.timeline], () => (running
       ? h('div', {}, h('h2', {}, 'This round'), h('p', { class: 'muted' }, 'The round is running: its steps are shown at the top of the page.')) : timeline(s)));
@@ -232,10 +239,30 @@ function ruleBox(r, id) {
       `Never for pieces cut by the image border.`));
 }
 
+// How each person has been answering on this dataset: counts for the admin, not judgements (tasks/signals.py).
+function signalsTable(rows) {
+  if (!rows || !rows.length) return h('div', {});
+  const share = (n, of) => (of ? `${Math.round(100 * n / of)}%` : '-');
+  return h('div', {}, h('h2', {}, 'Labelers ', h('span', { class: 'count' }, 'how each person has been answering here; counts, not judgements')),
+    h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['Who', 'Answered', 'Set aside (skipped)', 'Unsure', 'Median seconds per answer', 'Build people: screens', 'in / out / left', 'Check track ruled in', 'Crops flagged', 'Reviews: tracks out / crops'].map((x) => h('th', { scope: 'col' }, x)))),
+      h('tbody', {}, rows.map((r) => h('tr', {},
+        h('td', {}, h('strong', {}, r.name), h('div', { class: 'muted small' }, Object.entries(r.by_type).map(([type, n]) => `${type} ${n.answered}${n.set_aside ? ` (+${n.set_aside} aside)` : ''}`).join(', '))),
+        h('td', { class: 'num' }, r.answered), h('td', { class: 'num' }, r.set_aside),
+        h('td', { class: 'num' }, `${r.unsure} (${share(r.unsure, r.answered - r.build.screens)})`),
+        h('td', { class: 'num' }, r.median_seconds === null ? '-' : r.median_seconds),
+        h('td', { class: 'num' }, r.build.screens), h('td', { class: 'num' }, `${r.build.in} / ${r.build.out} / ${r.build.left}`),
+        h('td', { class: 'num' }, `${r.build.check_in} of ${r.build.check_shown} (${share(r.build.check_in, r.build.check_shown)})`),
+        h('td', { class: 'num' }, r.build.crops_flagged), h('td', { class: 'num' }, `${r.reviews.tracks_taken_out} / ${r.reviews.crops_marked}`)))))),
+    h('p', { class: 'muted small' }, 'The check track is tracked at the same time as the person on the screen, so ruling it in is usually wrong - but one person is sometimes tracked twice. Unsure: of the answers that are not Build people screens.'));
+}
+
 function people(s) {
   const build = s.build_people || {};
-  return h('div', {}, h('h2', {}, 'People ', h('span', { class: 'count' }, 'who is tracked when, as built so far')),
-    build.lanes ? peopleChart(build) : h('p', { class: 'muted' }, build.overview_error ? `The people cannot be shown (${build.overview_error}).`
+  const q = encodeURIComponent(s.dataset_id);
+  return h('div', {}, h('h2', {}, 'People ', h('span', { class: 'count' }, 'who is tracked when, as built so far'),
+    ' ', build.lanes ? h('a', { class: 'btn small', href: `/d/${q}/people` }, 'Review people') : null),
+    build.lanes ? peopleChart(build, (track) => `/d/${q}/people/${track}`) : h('p', { class: 'muted' }, build.overview_error ? `The people cannot be shown (${build.overview_error}).`
       : 'People can be built once the engine has solved a round and the recording has its own appearance model.'));
 }
 

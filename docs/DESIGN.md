@@ -1013,6 +1013,34 @@ would close `pose_quality`.
   it, and the round summary names what was held. What the stage produced before is kept: with `recover`
   held, the solve keeps using the positions recovered earlier where they still belong to today's tracks,
   and nothing new is recovered until the entry is removed.
+* **2026-11-23 - a person's page and the board, for every role; skip is the flag; signals for the admin.**
+  The owner: the validator is a final checker, not a live helper, so labelers must not wait on them; the
+  person review and the completeness board are tools for all three roles; per-labeler signals are for the
+  admin only for now; and there is no separate flag - **skipping a task sets it aside** (who and when is now
+  kept with a skipped task), and the final check looks at what was set aside.
+  *The board* (`/d/<id>/people`, `GET .../people`): the lane chart with a click through to each person, the
+  pieces left over, the pairs left undecided, open questions, answers waiting, and the tasks set aside; who
+  may work on the dataset now can reopen one from there and answer it.
+  *A person's page* (`/d/<id>/people/<track>`, `tasks/review.py`): every track joined into the person, in
+  time order, four crops of each (24 where the person is one track, as after a round). Two marks, both a
+  later human answer of their own (an answered task of type `person_review`), never an edit of an earlier
+  answer: *this track is not this person* and *this image is not this person*. A crop or track left alone
+  says nothing. Until a round applies them `cluster.state_of` reads the marks, so the chart and the next
+  Build people screens follow at once, and a mark can be taken back (one's own; the admin: anybody's).
+  Applied: `different` (the person's crops shown, the track's crops shown); the joins that had put the track
+  into the person are **superseded** by it, and what such a join said about other tracks is recorded again
+  (`carried_from`) - the supersede is by a later explicit human answer, as the rules require. Where the
+  rest of the person hung together only through the track taken out (each was said to be the same as it),
+  nothing but the reviewer's page says they are one person: that is recorded as `same` marked
+  `kept_by_review` - the page showed them as one person and one track was taken out. A join made on a Build
+  people screen is now tried with every track of the screen's person, not its first only, so a join is not
+  lost when the first track has since been taken out. A marked image is recorded like the flag "someone
+  else". Felix scratch copy: a three-track person, one track taken out and taken back, in the browser.
+  *Signals* (`tasks/signals.py`, `GET .../signals`, the dashboard's Engine details): per person, answers and
+  tasks set aside per type, "unsure" answers, the median seconds between answers, and for Build people the
+  tracks ruled in, out and left, how often the check track was ruled in, crops flagged, review marks.
+  Counts, not judgements; nothing is decided from them.
+  *How to* (`/help`): the rules for all tasks and a section per kind of task, English and Spanish.
 * **2026-11-23 - accounts and three roles; a dataset is one person's at a time.** The owner's design: the
   owner is the *admin* (creates datasets, calibration, stream layout, time alignment, operator decisions, the
   engine, publishing - knows everything); *labelers* and *validators* are external, know nothing of data
@@ -1046,9 +1074,8 @@ would close `pose_quality`.
   people chart, the open tasks; other datasets below, to look at. English and Spanish (`i18n.js`; the Spanish
   is a first draft for a Spanish-speaking validator to correct). The admin keeps the dataset list and the
   engine's dashboard, and has *Users* for accounts, stages and assignments.
-  *Not done yet:* the task screens themselves are still English; flags that set a task aside with a note;
-  the person review and completeness board for all roles; per-labeler signals for the admin; a how-to page
-  per task type.
+  *Not done at that point (done since, see above and below):* the task screens in Spanish; the person
+  review and completeness board for all roles; per-labeler signals for the admin; a how-to page.
 * **2026-11-22 - the main page is the labelling worker's page.** The owner: with the person as the main
   builder, the page had accumulated every kind of status over time and was cluttered; a worker who does not
   know the engine's details should see what to do and how far the work is. Now, in this order: *what to do

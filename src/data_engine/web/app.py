@@ -413,6 +413,9 @@ def create_app(site: Site | None = None) -> FastAPI:
         if task["status"] != "open":
             raise HTTPException(409, f"task {task_id} is '{task['status']}', only open tasks can be skipped")
         workspace.db.set_task_status(task_id, "skipped")
+        # a skipped task is how a labeler sets something aside for the final check (owner, 2026-11-23: no separate
+        # flag): who set it aside, and when, is kept with it
+        workspace.db.execute("UPDATE tasks SET answered_by = ?, answered = ? WHERE id = ?", (scope.user["name"], time.time(), task_id))
         return {"task": _task_detail(workspace, workspace.db.task(task_id)),
                 "remaining_by_type": _open_by_type(workspace, scope)}
 
@@ -454,7 +457,8 @@ def create_app(site: Site | None = None) -> FastAPI:
         user, assignment = scope.user, scope.assignment
         types = [{"type": name, "title": TASK_TYPES[name].title, "question": TASK_TYPES[name].question,
                   "open": int(people.get("to_build") or 0) if name == "cluster" else open_by.get(name, 0)}
-                 for name in scope.types if name != "cluster" or people.get("available")]
+                 for name in scope.types if name != "person_review"  # marks on a person's page, never a queue
+                 and (name != "cluster" or people.get("available"))]
         return {"dataset_id": dataset_id, "stage": assignment["stage"],
                 "as": "labeler" if assignment["labeler"] == user["id"] else "validator" if assignment["validator"] == user["id"] else "admin",
                 "in_hand": access.in_hand(assignment, user), "types": types, "people": people,
@@ -487,6 +491,82 @@ def create_app(site: Site | None = None) -> FastAPI:
                     workspace.db.close()
         found.sort(key=lambda item: (not item["in_hand"], item["dataset_id"]))
         return {"user": user, "datasets": found}
+
+    # ------------------------------------------------------------------ the people, for everybody who may see the dataset
+    def _people_state(dataset_id: str, workspace: Workspace):
+        from ..tasks import cluster
+
+        index = cluster.load_index(workspace)  # before anything that needs the detections: there may be none yet
+        if index is None:
+            raise HTTPException(404, "the people of this dataset are not available yet")
+        return _cluster_workspace(dataset_id, workspace), index
+
+    @app.get("/api/datasets/{dataset_id}/people")
+    def people_board(dataset_id: str, workspace: Workspace = WS, scope: access.Scope = SC) -> dict:
+        """The completeness board: the people as built so far, what is left over, what was left undecided, and
+        what was set aside (skipped) for the final check."""
+        from ..tasks import cluster
+
+        try:
+            overview = cluster.overview(_cluster_workspace(dataset_id, workspace))
+        except Exception:
+            overview = {"available": False}
+        aside = [{"id": row["id"], "type": row["type"], "title": TASK_TYPES[row["type"]].title if row["type"] in TASK_TYPES else row["type"],
+                  "by": row["answered_by"], "time": row["answered"]}
+                 for row in workspace.db.query("SELECT id, type, answered_by, answered FROM tasks WHERE status = 'skipped' ORDER BY id")]
+        open_by = _open_by_type(workspace, scope)
+        return {"dataset_id": dataset_id, "stage": scope.assignment["stage"], "people": overview,
+                "set_aside": aside, "set_aside_mine": [item["id"] for item in aside if scope.offered(item["type"])],
+                "open": {name: count for name, count in open_by.items() if name != "cluster"},
+                "answers_waiting": int(workspace.db.query("SELECT COUNT(*) AS n FROM tasks WHERE status = 'answered'")[0]["n"]),
+                "can_mark": scope.offered("person_review")}
+
+    @app.get("/api/datasets/{dataset_id}/people/{track}")
+    def person_page(dataset_id: str, track: int, workspace: Workspace = WS, scope: access.Scope = SC) -> dict:
+        from ..tasks import cluster, review
+
+        ready, index = _people_state(dataset_id, workspace)
+        found = review.person(ready, index, cluster.state_of(ready, index), track)
+        if found is None:
+            raise HTTPException(404, f"no track {track} among the people of this dataset")
+        return {**found, "dataset_id": dataset_id, "can_mark": scope.offered("person_review"),
+                "me": scope.user["name"], "admin": scope.admin}
+
+    @app.post("/api/datasets/{dataset_id}/people/{track}/review")
+    def person_review(dataset_id: str, track: int, body: dict = Body(...), workspace: Workspace = WS,
+                      scope: access.Scope = SC) -> dict:
+        """Marks on a person's page: tracks or crops that are not this person (``tasks/review.py``)."""
+        from ..tasks import cluster, review
+
+        scope.need("person_review")
+        ready, index = _people_state(dataset_id, workspace)
+        try:
+            task = review.record(ready, index, scope.user["name"], track, remove_tracks=body.get("tracks") or [],
+                                 crops=body.get("crops") or [], shown=body.get("shown") or {})
+        except review.ReviewError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(422, f"bad marks: {exc}") from exc
+        remaining = body.get("stay") if isinstance(body.get("stay"), int) else track
+        found = review.person(ready, index, cluster.state_of(ready, index), remaining)
+        return {"task": task["id"], "person": found}
+
+    @app.post("/api/datasets/{dataset_id}/people/review/{task_id}/undo")
+    def person_review_undo(dataset_id: str, task_id: int, workspace: Workspace = WS, scope: access.Scope = SC) -> dict:
+        from ..tasks import review
+
+        scope.need("person_review")
+        try:
+            return {"undone": review.undo(workspace, task_id, scope.user["name"], scope.admin)}
+        except review.ReviewError as exc:
+            raise HTTPException(403, str(exc)) from exc
+
+    @app.get("/api/datasets/{dataset_id}/signals")
+    def signals(dataset_id: str, workspace: Workspace = WS) -> dict:
+        """Admin only (not in ``WORKER_API``): how each person has been answering on this dataset."""
+        from ..tasks import signals as measure
+
+        return {"dataset_id": dataset_id, "people": measure.per_person(workspace.db)}
 
     @app.post("/api/datasets/{dataset_id}/done")
     def done(dataset_id: str, request: Request, workspace: Workspace = WS, scope: access.Scope = SC) -> dict:
@@ -657,6 +737,18 @@ def create_app(site: Site | None = None) -> FastAPI:
 
     @app.get("/users", include_in_schema=False)
     def users_page() -> FileResponse:
+        return page()
+
+    @app.get("/help", include_in_schema=False)
+    def help_page() -> FileResponse:
+        return page()
+
+    @app.get("/d/{dataset_id}/people", include_in_schema=False)
+    def people_page(dataset_id: str) -> FileResponse:
+        return page()
+
+    @app.get("/d/{dataset_id}/people/{track}", include_in_schema=False)
+    def one_person_page(dataset_id: str, track: int) -> FileResponse:
         return page()
 
     @app.middleware("http")

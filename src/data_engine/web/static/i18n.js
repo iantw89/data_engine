@@ -5,6 +5,16 @@
 export const LANGUAGES = { en: 'English', es: 'Español' };
 
 const EN = {
+  'menu.help': 'How to', 'board.link': 'Open', 'board.title': 'People', 'board.open': 'click a row to open the person',
+  'board.undecided': 'pairs left undecided', 'board.aside': 'tasks set aside', 'board.asideTitle': 'Set aside', 'board.asideSub': 'tasks that were skipped, for the final check',
+  'board.asideNone': 'Nothing was set aside.', 'board.by': 'By', 'board.when': 'When', 'board.answer': 'Answer it',
+  'review.title': 'Person: track {n}', 'review.summary': '{tracks} tracks, {views} clear views', 'review.built': 'finished',
+  'review.how': 'Every track joined into this person, in time order. If a track is not this person, press "Not this person" on it; if a single image is not this person, press the X on it. Then press Record. What you leave alone says nothing.',
+  'review.howRead': 'Every track joined into this person, in time order.',
+  'review.views': '{n} clear views', 'review.trackOut': 'Not this person', 'review.cropOut': 'This image is not this person',
+  'review.hint': 'Nothing is marked.', 'review.marked': '{tracks} tracks and {crops} images marked as not this person.', 'review.record': 'Record',
+  'review.recorded': 'Recorded', 'review.readOnly': 'You can look; marks are made by whoever is working on this recording now.',
+  'review.pending': 'Marks waiting for the computer', 'review.pendingTracks': 'tracks taken out: {list}', 'review.pendingCrops': '{n} images marked', 'review.undo': 'Take back',
   'menu.signOut': 'Sign out', 'menu.language': 'Language', 'menu.myWork': 'My work', 'menu.datasets': 'Datasets', 'menu.users': 'Users',
   'login.title': 'Sign in', 'login.name': 'Name', 'login.password': 'Password', 'login.button': 'Sign in',
   'login.help': 'Accounts are created by the project admin. If you cannot sign in, ask them.',
@@ -52,6 +62,16 @@ const EN = {
 };
 
 const ES = {
+  'menu.help': 'Cómo se hace', 'board.link': 'Abrir', 'board.title': 'Personas', 'board.open': 'pulsa una fila para abrir la persona',
+  'board.undecided': 'pares sin decidir', 'board.aside': 'tareas apartadas', 'board.asideTitle': 'Apartadas', 'board.asideSub': 'tareas que se saltaron, para la revisión final',
+  'board.asideNone': 'No se apartó nada.', 'board.by': 'Quién', 'board.when': 'Cuándo', 'board.answer': 'Responder',
+  'review.title': 'Persona: pista {n}', 'review.summary': '{tracks} pistas, {views} vistas claras', 'review.built': 'terminada',
+  'review.how': 'Todas las pistas unidas a esta persona, en orden de tiempo. Si una pista no es esta persona, pulsa «No es esta persona» en ella; si una sola imagen no es esta persona, pulsa su X. Después pulsa Guardar. Lo que dejas sin tocar no dice nada.',
+  'review.howRead': 'Todas las pistas unidas a esta persona, en orden de tiempo.',
+  'review.views': '{n} vistas claras', 'review.trackOut': 'No es esta persona', 'review.cropOut': 'Esta imagen no es esta persona',
+  'review.hint': 'No hay nada marcado.', 'review.marked': '{tracks} pistas y {crops} imágenes marcadas como que no son esta persona.', 'review.record': 'Guardar',
+  'review.recorded': 'Guardado', 'review.readOnly': 'Puedes mirar; las marcas las hace quien está trabajando ahora con esta grabación.',
+  'review.pending': 'Marcas esperando al ordenador', 'review.pendingTracks': 'pistas quitadas: {list}', 'review.pendingCrops': '{n} imágenes marcadas', 'review.undo': 'Deshacer',
   'menu.signOut': 'Cerrar sesión', 'menu.language': 'Idioma', 'menu.myWork': 'Mi trabajo', 'menu.datasets': 'Grabaciones', 'menu.users': 'Usuarios',
   'login.title': 'Iniciar sesión', 'login.name': 'Nombre', 'login.password': 'Contraseña', 'login.button': 'Entrar',
   'login.help': 'Las cuentas las crea el administrador del proyecto. Si no puedes entrar, pregúntale.',

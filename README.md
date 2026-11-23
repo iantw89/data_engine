@@ -88,6 +88,15 @@ For access from outside, keep the server on 127.0.0.1 and point a tunnel (cloudf
 cookie is marked Secure when the tunnel says the page was served over https. Accounts and assignments live in
 `<data_root>/app.sqlite3`; passwords are stored as scrypt hashes.
 
+**People, for everybody.** *People* (`/d/DATASET/people`, linked from *My work* and the dashboard) is the
+completeness board: the lane chart, what is left over, what was left undecided, and the tasks that were set
+aside - a skipped task is how a labeler puts something aside for the final check, and who skipped it is kept.
+A click on a lane opens that person: every track joined into it, in time order, with crops. Whoever is working
+on the dataset can mark a track or a single image as "not this person" there; it is recorded as a later answer
+of its own (the track leaves the person at once, the others stay together), and can be taken back until a
+round has applied it. What is left alone says nothing. *How to* (`/help`) explains every kind of task in
+English and Spanish. Under *Engine details* the admin sees *Labelers*: how each person has been answering.
+
 **Build people.** With the recording's own model in place, the task runner offers *Build people*
 (first in the head phase; also on the dashboard): the largest track not yet finished and the eight
 tracks that look most like it and are never tracked at the same time. Click a track (or press its

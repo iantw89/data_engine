@@ -97,8 +97,10 @@ function card(work, refresh) {
         (state.others || []).map(([label, href]) => h('a', { class: 'btn', href }, label)),
         state.finish ? h('button', { class: `btn ${state.main ? '' : 'primary big'}`, type: 'button', onclick: finish }, state.finishLabel || t('btn.finish')) : null)),
     tiles(work),
-    h('h2', {}, t('section.people'), ' ', h('span', { class: 'count' }, t('section.peopleSub'))),
-    work.people && work.people.lanes ? peopleChart({ ...work.people, undecided: work.undecided }) : h('p', { class: 'muted' }, t('people.none')),
+    h('h2', {}, t('section.people'), ' ', h('span', { class: 'count' }, t('section.peopleSub')),
+      ' ', h('a', { class: 'btn small', href: `/d/${encodeURIComponent(work.dataset_id)}/people` }, t('board.link'))),
+    work.people && work.people.lanes ? peopleChart({ ...work.people, undecided: work.undecided }, (track) => `/d/${encodeURIComponent(work.dataset_id)}/people/${track}`)
+      : h('p', { class: 'muted' }, t('people.none')),
     working ? [h('h2', {}, t('section.tasks')), taskTable(work)] : null);
 }
 

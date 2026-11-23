@@ -236,6 +236,14 @@ TASK_TYPES: dict[str, TaskType] = {task.name: task for task in [
         "The joined tracks are the identities the recording's ReID model is fine-tuned on next; 'out' pairs are "
         "its known negatives."),
     TaskType(
+        "person_review", "Person review",
+        "Which tracks or crops on this person's page are not this person? (Marked on the page of a person as built "
+        "so far - tasks/review.py; never a question in the queue.)",
+        "person_review",
+        {"removed": "[track identity] - tracks taken out of the person", "crops": "[detection key] - crops marked"},
+        ("different", "same"),
+        "A track taken out is a wrong join of the appearance ranking: a hard negative for the recording's ReID model."),
+    TaskType(
         "reidentify", "Re-identification across a gap",
         "Which of these earlier tracks show the same person as reference A (seen again later)? More than one "
         "can be right when a person's track broke several times. Or 'none of these'.",
@@ -298,4 +306,4 @@ TASK_TYPES: dict[str, TaskType] = {task.name: task for task in [
         "Audit precision per stage is the publish gate and the regression metric for retrained models."),
 ]}
 
-UI_KINDS = ("decision", "strip", "reference_candidates", "frame_picker", "cvat", "cluster")
+UI_KINDS = ("decision", "strip", "reference_candidates", "frame_picker", "cvat", "cluster", "person_review")

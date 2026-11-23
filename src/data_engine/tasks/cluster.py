@@ -143,7 +143,17 @@ class State:
         joined = False
         for candidate in screen.get("in") or []:
             if candidate:
-                joined = self.join(anchor[0], int(candidate[0])) and self.find(int(candidate[0])) == self.find(anchor[0]) or joined
+                # with the first track of the screen's person that can take it: a track may have been taken out
+                # of the person since (tasks/review.py), and a join it cannot make is not lost for the others
+                target, before = int(candidate[0]), len(self.held)
+                made = next((a for a in anchor if self.join(a, target) and self.find(a) == self.find(target)), None)
+                if made is not None:
+                    del self.held[before:]
+                    if self.find(made) != self.find(anchor[0]):
+                        anchor = [made] + [a for a in anchor if a != made]
+                    joined = True
+                else:
+                    del self.held[before + 1:]
         for candidate in screen.get("out") or []:
             if candidate:
                 self.apart.add(frozenset((anchor[0], int(candidate[0]))))
@@ -328,7 +338,11 @@ def screen_of(workspace, index: ClusterIndex, task: dict) -> dict | None:
     return screen
 
 
-def state_of(workspace, index: ClusterIndex) -> State:
+def state_of(workspace, index: ClusterIndex, extra_different=(), extra_same=()) -> State:
+    """The state of a workspace: applied answers, the screens answered since, and the person reviews no round has
+    applied yet (``tasks/review.py``). ``extra_*``: further pairs of track positions, to try a change out."""
+    from . import review
+
     db = workspace.db
     same, different = [], []
     for row in db.constraints():
@@ -356,8 +370,9 @@ def state_of(workspace, index: ClusterIndex) -> State:
             if isinstance(flags, dict) and (flags.get("exclude") or flags.get("bad_pose")):
                 flagged.add(key)
     screens += [{"restart": True} for _ in restarts]
-    state = State(index, same, different, screens)
-    state.avoid = flagged
+    apart, together, marked = review.marks(workspace, index)
+    state = State(index, same + together + list(extra_same), different + apart + list(extra_different), screens)
+    state.avoid = flagged | marked
     return state
 
 
@@ -399,8 +414,8 @@ def overview(workspace, min_seconds: float = 300.0) -> dict:
     db = workspace.db
     signature = (index.round, index.weights_sha256, float(min_seconds),
                  tuple(db.query("SELECT COUNT(*) AS n, COALESCE(MAX(id), 0) AS m, COALESCE(SUM(active), 0) AS a FROM constraints")[0]),
-                 tuple(tuple(row) for row in db.query("SELECT status, COUNT(*) AS n, COALESCE(MAX(answered), 0) AS m FROM tasks "
-                                                      "WHERE type = ? GROUP BY status ORDER BY status", (TASK_TYPE,))),
+                 tuple(tuple(row) for row in db.query("SELECT type, status, COUNT(*) AS n, COALESCE(MAX(answered), 0) AS m FROM tasks "
+                                                      "WHERE type IN (?, 'person_review') GROUP BY type, status ORDER BY type, status", (TASK_TYPE,))),
                  json.dumps(db.get_meta(RESTARTS, None), sort_keys=True))
     held = _OVERVIEW.get(str(index.directory))
     if held is not None and held[0] == signature:

@@ -296,7 +296,7 @@ def load_constraints(context: Context, scene: Scene) -> tuple[Constraints, dict]
         a, b = rows(row["a"]) if kind in used else [], rows(row["b"]) if kind in used else []
         if kind == "same" and a and b:
             constraints.same.append((a, b))
-            if row["detail"].get("task_type") in ("reidentify", "cluster"):
+            if row["detail"].get("task_type") in ("reidentify", "cluster", "person_review"):
                 # joins identities, not detections (a cluster answer rules whole tracks in: tasks/cluster.py)
                 constraints.across_time.append(constraints.same[-1])
             if row["detail"].get("despite_apart"):

@@ -503,6 +503,9 @@ def apply_task_answer(workspace: Workspace, task: dict, round_number: int) -> di
         created, decided = _decision(workspace, task, round_number)
     elif ui == "cluster":
         created, decided = _cluster(workspace, task, round_number)
+    elif ui == "person_review":
+        from . import review
+        created, decided = review.apply(workspace, task, round_number, _add)
     else:
         created, decided = 0, bool((task["answer"] or {}).get("done"))
     # Unknowns that are not reported by a machine stage any more are closed there; policy

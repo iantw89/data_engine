@@ -314,7 +314,7 @@ class Accounts:
 # What a user may do on a dataset. ``tasks``: the task types offered to them there now.
 ADMIN_TYPES = ("operator_decision", "calibration_review", "alignment_review")
 CHECK_TYPES = ("answer_conflict", "audit")  # adjudication: the validator's (and the admin's)
-PEOPLE_TYPES = ("cluster",)
+PEOPLE_TYPES = ("cluster", "person_review")  # building people, and taking a track out of one again
 
 
 def task_types(user: dict, assignment: dict, all_types) -> list[str]:

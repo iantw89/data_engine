@@ -33,8 +33,10 @@ WORKER_API = [(methods, re.compile(f"^{path}$")) for methods, path in (
     ("GET", DATASET + r"/tasks/next"), ("GET", DATASET + r"/tasks/\d+"),
     ("POST", DATASET + r"/tasks/\d+/(answer|skip|reopen)"),
     ("GET", DATASET + r"/(panel|panel_overlay|panel_timeline)"),
+    ("GET", DATASET + r"/people"), ("GET", DATASET + r"/people/\d+"), ("POST", DATASET + r"/people/\d+/review"),
+    ("POST", DATASET + r"/people/review/\d+/undo"),
 )]
-WORKER_PAGES = re.compile(r"^/(|d/[^/]+/tasks)$")
+WORKER_PAGES = re.compile(r"^/(|help|d/[^/]+/tasks|d/[^/]+/people(/\d+)?)$")
 NO_ACCOUNTS = ("No accounts exist yet. On the computer that runs the server, create the first admin with: "
                "data-engine user add NAME --role admin")
 

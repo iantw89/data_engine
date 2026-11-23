@@ -9,7 +9,8 @@ export const pct = (v) => (v === null || v === undefined ? '-' : `${(100 * v).to
 // mm:ss of a number of seconds
 export const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 
-export function peopleChart(build) {
+// ``href(track)``: where a click on a lane leads (the person's page); without it the lanes are not links.
+export function peopleChart(build, href) {
   const cover = build.coverage || {}, pieces = build.pieces || {}, lanes = build.lanes || [];
   const total = cover.head || 1, T = build.duration_s || 1;
   const share = (n) => (n || 0) / total;
@@ -20,7 +21,7 @@ export function peopleChart(build) {
     ticks.map((s) => h('span', { class: 'pl-tick', style: { left: `${100 * s / T}%` } }, t('chart.min', { n: s / 60 })))));
   const lane = (item, n) => h('div', { class: `pl-lane ${item.built ? 'built' : ''}`,
     title: `${t('chart.track', { n: item.track })}${item.tracks > 1 ? ` +${item.tracks - 1}` : ''}: ${fmtDuration(item.tracked_s)}` },
-    h('div', { class: 'pl-label' }, h('span', { class: 'pl-n' }, n + 1), t('chart.track', { n: item.track }), item.tracks > 1 ? h('span', { class: 'muted' }, ` +${item.tracks - 1}`) : null,
+    h(href ? 'a' : 'div', { class: 'pl-label', href: href ? href(item.track) : null }, h('span', { class: 'pl-n' }, n + 1), t('chart.track', { n: item.track }), item.tracks > 1 ? h('span', { class: 'muted' }, ` +${item.tracks - 1}`) : null,
       item.built ? h('span', { class: 'pl-done' }, ' ✓') : null),
     h('div', { class: 'pl-bar' }, item.segments.map((seg) => h('span', { class: 'pl-seg', style: place(seg), title: `${clock(seg[0])} - ${clock(seg[1])}` }))));
   const loose = (pieces.with_clear_views || 0) + (pieces.without_clear_views || 0);
