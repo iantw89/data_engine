@@ -328,7 +328,8 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; white-space: nowrap
 .cl-pop[hidden] { display: none; } .cl-pop.up { top: auto; bottom: calc(100% + 3px); }
 /* the gap between the tile and its popup belongs to the popup: the pointer crosses it without leaving the tile */
 .cl-pop::before { content: ''; position: absolute; left: 0; right: 0; top: -8px; height: 8px; } .cl-pop.up::before { top: auto; bottom: -8px; }
-.cl-pop-head { font-size: 12px; line-height: 16px; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* the head line wraps: its Spanish sentence is longer, and a cut-off instruction is worse than a taller popup */
+.cl-pop-head { font-size: 12px; line-height: 16px; margin-bottom: 4px; white-space: normal; }
 .cl-pop .panel-row { display: grid; grid-template-columns: var(--cl-cols, repeat(6, 150px)); gap: 6px; }
 .cl-pop .img-tile { min-width: 0; } .cl-pop .img-tile.on-tile .pfig { outline: 2px solid var(--blue); outline-offset: -2px; }
 .on-tile-tag { position: absolute; right: 4px; bottom: 4px; padding: 1px 6px; border-radius: 8px; font-size: 10px; line-height: 14px; background: rgba(43,108,212,.92); color: #fff; pointer-events: none; }

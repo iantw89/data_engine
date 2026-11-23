@@ -1257,7 +1257,7 @@ function buildCluster(ctx, task, sizes) {
     if (!card || (pop && pop.card === card)) return;
     closePop();
     const r = card.getBoundingClientRect(), node = buildPop(id), count = card._popCount;
-    const GAP = 6, HEAD = 46, ASPECT = 0.6;  // HEAD: the popup's head line and padding; ASPECT: a crop's width for its height
+    const GAP = 6, HEAD = 62, ASPECT = 0.6;  // HEAD: the popup's head (up to two lines) and padding; ASPECT: a crop's width for its height
     const screen = document.documentElement.clientWidth;  // without the scroll bar
     const wide = screen - 24 - 18;
     const fit = (room) => {  // the largest crops that fit into ``room`` pixels of height
