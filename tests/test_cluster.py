@@ -288,6 +288,29 @@ def test_the_undecided_are_gone_through_again_on_request(workspace, monkeypatch)
     assert cluster.progress(workspace) == {"pass": 2, "undecided": before["undecided"]}
 
 
+def test_the_dashboard_sees_the_people_as_built_so_far(workspace, monkeypatch):
+    """The head area's lanes and coverage move with every answered screen, before any round applies it."""
+    monkeypatch.setitem(RECIPE["cluster"], "candidates", 3)
+    head = {track: n for track, _person, _first, _last, n in TRACKS}
+    start = cluster.overview(workspace, min_seconds=9.0)  # the fake tracks last 4 to 15 seconds
+    assert start["available"] and start["coverage"] == {"head": sum(head.values()), "built": 0,
+                                                        "main_not_built": sum(head.values()) - head[30] - head[22],
+                                                        "pieces": head[30] + head[22]}
+    assert [lane["track"] for lane in start["lanes"]][0] == 20 and not any(lane["built"] for lane in start["lanes"])
+    assert start["pieces"]["with_clear_views"] == 2 and start["pieces"]["without_clear_views"] == 0
+    task = cluster.open_or_next(workspace)
+    answer(workspace, task, {by_track(task)[11]: "in"})
+    joined = cluster.overview(workspace, min_seconds=9.0)
+    [lane] = [lane for lane in joined["lanes"] if lane["track"] == 10]
+    assert lane["tracks"] == 2 and lane["segments"] == [[0.0, 10.1], [20.0, 30.1]] and lane["tracked_s"] == 20.2
+    assert lane["head"] == head[10] + head[11] and not lane["built"] and joined["coverage"]["built"] == 0
+    answer(workspace, cluster.open_or_next(workspace), {})  # nothing more for this person
+    built = cluster.overview(workspace, min_seconds=9.0)
+    [lane] = [lane for lane in built["lanes"] if lane["track"] == 10]
+    assert lane["built"] and built["coverage"]["built"] == head[10] + head[11] and built["undecided"] > 0
+    assert built["coverage"]["built"] + built["coverage"]["main_not_built"] + built["coverage"]["pieces"] == sum(head.values())
+
+
 def test_a_screen_of_an_older_solution_is_withdrawn(workspace):
     task = cluster.open_or_next(workspace)
     stale = dict(task["payload"], cluster={**task["payload"]["cluster"], "round": -5})

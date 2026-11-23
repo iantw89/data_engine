@@ -85,14 +85,14 @@ export async function renderDataset(root, id) {
     patch('banner', [s.phase, s.phase_detail, s.next_actions, s.run.running, s.run.reason, state.logOpen, state.run && state.run.tail, s.round,
       running ? s.events.slice(0, 14) : null],
       () => banner(s, id, startRun, state));
-    patch('head', [s.head, s.task_phase, s.rules, s.build_people], () => headFirst(s));
+    patch('head', [s.head, s.rules, s.build_people], () => headFirst(s));
     patch('timeline', [s.timeline, s.run.running, second], () => timeline(s));
     // its own section: it changes only when a round ends, so an opened list stays open while a run ticks
     patch('history', [(s.timeline || {}).history, (s.timeline || {}).round], () => roundHistory(s));
     patch('pipeline', [s.stages, s.tasks.open_total, s.tasks.answered_pending, second], () => pipeline(s));
     patch('chart', [s.rounds, s.phase === 'running'], () => roundsChart(s));
     patch('unknowns', s.unknowns, () => unknownsTable(s, id));
-    patch('tasks', s.tasks, () => tasksTable(s, id));
+    patch('tasks', [s.tasks, (s.build_people || {}).available, (s.build_people || {}).tracks, (s.build_people || {}).undecided], () => tasksTable(s, id));
     patch('coverage', s.coverage, () => coverage(s));
     patch('cameras', s.cameras, () => cameras(s));
     patch('events', s.events, () => events(s));
@@ -158,28 +158,59 @@ function ruleBox(r, id) {
       `Never for pieces cut by the image border.`));
 }
 
+// mm:ss of a number of seconds
+const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+
+// The people as built so far (tasks/cluster.overview): one lane per group of tracks that is tracked for five minutes
+// or more, with the stretches it is tracked in; the pieces that are left; and how much of the head lies in people
+// that are built. It includes the Build people answers no round has applied yet, so it moves with every screen.
+function peopleChart(build) {
+  const cover = build.coverage || {}, pieces = build.pieces || {}, lanes = build.lanes || [];
+  const total = cover.head || 1, T = build.duration_s || 1;
+  const share = (n) => (n || 0) / total;
+  const place = ([a, b]) => ({ left: `${100 * a / T}%`, width: `${Math.max(0.15, 100 * (b - a) / T)}%` });
+  const ticks = [];
+  for (let t = 0; t <= T; t += 600) ticks.push(t);
+  const axis = h('div', { class: 'pl-lane axis' }, h('div', { class: 'pl-label' }), h('div', { class: 'pl-bar' },
+    ticks.map((t) => h('span', { class: 'pl-tick', style: { left: `${100 * t / T}%` } }, `${t / 60} min`))));
+  const lane = (item, n) => h('div', { class: `pl-lane ${item.built ? 'built' : ''}`, title: `track ${item.track}${item.tracks > 1 ? ` and ${item.tracks - 1} more` : ''}: tracked ${fmtDuration(item.tracked_s)} in ${item.segments.length} stretch${item.segments.length > 1 ? 'es' : ''}; ${fmtNumber(item.head)} head detections; ${item.built ? 'built: its last screen added nothing' : item.screens ? 'being built' : 'not looked at yet'}` },
+    h('div', { class: 'pl-label' }, h('span', { class: 'pl-n' }, n + 1), `track ${item.track}`, item.tracks > 1 ? h('span', { class: 'muted' }, ` +${item.tracks - 1}`) : null,
+      item.built ? h('span', { class: 'pl-done', title: 'built: its last screen added nothing' }, ' \u2713') : null),
+    h('div', { class: 'pl-bar' }, item.segments.map((seg) => h('span', { class: 'pl-seg', style: place(seg), title: `${clock(seg[0])} to ${clock(seg[1])}` }))));
+  const loose = (pieces.with_clear_views || 0) + (pieces.without_clear_views || 0);
+  const rest = h('div', { class: 'pl-lane pieces', title: 'tracks and groups tracked for less than five minutes: where they are in time' },
+    h('div', { class: 'pl-label' }, `${fmtNumber(pieces.with_clear_views || 0)} pieces`),
+    h('div', { class: 'pl-bar' }, (pieces.segments || []).map((seg) => h('span', { class: 'pl-seg', style: place(seg) }))));
+  const builtLanes = lanes.filter((item) => item.built).length;
+  return h('div', { class: 'panel people-chart' },
+    h('div', {}, h('strong', {}, `Head coverage ${pct(share(cover.built))}`),
+      h('span', { class: 'muted' }, ` of ${fmtNumber(cover.head)} head detections lie in people that are built (Build people: the person's last screen added nothing). It moves with every screen; the next round turns it into labels.`)),
+    h('div', { class: 'head-bar', role: 'img', 'aria-label': `built ${pct(share(cover.built))}, main tracks not built yet ${pct(share(cover.main_not_built))}, pieces ${pct(share(cover.pieces))}` },
+      h('span', { class: 'settled', style: { width: `${100 * share(cover.built)}%` } }), h('span', { class: 'open-head', style: { width: `${100 * share(cover.main_not_built)}%` } }),
+      h('span', { class: 'open-other', style: { width: `${100 * share(cover.pieces)}%` } })),
+    h('div', { class: 'head-legend' },
+      h('span', {}, h('i', { style: { background: 'var(--same)' } }), `in people that are built ${pct(share(cover.built))} (${builtLanes} of ${lanes.length} lanes)`),
+      h('span', {}, h('i', { style: { background: 'var(--amber)' } }), `in main tracks not built yet ${pct(share(cover.main_not_built))}`),
+      h('span', {}, h('i', { style: { background: 'var(--dim)' } }), `in pieces ${pct(share(cover.pieces))}`)),
+    h('div', { class: 'pl-lanes', role: 'img', 'aria-label': `${lanes.length} main tracks over ${fmtDuration(T)} and ${loose} pieces` }, axis, lanes.map(lane), rest),
+    h('p', { class: 'muted small', style: { margin: '8px 0 0' } },
+      h('strong', {}, `${fmtNumber(loose)} pieces remain. `),
+      `${fmtNumber(pieces.with_clear_views || 0)} tracks or groups tracked for less than ${Math.round((build.min_seconds || 300) / 60)} minutes (${pct(share(pieces.head))} of the head detections), ` +
+      `and ${fmtNumber(pieces.without_clear_views || 0)} tracks without enough clear views to be offered (${pct(share(pieces.head_without_clear_views))}). ` +
+      `A lane is a track, or the tracks you joined, tracked for ${Math.round((build.min_seconds || 300) / 60)} minutes or more in all; +n: the tracks joined to it. ` +
+      (build.undecided ? `${fmtNumber(build.undecided)} pairs of a person and a track were left undecided${build.pass > 1 ? ` (pass ${build.pass})` : ''}.` : '')));
+}
+
 function headFirst(s) {
   const head = s.head, phase = s.task_phase, rules = s.rules || [], build = s.build_people || {};
   const title = h('h2', {}, 'Head first ', h('span', { class: 'count' }, 'clear views of people seen by 2+ cameras are settled before the rest is asked'));
-  if (!head && !phase && !rules.length && !build.available) return h('div', {});
+  if (!head && !rules.length && !build.lanes) return h('div', {});
   const parts = [];
-  // Build people: the fastest way to settle the head - gather the tracks of one person at a time (tasks/cluster.py).
-  if (build.available) parts.push(h('div', { class: 'panel' },
-    h('strong', {}, 'Build people. '), `${fmtNumber(build.tracks)} tracks of round ${build.round} have clear views: gather the tracks of one person at a time, most similar first. `,
-    h('a', { class: 'btn small primary', href: `/d/${encodeURIComponent(s.dataset_id)}/tasks?type=cluster` }, 'Build people'),
-    h('p', { class: 'muted small', style: { margin: '6px 0 0' } }, 'What you rule in is joined by the next round; what you leave stays open. Do this before the other head questions: it answers many of them.')));
-  if (phase) {
-    parts.push(h('div', { class: 'panel' },
-      h('div', {}, h('span', { class: `pill ${phase.phase === 'head' ? 'phase-answers_pending' : ''}` }, `${phase.phase} phase`), ' ', h('strong', {}, phase.text)),
-      h('p', { class: 'muted small', style: { margin: '6px 0 0' } }, `Decided in round ${phase.round}: ${phase.why}. `,
-        phase.phase === 'head' ? `The head phase ends at ${pct(phase.coverage_gate)} coverage, when no head question is left, or after ${phase.max_head_rounds} rounds of answers (${phase.head_rounds} so far). ` : '',
-        `New tasks of that round: ${Object.entries(phase.created_by_class || {}).map(([k, v]) => `${v} ${k}`).join(', ') || 'none'}; ${phase.waiting_total} unknowns wait, listed as open.`)));
-  } else parts.push(h('div', { class: 'panel muted' }, 'The tasks stage has not recorded a phase yet (it will at the next round).'));
   if (head) {
     const people = head.people || {};
     const gate = phase ? phase.coverage_gate : null;
     parts.push(h('div', { class: 'panel' },
-      h('div', {}, h('strong', {}, `Head coverage ${pct(head.settled_share)}`), h('span', { class: 'muted' }, ` of ${fmtNumber(head.head)} head detections lie in settled identities (no open identity question is about them)`)),
+      h('div', {}, h('strong', {}, `At the last solve: ${pct(head.settled_share)} settled`), h('span', { class: 'muted' }, ` of ${fmtNumber(head.head)} head detections lie in settled identities (no open identity question is about them). The engine's own measure: it changes when a round runs`)),
       h('div', { class: 'head-bar', role: 'img', 'aria-label': `settled ${pct(head.settled_share)}, open head questions ${pct(head.open_head_share)}, other open identity questions ${pct(head.open_other_share)}` },
         h('span', { class: 'settled', style: { width: `${100 * head.settled_share}%` } }), h('span', { class: 'open-head', style: { width: `${100 * head.open_head_share}%` } }),
         h('span', { class: 'open-other', style: { width: `${100 * head.open_other_share}%` } }),
@@ -195,7 +226,8 @@ function headFirst(s) {
         `Up to ${people.at_once_max} identities are measured at one instant. People seen by one camera only are not counted. The range narrows as questions are answered. ` +
         `Head detections are ${pct(head.head_share)} of all; ${head.identities_settled} of ${head.identities} identities are settled.`)));
   } else parts.push(h('div', { class: 'panel muted' }, 'The last solve ran before the head was measured; the next round measures it.'));
-  return h('div', {}, title, h('div', { class: 'head-grid' }, parts), rules.filter((r) => r.state !== 'off').map((r) => h('div', { style: { marginTop: '12px' } }, ruleBox(r, s.dataset_id))));
+  return h('div', {}, title, build.lanes ? h('div', { style: { marginBottom: '12px' } }, peopleChart(build)) : null,
+    h('div', { class: 'head-grid' }, parts), rules.filter((r) => r.state !== 'off').map((r) => h('div', { style: { marginTop: '12px' } }, ruleBox(r, s.dataset_id))));
 }
 
 // ------------------------------------------------------------------ this round, step by step
@@ -425,10 +457,20 @@ function unknownsTable(s, id) {
 }
 
 function tasksTable(s, id) {
+  const build = s.build_people || {};
+  // Build people comes first: its screens are made one at a time when asked for, so it has no count of open tasks.
+  const people = s.tasks.by_type.find((t) => t.type === 'cluster');
+  const buildRow = build.available && people ? h('tr', {},
+    h('td', {}, h('strong', {}, people.title), h('div', { class: 'muted small' },
+      `${fmtNumber(build.tracks)} tracks of round ${build.round} have clear views: gather the tracks of one person at a time, most similar first. What you rule in is joined by the next round; what you leave stays open. Do this before the other head questions: it answers many of them.` +
+      (build.undecided ? ` ${fmtNumber(build.undecided)} pairs were left undecided.` : ''))),
+    h('td', {}, h('code', {}, people.ui)), h('td', { class: 'num muted' }, 'on demand'), h('td', { class: 'num' }, people.answered),
+    h('td', { class: 'num' }, people.applied), h('td', { class: 'num' }, people.skipped),
+    h('td', {}, h('a', { class: 'btn small primary', href: `/d/${encodeURIComponent(id)}/tasks?type=cluster` }, 'Build people'))) : null;
   return h('div', {}, h('h2', {}, 'Human tasks ', h('span', { class: 'count' }, `${s.tasks.open_total} open`)),
     h('div', { class: 'table-wrap' }, h('table', {},
       h('thead', {}, h('tr', {}, ['Task type', 'Interface', 'Open', 'Answered', 'Applied', 'Skipped', ''].map((t) => h('th', { scope: 'col' }, t)))),
-      h('tbody', {}, s.tasks.by_type.map((t) => h('tr', { class: t.open + t.answered + t.applied + t.skipped ? '' : 'dim' },
+      h('tbody', {}, buildRow, s.tasks.by_type.filter((t) => !(buildRow && t.type === 'cluster')).map((t) => h('tr', { class: t.open + t.answered + t.applied + t.skipped ? '' : 'dim' },
         h('td', {}, h('strong', {}, t.title), h('div', { class: 'muted small' }, t.question)),
         h('td', {}, h('code', {}, t.ui)),
         h('td', { class: `num ${t.open ? 'hot' : ''}` }, t.open), h('td', { class: 'num' }, t.answered),

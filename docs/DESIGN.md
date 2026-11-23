@@ -1013,6 +1013,21 @@ would close `pose_quality`.
   it, and the round summary names what was held. What the stage produced before is kept: with `recover`
   held, the solve keeps using the positions recovered earlier where they still belong to today's tracks,
   and nothing new is recovered until the entry is removed.
+* **2026-11-22 - the head area shows the people as built so far.** The owner asked for a chart of the main
+  tracks, an indicator of the pieces left, and a head coverage that moves while people are built (the
+  engine's "settled" share is measured by a solve, so it stood still: felix 31.2% all day).
+  `tasks/cluster.overview` (in `/status` as `build_people`): the index's tracks grouped by what reviewers
+  have said, including the Build people screens no round has applied yet. *Lanes:* every group tracked for
+  five minutes or more in all, with the stretches it is tracked in, how many tracks were joined into it,
+  and whether it is built (the person's last screen added nothing). *Pieces:* the groups tracked for less,
+  drawn as one faint row, and the solution's tracks without enough clear crops to be offered. *Head
+  coverage* on the dashboard is now the share of head detections in built lanes - what a reviewer has
+  gathered. It is not "settled": that stays below, named as the engine's measure at the last solve, and
+  only a round changes it. Felix, after the owner's first pass (87 screens): 29 lanes, all built, 95.8% of
+  the head detections; 26 pieces with clear views (3.9%), 94 without (0.2%); 13 pairs left undecided.
+  The head-phase box is gone from the dashboard (not needed, the owner); Build people is the first row of
+  the human tasks table instead of a box in the head area (its screens are made on demand, so it shows
+  "on demand" for open tasks).
 * **2026-11-22 - build people: the undecided can be gone through again; a track flagged before says so.**
   The owner: a reviewer gets to know the people of a recording as the work goes on, so a track declined at
   first may be decidable later. Until now a track left open for a person came back only after the next

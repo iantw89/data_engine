@@ -248,6 +248,11 @@ def create_app(site: Site | None = None) -> FastAPI:
     @app.get("/api/datasets/{dataset_id}/status")
     def status(dataset_id: str, workspace: Workspace = WS) -> dict:
         result = Engine(workspace).status()
+        try:  # the people as built so far, with the Build people answers no round has applied yet (tasks/cluster.py)
+            from ..tasks import cluster
+            result["build_people"] = cluster.overview(_cluster_workspace(dataset_id, workspace))
+        except Exception as exc:  # the dashboard does not depend on it
+            result["build_people"] = {**(result.get("build_people") or {}), "overview_error": f"{type(exc).__name__}: {exc}"}
         result["run"] = run_state(workspace)
         result["server_time"] = time.time()
         return result

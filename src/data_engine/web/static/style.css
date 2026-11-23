@@ -338,6 +338,17 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; white-space: nowrap
 .preselect-note { margin: 0 0 6px; padding: 6px 10px; border-radius: 6px; border-left: 4px solid var(--violet); background: #2b2347; font-size: 13px; }
 .preselect-note.changed { border-left-color: var(--line2); background: var(--bg3); color: var(--muted); }
 .head-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+/* the people as built so far: one lane per main track */
+.pl-lanes { margin-top: 10px; display: flex; flex-direction: column; gap: 2px; }
+.pl-lane { display: flex; align-items: center; gap: 8px; height: 13px; font-size: 11px; line-height: 13px; }
+.pl-label { flex: 0 0 132px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pl-n { display: inline-block; min-width: 18px; color: var(--dim); }
+.pl-bar { position: relative; flex: 1 1 auto; height: 100%; background: var(--bg); border-radius: 2px; }
+.pl-seg { position: absolute; top: 1px; bottom: 1px; border-radius: 2px; background: var(--amber); }
+.pl-lane.built .pl-seg { background: var(--same); } .pl-lane.built .pl-label { color: var(--text); } .pl-done { color: var(--same); font-weight: 700; }
+.pl-lane.pieces { margin-top: 5px; } .pl-lane.pieces .pl-seg { background: var(--dim); opacity: .45; }
+.pl-lane.axis { height: 14px; } .pl-lane.axis .pl-bar { background: none; }
+.pl-tick { position: absolute; top: 0; padding-left: 3px; border-left: 1px solid var(--line2); color: var(--dim); font-size: 10px; white-space: nowrap; }
 .head-bar { display: flex; height: 18px; border-radius: 4px; border: 1px solid var(--line2); background: var(--bg); position: relative; margin: 6px 0 4px; }
 .head-bar span { display: block; height: 100%; } .head-bar .settled { background: var(--same); } .head-bar .open-head { background: var(--amber); } .head-bar .open-other { background: var(--dim); }
 .head-bar .gate { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--text); }

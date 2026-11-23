@@ -375,6 +375,77 @@ def progress(workspace) -> dict:
     return {"pass": state.passes, "undecided": state.undecided()}
 
 
+_OVERVIEW: dict[str, tuple[tuple, dict]] = {}
+HZ = 10.0  # sync instants per second (the timeline the tracks are on)
+
+
+def overview(workspace, min_seconds: float = 300.0) -> dict:
+    """For the dashboard's head area: the people as built so far. The index's tracks grouped by what reviewers have
+    said - applied answers and the Build people screens answered since, which no round has applied yet - so it
+    moves with every screen.
+
+    ``lanes``: the groups tracked for ``min_seconds`` or more in all, with the stretches they are tracked in
+    (seconds), how many tracks they are made of, and ``built``: the person has had a screen on which nothing was
+    added (finished for this pass). ``pieces``: everything else - shorter groups, and the solution's tracks without
+    enough clear crops to take part. ``coverage``: head detections (``solve/head.py``) in built lanes, in lanes not
+    built yet, and in pieces. It describes what a reviewer has gathered; it is not the engine's "settled", which
+    only a round measures."""
+    import json
+
+    info = available(workspace)
+    index = load_index(workspace) if info.get("available") else None
+    if index is None:
+        return info
+    db = workspace.db
+    signature = (index.round, index.weights_sha256, float(min_seconds),
+                 tuple(db.query("SELECT COUNT(*) AS n, COALESCE(MAX(id), 0) AS m, COALESCE(SUM(active), 0) AS a FROM constraints")[0]),
+                 tuple(tuple(row) for row in db.query("SELECT status, COUNT(*) AS n, COALESCE(MAX(answered), 0) AS m FROM tasks "
+                                                      "WHERE type = ? GROUP BY status ORDER BY status", (TASK_TYPE,))),
+                 json.dumps(db.get_meta(RESTARTS, None), sort_keys=True))
+    held = _OVERVIEW.get(str(index.directory))
+    if held is not None and held[0] == signature:
+        return held[1]
+    state = state_of(workspace, index)
+    try:
+        meta = json.loads((index.directory / "cluster_index.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        meta = {}
+    indexed_head = int(index.head.sum())
+    total_head = max(int(meta.get("head_detections") or 0), indexed_head)
+    lanes, pieces, piece_head, piece_spans = [], 0, 0, []
+    for group, members in state.groups().items():
+        spans: list[list[int]] = []
+        for first, last in sorted((int(index.first[k]), int(index.last[k])) for k in members):
+            if spans and first <= spans[-1][1] + 1:
+                spans[-1][1] = max(spans[-1][1], last)
+            else:
+                spans.append([first, last])
+        tracked = sum(last - first + 1 for first, last in spans) / HZ
+        head = int(index.head[members].sum())
+        segments = [[round(first / HZ, 1), round((last + 1) / HZ, 1)] for first, last in spans]
+        if tracked >= min_seconds:
+            lanes.append({"track": min(int(index.track[k]) for k in members), "tracks": len(members), "tracked_s": round(tracked, 1),
+                          "head": head, "segments": segments, "built": group in state.finished,
+                          "screens": int(state.asked.get(group, 0))})
+        else:
+            pieces, piece_head = pieces + 1, piece_head + head
+            piece_spans += segments
+    lanes.sort(key=lambda lane: (-lane["tracked_s"], lane["track"]))
+    built = sum(lane["head"] for lane in lanes if lane["built"])
+    main = sum(lane["head"] for lane in lanes if not lane["built"])
+    not_indexed = max(0, int(meta.get("identities_in_solution") or len(index)) - len(index))
+    result = {
+        **info, "pass": state.passes, "undecided": state.undecided(), "min_seconds": float(min_seconds),
+        "duration_s": round((int(index.last.max()) + 1) / HZ, 1) if len(index) else 0.0,
+        "lanes": lanes,
+        "pieces": {"with_clear_views": pieces, "head": piece_head, "segments": sorted(piece_spans)[:600],
+                   "without_clear_views": not_indexed, "head_without_clear_views": total_head - indexed_head},
+        "coverage": {"head": total_head, "built": built, "main_not_built": main, "pieces": total_head - built - main},
+    }
+    _OVERVIEW[str(index.directory)] = (signature, result)
+    return result
+
+
 def look_again(workspace, user: str = "") -> bool:
     """Start another pass over what was left undecided. Only once the current pass is through (no screen open,
     none left to make) and something was left undecided; everything ruled in or out stays as it is."""
