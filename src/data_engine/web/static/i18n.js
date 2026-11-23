@@ -99,6 +99,9 @@ const ES = {
 };
 
 const STRINGS = { en: EN, es: ES };
+
+// Other modules bring their own words (the task screens: i18n_runner.js): extend({ en: {...}, es: {...} }).
+export function extend(catalogs) { for (const [name, words] of Object.entries(catalogs)) Object.assign(STRINGS[name] || (STRINGS[name] = {}), words); }
 let current = 'en';
 
 export function setLanguage(language) { current = STRINGS[language] ? language : 'en'; document.documentElement.lang = current; }
