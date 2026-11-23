@@ -63,6 +63,13 @@ def time_text(context: Context, t: int | None) -> tuple[float | None, str]:
     return seconds, f"{int(seconds // 60)}:{seconds % 60:04.1f}"
 
 
+def text_key(name: str, **values) -> list:
+    """A text's key and its values, so that the browser can say the text in the reader's language
+    (``web/static/i18n_runner.js``). It is stored next to the English text of a field, as ``<field>_key``; the
+    English text stays what an English reader and an older page see. A value may itself be a key."""
+    return [name, values]
+
+
 def base_payload(task_type: str, title: str, why: str, evidence: dict, seconds: float | None) -> dict:
     spec = TASK_TYPES[task_type]
     return {"ui": spec.ui, "title": title, "question": spec.question, "why": why, "evidence": evidence,
@@ -107,7 +114,9 @@ def preselected(detail: dict) -> dict | None:
             "why": f"the only candidate, found by projecting this person's 3D pose into the camera: {matching} of "
                    f"{compared} frames match (the class: at least {recipe['min_frames']} frames compared, at least "
                    f"{float(recipe['min_share']):.0%} matching). Reviewers have confirmed every question of this class "
-                   "so far (92 of 92 on the first recording)"}
+                   "so far (92 of 92 on the first recording)",
+            "why_key": text_key("task.preselect.why", matching=matching, compared=compared, frames=recipe["min_frames"],
+                                share=f"{float(recipe['min_share']):.0%}")}
 
 
 def association_task(context: Context, unknown: dict) -> tuple[str, dict]:
@@ -120,7 +129,11 @@ def association_task(context: Context, unknown: dict) -> tuple[str, dict]:
         "Geometry alone could not decide: more than one tracked person is consistent with this detection, "
         "or its only match is not confirmed by the person's other views.",
         {"detections in this piece": detail["detections"], "candidates": len(merge_same_person(detail["candidates"]))}, seconds)
+    payload["title_key"] = text_key("task.cross.title", camera=detail["camera"], clock=clock)
+    payload["why_key"] = text_key("task.cross.why")
+    payload["evidence_keys"] = {"detections in this piece": "task.ev.detectionsInPiece", "candidates": "task.ev.candidates"}
     payload["reference"] = {"id": "A", "caption": f"{detail['camera']} - the piece in question",
+                            "caption_key": text_key("task.cross.ref", camera=detail["camera"]),
                             "panels": [panel(context, key, label="A") for key in detail["reference_keys"]]}
     payload["candidates"] = []
     for index, candidate in enumerate(merge_same_person(detail["candidates"])):
@@ -132,6 +145,8 @@ def association_task(context: Context, unknown: dict) -> tuple[str, dict]:
             "id": letter, "track": candidate["identity"],
             "caption": f"person {candidate['identity']} ({candidate['evidence']}; {facts}"
                        + (f"; {more} more piece{'s' if more > 1 else ''} of this person's track" if more else "") + ")",
+            "caption_key": text_key("task.cross.cand", id=candidate["identity"], evidence=candidate["evidence"], facts=facts,
+                               more=text_key("task.cross.cand.more" if more > 1 else "task.cross.cand.more.1", n=more) if more else ""),
             "panels": [panel(context, key, label=letter, color=COLORS[index % len(COLORS)])
                        for key in candidate["keys"]],
             "keys": candidate["keys"], "component": candidate["component"],
@@ -141,6 +156,8 @@ def association_task(context: Context, unknown: dict) -> tuple[str, dict]:
             same="{ref} is {ids}: this piece joins that person's track.",
             none_closed="{ref} is none of the tracked people shown: it stays a single-camera track of its own.",
             none_more="{ref} is none of these. The engine has {n} more candidate(s) and will ask about them next.")
+    payload["texts"].update(same_key=text_key("task.cross.same"), none_closed_key=text_key("task.cross.noneClosed"),
+                            none_more_key=text_key("task.cross.noneMore"))
     found = preselected(detail)
     if found is not None and payload["candidates"]:
         # The answer this evidence class has always had, set on the screen for the reviewer to confirm (Enter)
@@ -187,13 +204,18 @@ def unassigned_task(context: Context, unknown: dict) -> tuple[str, dict]:
     payload = base_payload(
         "detection_triage", f"Unassigned track in {detail['camera']} at {clock}", detail["why"],
         {"detections in this piece": detail["detections"]}, seconds)
+    payload["title_key"] = text_key("task.triage.title", camera=detail["camera"], clock=clock)
+    payload["evidence_keys"] = {"detections in this piece": "task.ev.detectionsInPiece",
+                                "consecutive pieces at the same place": "task.ev.piecesSamePlace"}
     payload["reference"] = {"id": "A", "caption": f"{detail['camera']} - seen by this camera only",
+                            "caption_key": text_key("task.triage.ref", camera=detail["camera"]),
                             "panels": [panel(context, key, label="A") for key in detail["reference_keys"]]}
     # the answer applies to every piece of the chain, not only the crops shown
     payload.update({"candidates": [], "reference_keys": detail.get("member_keys") or detail["reference_keys"]})
     answers(payload, "person",
             person="A real person seen by this camera only: kept as a single-camera track, without 3D.",
             not_person="Not a person: these detections are taken out of every track (they stay in the raw store).")
+    payload["texts"].update(person_key=text_key("task.triage.person"), not_person_key=text_key("task.triage.notPerson"))
     if detail.get("pieces", 1) > 1:
         payload["evidence"]["consecutive pieces at the same place"] = detail["pieces"]
     return "detection_triage", payload
@@ -221,26 +243,36 @@ def identity_task(context: Context, unknown: dict) -> tuple[str, dict]:
         {"earlier people who could have reached this spot": detail["feasible_candidates"],
          **({"shown first": "the likeliest: by distance for the time passed, and by appearance where both tracks "
                             "have clear views"} if any("score" in c for c in detail["candidates"]) else {})}, seconds)
+    payload["title_key"] = text_key("task.reid.title", id=detail["identity"], clock=clock)
+    payload["evidence_keys"] = {"earlier people who could have reached this spot": "task.ev.earlierPeople", "shown first": "task.ev.shownFirst"}
+    payload["evidence_values"] = {"shown first": text_key("task.ev.shownFirst.value")}
     payload["reference"] = {"id": "A", "caption": f"person {detail['identity']}, just after appearing",
+                            "caption_key": text_key("task.reid.ref", id=detail["identity"]),
                             "panels": [panel(context, key, label="A") for key in detail["reference_keys"]]}
     payload["candidates"] = []
     letter_of = {}
     for index, candidate in enumerate(detail["candidates"]):
         letter = chr(ord("B") + index)
         letter_of[candidate["component"]] = letter
-        tracked = ""
+        tracked, tracked_key = "", ""
         if candidate.get("tracked_t"):
             tracked = f", tracked {time_text(context, candidate['tracked_t'][0])[1]} to {time_text(context, candidate['tracked_t'][1])[1]}"
-        looks = ""
+            tracked_key = text_key("task.reid.tracked", a=time_text(context, candidate["tracked_t"][0])[1],
+                              b=time_text(context, candidate["tracked_t"][1])[1])
+        looks, looks_key = "", ""
         if "score" in candidate or "similarity" in candidate:
             # What the order of the candidates rests on (solve/link_ranking.py): shown, never decisive.
             if candidate.get("similarity") is None:
                 looks = "; appearance not compared (no clear view of both)"
+                looks_key = text_key("task.reid.looks.none")
             else:
                 evidence = candidate.get("appearance", 0)
                 word = "alike" if evidence > 1 else "different" if evidence < -1 else "inconclusive"
                 where = "same camera" if candidate.get("compared") == "same_camera" else "different cameras"
                 looks = f"; appearance {word} ({candidate['similarity']:.2f}, {where})"
+                looks_key = text_key("task.reid.looks", word=text_key({"alike": "task.reid.looks.alike", "different": "task.reid.looks.different",
+                                               "inconclusive": "task.reid.looks.inconclusive"}[word]), similarity=f"{candidate['similarity']:.2f}",
+                                where=text_key("task.reid.sameCamera" if where == "same camera" else "task.reid.otherCameras"))
         payload["candidates"].append({
             "id": letter, "track": candidate["identity"],
             # with the candidate's place in the order shown and in fast-reid's order (solve.note_both_orders):
@@ -251,6 +283,9 @@ def identity_task(context: Context, unknown: dict) -> tuple[str, dict]:
             "caption": f"person {candidate['identity']}, last seen {candidate['gap_s']} s earlier, "
                        f"{candidate['distance_m']} m away{looks}{tracked}"
                        + (" - the only one that fits once recovered positions are known" if candidate.get("proposed_after_recovery") else ""),
+            "caption_key": text_key("task.reid.cand", id=candidate["identity"], gap=candidate["gap_s"], distance=candidate["distance_m"],
+                               looks=looks_key, tracked=tracked_key,
+                               recovered=text_key("task.reid.recovered") if candidate.get("proposed_after_recovery") else ""),
             "panels": [panel(context, key, label=letter, color=COLORS[index % len(COLORS)])
                        for key in candidate["keys"]],
             "keys": candidate["keys"], "component": candidate["component"]})
@@ -261,6 +296,10 @@ def identity_task(context: Context, unknown: dict) -> tuple[str, dict]:
         {"ids": [letter_of[a], letter_of[b]],
          "why": f"they are tracked at the same time for {pair['seconds']} s, {pair['distance_m']} m apart: two people"}
         for pair in detail.get("cannot_both", []) for a, b in [pair["components"]] if a in letter_of and b in letter_of]
+    # the reasons by key, entry for entry (a list of its own: the entries above stay as they always were)
+    payload["cannot_both_keys"] = [
+        text_key("task.reid.cannotBoth", seconds=pair["seconds"], distance=pair["distance_m"])
+        for pair in detail.get("cannot_both", []) for a, b in [pair["components"]] if a in letter_of and b in letter_of]
     payload["reference_keys"] = detail["reference_keys"]
     answers(payload, "match", multiple=True,
             more_candidates=max(0, int(detail.get("feasible_candidates", 0)) - len(payload["candidates"])),
@@ -268,6 +307,8 @@ def identity_task(context: Context, unknown: dict) -> tuple[str, dict]:
             none_closed="{ref} is none of the earlier people who could have been here: it stays a separate person.",
             none_more="{ref} is none of these. {n} more earlier people could have reached this spot; the engine "
                       "will ask about them next.")
+    payload["texts"].update(same_key=text_key("task.reid.same"), none_closed_key=text_key("task.reid.noneClosed"),
+                            none_more_key=text_key("task.reid.noneMore"))
     return "reidentify", payload
 
 
@@ -285,7 +326,10 @@ def conflict_task(context: Context, unknown: dict) -> tuple[str, dict]:
     payload["question"] = ("Reference A was said to be the same person as both tracks, but at this moment the two are "
                            "tracked in different places. Which of them shows A's person here? One, neither, or both "
                            "(then one of the positions is wrong).")
-    payload["reference"] = {"id": "A", "caption": "the images you judged",
+    payload["title_key"] = text_key("task.apart.title", distance=detail["distance_m"], clock=clock)
+    payload["question_key"] = text_key("task.apart.question")
+    payload["evidence_keys"] = {"tracked at the same time (s)": "task.ev.sameTime", "distance apart (m)": "task.ev.distanceApart"}
+    payload["reference"] = {"id": "A", "caption": "the images you judged", "caption_key": text_key("task.apart.ref"),
                             "panels": [panel(context, key, label="A") for key in detail["reference_keys"]]}
     said = {"joined": "the track A belongs to", "held": "the track A was also said to be; that join is held"}
     payload["candidates"] = []
@@ -294,6 +338,7 @@ def conflict_task(context: Context, unknown: dict) -> tuple[str, dict]:
         payload["candidates"].append({
             "id": letter, "track": candidate["identity"],
             "caption": f"{said.get(candidate.get('state'), 'said to be A')} - at the moment they are apart",
+            "caption_key": text_key({"joined": "task.apart.cand.joined", "held": "task.apart.cand.held"}.get(candidate.get("state"), "task.apart.cand.said")),
             "panels": [panel(context, key, label=letter, color=COLORS[index % len(COLORS)]) for key in candidate["keys"]],
             "keys": candidate["keys"], "component": candidate["component"],
             # where a person judged this track to be A's person: "not here" then means it changes person in between
@@ -303,12 +348,14 @@ def conflict_task(context: Context, unknown: dict) -> tuple[str, dict]:
                                      for key in detail["said_same_keys"]]
     apart = f"they are tracked at this very moment, {detail['distance_m']} m apart"
     payload["cannot_both"] = [{"ids": ["B", "C"], "why": apart}]
+    payload["cannot_both_keys"] = [text_key("task.apart.cannotBoth", distance=detail["distance_m"])]
     payload["reference_keys"] = detail["reference_keys"]
     payload["conflict"] = {"apart": apart}
     answers(payload, "match", multiple=True, more_candidates=0,
             same="{ref} is {ids} at this moment.",
             none_closed="{ref} is neither of them at this moment: both tracks show somebody else here, and each is "
                         "kept apart from {ref} at this time.")
+    payload["texts"].update(same_key=text_key("task.apart.same"), none_closed_key=text_key("task.apart.noneClosed"))
     return "reidentify", payload
 
 
@@ -331,41 +378,58 @@ def contradiction_task(context: Context, unknown: dict) -> tuple[str, dict]:
                       "the track was cut between them" if detail["different"]["kind"] == "split" else
                       "a reviewer said they are different people")
     tracks = [f"track {n}" if n is not None else "a single-camera piece" for n in detail["tracks"]]
+    same_key = text_key("task.conflict.said.duplicate" if detail["same"]["kind"] == "duplicate" else "task.conflict.said.same")
+    different_key = text_key("task.conflict.why.flag" if detail["different"].get("flag") else
+                        "task.conflict.why.split" if detail["different"]["kind"] == "split" else "task.conflict.why.said")
+    track_keys = [text_key("task.conflict.track", n=n) if n is not None else text_key("task.conflict.piece") for n in detail["tracks"]]
+    payload["title_key"] = text_key("task.conflict.title", clock=clock)
+    payload["evidence_keys"] = {"detections in the two tracks": "task.ev.detectionsTwoTracks"}
     if shared["first"] and shared["second"]:
         payload["question"] = (f"A and B were said to be {said_same} in one answer and different people in another "
                                f"({said_different}). Which is right?")
+        payload["question_key"] = text_key("task.conflict.question.both", same=same_key, different=different_key)
     else:
         together = [f"{one} and {other} are in one track ({track})" for one, other, track, same in
                     (("A", "C", tracks[0], shared["first"]), ("B", "D", tracks[1], shared["second"])) if not same]
         payload["question"] = (f"A and B were said to be {said_same}. {c} and {d} were said to be different people "
                                f"({said_different}). But {' and '.join(together)}, so these cannot all be true. "
                                "Which one is wrong?")
+        in_one = [text_key("task.conflict.together", one=one, other=other, track=track) for one, other, track, shared_here in
+                  (("A", "C", track_keys[0], shared["first"]), ("B", "D", track_keys[1], shared["second"])) if not shared_here]
+        payload["question_key"] = text_key("task.conflict.question", same=same_key, different=different_key, c=c, d=d,
+                                      together=in_one[0] if len(in_one) == 1 else text_key("task.conflict.and", first=in_one[0], second=in_one[1]))
 
     def panels(letter: str, color: str) -> list[dict]:
         return [panel(context, key, label=letter, color=color) for key in groups[letter]]
 
     # One colour per track: A and C are drawn in the first, B and D in the second.
-    rows = [{"caption": f"Said to be {said_same}", "panels": panels("A", COLORS[0]) + panels("B", COLORS[1])}]
+    rows = [{"caption": f"Said to be {said_same}", "caption_key": text_key("task.conflict.rowSame", same=same_key),
+             "panels": panels("A", COLORS[0]) + panels("B", COLORS[1])}]
     if not (shared["first"] and shared["second"]):
         rows.append({"caption": "Said to be different people",
                      "panels": ([] if shared["first"] else panels("C", COLORS[0])) + ([] if shared["second"] else panels("D", COLORS[1]))})
         if shared["first"] or shared["second"]:
             rows[-1]["caption"] += f" ({c} and {d})"
+        rows[-1]["caption_key"] = text_key("task.conflict.rowDifferent", who=text_key("task.conflict.rowWho", c=c, d=d) if shared["first"] or shared["second"] else "")
     payload["panel_groups"] = rows
     payload["panels"] = [figure for row in rows for figure in row["panels"]]
     payload["options"] = [
         {"value": "same_wrong", "hotkey": "1", "label": "A and B are different people",
-         "hint": "The answer 'same' was wrong: it is withdrawn and the two are kept apart."},
+         "hint": "The answer 'same' was wrong: it is withdrawn and the two are kept apart.",
+         "label_key": text_key("task.conflict.opt.sameWrong"), "hint_key": text_key("task.conflict.opt.sameWrong.hint")},
         {"value": "different_wrong", "hotkey": "2", "label": f"{c} and {d} are the same person",
-         "hint": "The answer 'different' was wrong: it is withdrawn and the two are joined."}]
+         "hint": "The answer 'different' was wrong: it is withdrawn and the two are joined.",
+         "label_key": text_key("task.conflict.opt.differentWrong", c=c, d=d), "hint_key": text_key("task.conflict.opt.differentWrong.hint")}]
     if not shared["first"]:
         payload["options"].append(
             {"value": "first_mixed", "hotkey": "3", "label": "A and C are different people",
-             "hint": f"Both answers were right: {tracks[0]} holds two people. They are kept apart."})
+             "hint": f"Both answers were right: {tracks[0]} holds two people. They are kept apart.",
+             "label_key": text_key("task.conflict.opt.mixed", one="A", other="C"), "hint_key": text_key("task.conflict.opt.mixed.hint", track=track_keys[0])})
     if not shared["second"]:
         payload["options"].append(
             {"value": "second_mixed", "hotkey": "4", "label": "B and D are different people",
-             "hint": f"Both answers were right: {tracks[1]} holds two people. They are kept apart."})
+             "hint": f"Both answers were right: {tracks[1]} holds two people. They are kept apart.",
+             "label_key": text_key("task.conflict.opt.mixed", one="B", other="D"), "hint_key": text_key("task.conflict.opt.mixed.hint", track=track_keys[1])})
     payload["contradiction"] = {"groups": groups, "shared": shared, "same": detail["same"], "different": detail["different"]}
     payload["reference_keys"] = detail["keys"]
     return "answer_conflict", payload
@@ -384,10 +448,14 @@ def swap_task(context: Context, unknown: dict) -> tuple[str, dict]:
                            seconds)
     payload["question"] = (f"Reference A is person {a} just before. Which candidate shows the same person just "
                            "after? Both, if both show this person; neither, if neither does.")
-    payload["reference"] = {"id": "A", "caption": f"person {a}, just before",
+    payload["title_key"] = text_key({"exchange": "task.swap.title.exchange", "ending": "task.swap.title.ending",
+                                     "crossing": "task.swap.title.crossing"}[detail["moment"]], a=a, b=b, clock=clock)
+    payload["question_key"] = text_key("task.swap.question", a=a)
+    payload["reference"] = {"id": "A", "caption": f"person {a}, just before", "caption_key": text_key("task.swap.ref", a=a),
                             "panels": [panel(context, key, label="A") for key in detail["reference_keys"]]}
     payload["candidates"] = [{
         "id": "B", "track": a, "caption": f"labelled person {a} just after (no swap)", "keys": detail["after_a_keys"],
+        "caption_key": text_key("task.swap.candStay", a=a), "if_same_key": text_key("task.swap.ifStay", a=a),
         "continuation": True, "if_same": f"No swap: track {a} stays on this person.",
         "panels": [panel(context, key, label="B", color=COLORS[0]) for key in detail["after_a_keys"]]}]
     if detail.get("after_b_keys"):
@@ -395,6 +463,7 @@ def swap_task(context: Context, unknown: dict) -> tuple[str, dict]:
             "id": "C", "track": b, "caption": f"labelled person {b} just after (a swap if this is A)",
             "keys": detail["after_b_keys"],
             "if_same": f"A swap: this person continues under the label {b}; track {a} is cut at this moment.",
+            "caption_key": text_key("task.swap.candOther", b=b), "if_same_key": text_key("task.swap.ifOther", a=a, b=b),
             "panels": [panel(context, key, label="C", color=COLORS[1]) for key in detail["after_b_keys"]]})
     if detail.get("before_b_keys"):
         payload["context_panels"] = [panel(context, key, label=f"person {b} before", color=COLORS[2])
@@ -405,6 +474,7 @@ def swap_task(context: Context, unknown: dict) -> tuple[str, dict]:
     answers(payload, "match", multiple=True,
             same="{ref} is {ids}.",
             none_closed=f"{{ref}} is neither: track {a} did not stay on this person and is cut at this moment.")
+    payload["texts"].update(same_key=text_key("task.swap.same"), none_closed_key=text_key("task.swap.noneClosed", a=a))
     return "swap_check", payload
 
 
@@ -416,13 +486,18 @@ def ownership_task(context: Context, unknown: dict) -> tuple[str, dict]:
                            {"frames where both appear": detail["frames_shared"],
                             "3D distance (in)": detail["median_distance_in"]}, seconds)
     payload["question"] = "Is pose B the same person as pose A (a duplicate detection), or someone else?"
-    payload["reference"] = {"id": "A", "caption": "pose A", "panels": [panel(context, first, label="A")]}
-    payload["candidates"] = [{"id": "B", "caption": "pose B", "keys": [second], "track": None,
+    payload["title_key"] = text_key("task.own.title", camera=detail["camera"], clock=clock)
+    payload["question_key"] = text_key("task.own.question")
+    payload["evidence_keys"] = {"frames where both appear": "task.ev.framesBoth", "3D distance (in)": "task.ev.distance3d"}
+    payload["reference"] = {"id": "A", "caption": "pose A", "caption_key": text_key("task.own.pose", id="A"),
+                            "panels": [panel(context, first, label="A")]}
+    payload["candidates"] = [{"id": "B", "caption": "pose B", "caption_key": text_key("task.own.pose", id="B"), "keys": [second], "track": None,
                               "panels": [panel(context, second, label="B", color="magenta")]}]
     payload["reference_keys"] = [first]
     answers(payload, "duplicate",
             same="One person with two poses: the better one is used, the other is kept as its duplicate.",
             different="Two people: the two poses are kept apart.")
+    payload["texts"].update(same_key=text_key("task.own.same"), different_key=text_key("task.own.different"))
     return "pose_ownership", payload
 
 
@@ -436,6 +511,9 @@ def purity_task(context: Context, unknown: dict) -> tuple[str, dict]:
                       "detections still in the track": detail["left_in_track"]})
     payload = base_payload("continuity", f"Where does this track change person? {detail['camera']} at {clock}",
                            detail["why"], facts, seconds)
+    payload["title_key"] = text_key("task.purity.title", camera=detail["camera"], clock=clock)
+    payload["evidence_keys"] = {"detections in between": "task.ev.between", "crop you flagged as someone else": "task.ev.flaggedCrop",
+                                "detections still in the track": "task.ev.leftInTrack"}
     payload["panels"] = [panel(context, key, label=f"{index + 1} flagged" if key == detail.get("flagged_key") else str(index + 1))
                          for index, key in enumerate(detail["keys"])]
     payload["reference_keys"] = detail["keys"]

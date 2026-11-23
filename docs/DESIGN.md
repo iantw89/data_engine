@@ -1041,6 +1041,30 @@ would close `pose_quality`.
   tracks ruled in, out and left, how often the check track was ruled in, crops flagged, review marks.
   Counts, not judgements; nothing is decided from them.
   *How to* (`/help`): the rules for all tasks and a section per kind of task, English and Spanish.
+* **2026-11-23 - the task screens speak Spanish.** After the home page, the runner: everything it says itself
+  (bar, chips, key hints, the help overlay, every screen kind with its status lines, warnings, flag menus, the
+  enlarged image, empty pages, toasts, Build people with its popup) is read through keys, English and Spanish
+  (`web/static/i18n_runner.js`, 435 keys as `key: [English, Spanish]`; `runner.js` imports it). The English
+  words are the sentences the screens had, so an admin or an English-speaking worker sees no change; counted
+  sentences have a form for one (`key.1`). *Texts that come with a task* (title, question, captions, option
+  labels, what an answer will do) were finished English sentences in the payload. They stay, and next to each
+  the server now writes a key with its values (`stages/tasks.text_key`: `<field>_key: [key, values]`, a value
+  may be a key; evidence labels in `evidence_keys`, sentence values in `evidence_values`, the reasons of
+  `cannot_both` in a list beside it, `cannot_both_keys`): Build people in full (title, why, evidence,
+  captions), and the title, question, captions and outcome texts of the cross-camera match, the single-camera
+  piece, re-identification, the two-tracks-apart question, contradicting answers, the swap check, pose
+  ownership and the continuity strip. A reader in English is always shown the task's own text; another
+  language gets the key's words, and the task's text when a task carries no key - every task made before
+  this, until the tasks stage refreshes it - or the words are missing. A task type's general question and
+  title are translated by type. A test reads the JavaScript as text: every key the runner uses exists in
+  both languages with the same placeholders, every key the server writes exists, and for every builder the
+  English words of a key say exactly what the task's English text says (so the Spanish translates what is
+  shown). *Stays English:* the engine's explanation of why it could not decide (`why`, written by the solve
+  in many variants; its heading is translated; Build people and the cross-camera match have their own), the
+  evidence labels that come straight from the solver's facts (swap cues, candidate facts), messages of the
+  server when it refuses an answer (the screen checks first, so they are rare), the admin's task types
+  (operator decision, calibration, alignment) and the phase line. Nothing recorded changes: option values,
+  flags and answers are the same strings. The Spanish is a first draft for a Spanish-speaking validator.
 * **2026-11-23 - accounts and three roles; a dataset is one person's at a time.** The owner's design: the
   owner is the *admin* (creates datasets, calibration, stream layout, time alignment, operator decisions, the
   engine, publishing - knows everything); *labelers* and *validators* are external, know nothing of data

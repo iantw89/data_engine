@@ -240,7 +240,7 @@ def _clock(t: int) -> str:
 def payload(workspace, index: ClusterIndex, screen: dict, settings: dict | None = None, avoid: Iterable[str] = ()) -> dict:
     """``avoid``: keys of crops a reviewer flagged on an earlier screen of this pass - other crops are shown where
     there are any (the flag itself takes effect with the next round)."""
-    from ..stages.tasks import COLORS, panel
+    from ..stages.tasks import COLORS, panel, text_key
     from ..taxonomy import TASK_TYPES
 
     settings = settings or recipe()
@@ -266,6 +266,16 @@ def payload(workspace, index: ClusterIndex, screen: dict, settings: dict | None 
         "ui": spec.ui, "question": spec.question, "time_seconds": first / 10.0,
         "title": f"Build a person: track {identities[0]}" + (f" and {len(identities) - 1} more" if len(identities) > 1 else "")
                  + (" - the undecided again" if look > 1 else ""),
+        # the same texts by key and values, for the browser to say them in the reader's language (stages/tasks.text_key)
+        "title_key": text_key("cluster.title", track=identities[0],
+                         more=text_key("cluster.title.more", n=len(identities) - 1) if len(identities) > 1 else "",
+                         again=text_key("cluster.title.again") if look > 1 else ""),
+        "why_key": text_key("cluster.why"),
+        "evidence_keys": {"tracks of this person so far": "cluster.ev.tracks", "its detections": "cluster.ev.detections",
+                          "of them clear views seen by 2+ cameras": "cluster.ev.head", "tracked": "cluster.ev.tracked",
+                          "screen for this person": "cluster.ev.screen", "pass": "cluster.ev.pass"},
+        "evidence_values": {"tracked": text_key("cluster.fromTo", a=_clock(first), b=_clock(last)),
+                            **({"pass": text_key("cluster.ev.pass.value", n=look)} if look > 1 else {})},
         "why": "one person's track breaks many times in an hour; these are the tracks that look most like this person "
                "and are never tracked at the same time as it. Rule in the ones that show this person, rule out the "
                "ones that clearly do not, and leave the rest: they stay open",
@@ -274,6 +284,8 @@ def payload(workspace, index: ClusterIndex, screen: dict, settings: dict | None 
                      "screen for this person": int(screen["screen"]),
                      **({"pass": f"{look}: only tracks left undecided for this person before"} if look > 1 else {})},
         "reference": {"id": "A", "caption": f"{len(identities)} track{'s' if len(identities) != 1 else ''}, {_clock(first)} to {_clock(last)}",
+                      "caption_key": text_key("cluster.refCaption" if len(identities) != 1 else "cluster.refCaption.1",
+                                         n=len(identities), a=_clock(first), b=_clock(last)),
                       "tracks": identities, "flagged_before": flagged(anchor),
                       "panels": [panel(context, index.crop_key[c], label="A") for c in anchor_crops]},
         "candidates": [], "cannot_both": [],
@@ -294,6 +306,8 @@ def payload(workspace, index: ClusterIndex, screen: dict, settings: dict | None 
         entry = {
             "id": cid, "track": int(index.track[tracks[0]]), "tracks": [int(index.track[k]) for k in tracks],
             "caption": f"{_clock(t0)} to {_clock(t1)}" + (f", {len(tracks)} tracks" if len(tracks) > 1 else ""),
+            "caption_key": text_key("cluster.candCaption", a=_clock(t0), b=_clock(t1),
+                               more=text_key("cluster.candCaption.more", n=len(tracks)) if len(tracks) > 1 else ""),
             "score": candidate["score"], "tracked_t": [t0, t1], "detections": int(index.detections[tracks].sum()),
             # crops of it flagged on earlier screens of this pass: they are not shown again, the track is as it was
             "flagged_before": flagged(tracks),
@@ -305,6 +319,7 @@ def payload(workspace, index: ClusterIndex, screen: dict, settings: dict | None 
         task["candidates"].append(entry)
     for i, j in screen["cannot_both"]:
         task["cannot_both"].append({"ids": [str(i + 1), str(j + 1)], "why": "they are tracked at the same time: two people"})
+        task.setdefault("cannot_both_keys", []).append(text_key("cluster.cannotBoth"))
     return task
 
 

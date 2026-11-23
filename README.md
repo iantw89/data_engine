@@ -74,7 +74,8 @@ computer that runs the server, then everything else on the *Users* page or with 
 
 * **admin** - sets a dataset up, runs the engine, publishes; sees everything (the pages described here).
 * **labeler** - external; sees only *My work*: the one dataset in their hands, what to do now, the people as
-  built so far, the task screens. One dataset at a time; English or Spanish.
+  built so far, the task screens. One dataset at a time; English or Spanish (the task screens too:
+  `web/static/i18n_runner.js`; a task made before the translation shows its own English text until refreshed).
 * **validator** - external; the final check once the labeler is done. May do everything a labeler does.
 
 A dataset moves through stages: `setup` (only the admin sees it) - `people` (the labeler builds people; all

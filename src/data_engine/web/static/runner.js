@@ -1,5 +1,20 @@
 // Task runner: one task at a time, keyboard first, images load progressively.
 import { h, setChildren, api, ApiError, panelUrl, panelOverlayUrl, panelTimelineUrl, toast, setCrumbs, reviewer, fmtDuration, me } from './util.js';
+import { t as tr, tOr as trOr, language } from './i18n.js';
+import './i18n_runner.js';  // the words of the task screens, English and Spanish
+
+// A count picks the form of a sentence: the key with ".1" for one, the key itself for any other number ({n}).
+const trn = (key, n, values) => tr(n === 1 ? `${key}.1` : key, { n, ...(values || {}) });
+// Text that came with a task (title, question, captions, option labels): said in the reader's language when the
+// task carries a key for it next to its English text (field + "_key": [key, values]) and the words exist. An
+// English reader gets the task's own text, as always; a task made before keys existed has none and shows it too.
+const filled = (values) => Object.fromEntries(Object.entries(values || {}).map(([name, v]) => [name, Array.isArray(v) ? trOr(v[0], v[2] ?? '', filled(v[1])) : v]));
+function said(holder, field) {
+  if (!holder) return undefined;
+  const key = holder[`${field}_key`];
+  if (language() === 'en' || !Array.isArray(key)) return holder[field];
+  return trOr(key[0], holder[field], filled(key[1]));
+}
 
 const PREF = {
   get(key, fallback) { try { const v = localStorage.getItem(`de.${key}`); return v === null ? fallback : JSON.parse(v); } catch (_) { return fallback; } },
@@ -41,7 +56,7 @@ export async function renderRunner(root, id) {
   // a worker's way back is their home page: the dataset's dashboard is the admin's
   const worker = !!me() && me().role !== 'admin';
   const backHref = worker ? '/' : `/d/${q}`;
-  setCrumbs(worker ? [{ text: 'My work', href: '/' }, { text: 'Tasks' }] : [{ text: 'Datasets', href: '/' }, { text: id, href: `/d/${q}` }, { text: 'Review tasks' }]);
+  setCrumbs(worker ? [{ text: tr('menu.myWork'), href: '/' }, { text: tr('runner.crumb.tasks') }] : [{ text: 'Datasets', href: '/' }, { text: id, href: `/d/${q}` }, { text: 'Review tasks' }]);
 
   try {
     const tax = await api('/api/taxonomy');
@@ -50,17 +65,17 @@ export async function renderRunner(root, id) {
   } catch (_) { /* titles fall back to ids */ }
 
   // ---------------------------------------------------------------- frame
-  const typeSelect = h('select', { id: 'type-filter', 'aria-label': 'Filter by task type', onchange: () => { ctx.type = typeSelect.value; syncUrl(); ctx.prefetch = null; loadNext(null); } });
+  const typeSelect = h('select', { id: 'type-filter', 'aria-label': tr('runner.filterAria'), onchange: () => { ctx.type = typeSelect.value; syncUrl(); ctx.prefetch = null; loadNext(null); } });
   const chips = h('div', { class: 'chips', 'aria-live': 'polite' });
   const stage = h('div', { class: 'task-stage' });
-  const keybar = h('div', { class: 'keybar', 'aria-label': 'Keyboard shortcuts' });
+  const keybar = h('div', { class: 'keybar', 'aria-label': tr('runner.keysAria') });
   // Time slider: all images move together, each along the single-camera tracklet of its person.
   const SHIFT_MAX = 100;
   const shiftInput = h('input', { type: 'range', min: -SHIFT_MAX, max: SHIFT_MAX, step: 1, value: 0, id: 'time-shift',
-    'aria-label': 'Move all images earlier or later in time', oninput: () => setShift(Number(shiftInput.value)), onchange: () => shiftInput.blur() });
-  const shiftValue = h('button', { type: 'button', class: 'btn small shift-value', title: 'Back to the moment of the question (;)', onclick: () => setShift(0) }, '0.0 s');
-  const shiftBox = h('div', { class: 'time-shift', title: 'Move every image earlier or later, following the tracklet of its person. Keys: , and . one step (0.1 s), < and > one second, ; back.' },
-    h('label', { for: 'time-shift' }, 'Time'), shiftInput, shiftValue);
+    'aria-label': tr('runner.shift.aria'), oninput: () => setShift(Number(shiftInput.value)), onchange: () => shiftInput.blur() });
+  const shiftValue = h('button', { type: 'button', class: 'btn small shift-value', title: tr('runner.shift.back'), onclick: () => setShift(0) }, '0.0 s');
+  const shiftBox = h('div', { class: 'time-shift', title: tr('runner.shift.title') },
+    h('label', { for: 'time-shift' }, tr('runner.shift.label')), shiftInput, shiftValue);
   let shiftTimer = null, shiftFrame = 0;
   function setShift(k) {
     if (shiftBox.hidden) return;
@@ -74,10 +89,10 @@ export async function renderRunner(root, id) {
     shiftTimer = setTimeout(() => ctx.figures.forEach((fig) => fig.setShift(k, false)), 250);
   }
   const bar = h('div', { class: 'runner-bar' },
-    h('label', { class: 'type-filter' }, h('span', {}, 'Task type'), typeSelect), chips, h('div', { class: 'grow' }), shiftBox,
-    h('button', { type: 'button', class: 'btn small', id: 'btn-context', 'aria-pressed': 'false', title: 'Show the whole frame with the box (C)', onclick: toggleContext }, 'Room view (C)'),
-    h('button', { type: 'button', class: 'btn small', id: 'btn-lens', 'aria-pressed': String(ctx.lens), title: 'Hover magnifier (L)', onclick: toggleLens }, 'Magnifier (L)'),
-    h('button', { type: 'button', class: 'btn small', onclick: () => toggleHelp(), 'aria-label': 'Show keyboard help', title: 'Keyboard help (?)' }, '? Keys'));
+    h('label', { class: 'type-filter' }, h('span', {}, tr('runner.taskType')), typeSelect), chips, h('div', { class: 'grow' }), shiftBox,
+    h('button', { type: 'button', class: 'btn small', id: 'btn-context', 'aria-pressed': 'false', title: tr('runner.room.title'), onclick: toggleContext }, tr('runner.room')),
+    h('button', { type: 'button', class: 'btn small', id: 'btn-lens', 'aria-pressed': String(ctx.lens), title: tr('runner.lens.title'), onclick: toggleLens }, tr('runner.lens')),
+    h('button', { type: 'button', class: 'btn small', onclick: () => toggleHelp(), 'aria-label': tr('runner.keys.aria'), title: tr('runner.keys.title') }, tr('runner.keys')));
   // Which questions this round asks first, and what waits (head or tail phase; stages/tasks.py).
   const phaseLine = h('div', { class: 'phase-line', role: 'status', hidden: true });
   root.replaceChildren(h('div', { class: 'runner' }, bar, phaseLine, stage, keybar));
@@ -97,28 +112,36 @@ export async function renderRunner(root, id) {
     const headPhase = !ctx.phase || ctx.phase.phase === 'head';
     const build = ctx.cluster && ctx.cluster.available ? h('button', {
       type: 'button', class: `chip link build ${ctx.type === CLUSTER ? 'active' : ''}`,
-      title: `Gather the tracks of one person at a time (${ctx.cluster.tracks} tracks with clear views in the last solve)`,
+      title: tr('runner.chip.buildTitle', { n: ctx.cluster.tracks }),
       onclick: () => { ctx.type = ctx.type === CLUSTER ? '' : CLUSTER; typeSelect.value = ctx.type; syncUrl(); ctx.prefetch = null; loadNext(null); },
-    }, 'Build people') : null;
+    }, tr('btn.build')) : null;
     setChildren(chips,
-      h('span', { class: 'chip ok', title: 'Answered in this browser session' }, `answered ${ctx.answered}`),
-      ctx.skipped ? h('span', { class: 'chip', title: 'Skipped in this session' }, `skipped ${ctx.skipped}`) : null,
-      h('span', { class: 'chip hot', title: 'Open tasks remaining' }, `remaining ${total === null ? '-' : total}`),
+      h('span', { class: 'chip ok', title: tr('runner.chip.answeredTitle') }, tr('runner.chip.answered', { n: ctx.answered })),
+      ctx.skipped ? h('span', { class: 'chip', title: tr('runner.chip.skippedTitle') }, tr('runner.chip.skipped', { n: ctx.skipped })) : null,
+      h('span', { class: 'chip hot', title: tr('runner.chip.remainingTitle') }, tr('runner.chip.remaining', { n: total === null ? '-' : total })),
       // Build people: screens made on demand from the tracks of the last solve (not a list of tasks). First while
       // the round is about the head - it settles more of it per answer than any other question - else last.
       headPhase ? build : null,
       Object.entries(ctx.byType).filter(([t, n]) => n && t !== CLUSTER).map(([t, n]) => h('button', {
-        type: 'button', class: `chip link ${ctx.type === t ? 'active' : ''}`, title: `Only ${titleOf(t)} tasks`,
+        type: 'button', class: `chip link ${ctx.type === t ? 'active' : ''}`, title: tr('runner.chip.only', { title: titleOf(t) }),
         onclick: () => { ctx.type = ctx.type === t ? '' : t; typeSelect.value = ctx.type; syncUrl(); ctx.prefetch = null; loadNext(null); },
       }, `${titleOf(t)} ${n}`)),
       headPhase ? null : build);
     const known = Object.keys(ctx.byType).filter((t) => ctx.byType[t] && t !== CLUSTER);
     if (ctx.cluster && ctx.cluster.available) { if (headPhase) known.unshift(CLUSTER); else known.push(CLUSTER); }
     if (ctx.type && !known.includes(ctx.type)) known.push(ctx.type);
-    setChildren(typeSelect,h('option', { value: '' }, 'All types'), known.map((t) => h('option', { value: t }, t === CLUSTER ? titleOf(t) : `${titleOf(t)} (${ctx.byType[t] || 0})`)));
+    setChildren(typeSelect,h('option', { value: '' }, tr('runner.allTypes')), known.map((t) => h('option', { value: t }, t === CLUSTER ? titleOf(t) : `${titleOf(t)} (${ctx.byType[t] || 0})`)));
     typeSelect.value = ctx.type;
   }
-  const titleOf = (t) => (ctx.taxonomy[t] ? ctx.taxonomy[t].title : t);
+  const titleOf = (t) => { const title = ctx.taxonomy[t] ? ctx.taxonomy[t].title : t; return language() === 'en' ? title : trOr(`type.${t}.title`, title); };
+  // The question of a task: the task's own where it carries a key; the task type's, translated, where the task
+  // only repeats the type's question; else the text as it came.
+  const questionOf = (task) => {
+    const p = task.payload, general = (ctx.taxonomy[task.type] || {}).question || '';
+    if (language() === 'en') return p.question || general;
+    if (Array.isArray(p.question_key)) return said(p, 'question');
+    return !p.question || p.question === general ? trOr(`type.${task.type}.question`, general) : p.question;
+  };
 
   // ---------------------------------------------------------------- data flow
   function takeCounts(result) {
@@ -179,19 +202,19 @@ export async function renderRunner(root, id) {
 
   function showEmpty() {
     ctx.current = null; ctx.view = null; ctx.figures.clear(); shiftBox.hidden = true;
-    keybar.replaceChildren(h('span', {}, 'Backspace undo last'));
+    keybar.replaceChildren(h('span', {}, tr('runner.empty.keys')));
     stage.replaceChildren(h('div', { class: 'panel empty' },
-      h('h2', {}, ctx.type === CLUSTER ? (ctx.cluster && ctx.cluster.available ? 'No more people to build this pass' : 'People cannot be built yet') : ctx.type ? `No open ${titleOf(ctx.type)} tasks` : 'No open tasks'),
+      h('h2', {}, ctx.type === CLUSTER ? (ctx.cluster && ctx.cluster.available ? tr('runner.empty.peopleDone') : tr('runner.empty.peopleNone')) : ctx.type ? tr('runner.empty.type', { title: titleOf(ctx.type) }) : tr('runner.empty.none')),
       ctx.type === CLUSTER ? h('p', { class: 'muted' }, ctx.cluster && ctx.cluster.available
-        ? 'Every person with tracks left to offer has had a screen on which nothing was added. The next round joins what you ruled in; after it the people are offered again with what is still open.'
-        : 'The last solve has no index of its tracks: the recording needs its own appearance model (data-engine reid-finetune) and a round, or data-engine cluster-index.') : null,
+        ? tr('runner.empty.peopleDoneText')
+        : tr('runner.empty.peopleNoneText')) : null,
       // What was left undecided can be gone through again without a round: what was ruled in or out stays.
       ctx.type === CLUSTER && ctx.cluster && ctx.cluster.available && ctx.cluster.undecided > 0 ? h('p', {},
-        h('button', { class: 'btn primary', type: 'button', onclick: lookAgain }, `Go through the undecided again (${ctx.cluster.undecided})`),
-        h('span', { class: 'muted' }, ` ${ctx.cluster.undecided} pair${ctx.cluster.undecided > 1 ? 's' : ''} of a person and a track were left open${ctx.cluster.pass > 1 ? ` after pass ${ctx.cluster.pass}` : ''}. They are shown again, and nothing else; everything you ruled in or out stays.`)) : null,
-      h('p', { class: 'muted' }, `You answered ${ctx.answered} in this session. Answers wait for the next round, which turns them into constraints and may create new tasks.`),
-      h('p', {}, h('a', { class: 'btn primary', href: backHref }, worker ? 'Back to my work' : 'Back to dashboard'),
-        ctx.type ? h('button', { class: 'btn', type: 'button', onclick: () => { ctx.type = ''; syncUrl(); loadNext(null); } }, 'Show all types') : null)));
+        h('button', { class: 'btn primary', type: 'button', onclick: lookAgain }, tr('runner.empty.again', { n: ctx.cluster.undecided })),
+        h('span', { class: 'muted' }, trn('runner.empty.left', ctx.cluster.undecided, { pass: ctx.cluster.pass > 1 ? tr('runner.empty.afterPass', { n: ctx.cluster.pass }) : '' }))) : null,
+      h('p', { class: 'muted' }, tr(worker ? 'runner.empty.sessionWorker' : 'runner.empty.session', { n: ctx.answered })),
+      h('p', {}, h('a', { class: 'btn primary', href: backHref }, worker ? tr('runner.back.work') : tr('runner.back.dashboard')),
+        ctx.type ? h('button', { class: 'btn', type: 'button', onclick: () => { ctx.type = ''; syncUrl(); loadNext(null); } }, tr('runner.showAll')) : null)));
   }
 
   function preloadNext(task) {
@@ -217,35 +240,44 @@ export async function renderRunner(root, id) {
     const view = builder(ctx, task, plan(task));
     ctx.view = view;
     ctx.readOnly = !['open', 'answered'].includes(task.status);
-    const notes = h('textarea', { id: 'notes', rows: 1, placeholder: 'Notes (optional) - press / to type', 'aria-label': 'Notes', maxlength: 2000 });
+    const notes = h('textarea', { id: 'notes', rows: 1, placeholder: tr('runner.notes.placeholder'), 'aria-label': tr('runner.notes'), maxlength: 2000 });
     view.notes = notes;
-    const submitBtn = h('button', { type: 'button', class: 'btn primary big', id: 'btn-submit', onclick: submit, disabled: ctx.readOnly, title: 'Submit (Enter)' }, 'Submit ', h('kbd', {}, 'Enter'));
-    const skipBtn = h('button', { type: 'button', class: 'btn', id: 'btn-skip', onclick: skip, disabled: task.status !== 'open', title: 'Skip (S)' }, 'Skip ', h('kbd', {}, 'S'));
-    const backBtn = h('button', { type: 'button', class: 'btn', id: 'btn-back', onclick: undo, disabled: !ctx.history.length, title: 'Reopen the previous task (Backspace)' }, 'Back ', h('kbd', {}, 'Bksp'));
+    const submitBtn = h('button', { type: 'button', class: 'btn primary big', id: 'btn-submit', onclick: submit, disabled: ctx.readOnly, title: tr('runner.submit.title') }, tr('runner.submit'), ' ', h('kbd', {}, 'Enter'));
+    const skipBtn = h('button', { type: 'button', class: 'btn', id: 'btn-skip', onclick: skip, disabled: task.status !== 'open', title: tr('runner.skip.title') }, tr('runner.skip'), ' ', h('kbd', {}, 'S'));
+    const backBtn = h('button', { type: 'button', class: 'btn', id: 'btn-back', onclick: undo, disabled: !ctx.history.length, title: tr('runner.back.title') }, tr('runner.back'), ' ', h('kbd', {}, 'Bksp'));
     const message = h('div', { class: 'msg-line', id: 'msg-line', role: 'status' });
     view.message = message;
     const t = task.payload;
+    const shownTitle = said(t, 'title') || titleOf(task.type);
+    const statusText = trOr(`runner.status.${task.status}`, task.status);
+    // an evidence line: its label and, where the value is a sentence, the value, by key where the task carries one
+    const evidenceLabel = (k) => { const key = (t.evidence_keys || {})[k]; return language() !== 'en' && key ? trOr(key, k.replace(/_/g, ' ')) : k.replace(/_/g, ' '); };
+    const evidenceValue = (k, v) => {
+      const key = (t.evidence_values || {})[k];
+      if (language() !== 'en' && Array.isArray(key)) return trOr(key[0], String(v), filled(key[1]));
+      return typeof v === 'number' ? (Number.isInteger(v) ? v : +v.toFixed(3)) : String(v);
+    };
     const info = h('header', { class: 'task-info' },
       h('div', { class: 'task-title-row' },
-        h('h1', {}, t.title || titleOf(task.type)),
+        h('h1', {}, shownTitle),
         h('span', { class: 'chip' }, `#${task.id}`), h('span', { class: 'chip' }, titleOf(task.type)),
-        task.status !== 'open' ? h('span', { class: `chip st-${task.status}` }, task.status) : null,
-        t.time_seconds !== null && t.time_seconds !== undefined ? h('span', { class: 'chip', title: 'Recording time' }, `t=${fmtDuration(t.time_seconds)}`) : null,
-        h('span', { class: 'chip', title: 'Priority' }, `prio ${Number(task.priority).toFixed(1)}`)),
-      h('p', { class: 'question' }, t.question || (ctx.taxonomy[task.type] || {}).question || ''),
-      t.why ? h('p', { class: 'why' }, h('strong', {}, 'Why the machine could not decide: '), t.why) : null,
-      t.evidence && Object.keys(t.evidence).length ? h('dl', { class: 'evidence' }, Object.entries(t.evidence).map(([k, v]) => h('div', {}, h('dt', {}, k.replace(/_/g, ' ')), h('dd', {}, typeof v === 'number' ? (Number.isInteger(v) ? v : +v.toFixed(3)) : String(v))))) : null,
-      task.status !== 'open' ? h('p', { class: 'warn-text' }, ctx.readOnly ? `This task is ${task.status}; its answer is already part of a round and cannot be changed here.` : `Already answered by ${task.answered_by || 'someone'}; submitting replaces that answer.`) : null);
+        task.status !== 'open' ? h('span', { class: `chip st-${task.status}` }, statusText) : null,
+        t.time_seconds !== null && t.time_seconds !== undefined ? h('span', { class: 'chip', title: tr('runner.time.title') }, `t=${fmtDuration(t.time_seconds)}`) : null,
+        h('span', { class: 'chip', title: tr('runner.prio.title') }, tr('runner.prio', { n: Number(task.priority).toFixed(1) }))),
+      h('p', { class: 'question' }, questionOf(task)),
+      t.why ? h('p', { class: 'why' }, h('strong', {}, tr('runner.why')), said(t, 'why')) : null,
+      t.evidence && Object.keys(t.evidence).length ? h('dl', { class: 'evidence' }, Object.entries(t.evidence).map(([k, v]) => h('div', {}, h('dt', {}, evidenceLabel(k)), h('dd', {}, evidenceValue(k, v))))) : null,
+      task.status !== 'open' ? h('p', { class: 'warn-text' }, ctx.readOnly ? tr('runner.readonly', { status: statusText }) : tr('runner.answeredBy', { who: task.answered_by || tr('runner.someone') })) : null);
     stage.replaceChildren(h('article', { class: `task ui-${task.ui}`, dataset: { taskId: task.id, ui: task.ui } },
       info, view.el,
       h('footer', { class: 'actions' }, view.outcome || null, message, notes, h('div', { class: 'action-buttons' }, backBtn, skipBtn, submitBtn))));
-    setChildren(keybar, [...(view.hints || []), ['Enter', 'submit'], ['S', 'skip'], ['Bksp', 'undo previous'], ['C', 'room view'], ...(shiftBox.hidden ? [] : [[', .', 'earlier / later']]), ['/', 'notes'], ['?', 'help']]
+    setChildren(keybar, [...(view.hints || []), ['Enter', tr('runner.hint.submit')], ['S', tr('runner.hint.skip')], ['Bksp', tr('runner.hint.undo')], ['C', tr('runner.hint.room')], ...(shiftBox.hidden ? [] : [[', .', tr('runner.hint.shift')]]), ['/', tr('runner.hint.notes')], ['?', tr('runner.hint.help')]]
       .map(([k, l]) => h('span', { class: 'hint' }, h('kbd', {}, k), ' ', l)));
     const answer = restoreAnswer || (task.status === 'answered' ? task.answer : null);
     if (answer && view.restore) { view.restore(answer); if (answer.notes) notes.value = answer.notes; }
     else if (!answer && task.status === 'open' && view.prefill && task.known_flags) view.prefill(task.known_flags);
     window.scrollTo(0, 0);
-    document.title = `#${task.id} ${t.title || ''} - Data Engine`;
+    document.title = `#${task.id} ${shownTitle || ''} - Data Engine`;
     if (task.status === 'open' || task.status === 'answered') preloadNext(task);
   }
 
@@ -268,7 +300,7 @@ export async function renderRunner(root, id) {
     try {
       await api(`/api/datasets/${q}/tasks/${task.id}/answer`, { method: 'POST', body: { answer, user: reviewer() } });
       ctx.answered++; ctx.history.push({ id: task.id, kind: 'answered' });
-      toast(`#${task.id} saved`, 'ok', 1200);
+      toast(tr('runner.toast.saved', { id: task.id }), 'ok', 1200);
       ctx.busy = false;
       await loadNext(task.id, { usePrefetch: true });
     } catch (e) {
@@ -285,7 +317,7 @@ export async function renderRunner(root, id) {
     try {
       await api(`/api/datasets/${q}/tasks/${task.id}/skip`, { method: 'POST' });
       ctx.skipped++; ctx.history.push({ id: task.id, kind: 'skipped' });
-      toast(`#${task.id} skipped`, 'info', 1000);
+      toast(tr('runner.toast.skipped', { id: task.id }), 'info', 1000);
       ctx.busy = false;
       await loadNext(task.id, { usePrefetch: true });
     } catch (e) { ctx.busy = false; toast(e.message, 'error'); }
@@ -294,7 +326,7 @@ export async function renderRunner(root, id) {
   async function undo() {
     if (ctx.busy) return;
     const last = ctx.history[ctx.history.length - 1];
-    if (!last) return toast('Nothing to undo in this session', 'info');
+    if (!last) return toast(tr('runner.toast.nothingToUndo'), 'info');
     ctx.busy = true;
     try {
       const before = await api(`/api/datasets/${q}/tasks/${last.id}`);
@@ -304,7 +336,7 @@ export async function renderRunner(root, id) {
       ctx.busy = false;
       const reopened = await api(`/api/datasets/${q}/tasks/${last.id}`);
       show(reopened, before.answer);
-      toast(`#${last.id} reopened`, 'info', 1200);
+      toast(tr('runner.toast.reopened', { id: last.id }), 'info', 1200);
       fetchNext(null).then(takeCounts).catch(() => {});
     } catch (e) { ctx.busy = false; toast(e.message, 'error'); }
   }
@@ -328,14 +360,14 @@ export async function renderRunner(root, id) {
   function toggleHelp(force) {
     if (helpNode) { helpNode.remove(); helpNode = null; if (!force) return; }
     if (force === false) return;
-    const rows = [...(ctx.view && ctx.view.help ? ctx.view.help : []), ['Enter', 'Submit the answer'], ['S', 'Skip this task'], ['Backspace / Z', 'Reopen the previous task (answer prefilled)'],
-      ['C', 'Toggle room view (whole frame with the box) for all images'], ['L', 'Toggle hover magnifier'],
-      [', / .', 'All images 0.1 s earlier / later, each along the tracklet of its person (< / > one second, ; back to the moment)'], ['/', 'Focus notes (Esc leaves)'], ['?', 'This help']];
-    helpNode = h('div', { class: 'overlay', role: 'dialog', 'aria-label': 'Keyboard help', onclick: () => toggleHelp() },
-      h('div', { class: 'help-card', onclick: (e) => e.stopPropagation() }, h('h2', {}, 'Keyboard'),
+    const rows = [...(ctx.view && ctx.view.help ? ctx.view.help : []), ['Enter', tr('runner.help.submit')], ['S', tr('runner.help.skip')], ['Backspace / Z', tr('runner.help.undo')],
+      ['C', tr('runner.help.room')], ['L', tr('runner.help.lens')],
+      [', / .', tr('runner.help.shift')], ['/', tr('runner.help.notes')], ['?', tr('runner.help.help')]];
+    helpNode = h('div', { class: 'overlay', role: 'dialog', 'aria-label': tr('runner.keys.title'), onclick: () => toggleHelp() },
+      h('div', { class: 'help-card', onclick: (e) => e.stopPropagation() }, h('h2', {}, tr('runner.help.title')),
         h('table', {}, rows.map(([k, d]) => h('tr', {}, h('th', {}, h('kbd', {}, k)), h('td', {}, d)))),
-        h('p', { class: 'muted' }, '"Unsure" is always a valid, recorded answer and is never penalized. Prefer it over guessing.'),
-        h('button', { class: 'btn', type: 'button', onclick: () => toggleHelp() }, 'Close (Esc)')));
+        h('p', { class: 'muted' }, tr('runner.help.unsure')),
+        h('button', { class: 'btn', type: 'button', onclick: () => toggleHelp() }, tr('runner.close'))));
     document.body.append(helpNode);
   }
 
@@ -375,7 +407,7 @@ export async function renderRunner(root, id) {
     if (wanted) await loadTask(Number(wanted));
     else if (first.task) { show(first.task); }
     else showEmpty();
-  } catch (e) { stage.replaceChildren(h('div', { class: 'panel error-box', role: 'alert' }, `Cannot load tasks: ${e.message}`)); }
+  } catch (e) { stage.replaceChildren(h('div', { class: 'panel error-box', role: 'alert' }, tr('runner.loadError', { message: e.message }))); }
 }
 
 // ====================================================================== images
@@ -389,7 +421,7 @@ function closeLightbox() { if (lightbox) { lightbox.remove(); lightbox = null; }
 function openLightbox(ctx, panel, full) {
   closeLightbox();
   let showFull = full;
-  const img = h('img', { alt: 'Enlarged evidence image' });
+  const img = h('img', { alt: tr('runner.lightbox.alt') });
   const layer = skeletonLayer(img);
   const stage = h('div', { class: 'lightbox-stage' }, img, layer.svg);
   const set = () => {
@@ -397,14 +429,14 @@ function openLightbox(ctx, panel, full) {
     layer.load(panelOverlayUrl(ctx.id, panel, opts));
     img.onload = () => layer.ready();
     img.src = panelUrl(ctx.id, panel, opts);
-    toggle.textContent = showFull ? 'Show crop' : 'Show room';
+    toggle.textContent = showFull ? tr('runner.lightbox.crop') : tr('runner.lightbox.room');
   };
   const toggle = h('button', { type: 'button', class: 'btn small', onclick: (e) => { e.stopPropagation(); showFull = !showFull; set(); } });
   stage.addEventListener('mousemove', (e) => layer.setHidden(layer.over(e.clientX, e.clientY)));
   stage.addEventListener('mouseleave', () => layer.setHidden(false));
-  lightbox = h('div', { class: 'overlay lightbox', role: 'dialog', 'aria-label': 'Enlarged image', onclick: closeLightbox },
-    h('div', { class: 'lightbox-bar' }, h('span', {}, `${panel.camera}  frame ${panel.frame} ${panel.label || ''}`), toggle,
-      h('button', { type: 'button', class: 'btn small', onclick: closeLightbox }, 'Close (Esc)')), stage);
+  lightbox = h('div', { class: 'overlay lightbox', role: 'dialog', 'aria-label': tr('runner.lightbox.aria'), onclick: closeLightbox },
+    h('div', { class: 'lightbox-bar' }, h('span', {}, tr('runner.lightbox.caption', { camera: panel.camera, frame: panel.frame, label: panel.label || '' })), toggle,
+      h('button', { type: 'button', class: 'btn small', onclick: closeLightbox }, tr('runner.close'))), stage);
   set();
   document.body.append(lightbox);
 }
@@ -486,11 +518,11 @@ function panelFigure(ctx, panel, o = {}) {
   // ``shown`` is the panel as displayed: ``panel`` itself, or the same view moved in time by the slider.
   let shown = panel, shift = 0, timeline = null, sharp = true;
   const shiftTag = h('span', { class: 'shift-tag', hidden: true });
-  const img = h('img', { alt: `${panel.camera} frame ${panel.frame}${panel.label ? ', ' + panel.label : ''}`, draggable: 'false', class: 'loading' });
+  const img = h('img', { alt: tr('runner.fig.alt', { camera: panel.camera, frame: panel.frame, label: panel.label ? ', ' + panel.label : '' }), draggable: 'false', class: 'loading' });
   const layer = skeletonLayer(img), svg = layer.svg;
-  const roomBtn = h('button', { type: 'button', class: 'fig-btn', title: 'Toggle room view for this image', 'aria-label': 'Toggle room view for this image', 'aria-pressed': String(full),
+  const roomBtn = h('button', { type: 'button', class: 'fig-btn', title: tr('runner.fig.room'), 'aria-label': tr('runner.fig.room'), 'aria-pressed': String(full),
     onclick: (e) => { e.stopPropagation(); fig.setFull(!full); } }, '▣');
-  const zoomBtn = h('button', { type: 'button', class: 'fig-btn zoom', title: 'Enlarge', 'aria-label': 'Enlarge image', onclick: (e) => { e.stopPropagation(); openLightbox(ctx, shown, full); } }, '⤢');
+  const zoomBtn = h('button', { type: 'button', class: 'fig-btn zoom', title: tr('runner.fig.enlarge'), 'aria-label': tr('runner.fig.enlargeAria'), onclick: (e) => { e.stopPropagation(); openLightbox(ctx, shown, full); } }, '⤢');
   const fig = h('figure', { class: `pfig ${o.cls || ''}` }, img, svg, shiftTag, o.noButtons ? null : [roomBtn, zoomBtn]);
 
   // ``quick``: only the first, smaller image (the slider is moving). ``soft``: keep the image on screen until
@@ -533,7 +565,7 @@ function panelFigure(ctx, panel, o = {}) {
       if (step.k) {
         next = { ...panel, frame: step.frame, box: step.box || panel.box, highlight: step.key ? [step.key] : [] };
         tracked = !!step.key || !(panel.highlight || []).length;
-        text = `${step.k > 0 ? '+' : '−'}${(Math.abs(step.k) * (data.step_seconds || 0.1)).toFixed(1)} s${tracked ? '' : ' · not tracked'}`;
+        text = `${step.k > 0 ? '+' : '−'}${(Math.abs(step.k) * (data.step_seconds || 0.1)).toFixed(1)} s${tracked ? '' : tr('runner.fig.notTracked')}`;
       }
     }
     shiftTag.textContent = text; shiftTag.hidden = !text;
@@ -595,7 +627,8 @@ const BUILDERS = {
 // different person starts (several are possible), and for a change after the first, optionally who it is: an
 // earlier person again, or nobody seen before. Single crops can be taken out: unclear, not a person, two
 // people in one pose. (validate.strip_segments mirrors segments() below.)
-const STRIP_MARKS = { unclear: ['X', 'unclear', 'Unclear'], not_person: ['N', 'not a person', 'Not a person'], mixed: ['M', 'two people in one pose', 'Two people in one pose'] };
+const STRIP_MARKS = { unclear: ['X', tr('runner.mark.unclear'), tr('runner.mark.unclear.cap')], not_person: ['N', tr('runner.mark.notPerson'), tr('runner.mark.notPerson.cap')],
+  mixed: ['M', tr('runner.mark.mixed'), tr('runner.mark.mixed.cap')] };
 const PERSON_COLORS = ['', 'var(--diff)', '#e0b34a', '#6fb3ff', '#c58bff', '#5fd3c4', '#ff9d6f', '#9be06f'];
 
 function buildStrip(ctx, task, sizes) {
@@ -623,7 +656,7 @@ function buildStrip(ctx, task, sizes) {
     const badge = h('span', { class: 'num-badge' }, i + 1);
     const state = h('span', { class: 'crop-state' });
     const who = h('div', { class: 'crop-who', style: { display: 'flex', gap: '4px', justifyContent: 'center', flexWrap: 'wrap', padding: '0 2px 3px' }, onclick: (e) => e.stopPropagation() });
-    const card = h('div', { class: 'crop', role: 'button', tabindex: '0', 'aria-label': `Crop ${i + 1}`,
+    const card = h('div', { class: 'crop', role: 'button', tabindex: '0', 'aria-label': tr('runner.strip.crop', { n: i + 1 }),
       onclick: (e) => { if (e.target.closest('.fig-btn')) return; clickCrop(i, e.shiftKey); },
       onkeydown: (e) => { if (e.key === ' ') { e.preventDefault(); clickCrop(i, e.shiftKey); } } },
       panelFigure(ctx, { ...panel, label: panel.label || '' }, { lo: sizes.lo, hi: sizes.hi, clickZoom: false }), badge, state, who);
@@ -631,16 +664,16 @@ function buildStrip(ctx, task, sizes) {
     return card;
   });
   const status = h('div', { class: 'strip-status', 'aria-live': 'polite' });
-  const modes = [['switch', 'a different person starts here', 'B'], ...Object.entries(STRIP_MARKS).map(([kind, [key, , label]]) => [kind, label.toLowerCase(), key])];
+  const modes = [['switch', tr('runner.strip.mode.switch'), 'B'], ...Object.entries(STRIP_MARKS).map(([kind, [key, , label]]) => [kind, label.toLowerCase(), key])];
   const modeBtns = modes.map(([mode, label, key]) => h('button', { type: 'button', class: 'btn small', 'aria-pressed': 'false', dataset: { mode },
     onclick: () => { s.mode = mode; refresh(); } }, label, ' ', kbd(key)));
-  const modeRow = h('div', { class: 'seg', role: 'group', 'aria-label': 'What a click on a crop marks' }, h('span', { class: 'muted small', style: { alignSelf: 'center', marginRight: '6px' } }, 'A click marks:'), modeBtns);
-  const resetBtn = h('button', { type: 'button', class: 'btn', onclick: () => { s.switches.clear(); s.who = {}; s.unsureAll = false; refresh(); } }, 'All the same person ', kbd('0'));
-  const unsureBtn = h('button', { type: 'button', class: 'btn', 'aria-pressed': 'false', onclick: () => toggleUnsure() }, 'Unsure about this strip ', kbd('U'));
+  const modeRow = h('div', { class: 'seg', role: 'group', 'aria-label': tr('runner.strip.modeAria') }, h('span', { class: 'muted small', style: { alignSelf: 'center', marginRight: '6px' } }, tr('runner.strip.clickMarks')), modeBtns);
+  const resetBtn = h('button', { type: 'button', class: 'btn', onclick: () => { s.switches.clear(); s.who = {}; s.unsureAll = false; refresh(); } }, tr('runner.strip.allSame'), ' ', kbd('0'));
+  const unsureBtn = h('button', { type: 'button', class: 'btn', 'aria-pressed': 'false', onclick: () => toggleUnsure() }, tr('runner.strip.unsure'), ' ', kbd('U'));
 
   function toggleUnsure() { s.unsureAll = !s.unsureAll; if (s.unsureAll) { s.switches.clear(); s.who = {}; } refresh(); }
   function toggleSwitch(i) {
-    if (i === 0) { toast('Crop 1 is the reference; mark each crop at which a different person starts', 'info'); return; }
+    if (i === 0) { toast(tr('runner.strip.firstIsReference'), 'info'); return; }
     if (s.switches.has(i)) { s.switches.delete(i); delete s.who[i]; } else s.switches.add(i);
     s.unsureAll = false;
   }
@@ -653,12 +686,12 @@ function buildStrip(ctx, task, sizes) {
   // Who the person is that starts at a change after the first: cycles not said -> an earlier person -> new.
   function cycleWho(i) {
     const seg = segments().find((g) => i >= g.start && i < g.stop);
-    if (!seg || !seg.options.length) { toast('Only a change after the first one can be an earlier person again', 'info', 1800); return; }
+    if (!seg || !seg.options.length) { toast(tr('runner.strip.onlyLater'), 'info', 1800); return; }
     const choices = [undefined, ...seg.options, 'new'];
     const next = choices[(choices.indexOf(s.who[seg.start]) + 1) % choices.length];
     if (next === undefined) delete s.who[seg.start]; else s.who[seg.start] = next;
   }
-  const personText = (g) => `person ${g.person}${g.said === 'back' ? ' again' : g.said === 'new' ? ', not seen before' : ''}`;
+  const personText = (g) => tr(g.said === 'back' ? 'runner.strip.personAgain' : g.said === 'new' ? 'runner.strip.personNew' : 'runner.strip.person', { n: g.person });
   function refresh() {
     const segs = segments();
     cards.forEach((card, i) => {
@@ -669,9 +702,9 @@ function buildStrip(ctx, task, sizes) {
       card.style.borderColor = mark || s.cursor === i ? '' : color;
       card.style.boxShadow = starts ? `0 0 0 3px ${color || 'var(--line2)'}` : '';
       card._state.style.color = mark ? '' : color;
-      card._state.textContent = mark ? STRIP_MARKS[mark][1] : !s.switches.size ? (i === 0 ? 'reference' : 'same') : starts ? `${personText(seg)} - starts here` : personText(seg);
+      card._state.textContent = mark ? STRIP_MARKS[mark][1] : !s.switches.size ? (i === 0 ? tr('runner.strip.reference') : tr('runner.strip.same')) : starts ? tr('runner.strip.startsHere', { who: personText(seg) }) : personText(seg);
       card.setAttribute('aria-pressed', String(s.switches.has(i)));
-      const choices = starts && seg.options.length ? [...seg.options.map((person) => [person, `person ${person} again`]), ['new', 'not seen before'], [undefined, 'not said']] : [];
+      const choices = starts && seg.options.length ? [...seg.options.map((person) => [person, tr('runner.strip.personAgain', { n: person })]), ['new', tr('runner.strip.notSeenBefore')], [undefined, tr('runner.strip.notSaid')]] : [];
       setChildren(card._who, choices.map(([value, label]) => h('button', { type: 'button', class: `btn small ${s.who[i] === value ? 'active' : ''}`, 'aria-pressed': String(s.who[i] === value),
         onclick: (e) => { e.stopPropagation(); if (value === undefined) delete s.who[i]; else s.who[i] = value; refresh(); } }, label)));
     });
@@ -683,11 +716,12 @@ function buildStrip(ctx, task, sizes) {
     const people = new Set(segs.map((g) => g.person)).size;
     const unsaid = segs.some((g) => g.options.length && g.said === 'switch');
     status.className = `strip-status ${s.unsureAll ? 'unsure' : s.switches.size ? 'break' : 'same'}`;
-    status.textContent = (s.unsureAll ? 'Answer: unsure about this strip.'
-      : !s.switches.size ? 'Answer: all crops show the same person.'
-        : `Answer: ${s.switches.size} change${s.switches.size > 1 ? 's' : ''} of person, ${people} ${unsaid ? 'or fewer ' : ''}people - ` + segs.map((g) => `crop${g.stop - g.start > 1 ? `s ${g.start + 1}-${g.stop}` : ` ${g.start + 1}`}: ${personText(g)}`).join('; ') + '.'
-          + (unsaid ? ' Where a later change is an earlier person again, say so on that crop (W); otherwise only the change itself is recorded.' : ''))
-      + (marked ? ` Taken out: ${marked}.` : '');
+    status.textContent = (s.unsureAll ? tr('runner.strip.answer.unsure')
+      : !s.switches.size ? tr('runner.strip.answer.same')
+        : trn('runner.strip.answer.changes', s.switches.size, { people, orFewer: unsaid ? tr('runner.strip.orFewer') : '',
+          list: segs.map((g) => (g.stop - g.start > 1 ? tr('runner.strip.crops', { a: g.start + 1, b: g.stop, who: personText(g) }) : tr('runner.strip.cropOne', { a: g.start + 1, who: personText(g) }))).join('; ') })
+          + (unsaid ? tr('runner.strip.sayWho') : ''))
+      + (marked ? tr('runner.takenOut', { list: marked }) : '');
   }
   const el = h('section', { class: 'strip-ui' },
     h('div', { class: 'strip-grid', style: { '--min': n <= 4 ? '260px' : n <= 8 ? '190px' : '140px' } }, cards),
@@ -697,10 +731,10 @@ function buildStrip(ctx, task, sizes) {
   const indices = (kind) => Object.keys(s.marks).filter((i) => s.marks[i] === kind).map(Number).sort((a, b) => a - b);
   return {
     el,
-    hints: [['2-9', 'a different person starts at that crop (several can)'], ['0', 'all same'], ['U', 'unsure'], ['←→', 'move'], ['B', 'change here'], ['W', 'who it is'], ['X N M', 'unclear / not a person / two people in one pose'], ['Shift+click', 'unclear']],
-    help: [['2 ... 9', 'Mark (or unmark) that crop as the first of a different person; mark every change in the strip'], ['← → / B', 'Move the cursor / mark a change at the cursor'],
-      ['W', 'For a change after the first: who starts there - an earlier person again, someone not seen before, or not said'],
-      ['X / N / M', 'Take the cursor crop out: unclear / not a person / two people in one pose'], ['0', 'Reset: all the same person'], ['U', 'Unsure about the whole strip'], ['Shift+click', 'Toggle unclear on a crop']],
+    hints: [['2-9', tr('runner.strip.hint.digits')], ['0', tr('runner.strip.hint.allSame')], ['U', tr('runner.hint.unsure')], ['←→', tr('runner.strip.hint.move')], ['B', tr('runner.strip.hint.change')], ['W', tr('runner.strip.hint.who')], ['X N M', tr('runner.strip.hint.marks')], ['Shift+click', tr('runner.mark.unclear')]],
+    help: [['2 ... 9', tr('runner.strip.help.digits')], ['← → / B', tr('runner.strip.help.move')],
+      ['W', tr('runner.strip.help.who')],
+      ['X / N / M', tr('runner.strip.help.marks')], ['0', tr('runner.strip.help.reset')], ['U', tr('runner.strip.help.unsure')], ['Shift+click', tr('runner.strip.help.shiftClick')]],
     onKey(e) {
       if (/^[0-9]$/.test(e.key) && !e.shiftKey) {
         if (e.key === '0') { s.switches.clear(); s.who = {}; s.unsureAll = false; refresh(); return true; }
@@ -721,7 +755,7 @@ function buildStrip(ctx, task, sizes) {
     check() {
       // A server from before several changes and the new marks existed would refuse them or lose them.
       const needs = s.switches.size > 1 || Object.values(s.marks).some((kind) => kind !== 'unclear');
-      if (needs && (ctx.answerModel || 1) < 5) return 'This web server runs an older version of the engine than this page and would refuse or lose parts of the answer. Restart it (data-engine serve), reload this page, then answer.';
+      if (needs && (ctx.answerModel || 1) < 5) return tr('runner.oldServer');
       return null;
     },
     answer() {
@@ -747,13 +781,13 @@ function buildStrip(ctx, task, sizes) {
 // images that remain - and 'bad pose' leaves it in and reports the keypoints (taxonomy.IMAGE_FLAGS).
 // 'Unsure' records nothing about the image: too little is visible to tell whether it belongs.
 const IMAGE_FLAGS = [
-  ['other_person', 'X', 'Someone else', 'not the person the rest of this group shows'],
-  ['mixed', 'M', 'Two people in one pose', 'the skeleton takes joints from two people'],
-  ['not_person', 'N', 'Not a person', 'reflection, poster, equipment'],
-  ['unsure', 'Q', 'Unsure', 'too little visible to tell - nothing is recorded about it'],
+  ['other_person', 'X', tr('runner.flag.other.cap'), tr('runner.flag.other.hint')],
+  ['mixed', 'M', tr('runner.mark.mixed.cap'), tr('runner.flag.mixed.hint')],
+  ['not_person', 'N', tr('runner.mark.notPerson.cap'), tr('runner.flag.notPerson.hint')],
+  ['unsure', 'Q', tr('runner.unsure.cap'), tr('runner.flag.unsure.hint')],
 ];
 const FLAG_KEYS = { x: 'other_person', m: 'mixed', n: 'not_person', q: 'unsure' };
-const FLAG_TEXT = { other_person: 'someone else', mixed: 'two people in one pose', not_person: 'not a person', unsure: 'unsure' };
+const FLAG_TEXT = { other_person: tr('runner.flag.other'), mixed: tr('runner.mark.mixed'), not_person: tr('runner.mark.notPerson'), unsure: tr('runner.hint.unsure') };
 let closeFlagMenu = null;
 // A click that closes the enlarged image is not a click on the page under it.
 document.addEventListener('click', (e) => { if (closeFlagMenu && !(e.target.closest && e.target.closest('.lightbox'))) closeFlagMenu(); });
@@ -779,7 +813,8 @@ function buildReference(ctx, task, sizes) {
   // A swap check always takes several: both candidates can show the reference's person (two tracks on one person).
   const isSwap = task.type === 'swap_check' || candidates.some((c) => c.continuation);
   const multiple = isSwap || (p.multiple !== undefined ? !!p.multiple : task.type === 'reidentify');
-  const cannotBoth = p.cannot_both || [];
+  // each pair with the key of its reason, where the task carries one (a list beside the pairs: cannot_both_keys)
+  const cannotBoth = (p.cannot_both || []).map((pair, i) => ({ ...pair, why_key: (p.cannot_both_keys || [])[i] }));
   const texts = p.texts || {};
   const keyOf = (panel) => (panel.highlight && panel.highlight[0]) || null;
   const groups = {};
@@ -843,10 +878,10 @@ function buildReference(ctx, task, sizes) {
     const item = (label, hint, on, act, k) => h('button', { type: 'button', class: `flag-item ${on ? 'on' : ''}`, role: 'menuitemcheckbox', 'aria-checked': String(!!on),
       onclick: (e) => { e.stopPropagation(); act(); closeMenu(); } }, h('span', { class: 'flag-label' }, label), h('span', { class: 'flag-hint' }, hint), h('kbd', {}, k));
     menu = h('div', { class: 'flag-menu', role: 'menu', dataset: { key }, onclick: (e) => e.stopPropagation() },
-      h('div', { class: 'flag-head' }, 'Take this image out of its group'),
+      h('div', { class: 'flag-head' }, tr('runner.flag.head')),
       IMAGE_FLAGS.filter(([flag]) => !(flag === 'other_person' && alone)).map(([flag, k, label, hint]) => item(label, hint, cur.exclude === flag, () => setFlag(key, flag), k)),
-      h('div', { class: 'flag-head' }, 'Or keep it, and report'),
-      item('Bad pose', 'right person, keypoints wrong', !!cur.bad_pose, () => toggleBad(key), 'P'));
+      h('div', { class: 'flag-head' }, tr('runner.flag.keep')),
+      item(tr('runner.flag.badPose.cap'), tr('runner.flag.badPose.hint'), !!cur.bad_pose, () => toggleBad(key), 'P'));
     wrap.append(menu);
   }
   function tile(panel, gid) {
@@ -854,7 +889,7 @@ function buildReference(ctx, task, sizes) {
     const fig = panelFigure(ctx, panel, { lo: sizes.lo, hi: sizes.hi });
     if (!key) return fig;
     const state = h('div', { class: 'img-state' });
-    const flagBtn = h('button', { type: 'button', class: 'flag-btn', title: 'Flag this image: someone else (X), two people in one pose (M), not a person (N), unsure (Q), bad pose (P)', 'aria-label': 'Flag this image', 'aria-haspopup': 'menu',
+    const flagBtn = h('button', { type: 'button', class: 'flag-btn', title: tr('runner.flag.imageTitle'), 'aria-label': tr('runner.flag.imageAria'), 'aria-haspopup': 'menu',
       onclick: (e) => { e.stopPropagation(); openMenu(key, gid, wrap); } }, '⚑');
     const wrap = h('div', { class: 'img-tile', dataset: { key } }, fig, flagBtn, state);
     wrap.addEventListener('mouseenter', () => { hovered = { key, gid }; });
@@ -865,7 +900,8 @@ function buildReference(ctx, task, sizes) {
   const images = (panels, gid) => h('div', { class: 'panel-row' }, (panels || []).map((panel) => tile(panel, gid)));
 
   // ---- answers
-  const LABEL = mode === 'duplicate' ? { same: 'One person', different: 'Two people', unsure: 'Unsure' } : { same: 'Same', different: 'Different', unsure: 'Unsure' };
+  const LABEL = mode === 'duplicate' ? { same: tr('runner.ref.onePerson'), different: tr('runner.ref.twoPeople'), unsure: tr('runner.unsure.cap') }
+    : { same: tr('runner.ref.same'), different: tr('runner.ref.different'), unsure: tr('runner.unsure.cap') };
   const CYCLE = [null, 'same', 'different', 'unsure'];
   const cardEls = candidates.map((c, idx) => {
     const id = String(c.id);
@@ -875,35 +911,35 @@ function buildReference(ctx, task, sizes) {
     const preNote = preselect && id in offered ? h('div', { class: 'preselect-note', role: 'note' }) : null;
     const card = h('div', { class: 'cand', dataset: { cand: id } },
       preNote,
-      h('div', { class: 'cand-head' }, h('span', { class: 'num-badge' }, idx + 1), h('strong', {}, `${id}`), h('span', { class: 'muted cap' }, c.caption || ''),
-        c.track !== null && c.track !== undefined ? h('span', { class: 'chip small' }, `track ${c.track}`) : null),
+      h('div', { class: 'cand-head' }, h('span', { class: 'num-badge' }, idx + 1), h('strong', {}, `${id}`), h('span', { class: 'muted cap' }, said(c, 'caption') || ''),
+        c.track !== null && c.track !== undefined ? h('span', { class: 'chip small' }, tr('runner.track', { n: c.track })) : null),
       images(c.panels, id),
-      h('div', { class: 'cand-controls' }, h('div', { class: 'seg', role: 'group', 'aria-label': `Is ${id} the same person as ${refId}?` }, buttons), note));
+      h('div', { class: 'cand-controls' }, h('div', { class: 'seg', role: 'group', 'aria-label': tr('runner.ref.isSameAria', { id, ref: refId }) }, buttons), note));
     card._buttons = buttons; card._note = note; card._pre = preNote;
     return card;
   });
-  const verdictBtns = mode !== 'person' ? [] : [['person', 'Real person', 'same'], ['not_person', 'Not a person', 'different'], ['unsure', 'Unsure', 'unsure']].map(([v, label, cls]) =>
+  const verdictBtns = mode !== 'person' ? [] : [['person', tr('runner.ref.realPerson'), 'same'], ['not_person', tr('runner.mark.notPerson.cap'), 'different'], ['unsure', tr('runner.unsure.cap'), 'unsure']].map(([v, label, cls]) =>
     h('button', { type: 'button', class: `choice ${cls}`, 'aria-pressed': 'false', dataset: { value: v }, onclick: () => { s.verdict = s.verdict === v ? null : v; refresh(); } }, label));
   // Better, in order: the box holds the whole person and no one else; then, if both do, the better keypoints.
-  const betterHint = '1. Whole person in the box, no one else · 2. If both, better keypoints · Keypoints still wrong? Also flag Bad pose (P)';
+  const betterHint = tr('runner.ref.betterHint');
   // The letter of a pose's label chooses it, while the row is shown. A label whose letter this view already uses
   // (X M N Q P flag an image, U is unsure; the runner has S Z C L) is not offered: those keys keep their meaning.
   const betterKey = (label) => { const k = String(label).toLowerCase(); return k.length === 1 && /[a-z]/.test(k) && !'xmnqpuszcl'.includes(k) ? k : null; };
   const betterKeys = {};
-  const betterBtns = mode !== 'duplicate' || !ids.length ? [] : [[refId, `${refId} is better`], [ids[0], `${ids[0]} is better`], ['equal', 'No difference']].map(([v, label]) => {
+  const betterBtns = mode !== 'duplicate' || !ids.length ? [] : [[refId, tr('runner.ref.isBetter', { id: refId })], [ids[0], tr('runner.ref.isBetter', { id: ids[0] })], ['equal', tr('runner.ref.noDifference')]].map(([v, label]) => {
     const k = v === 'equal' ? null : betterKey(v);
     if (k && !(k in betterKeys)) betterKeys[k] = v;
-    return h('button', { type: 'button', class: 'choice better', 'aria-pressed': 'false', title: k ? `${betterHint} · Key: ${k.toUpperCase()}` : betterHint, dataset: { value: v }, onclick: () => { s.better = v; refresh(); } },
+    return h('button', { type: 'button', class: 'choice better', 'aria-pressed': 'false', title: k ? tr('runner.ref.betterKey', { hint: betterHint, key: k.toUpperCase() }) : betterHint, dataset: { value: v }, onclick: () => { s.better = v; refresh(); } },
       label, betterKeys[k] === v ? [' ', h('kbd', {}, k.toUpperCase())] : null);
   });
   const betterKeyList = Object.keys(betterKeys).map((k) => k.toUpperCase()).join(' / ');
-  const betterRow = betterBtns.length ? h('div', { class: 'better-row' }, h('span', {}, 'They are one person. Which is better?'),
-    h('div', { class: 'seg', role: 'group', 'aria-label': 'Which pose is better' }, betterBtns),
+  const betterRow = betterBtns.length ? h('div', { class: 'better-row' }, h('span', {}, tr('runner.ref.whichBetter')),
+    h('div', { class: 'seg', role: 'group', 'aria-label': tr('runner.ref.whichBetterAria') }, betterBtns),
     h('div', { class: 'better-hint muted' }, betterHint)) : null;
-  const beforeBtns = !otherBefore ? [] : [['same', 'Same person', 'same'], ['different', 'Someone else', 'different'], ['unsure', 'Unsure', 'unsure']].map(([v, label, cls]) =>
+  const beforeBtns = !otherBefore ? [] : [['same', tr('runner.ref.samePerson'), 'same'], ['different', tr('runner.flag.other.cap'), 'different'], ['unsure', tr('runner.unsure.cap'), 'unsure']].map(([v, label, cls]) =>
     h('button', { type: 'button', class: `choice ${cls}`, 'aria-pressed': 'false', dataset: { value: v }, onclick: () => { s.otherBefore = s.otherBefore === v ? null : v; refresh(); } }, label));
-  const beforeRow = beforeBtns.length ? h('div', { class: 'better-row' }, h('span', {}, `${refId} is both candidates. Did track ${otherBefore.track} show this person before the moment too (these images)?`),
-    h('div', { class: 'seg', role: 'group', 'aria-label': `Did track ${otherBefore.track} show this person before the moment` }, beforeBtns)) : null;
+  const beforeRow = beforeBtns.length ? h('div', { class: 'better-row' }, h('span', {}, tr('runner.swap.beforeQuestion', { ref: refId, b: otherBefore.track })),
+    h('div', { class: 'seg', role: 'group', 'aria-label': tr('runner.swap.beforeAria', { b: otherBefore.track }) }, beforeBtns)) : null;
   const status = h('div', { class: 'cand-status', 'aria-live': 'polite' });
 
   // Swap check: what the two answers do together. Returns [text, what is still missing].
@@ -912,68 +948,69 @@ function buildReference(ctx, task, sizes) {
     const vStay = stay && live.includes(String(stay.id)) ? s.values[String(stay.id)] : null;
     const vOther = other && live.includes(String(other.id)) ? s.values[String(other.id)] : null;
     if (vStay === 'same' && vOther === 'same') {
-      const head = `${refId} is both: no swap, track ${a} stays on this person, and track ${b} shows the same person after this moment.`;
-      if (!otherBefore) return [`${head} Track ${b} is joined to this person.`, null];
-      if (!beforeAlive()) return [`${head} Track ${b} is joined to this person; no image of it before this moment is left, so nothing is recorded about its earlier part.`, null];
-      if (!s.otherBefore) return [null, `${refId} is both candidates: did track ${b} show this person before the moment too? Answer under the comparison images - Unsure is a valid answer.`];
-      if (s.otherBefore === 'same') return [`${head} It did before as well: one person tracked twice, and the two tracks are joined.`, null];
-      if (s.otherBefore === 'different') return [`${head} Before, track ${b} showed someone else: it is cut at this moment and only its later part is joined to this person.`, null];
-      return [`${head} Nothing is recorded about track ${b} before this moment.`, null];
+      const w = { ref: refId, a, b };
+      const head = tr('runner.swap.both', w);
+      if (!otherBefore) return [`${head}${tr('runner.swap.both.joined', w)}`, null];
+      if (!beforeAlive()) return [`${head}${tr('runner.swap.both.noImage', w)}`, null];
+      if (!s.otherBefore) return [null, tr('runner.swap.both.ask', w)];
+      if (s.otherBefore === 'same') return [`${head}${tr('runner.swap.both.same', w)}`, null];
+      if (s.otherBefore === 'different') return [`${head}${tr('runner.swap.both.different', w)}`, null];
+      return [`${head}${tr('runner.swap.both.unsure', w)}`, null];
     }
-    if (vStay === 'same') return [`No swap: track ${a} stays on this person.`, null];
-    const cut = `track ${a} did not stay on this person and is cut at this moment`;
-    if (vOther === 'same') return [vStay === 'different' ? `A swap: this person continues under the label ${b}; ${cut}.` : `${refId} continues under the label ${b} after this moment. Track ${a} is not cut, because its candidate was not judged different.`, null];
-    if (vStay === 'different') return [vOther === 'different' || !other ? `${refId} is neither: ${cut}.` : `${cut[0].toUpperCase()}${cut.slice(1)}. Nothing is recorded about track ${b}.`, null];
-    return ['The question stays open; every "different" is still recorded.', null];
+    const w = { ref: refId, a, b };
+    if (vStay === 'same') return [tr('runner.swap.none', w), null];
+    if (vOther === 'same') return [vStay === 'different' ? tr('runner.swap.swap', w) : tr('runner.swap.continues', w), null];
+    if (vStay === 'different') return [vOther === 'different' || !other ? tr('runner.swap.neither', w) : tr('runner.swap.cutOnly', w), null];
+    return [tr('runner.ref.staysOpenDifferent'), null];
   }
 
   const fill = (text, who, n) => String(text || '').replace('{ref}', refId).replace('{ids}', who || '').replace('{n}', n === undefined ? '' : n);
   // What this answer will do, in words; `warn` is what still has to be answered before it can be sent.
   function summary() {
-    const said = [];
+    const told = [];
     let warn = null;
-    for (const t of tiles) if (flagOf(t.key) === 'other_person' && !kept(t.gid).length) warn = `"Someone else" needs one image of ${t.gid} left as the person the others differ from. Leave one unflagged, or use "not a person" / "two people in one pose".`;
-    if (!warn && !refAlive()) said.push(unsureOnly(refId) ? `No image of ${refId} is left to judge, and at least one is unsure: the question stays open.` : `No image of ${refId} is left: the flags are the whole answer.`);
+    for (const t of tiles) if (flagOf(t.key) === 'other_person' && !kept(t.gid).length) warn = tr('runner.ref.otherNeedsOne', { id: t.gid });
+    if (!warn && !refAlive()) told.push(unsureOnly(refId) ? tr('runner.ref.noRefUnsure', { ref: refId }) : tr('runner.ref.noRef', { ref: refId }));
     else if (!warn && mode === 'person') {
-      if (s.verdict === 'person') said.push(texts.person || 'A real person.');
-      else if (s.verdict === 'not_person') said.push(texts.not_person || 'Not a person.');
-      else if (s.verdict === 'unsure') said.push('Unsure: nothing is recorded about the person, and the question stays open.');
-      else warn = 'Real person, not a person, or unsure?';
+      if (s.verdict === 'person') told.push(said(texts, 'person') || tr('runner.ref.isPerson'));
+      else if (s.verdict === 'not_person') told.push(said(texts, 'not_person') || tr('runner.ref.isNotPerson'));
+      else if (s.verdict === 'unsure') told.push(tr('runner.ref.personUnsure'));
+      else warn = tr('runner.ref.personAsk');
     } else if (!warn) {
       const live = ids.filter((id) => kept(id).length);
       const undecided = live.filter((id) => !s.values[id]);
       const sames = live.filter((id) => s.values[id] === 'same');
       const clash = conflict();
       // Contradicting the tracks is allowed - a track can be wrong - and said, not refused.
-      if (clash) said.push(`Note: ${clash.ids.join(' and ')} are both ${refId}, but the engine has them as two people (${clash.why.replace(/: two people$/, '')}). That is allowed - a track can be wrong. One of the two is joined, the other join is held, and you will be asked about the moment they are apart.`);
-      if (!multiple && sames.length > 1) warn = `Only one of these can be ${refId} (now ${sames.join(', ')}).`;
-      else if (undecided.length) warn = `${undecided.join(', ')} still need${undecided.length === 1 ? 's' : ''} an answer - Unsure is a valid one.`;
-      else if (!live.length) said.push(ids.some(unsureOnly) ? 'No candidate has an image left to judge, and at least one is unsure: the question stays open.' : 'No candidate has an image left to compare: the flags are the whole answer.');
+      if (clash) told.push(tr('runner.ref.clash', { ids: clash.ids.join(tr('runner.and')), ref: refId, why: (said(clash, 'why') || '').replace(/: two people$/, '') }));
+      if (!multiple && sames.length > 1) warn = tr('runner.ref.onlyOne', { ref: refId, ids: sames.join(', ') });
+      else if (undecided.length) warn = trn('runner.ref.needAnswer', undecided.length, { ids: undecided.join(', ') });
+      else if (!live.length) told.push(ids.some(unsureOnly) ? tr('runner.ref.noCandUnsure') : tr('runner.ref.noCand'));
       else if (isSwap) {
         const [text, missing] = swapOutcome(live);
-        if (missing) warn = missing; else said.push(text);
+        if (missing) warn = missing; else told.push(text);
       } else if (mode === 'duplicate') {
         const v = s.values[live[0]];
-        if (v === 'same') said.push(`${texts.same || 'One person with two poses.'}${s.better && s.better !== 'equal' ? ` Pose ${s.better} is the one used.` : ''}`);
-        else said.push(v === 'different' ? (texts.different || 'Two people.') : 'Unsure: nothing is recorded, and the question stays open.');
+        if (v === 'same') told.push(`${said(texts, 'same') || tr('runner.ref.dupSame')}${s.better && s.better !== 'equal' ? tr('runner.ref.poseUsed', { id: s.better }) : ''}`);
+        else told.push(v === 'different' ? (said(texts, 'different') || tr('runner.ref.dupDifferent')) : tr('runner.ref.dupUnsure'));
       } else if (sames.length) {
-        const special = sames.map((id) => candidates.find((c) => String(c.id) === id).if_same).filter(Boolean);
-        said.push((preKept() ? 'Pre-selected answer, kept: ' : '') + (clash ? `${refId} is recorded as the same person as ${sames.join(' and ')}.` : special.length ? special.join(' ') : fill(texts.same || '{ref} is {ids}.', sames.join(' and '))));
+        const special = sames.map((id) => said(candidates.find((c) => String(c.id) === id), 'if_same')).filter(Boolean);
+        told.push((preKept() ? tr('runner.ref.preKept') : '') + (clash ? tr('runner.ref.recordedSame', { ref: refId, ids: sames.join(tr('runner.and')) }) : special.length ? special.join(' ') : fill(said(texts, 'same') || tr('runner.ref.isIds'), sames.join(tr('runner.and')))));
       } else if (live.every((id) => s.values[id] === 'different') && ids.some(unsureOnly)) {
-        said.push('A candidate whose images are all unsure keeps the question open; every "different" is still recorded.');
+        told.push(tr('runner.ref.unsureKeepsOpen'));
       } else if (live.every((id) => s.values[id] === 'different')) {
-        said.push(p.more_candidates ? fill(texts.none_more || '{ref} is none of these.', '', p.more_candidates) : fill(texts.none_closed || '{ref} is none of these.'));
-      } else said.push('With "unsure" among the answers the question stays open; every "different" is still recorded.');
+        told.push(p.more_candidates ? fill(said(texts, 'none_more') || tr('runner.ref.noneOfThese'), '', p.more_candidates) : fill(said(texts, 'none_closed') || tr('runner.ref.noneOfThese')));
+      } else told.push(tr('runner.ref.staysOpenDifferent'));
     }
     const counts = {};
     let bad = 0;
     Object.values(s.images).forEach((f) => { if (f.exclude) counts[f.exclude] = (counts[f.exclude] || 0) + 1; if (f.bad_pose) bad++; });
     const out = Object.entries(counts).map(([flag, n]) => `${n} ${FLAG_TEXT[flag]}`);
-    if (out.length) said.push(`Taken out: ${out.join(', ')}.`);
-    if (bad) said.push(`${bad} bad pose${bad > 1 ? 's' : ''} reported.`);
+    if (out.length) told.push(tr('runner.takenOut', { list: out.join(', ') }).trim());
+    if (bad) told.push(trn('runner.badPoses', bad).trim());
     const again = Object.keys(carried).filter(isCarried).length;
-    if (again) said.push(`${again} flag${again > 1 ? 's are' : ' is'} carried over from your earlier answers; undo any that does not hold here.`);
-    return { warn, text: said.join(' ') };
+    if (again) told.push(trn('runner.ref.carried', again));
+    return { warn, text: told.join(' ') };
   }
 
   function refresh() {
@@ -982,21 +1019,21 @@ function buildReference(ctx, task, sizes) {
       t.wrap.classList.toggle('out', !!f.exclude);
       t.wrap.classList.toggle('bad', !!f.bad_pose);
       t.wrap.classList.toggle('flagged', !!(f.exclude || f.bad_pose));
-      t.state.textContent = [f.exclude ? FLAG_TEXT[f.exclude] : null, f.bad_pose ? 'bad pose' : null].filter(Boolean).join(' + ')
-        + (isCarried(t.key) ? ` - you said so in #${carried[t.key].task}` : '');
+      t.state.textContent = [f.exclude ? FLAG_TEXT[f.exclude] : null, f.bad_pose ? tr('runner.flag.badPose') : null].filter(Boolean).join(' + ')
+        + (isCarried(t.key) ? tr('runner.ref.saidIn', { id: carried[t.key].task }) : '');
       t.wrap.classList.toggle('carried', isCarried(t.key));
     });
     candidates.forEach((c, i) => {
       const id = String(c.id), card = cardEls[i], live = alive(id), v = live ? s.values[id] : null;
       card.className = `cand ${v ? 'v-' + v : live ? 'undecided' : 'void'}`;
       card._buttons.forEach((b) => { const on = b.dataset.value === v; b.setAttribute('aria-pressed', String(on)); b.classList.toggle('on', on); b.disabled = !live; });
-      card._note.textContent = live ? '' : kept(id).length ? `nothing left of ${refId} to compare with` : unsureOnly(id) ? 'every image unsure - counts as unsure' : 'no image left - no answer needed';
+      card._note.textContent = live ? '' : kept(id).length ? tr('runner.ref.nothingLeftOfRef', { ref: refId }) : unsureOnly(id) ? tr('runner.ref.allUnsure') : tr('runner.ref.noImageLeft');
       if (card._pre) {
         const keptHere = live && v === offered[id];
         card._pre.classList.toggle('changed', !keptHere);
-        setChildren(card._pre, h('strong', {}, keptHere ? `Pre-selected: ${LABEL[offered[id]].toLowerCase()}. ` : `Pre-selected answer (${LABEL[offered[id]].toLowerCase()}) changed. `),
-          `Why it was pre-selected: ${preselect.why || 'its evidence class has always had this answer'}. `,
-          keptHere ? h('span', {}, 'Check the images; ', kbd('Enter'), ' confirms, or change the answer.') : null);
+        setChildren(card._pre, h('strong', {}, keptHere ? tr('runner.pre.kept', { answer: LABEL[offered[id]].toLowerCase() }) : tr('runner.pre.changed', { answer: LABEL[offered[id]].toLowerCase() })),
+          tr('runner.pre.why', { why: said(preselect, 'why') || tr('runner.pre.whyDefault') }),
+          keptHere ? h('span', {}, tr('runner.pre.check'), kbd('Enter'), tr('runner.pre.confirm')) : null);
       }
     });
     verdictBtns.forEach((b) => { const on = b.dataset.value === s.verdict; b.setAttribute('aria-pressed', String(on)); b.classList.toggle('on', on); b.disabled = !refAlive(); });
@@ -1015,10 +1052,10 @@ function buildReference(ctx, task, sizes) {
   }
 
   const refCard = ref ? h('div', { class: 'ref-card' },
-    h('div', { class: 'cand-head' }, h('span', { class: 'ref-badge' }, refId), h('strong', {}, 'Reference'), h('span', { class: 'muted cap' }, ref.caption || '')),
-    verdictBtns.length ? h('div', { class: 'cand-controls verdict' }, h('div', { class: 'seg', role: 'group', 'aria-label': 'Is this a real person?' }, verdictBtns)) : null,
+    h('div', { class: 'cand-head' }, h('span', { class: 'ref-badge' }, refId), h('strong', {}, tr('runner.reference')), h('span', { class: 'muted cap' }, said(ref, 'caption') || '')),
+    verdictBtns.length ? h('div', { class: 'cand-controls verdict' }, h('div', { class: 'seg', role: 'group', 'aria-label': tr('runner.ref.realPersonAria') }, verdictBtns)) : null,
     images(ref.panels, refId),
-    (p.context_panels || []).length ? h('div', { class: 'context-block' }, h('div', { class: 'muted small' }, (beforeRow ? `For comparison - asked about only when ${refId} is both candidates.` : 'For comparison - not part of the answer.') + (contextKeys.length ? ' An image that does not belong can be flagged like any other.' : '')), contextKeys.length ? images(p.context_panels, CONTEXT) : panelRow(ctx, p.context_panels, { lo: sizes.lo, hi: sizes.hi }), beforeRow) : null) : null;
+    (p.context_panels || []).length ? h('div', { class: 'context-block' }, h('div', { class: 'muted small' }, (beforeRow ? tr('runner.ref.contextAsked', { ref: refId }) : tr('runner.ref.context')) + (contextKeys.length ? tr('runner.ref.contextFlag') : '')), contextKeys.length ? images(p.context_panels, CONTEXT) : panelRow(ctx, p.context_panels, { lo: sizes.lo, hi: sizes.hi }), beforeRow) : null) : null;
   if (betterRow && cardEls.length) cardEls[0].append(betterRow);  // right under the answer it belongs to
   const el = h('section', { class: `ref-ui ${ref ? '' : 'no-ref'} ${ids.length ? '' : 'no-cand'}`, style: { '--cols': Math.min(candidates.length, 3) } },
     refCard, ids.length ? h('div', { class: 'cand-grid' }, cardEls) : null);
@@ -1032,15 +1069,15 @@ function buildReference(ctx, task, sizes) {
     for (const other of ids) if (other !== id && alive(other) && (!s.values[other] || (!multiple && s.values[other] === 'same'))) s.values[other] = 'different';
     refresh();
   };
-  const flagHelp = [['⚑ or X / M / N / Q', 'on an image: take it out (someone else / two people in one pose / not a person / unsure)'], ['P', 'on an image: report a bad pose (the image stays)']];
+  const flagHelp = [[tr('runner.flag.helpKeys'), tr('runner.flag.helpImage')], ['P', tr('runner.flag.helpImageBad')]];
   return {
     el,
     outcome: status,  // what the answer will do: shown in the footer, where it stays visible
-    hints: mode === 'person' ? [['1', 'real person'], ['2', 'not a person'], ['U', 'unsure'], ['X M N Q P', 'flag the image under the pointer']]
-      : [['1-9', multiple ? 'same / different / unsure (several can be same)' : 'same / different / unsure'], ['Shift+1-9', 'this one, the rest different'], ['U', 'unsure for the rest'], ['X M N Q P', 'flag the image under the pointer'],
-        ...(betterKeyList ? [[betterKeyList, 'which is better, once "one person"']] : [])],
-    help: mode === 'person' ? [['1', 'A real person'], ['2', 'Not a person'], ['U', 'Unsure'], ...flagHelp]
-      : [['1 ... 6', `Cycle that candidate: ${LABEL.same.toLowerCase()}, ${LABEL.different.toLowerCase()}, unsure`], ['Shift + 1 ... 6', 'That candidate is the person; undecided others become different'], ['U', 'Mark every undecided candidate "unsure"'], ...(betterKeyList ? [[betterKeyList, 'Which is better, once the answer is "one person": the letter of the better pose (the row under the answer)']] : []), ...flagHelp],
+    hints: mode === 'person' ? [['1', tr('runner.ref.hint.person')], ['2', tr('runner.mark.notPerson')], ['U', tr('runner.hint.unsure')], ['X M N Q P', tr('runner.flag.hintImage')]]
+      : [['1-9', multiple ? tr('runner.ref.hint.cycleSeveral') : tr('runner.ref.hint.cycle')], ['Shift+1-9', tr('runner.ref.hint.only')], ['U', tr('runner.ref.hint.unsureRest')], ['X M N Q P', tr('runner.flag.hintImage')],
+        ...(betterKeyList ? [[betterKeyList, tr('runner.ref.hint.better')]] : [])],
+    help: mode === 'person' ? [['1', tr('runner.ref.help.person')], ['2', tr('runner.mark.notPerson.cap')], ['U', tr('runner.unsure.cap')], ...flagHelp]
+      : [['1 ... 6', tr('runner.ref.help.cycle', { same: LABEL.same.toLowerCase(), different: LABEL.different.toLowerCase() })], ['Shift + 1 ... 6', tr('runner.ref.help.only')], ['U', tr('runner.ref.help.unsureRest')], ...(betterKeyList ? [[betterKeyList, tr('runner.ref.help.better')]] : []), ...flagHelp],
     onKey(e) {
       const k = e.key.toLowerCase();
       if (hovered && 'xmnqp'.includes(k) && k.length === 1) {
@@ -1064,7 +1101,7 @@ function buildReference(ctx, task, sizes) {
       return false;
     },
     check() {
-      if ((ctx.answerModel || 1) < (conflict() ? 6 : 4)) return 'This web server runs an older version of the engine than this page and would refuse or lose parts of the answer. Restart it (data-engine serve), reload this page, then answer.';
+      if ((ctx.answerModel || 1) < (conflict() ? 6 : 4)) return tr('runner.oldServer');
       return summary().warn;
     },
     answer() {
@@ -1130,7 +1167,7 @@ function buildCluster(ctx, task, sizes) {
   const s = { values: Object.fromEntries(ids.map((id) => [id, null])), images: {} };
   const flagOf = (key) => (s.images[key] || {}).exclude || null;
   const kept = (gid) => (judged[gid] || []).filter((key) => !flagOf(key));
-  const nameOf = (gid) => (gid === refId ? 'the person so far' : `track ${gid}`);
+  const nameOf = (gid) => (gid === refId ? tr('runner.cl.personSoFar') : tr('runner.track', { n: gid }));
 
   // ---- images and their flags
   const tiles = [];
@@ -1164,10 +1201,10 @@ function buildCluster(ctx, task, sizes) {
     const item = (label, hint, on, act, k) => h('button', { type: 'button', class: `flag-item ${on ? 'on' : ''}`, role: 'menuitemcheckbox', 'aria-checked': String(!!on),
       onclick: (e) => { e.stopPropagation(); act(); closeMenu(); } }, h('span', { class: 'flag-label' }, label), h('span', { class: 'flag-hint' }, hint), h('kbd', {}, k));
     menu = h('div', { class: 'flag-menu', role: 'menu', dataset: { key }, onclick: (e) => e.stopPropagation() },
-      h('div', { class: 'flag-head' }, `Take this crop out of ${nameOf(gid)}`),
+      h('div', { class: 'flag-head' }, tr('runner.cl.flagHead', { of: nameOf(gid) })),
       IMAGE_FLAGS.filter(([flag]) => !(flag === 'other_person' && !canBeOther(key, gid))).map(([flag, k, label, hint]) => item(label, hint, cur.exclude === flag, () => setFlag(key, flag), k)),
-      h('div', { class: 'flag-head' }, 'Or keep it, and report'),
-      item('Bad pose', 'right person, keypoints wrong', !!cur.bad_pose, () => toggleBad(key), 'P'));
+      h('div', { class: 'flag-head' }, tr('runner.flag.keep')),
+      item(tr('runner.flag.badPose.cap'), tr('runner.flag.badPose.hint'), !!cur.bad_pose, () => toggleBad(key), 'P'));
     wrap.append(menu);
   }
   function image(panel, gid, options) {
@@ -1175,7 +1212,7 @@ function buildCluster(ctx, task, sizes) {
     const fig = panelFigure(ctx, panel, { lo: sizes.lo, hi: sizes.hi, ...options });
     if (!key) return fig;
     const state = h('div', { class: 'img-state' });
-    const flagBtn = h('button', { type: 'button', class: 'flag-btn', title: 'Flag this crop: someone else (X), two people in one pose (M), not a person (N), unsure (Q), bad pose (P)', 'aria-label': 'Flag this crop', 'aria-haspopup': 'menu',
+    const flagBtn = h('button', { type: 'button', class: 'flag-btn', title: tr('runner.cl.flagTitle'), 'aria-label': tr('runner.cl.flagAria'), 'aria-haspopup': 'menu',
       onclick: (e) => { e.stopPropagation(); openMenu(key, gid, wrap); } }, '⚑');
     const wrap = h('div', { class: 'img-tile', dataset: { key } }, fig, flagBtn, state);
     wrap.addEventListener('mouseenter', () => { hovered = { key, gid }; if (pinned && pop && !pop.card.contains(wrap)) closePop(); });
@@ -1185,7 +1222,7 @@ function buildCluster(ctx, task, sizes) {
   }
 
   // ---- the tracks
-  const VALUE_TEXT = { in: 'IN', out: 'OUT' };
+  const VALUE_TEXT = { in: tr('runner.cl.in'), out: tr('runner.cl.out') };
   const cycle = (id) => { s.values[id] = s.values[id] === null ? 'in' : s.values[id] === 'in' ? 'out' : null; focus = id; refresh(); };
   const toggle = (id, value) => { s.values[id] = s.values[id] === value ? null : value; focus = id; refresh(); };
   const cards = {};
@@ -1200,10 +1237,10 @@ function buildCluster(ctx, task, sizes) {
     if (!card._pop) {
       // The tile's own crops come first, marked: the whole track is in one strip, and the one crop that differs
       // from all the others can be flagged here whichever it is. Their flags are the tile's (one state per crop).
-      const strip = (panel, own) => { const wrap = image(panel, id, { lo: 280, hi: 640 }); if (own) { wrap.classList.add('on-tile'); wrap.append(h('span', { class: 'on-tile-tag' }, 'on the tile')); } return wrap; };
-      card._pop = h('div', { class: 'cl-pop', hidden: true, role: 'dialog', 'aria-label': `More crops of track ${c.track}`, onclick: (e) => e.stopPropagation() },
-        h('div', { class: 'cl-pop-head' }, h('strong', {}, `Track ${c.track}`),
-          h('span', { class: 'muted' }, more.length ? ` its ${onTile.length} crops on the tile and ${more.length} more over its time. Flag any that is not this track's person (X), or is no clean detection (M N P). A crop left unflagged among the ${more.length} says nothing.` : ' No further clear crops of this track.')),
+      const strip = (panel, own) => { const wrap = image(panel, id, { lo: 280, hi: 640 }); if (own) { wrap.classList.add('on-tile'); wrap.append(h('span', { class: 'on-tile-tag' }, tr('runner.cl.onTile'))); } return wrap; };
+      card._pop = h('div', { class: 'cl-pop', hidden: true, role: 'dialog', 'aria-label': tr('runner.cl.popAria', { n: c.track }), onclick: (e) => e.stopPropagation() },
+        h('div', { class: 'cl-pop-head' }, h('strong', {}, tr('runner.cl.popTitle', { n: c.track })),
+          h('span', { class: 'muted' }, more.length ? tr('runner.cl.popText', { tile: onTile.length, more: more.length }) : tr('runner.cl.popNone'))),
         more.length ? h('div', { class: 'panel-row' }, onTile.map((panel) => strip(panel, true)), more.map((panel) => strip(panel, false))) : null);
       card._popCount = more.length ? onTile.length + more.length : 0;
       card._pop.setAttribute('title', '');  // not the tile's tooltip
@@ -1253,10 +1290,10 @@ function buildCluster(ctx, task, sizes) {
   const cardEls = candidates.map((c, idx) => {
     const id = String(c.id);
     const state = h('span', { class: 'ctile-state' });
-    const card = h('div', { class: 'ctile', dataset: { cand: id }, title: 'Click: in, out, clear. Hover (or V): more crops of this track.', onclick: () => cycle(id) },
-      h('div', { class: 'ctile-head' }, h('span', { class: 'num-badge' }, idx + 1), h('span', { class: 'chip small' }, `track ${c.track}`),
-        h('span', { class: 'muted cap' }, c.caption || ''), typeof c.score === 'number' ? h('span', { class: 'chip small', title: 'How alike this track and the person so far look to the recording\'s own model' }, c.score.toFixed(2)) : null,
-        c.flagged_before ? h('span', { class: 'chip small flagged-before', title: `On earlier screens you flagged ${c.flagged_before} crop${c.flagged_before > 1 ? 's' : ''} of this track. Those are not shown again; the track itself is as it was until the next round takes them out, so other crops of it may show the same problem.` }, `\u2691 ${c.flagged_before} before`) : null, state),
+    const card = h('div', { class: 'ctile', dataset: { cand: id }, title: tr('runner.cl.tileTitle'), onclick: () => cycle(id) },
+      h('div', { class: 'ctile-head' }, h('span', { class: 'num-badge' }, idx + 1), h('span', { class: 'chip small' }, tr('runner.track', { n: c.track })),
+        h('span', { class: 'muted cap' }, said(c, 'caption') || ''), typeof c.score === 'number' ? h('span', { class: 'chip small', title: tr('runner.cl.scoreTitle') }, c.score.toFixed(2)) : null,
+        c.flagged_before ? h('span', { class: 'chip small flagged-before', title: trn('runner.cl.flaggedBeforeTitle', c.flagged_before) }, tr('runner.cl.flaggedBefore', { n: c.flagged_before })) : null, state),
       h('div', { class: 'ctile-images' }, (c.panels || []).map((panel) => image(panel, id, { clickZoom: false }))));
     card._state = state;
     // The popover follows a pointer that moves onto the tile and rests - not a tile that appears under a resting
@@ -1282,26 +1319,26 @@ function buildCluster(ctx, task, sizes) {
 
   function summary() {
     let warn = null;
-    for (const t of tiles) if (flagOf(t.key) === 'other_person' && !kept(t.gid).length) warn = `"Someone else" needs one of the crops of ${nameOf(t.gid)} that are always on screen left unflagged, to be the person the flagged crop differs from. Use "not a person" / "two people in one pose", or rule the track out.`;
-    const said = [];
+    for (const t of tiles) if (flagOf(t.key) === 'other_person' && !kept(t.gid).length) warn = tr('runner.cl.otherNeedsOne', { of: nameOf(t.gid) });
+    const told = [];
     const live = ids.filter((id) => kept(id).length && kept(refId).length);
     const ins = live.filter((id) => s.values[id] === 'in'), outs = live.filter((id) => s.values[id] === 'out');
     const open = ids.length - ins.length - outs.length;
-    if (!kept(refId).length) said.push('No crop of the person so far is left: only the flags are recorded.');
+    if (!kept(refId).length) told.push(tr('runner.cl.noRef'));
     else {
-      said.push(ins.length ? `${ins.length} track${ins.length > 1 ? 's' : ''} join${ins.length > 1 ? '' : 's'} this person` : 'Nothing is ruled in: this person is finished for this pass');
-      if (outs.length) said.push(`${outs.length} kept apart`);
-      if (open) said.push(`${ins.length || outs.length ? 'the rest' : 'all ' + open} stay${open === 1 && !(ins.length || outs.length) ? 's' : ''} open`);
+      told.push(ins.length ? trn('runner.cl.join', ins.length) : tr('runner.cl.nothingIn'));
+      if (outs.length) told.push(trn('runner.cl.apart', outs.length));
+      if (open) told.push(ins.length || outs.length ? tr('runner.cl.restOpen') : trn('runner.cl.allOpen', open));
     }
-    let text = said.join('; ') + '.';
+    let text = told.join('; ') + '.';
     const clash = cannotBoth.find((pair) => pair.ids.every((id) => ins.includes(String(id))));
-    if (clash) text += ` Note: ${clash.ids.join(' and ')} are tracked at the same time, so the engine has them as two people. Both are recorded; the engine joins one, holds the other and asks about the moment they are apart.`;
+    if (clash) text += tr('runner.cl.clash', { ids: clash.ids.join(tr('runner.and')) });
     const counts = {};
     let bad = 0;
     Object.values(s.images).forEach((f) => { if (f.exclude) counts[f.exclude] = (counts[f.exclude] || 0) + 1; if (f.bad_pose) bad++; });
     const out = Object.entries(counts).map(([flag, n]) => `${n} ${FLAG_TEXT[flag]}`);
-    if (out.length) text += ` Crops taken out: ${out.join(', ')}.`;
-    if (bad) text += ` ${bad} bad pose${bad > 1 ? 's' : ''} reported.`;
+    if (out.length) text += tr('runner.cl.takenOut', { list: out.join(', ') });
+    if (bad) text += trn('runner.badPoses', bad);
     return { warn, text };
   }
 
@@ -1311,14 +1348,14 @@ function buildCluster(ctx, task, sizes) {
       t.wrap.classList.toggle('out', !!f.exclude);
       t.wrap.classList.toggle('bad', !!f.bad_pose);
       t.wrap.classList.toggle('flagged', !!(f.exclude || f.bad_pose));
-      t.state.textContent = [f.exclude ? FLAG_TEXT[f.exclude] : null, f.bad_pose ? 'bad pose' : null].filter(Boolean).join(' + ');
+      t.state.textContent = [f.exclude ? FLAG_TEXT[f.exclude] : null, f.bad_pose ? tr('runner.flag.badPose') : null].filter(Boolean).join(' + ');
     });
     candidates.forEach((c) => {
       const id = String(c.id), card = cards[id], live = kept(id).length > 0 && kept(refId).length > 0, v = live ? s.values[id] : null;
       card.classList.toggle('v-in', v === 'in'); card.classList.toggle('v-out', v === 'out'); card.classList.toggle('void', !live);
       // flags on crops of its popover are counted on the tile: the popover is closed most of the time
       const flags = tiles.filter((x) => x.gid === id && card._pop && card._pop.contains(x.wrap) && !judged[id].includes(x.key) && (flagOf(x.key) || (s.images[x.key] || {}).bad_pose)).length;
-      card._state.textContent = (live ? (VALUE_TEXT[v] || '') : 'no crop left') + (flags ? ` ⚑${flags}` : '');
+      card._state.textContent = (live ? (VALUE_TEXT[v] || '') : tr('runner.cl.noCropLeft')) + (flags ? ` ⚑${flags}` : '');
     });
     const { warn, text } = summary();
     status.className = `cand-status ${warn ? 'warn' : 'ok'}`;
@@ -1326,7 +1363,7 @@ function buildCluster(ctx, task, sizes) {
   }
 
   const anchor = h('div', { class: 'cl-anchor' },
-    h('div', { class: 'cand-head' }, h('span', { class: 'ref-badge' }, refId), h('strong', {}, 'The person so far'), h('span', { class: 'muted cap' }, ref.caption || '')),
+    h('div', { class: 'cand-head' }, h('span', { class: 'ref-badge' }, refId), h('strong', {}, tr('runner.cl.personSoFar.cap')), h('span', { class: 'muted cap' }, said(ref, 'caption') || '')),
     h('div', { class: 'panel-row' }, (ref.panels || []).map((panel) => image(panel, refId))));
   const el = h('section', { class: 'cluster-ui' }, anchor, h('div', { class: 'cl-grid' }, cardEls));
   refresh();
@@ -1345,13 +1382,13 @@ function buildCluster(ctx, task, sizes) {
     }
   })();
 
-  const flagHelp = [['⚑ or X / M / N / Q', 'on a crop: take it out (someone else / two people in one pose / not a person / unsure)'], ['P', 'on a crop: report a bad pose (the crop stays)']];
+  const flagHelp = [[tr('runner.flag.helpKeys'), tr('runner.cl.help.flag')], ['P', tr('runner.cl.help.flagBad')]];
   return {
     el,
     outcome: status,
-    hints: [['1-9', 'in'], ['Shift+1-9', 'out'], ['click', 'in / out / clear'], ['hover or V', 'more crops of a track'], ['X M N Q P', 'flag the crop under the pointer']],
-    help: [['1 ... 9', 'Rule that track in (again: clear)'], ['Shift + 1 ... 9', 'Rule that track out (again: clear)'], ['Click a track', 'In, out, clear'],
-      ['Hover a track, or V', 'More crops of that track over its time; Esc closes. After enlarging one of them the popup stays until the pointer is on another image or you click outside it. A crop left unflagged there says nothing'], ['Enter', 'Submit. What is not ruled in or out stays open; with nothing ruled in, this person is finished for this pass'], ...flagHelp],
+    hints: [['1-9', tr('runner.cl.hint.in')], ['Shift+1-9', tr('runner.cl.hint.out')], [tr('runner.cl.hint.clickKey'), tr('runner.cl.hint.click')], [tr('runner.cl.hint.hoverKey'), tr('runner.cl.hint.hover')], ['X M N Q P', tr('runner.cl.hint.flag')]],
+    help: [['1 ... 9', tr('runner.cl.help.in')], ['Shift + 1 ... 9', tr('runner.cl.help.out')], [tr('runner.cl.help.clickKey'), tr('runner.cl.help.click')],
+      [tr('runner.cl.help.hoverKey'), tr('runner.cl.help.hover')], ['Enter', tr('runner.cl.help.enter')], ...flagHelp],
     onKey(e) {
       const k = e.key.toLowerCase();
       if (hovered && 'xmnqp'.includes(k) && k.length === 1) {
@@ -1389,10 +1426,15 @@ function buildDecision(ctx, task, sizes) {
   const options = p.options || [];
   const s = { choice: null };
   const hotkeyOf = (o, i) => String(o.hotkey || i + 1).toLowerCase();
+  // An option's words: the task's own key where it carries one, else words for this task type and value, else as sent.
+  const optionText = (o, field) => {
+    if (language() === 'en') return o[field];
+    return Array.isArray(o[`${field}_key`]) ? said(o, field) : trOr(`option.${task.type}.${o.value}.${field}`, o[field]);
+  };
   const buttons = options.map((o, i) => h('button', { type: 'button', class: 'option', 'aria-pressed': 'false', dataset: { value: o.value }, onclick: () => pick(o.value) },
-    kbd(hotkeyOf(o, i)), h('span', { class: 'opt-label' }, o.label), o.hint ? h('span', { class: 'opt-hint' }, o.hint) : null));
+    kbd(hotkeyOf(o, i)), h('span', { class: 'opt-label' }, optionText(o, 'label')), o.hint ? h('span', { class: 'opt-hint' }, optionText(o, 'hint')) : null));
   const unsure = h('button', { type: 'button', class: 'option unsure', 'aria-pressed': 'false', dataset: { value: 'unsure' }, onclick: () => pick('unsure') },
-    kbd('u'), h('span', { class: 'opt-label' }, 'Unsure'), h('span', { class: 'opt-hint' }, 'Cannot tell from these images'));
+    kbd('u'), h('span', { class: 'opt-label' }, tr('runner.unsure.cap')), h('span', { class: 'opt-hint' }, tr('runner.dec.unsureHint')));
   function pick(v) { s.choice = s.choice === v ? null : v; refresh(); }
   function refresh() { [...buttons, unsure].forEach((b) => { const on = b.dataset.value === s.choice; b.setAttribute('aria-pressed', String(on)); b.classList.toggle('on', on); }); }
   const panels = p.panels || [];
@@ -1402,16 +1444,16 @@ function buildDecision(ctx, task, sizes) {
   const figures = (p.panel_groups || []).length
     ? h('div', { class: 'panel-groups' }, p.panel_groups.map((g) => {
       const n = Math.max((g.panels || []).length, 1);
-      return h('div', { class: 'panel-group', style: { flex: `${n} 1 ${n * 170}px` } }, h('div', { class: 'panel-group-caption' }, g.caption), grid(g.panels || []));
+      return h('div', { class: 'panel-group', style: { flex: `${n} 1 ${n * 170}px` } }, h('div', { class: 'panel-group-caption' }, said(g, 'caption')), grid(g.panels || []));
     }))
     : grid(panels);
   const el = h('section', { class: 'decision-ui' },
     figures,
-    h('div', { class: 'options', role: 'group', 'aria-label': 'Answer options' }, buttons, unsure));
+    h('div', { class: 'options', role: 'group', 'aria-label': tr('runner.dec.optionsAria') }, buttons, unsure));
   return {
     el,
-    hints: [...options.map((o, i) => [hotkeyOf(o, i), o.label]).slice(0, 5), ['U', 'unsure']],
-    help: [...options.map((o, i) => [hotkeyOf(o, i), o.label + (o.hint ? ` - ${o.hint}` : '')]), ['U', 'Unsure']],
+    hints: [...options.map((o, i) => [hotkeyOf(o, i), optionText(o, 'label')]).slice(0, 5), ['U', tr('runner.hint.unsure')]],
+    help: [...options.map((o, i) => [hotkeyOf(o, i), optionText(o, 'label') + (o.hint ? ` - ${optionText(o, 'hint')}` : '')]), ['U', tr('runner.unsure.cap')]],
     onKey(e) {
       const k = e.key.toLowerCase();
       const i = options.findIndex((o, j) => hotkeyOf(o, j) === k);
@@ -1419,7 +1461,7 @@ function buildDecision(ctx, task, sizes) {
       if (k === 'u') { pick('unsure'); return true; }
       return false;
     },
-    check: () => (s.choice ? null : 'Pick an option (or Unsure) first.'),
+    check: () => (s.choice ? null : tr('runner.dec.pick')),
     answer: () => ({ choice: s.choice }),
     restore(a) { s.choice = a.choice; refresh(); },
   };
@@ -1433,16 +1475,16 @@ function buildPicker(ctx, task, sizes) {
   const viewer = h('div', { class: 'picker-viewer' });
   const title = h('div', { class: 'picker-title' });
   const thumbs = candidates.map((c, i) => {
-    const t = h('button', { type: 'button', class: 'thumb', 'aria-label': `Candidate ${i + 1}: ${c.caption || c.id}`, onclick: () => { s.cursor = i; refresh(); } },
+    const t = h('button', { type: 'button', class: 'thumb', 'aria-label': tr('runner.pick.candidateAria', { n: i + 1, caption: said(c, 'caption') || c.id }), onclick: () => { s.cursor = i; refresh(); } },
       panelFigure(ctx, { ...(c.panels[0] || {}) , label: '' }, { lo: sizes.thumb, hi: 0, noButtons: true, noLens: true, clickZoom: false, cls: 'thumb-fig' }),
-      h('span', { class: 'thumb-cap' }, h('span', { class: 'num-badge small' }, i + 1), ' ', c.caption || c.id));
+      h('span', { class: 'thumb-cap' }, h('span', { class: 'num-badge small' }, i + 1), ' ', said(c, 'caption') || c.id));
     return t;
   });
-  const pickBtn = h('button', { type: 'button', class: 'btn primary', onclick: () => pickCurrent() }, 'This is the same instant ', kbd('Space'));
-  const noneBtn = h('button', { type: 'button', class: 'btn', 'aria-pressed': 'false', onclick: () => setChoice('none') }, 'None of these match ', kbd('N'));
-  const unsureBtn = h('button', { type: 'button', class: 'btn', 'aria-pressed': 'false', onclick: () => setChoice('unsure') }, 'Unsure ', kbd('U'));
-  const prevBtn = h('button', { type: 'button', class: 'btn', 'aria-label': 'Previous candidate', onclick: () => move(-1) }, '←');
-  const nextBtn = h('button', { type: 'button', class: 'btn', 'aria-label': 'Next candidate', onclick: () => move(1) }, '→');
+  const pickBtn = h('button', { type: 'button', class: 'btn primary', onclick: () => pickCurrent() }, tr('runner.pick.same'), ' ', kbd('Space'));
+  const noneBtn = h('button', { type: 'button', class: 'btn', 'aria-pressed': 'false', onclick: () => setChoice('none') }, tr('runner.pick.none'), ' ', kbd('N'));
+  const unsureBtn = h('button', { type: 'button', class: 'btn', 'aria-pressed': 'false', onclick: () => setChoice('unsure') }, tr('runner.unsure.cap'), ' ', kbd('U'));
+  const prevBtn = h('button', { type: 'button', class: 'btn', 'aria-label': tr('runner.pick.previous'), onclick: () => move(-1) }, '←');
+  const nextBtn = h('button', { type: 'button', class: 'btn', 'aria-label': tr('runner.pick.next'), onclick: () => move(1) }, '→');
   const status = h('div', { class: 'cand-status', 'aria-live': 'polite' });
   const viewerFigs = new Map();
 
@@ -1456,8 +1498,8 @@ function buildPicker(ctx, task, sizes) {
   function refresh() {
     const c = candidates[s.cursor];
     if (c) {
-      setChildren(title, h('strong', {}, `Candidate ${s.cursor + 1} / ${candidates.length}`), ' ', h('span', { class: 'muted' }, c.caption || c.id),
-        s.choice === String(c.id) ? h('span', { class: 'chip ok' }, 'picked') : null);
+      setChildren(title, h('strong', {}, tr('runner.pick.candidate', { n: s.cursor + 1, of: candidates.length })), ' ', h('span', { class: 'muted' }, said(c, 'caption') || c.id),
+        s.choice === String(c.id) ? h('span', { class: 'chip ok' }, tr('runner.pick.picked')) : null);
       viewer.replaceChildren(figsFor(s.cursor));
       [s.cursor - 1, s.cursor + 1].forEach((j) => { if (candidates[j]) (candidates[j].panels || []).forEach((x) => { new Image().src = panelUrl(ctx.id, x, { w: sizes.lo }); }); });
     }
@@ -1468,22 +1510,22 @@ function buildPicker(ctx, task, sizes) {
     prevBtn.disabled = s.cursor <= 0; nextBtn.disabled = s.cursor >= candidates.length - 1;
     const named = s.choice && !['none', 'unsure'].includes(s.choice) ? candidates.findIndex((x) => String(x.id) === s.choice) + 1 : 0;
     status.className = `cand-status ${s.choice ? 'ok' : 'warn'}`;
-    status.textContent = !s.choice ? 'Flip through the candidates (← →) and pick the frame showing the same instant as the reference.'
-      : named ? `Picked candidate ${named} (${candidates[named - 1].caption || s.choice}).` : s.choice === 'none' ? 'None of the candidates match.' : 'Unsure.';
+    status.textContent = !s.choice ? tr('runner.pick.flip')
+      : named ? tr('runner.pick.pickedText', { n: named, caption: said(candidates[named - 1], 'caption') || s.choice }) : s.choice === 'none' ? tr('runner.pick.noneText') : tr('runner.pick.unsureText');
   }
   const ref = p.reference || { panels: [] };
   const el = h('section', { class: 'picker-ui' },
     h('div', { class: 'picker-main' },
-      h('div', { class: 'picker-ref' }, h('div', { class: 'cand-head' }, h('span', { class: 'ref-badge' }, 'REF'), h('strong', {}, 'Reference'), h('span', { class: 'muted cap' }, ref.caption || '')),
+      h('div', { class: 'picker-ref' }, h('div', { class: 'cand-head' }, h('span', { class: 'ref-badge' }, 'REF'), h('strong', {}, tr('runner.reference')), h('span', { class: 'muted cap' }, said(ref, 'caption') || '')),
         panelRow(ctx, ref.panels, { lo: sizes.lo, hi: sizes.hi })),
       h('div', { class: 'picker-cand' }, h('div', { class: 'picker-head' }, title, h('div', { class: 'picker-nav' }, prevBtn, nextBtn)), viewer)),
     h('div', { class: 'picker-actions' }, pickBtn, noneBtn, unsureBtn), status,
-    h('div', { class: 'thumbs', role: 'group', 'aria-label': 'All candidate frames' }, thumbs));
+    h('div', { class: 'thumbs', role: 'group', 'aria-label': tr('runner.pick.allAria') }, thumbs));
   refresh();
   return {
     el,
-    hints: [['← →', 'flip'], ['Space', 'pick this frame'], ['1-9', 'jump + pick'], ['N', 'none match'], ['U', 'unsure']],
-    help: [['← →', 'Flip through candidate frames'], ['Home / End', 'First / last candidate'], ['Space', 'Pick the shown frame as the same instant'], ['1 ... 9', 'Jump to and pick that candidate'], ['N', 'None of the candidates match'], ['U', 'Unsure']],
+    hints: [['← →', tr('runner.pick.hint.flip')], ['Space', tr('runner.pick.hint.pick')], ['1-9', tr('runner.pick.hint.jump')], ['N', tr('runner.pick.hint.none')], ['U', tr('runner.hint.unsure')]],
+    help: [['← →', tr('runner.pick.help.flip')], ['Home / End', tr('runner.pick.help.ends')], ['Space', tr('runner.pick.help.pick')], ['1 ... 9', tr('runner.pick.help.jump')], ['N', tr('runner.pick.help.none')], ['U', tr('runner.unsure.cap')]],
     onKey(e) {
       const m = /^Digit([1-9])$/.exec(e.code);
       if (m) { const i = Number(m[1]) - 1; if (i < candidates.length) { s.cursor = i; s.choice = String(candidates[i].id); refresh(); } return true; }
@@ -1497,7 +1539,7 @@ function buildPicker(ctx, task, sizes) {
       if (k === 'u') { setChoice('unsure'); return true; }
       return false;
     },
-    check: () => (s.choice ? null : 'Pick a frame (Space), or None (N) / Unsure (U).'),
+    check: () => (s.choice ? null : tr('runner.pick.check')),
     answer: () => ({ choice: s.choice }),
     restore(a) { s.choice = a.choice === null || a.choice === undefined ? null : String(a.choice); const i = candidates.findIndex((c) => String(c.id) === s.choice); if (i >= 0) s.cursor = i; refresh(); },
   };
@@ -1506,20 +1548,20 @@ function buildPicker(ctx, task, sizes) {
 // ---------------------------------------------------------------- CVAT
 function buildCvat(ctx, task) {
   const p = task.payload;
-  const link = h('a', { class: 'btn primary big', href: p.cvat_url, target: '_blank', rel: 'noopener noreferrer' }, 'Open in CVAT');
+  const link = h('a', { class: 'btn primary big', href: p.cvat_url, target: '_blank', rel: 'noopener noreferrer' }, tr('runner.cvat.open'));
   const el = h('section', { class: 'cvat-ui panel' },
-    h('p', { class: 'instructions' }, p.instructions || 'Correct the pose in CVAT, then come back and confirm.'),
+    h('p', { class: 'instructions' }, said(p, 'instructions') || tr('runner.cvat.instructions')),
     h('p', {}, link), h('p', { class: 'muted' }, p.cvat_url));
   return {
-    el, hints: [['Enter', 'done in CVAT']], help: [['Enter', 'Confirm the CVAT work is finished']],
+    el, hints: [['Enter', tr('runner.cvat.hint')]], help: [['Enter', tr('runner.cvat.help')]],
     answer: () => ({ done: true }),
   };
 }
 
 function buildUnknown(ctx, task) {
   return {
-    el: h('section', { class: 'panel' }, h('p', { class: 'warn-text' }, `This interface kind ("${task.ui}") is not supported by the web runner; skip it.`),
+    el: h('section', { class: 'panel' }, h('p', { class: 'warn-text' }, tr('runner.unknown.text', { ui: task.ui })),
       h('pre', {}, JSON.stringify(task.payload, null, 2))),
-    answer: () => ({}), check: () => 'Unsupported task kind - skip it.',
+    answer: () => ({}), check: () => tr('runner.unknown.check'),
   };
 }
