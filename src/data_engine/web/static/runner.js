@@ -1089,9 +1089,13 @@ function buildDecision(ctx, task, sizes) {
   function refresh() { [...buttons, unsure].forEach((b) => { const on = b.dataset.value === s.choice; b.setAttribute('aria-pressed', String(on)); b.classList.toggle('on', on); }); }
   const panels = p.panels || [];
   const grid = (list) => h('div', { class: `decision-panels n${Math.min(list.length, 4)}` }, list.map((x) => panelFigure(ctx, x, { lo: sizes.lo, hi: sizes.hi })));
-  // Rows of images with a caption each (two answers that contradict each other: what was said about which images).
+  // Groups of images with a caption each (two answers that contradict each other: what was said about which
+  // images), side by side and small enough that all of them and the options are on screen together.
   const figures = (p.panel_groups || []).length
-    ? p.panel_groups.map((g) => h('div', { class: 'panel-group' }, h('div', { class: 'panel-group-caption' }, g.caption), grid(g.panels || [])))
+    ? h('div', { class: 'panel-groups' }, p.panel_groups.map((g) => {
+      const n = Math.max((g.panels || []).length, 1);
+      return h('div', { class: 'panel-group', style: { flex: `${n} 1 ${n * 170}px` } }, h('div', { class: 'panel-group-caption' }, g.caption), grid(g.panels || []));
+    }))
     : grid(panels);
   const el = h('section', { class: 'decision-ui' },
     figures,
