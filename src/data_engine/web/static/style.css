@@ -286,10 +286,10 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; white-space: nowrap
 .ctile-state { margin-left: auto; font-weight: 800; font-size: 12px; letter-spacing: .04em; } .ctile.v-in .ctile-state { color: var(--same); } .ctile.v-out .ctile-state { color: var(--diff); }
 .ctile-images { display: flex; gap: 4px; } .ctile-images .img-tile, .cl-pop .img-tile { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
 .ctile-images .pfig img { max-height: 17vh; cursor: pointer; }
-.cl-pop { position: absolute; z-index: 25; top: calc(100% + 3px); left: -2px; width: min(760px, 90vw); background: var(--bg3); border: 1px solid var(--blue); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.65); padding: 6px 8px 8px; cursor: default; }
-.cl-pop[hidden] { display: none; } .cl-pop.up { top: auto; bottom: calc(100% + 3px); } .cl-pop.right { left: auto; right: -2px; }
-.cl-pop-head { font-size: 12px; margin-bottom: 4px; white-space: normal; } .cl-pop .panel-row { display: flex; flex-wrap: wrap; gap: 4px; }
-.cl-pop .img-tile { flex: 0 1 112px; } .cl-pop .pfig img { max-height: 21vh; }
+.cl-pop { position: absolute; z-index: 25; top: calc(100% + 3px); left: -2px; width: max-content; max-width: min(1180px, 94vw); background: var(--bg3); border: 1px solid var(--blue); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.65); padding: 6px 8px 8px; cursor: default; }
+.cl-pop[hidden] { display: none; } .cl-pop.up { top: auto; bottom: calc(100% + 3px); }
+.cl-pop-head { font-size: 12px; margin-bottom: 4px; white-space: normal; } .cl-pop .panel-row { display: flex; flex-wrap: nowrap; gap: 4px; }
+.cl-pop .img-tile { flex: 0 1 90px; min-width: 60px; } .cl-pop .pfig img { max-height: 17vh; }
 .chip.build { border-color: var(--green); color: var(--text); font-weight: 600; }
 
 /* frame picker */

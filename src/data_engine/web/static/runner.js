@@ -1183,8 +1183,12 @@ function buildCluster(ctx, task, sizes) {
     }
     const r = card.getBoundingClientRect();
     card._pop.hidden = false;
-    card._pop.classList.toggle('up', r.bottom + 250 > innerHeight && r.top > 260);
-    card._pop.classList.toggle('right', r.left + 760 > innerWidth);
+    card._pop.classList.remove('up');
+    card._pop.style.left = '-2px';
+    const size = card._pop.getBoundingClientRect();
+    card._pop.classList.toggle('up', r.bottom + size.height + 8 > innerHeight && r.top > size.height + 8);
+    // moved left just as far as it takes to stay on screen
+    card._pop.style.left = `${Math.max(8 - r.left, Math.min(-2, innerWidth - 12 - r.left - size.width))}px`;
     card.classList.add('popped');
     pop = { card, node: card._pop };
   }
@@ -1196,8 +1200,17 @@ function buildCluster(ctx, task, sizes) {
         h('span', { class: 'muted cap' }, c.caption || ''), typeof c.score === 'number' ? h('span', { class: 'chip small', title: 'How alike this track and the person so far look to the recording\'s own model' }, c.score.toFixed(2)) : null, state),
       h('div', { class: 'ctile-images' }, (c.panels || []).map((panel) => image(panel, id, { clickZoom: false }))));
     card._state = state;
-    card.addEventListener('mouseenter', () => { focus = id; clearTimeout(popTimer); popTimer = setTimeout(() => openPop(id), 450); });
-    card.addEventListener('mouseleave', () => { clearTimeout(popTimer); if (pop && pop.card === card) closePop(); });
+    // The popover follows a pointer that moves onto the tile and rests - not a tile that appears under a resting
+    // pointer (the next screen after Enter), and not a pointer that is on its way to a click.
+    let waiting = false;
+    card.addEventListener('mouseenter', () => { focus = id; });
+    card.addEventListener('mousemove', () => {
+      if (waiting || (pop && pop.card === card)) return;
+      waiting = true; clearTimeout(popTimer);
+      popTimer = setTimeout(() => { waiting = false; openPop(id); }, 450);
+    });
+    card.addEventListener('mouseleave', () => { waiting = false; clearTimeout(popTimer); if (pop && pop.card === card) closePop(); });
+    card.addEventListener('click', () => { waiting = false; clearTimeout(popTimer); });
     cards[id] = card;
     return card;
   });
@@ -1239,7 +1252,9 @@ function buildCluster(ctx, task, sizes) {
     candidates.forEach((c) => {
       const id = String(c.id), card = cards[id], live = kept(id).length > 0 && kept(refId).length > 0, v = live ? s.values[id] : null;
       card.classList.toggle('v-in', v === 'in'); card.classList.toggle('v-out', v === 'out'); card.classList.toggle('void', !live);
-      card._state.textContent = live ? (VALUE_TEXT[v] || '') : 'no crop left';
+      // flags on crops of its popover are counted on the tile: the popover is closed most of the time
+      const flags = tiles.filter((x) => x.gid === id && card._pop && card._pop.contains(x.wrap) && (flagOf(x.key) || (s.images[x.key] || {}).bad_pose)).length;
+      card._state.textContent = (live ? (VALUE_TEXT[v] || '') : 'no crop left') + (flags ? ` ⚑${flags}` : '');
     });
     const { warn, text } = summary();
     status.className = `cand-status ${warn ? 'warn' : 'ok'}`;

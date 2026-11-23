@@ -214,7 +214,7 @@ def payload(workspace, index: ClusterIndex, screen: dict, settings: dict | None 
         "evidence": {"tracks of this person so far": len(identities), "its detections": detections,
                      "of them clear views seen by 2+ cameras": head, "tracked": f"{_clock(first)} to {_clock(last)}",
                      "screen for this person": int(screen["screen"])},
-        "reference": {"id": "A", "caption": f"the person so far ({len(identities)} track{'s' if len(identities) != 1 else ''})",
+        "reference": {"id": "A", "caption": f"{len(identities)} track{'s' if len(identities) != 1 else ''}, {_clock(first)} to {_clock(last)}",
                       "tracks": identities,
                       "panels": [panel(context, index.crop_key[c], label="A") for c in anchor_crops]},
         "candidates": [], "cannot_both": [],
@@ -320,11 +320,21 @@ def load_index(workspace) -> ClusterIndex | None:
 
 
 def available(workspace) -> dict:
-    """For the task runner: can people be built, and from what."""
-    index = load_index(workspace)
-    if index is None:
+    """For the task runner and the dashboard: can people be built, and from what (read from the index's summary)."""
+    import json
+
+    directory = latest_directory(workspace) if recipe().get("enabled") else None
+    if directory is None:
         return {"available": False}
-    return {"available": True, "round": int(index.round), "tracks": int(len(index))}
+    try:
+        meta = json.loads((directory / "cluster_index.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"available": False}
+    tracks = meta.get("tracks")
+    if tracks is None:  # an index written without a summary
+        index = load_index(workspace)
+        tracks = len(index) if index is not None else 0
+    return {"available": True, "round": int(meta.get("round", -1)), "tracks": int(tracks)}
 
 
 def open_or_next(workspace, round_number: int | None = None) -> dict | None:

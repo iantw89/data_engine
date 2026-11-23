@@ -50,7 +50,9 @@ class ClusterIndex:
     vectors: np.ndarray  # (N, D) unit vectors, float32
     directory: Path | None = None
     _starts: np.ndarray | None = field(default=None, repr=False)
-    _identity: list | None = field(default=None, repr=False)
+    _identity: dict | None = field(default=None, repr=False)
+    _key_track: dict = field(default_factory=dict, repr=False)
+    _position: dict = field(default_factory=dict, repr=False)
 
     def __len__(self) -> int:
         return len(self.track)
@@ -94,17 +96,18 @@ class ClusterIndex:
             with np.load(Path(self.directory) / "solution.npz") as solution:
                 self._identity = {camera: solution[f"identity_{camera}"] for camera in self.cameras
                                   if f"identity_{camera}" in solution.files}
-        position = self.position() if not hasattr(self, "_position") else self._position
-        self._position = position
+            self._key_track = {}
+            self._position = self.position()
         found: list[int] = []
         for key in keys or []:
-            try:
-                camera, _frame, _det = parse_det_key(key)
-                row = workspace.detections.camera(camera).row_of_key(key)
-                identity = int(self._identity[camera][row])
-            except (KeyError, ValueError, IndexError):
-                continue
-            k = position.get(identity)
+            if key not in self._key_track:  # looked up once: a screen maps every key of every answer
+                try:
+                    camera, _frame, _det = parse_det_key(key)
+                    row = workspace.detections.camera(camera).row_of_key(key)
+                    self._key_track[key] = self._position.get(int(self._identity[camera][row]))
+                except (KeyError, ValueError, IndexError):
+                    self._key_track[key] = None
+            k = self._key_track[key]
             if k is not None and k not in found:
                 found.append(k)
         return found
@@ -210,7 +213,7 @@ def build(workspace, scene, round_dir: Path, *, recipe: dict | None = None, excl
         log("cluster index: the recording's model cannot be run here: not built")
         return None
     tables = embed({camera.index: picked[picked[:, 0] == camera.index, 1] for camera in scene.cameras})
-    vectors = np.zeros((len(picked), tables[0][1].shape[1] if len(tables) and tables[0][1].ndim == 2 and tables[0][1].shape[1] else recording.DIM), np.float32)
+    vectors = np.zeros((len(picked), recording.DIM), np.float32)
     usable = np.zeros(len(picked), bool)
     for camera in scene.cameras:
         slot, table = tables[camera.index]

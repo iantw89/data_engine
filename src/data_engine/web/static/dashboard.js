@@ -85,7 +85,7 @@ export async function renderDataset(root, id) {
     patch('banner', [s.phase, s.phase_detail, s.next_actions, s.run.running, s.run.reason, state.logOpen, state.run && state.run.tail, s.round,
       running ? s.events.slice(0, 14) : null],
       () => banner(s, id, startRun, state));
-    patch('head', [s.head, s.task_phase, s.rules], () => headFirst(s));
+    patch('head', [s.head, s.task_phase, s.rules, s.build_people], () => headFirst(s));
     patch('timeline', [s.timeline, s.run.running, second], () => timeline(s));
     // its own section: it changes only when a round ends, so an opened list stays open while a run ticks
     patch('history', [(s.timeline || {}).history, (s.timeline || {}).round], () => roundHistory(s));
@@ -159,10 +159,15 @@ function ruleBox(r, id) {
 }
 
 function headFirst(s) {
-  const head = s.head, phase = s.task_phase, rules = s.rules || [];
+  const head = s.head, phase = s.task_phase, rules = s.rules || [], build = s.build_people || {};
   const title = h('h2', {}, 'Head first ', h('span', { class: 'count' }, 'clear views of people seen by 2+ cameras are settled before the rest is asked'));
-  if (!head && !phase && !rules.length) return h('div', {});
+  if (!head && !phase && !rules.length && !build.available) return h('div', {});
   const parts = [];
+  // Build people: the fastest way to settle the head - gather the tracks of one person at a time (tasks/cluster.py).
+  if (build.available) parts.push(h('div', { class: 'panel' },
+    h('strong', {}, 'Build people. '), `${fmtNumber(build.tracks)} tracks of round ${build.round} have clear views: gather the tracks of one person at a time, most similar first. `,
+    h('a', { class: 'btn small primary', href: `/d/${encodeURIComponent(s.dataset_id)}/tasks?type=cluster` }, 'Build people'),
+    h('p', { class: 'muted small', style: { margin: '6px 0 0' } }, 'What you rule in is joined by the next round; what you leave stays open. Do this before the other head questions: it answers many of them.')));
   if (phase) {
     parts.push(h('div', { class: 'panel' },
       h('div', {}, h('span', { class: `pill ${phase.phase === 'head' ? 'phase-answers_pending' : ''}` }, `${phase.phase} phase`), ' ', h('strong', {}, phase.text)),

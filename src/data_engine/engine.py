@@ -487,8 +487,9 @@ class Engine:
         solve = self.db.latest_stage_run("solve", "done")
         events = [dict(row) for row in self.db.query("SELECT * FROM events ORDER BY id DESC LIMIT 60")]
         from .stages.tasks import phase_status
-        from .tasks import triage_rule
+        from .tasks import cluster, triage_rule
         return {
+            "build_people": cluster.available(self.workspace),  # "build a person" screens (tasks/cluster.py)
             # head first: how far the clear, multi-view detections are settled, the phase of task creation
             # and the machine rules that close questions (solve/head.py, stages/tasks.py, tasks/triage_rule.py)
             "head": (solve or {}).get("metrics", {}).get("head"), "task_phase": phase_status(self.db),

@@ -356,3 +356,61 @@ def test_a_round_does_what_the_screen_said(tmp_path, said):
         assert identity_at(solved, scene, early, "0", 50) != identity_at(solved, scene, other, "1", 60), "never one person in two places"
         assert solved.links.conflicts, "the join is held: the engine asks about the moment the two are apart"
     ws.db.close()
+
+
+# --------------------------------------------------------------------------- the web server
+DATASET = "unit_20250101000000_20250101010000"
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from data_engine.config import Site
+    from data_engine.web import app as web_app
+
+    site = Site({"data_root": str(tmp_path)})
+    ws = Workspace(DATASET, site)
+    index = make_index()
+    ws.db.close_round(ws.db.open_round("init"), {})
+    directory = ws.round_dir(0)
+    identity = {name: np.full(1000, -1, np.int64) for name in index.cameras}
+    for k, row, camera in zip(index.crop_track, index.crop_row, index.crop_camera):
+        identity[index.cameras[camera]][row] = index.track[k]
+    np.savez(directory / "solution.npz", **{f"identity_{name}": values for name, values in identity.items()})
+    index.save(directory, {})
+    ws.db.add_task("visibility_check", "d1", {"ui": "decision", "title": "t", "question": "q", "panels": [],
+                                               "options": [{"value": "visible", "label": "Visible"}]}, priority=1, round_number=0)
+    ws.db.close()
+    cluster._INDEX_CACHE.clear()
+    monkeypatch.setitem(RECIPE["cluster"], "candidates", 2)
+    monkeypatch.setattr(web_app.RenderRegistry, "get", lambda self, dataset_id: SimpleNamespace(detections=Detections(index)))
+    test_client = TestClient(web_app.create_app(site))
+    yield test_client
+    test_client.close()
+
+
+def test_the_server_makes_the_next_screen_on_demand(client):
+    url = lambda path: f"/api/datasets/{DATASET}{path}"  # noqa: E731
+    listed = client.get(url("/tasks/next")).json()
+    assert listed["cluster"]["available"] and listed["task"]["type"] == "visibility_check", "the task list does not hold screens"
+    first = client.get(url("/cluster/next")).json()
+    task = first["task"]
+    assert task["type"] == "cluster" and task["ui"] == "cluster" and task["payload"]["reference"]["tracks"] == [10]
+    assert client.get(url("/tasks/next?type=cluster")).json()["task"]["id"] == task["id"], "the same open screen"
+    assert client.get(url("/tasks/next")).json()["task"]["type"] == "visibility_check", "never in the queue of all types"
+    chosen = next(c for c in task["payload"]["candidates"] if not c.get("decoy"))
+    sent = client.post(url(f"/tasks/{task['id']}/answer"), json={"answer": {"candidates": {chosen["id"]: "in"}}, "user": "ian"})
+    assert sent.status_code == 200 and sent.json()["task"]["answer"]["candidates"][chosen["id"]] == "in"
+    assert client.post(url(f"/tasks/{task['id']}/answer"), json={"answer": {"candidates": {"77": "in"}}}).status_code == 422
+    second = client.get(url("/cluster/next")).json()["task"]
+    assert second["id"] != task["id"] and second["payload"]["reference"]["tracks"] == [10, chosen["track"]]
+    # the first answer is taken back: the screen made from it is withdrawn, and the first screen is open again
+    assert client.post(url(f"/tasks/{task['id']}/reopen"), json={"user": "ian"}).status_code == 200
+    assert client.get(url(f"/tasks/{second['id']}")).json()["status"] == "superseded"
+    assert client.get(url("/cluster/next")).json()["task"]["id"] == task["id"]
+    # skipping a screen finishes its person for the pass
+    assert client.post(url(f"/tasks/{task['id']}/skip")).status_code == 200
+    assert client.get(url("/cluster/next")).json()["task"]["payload"]["reference"]["tracks"] == [20]
+    names = [t["name"] for t in client.get("/api/taxonomy").json()["task_types"]]
+    assert "cluster" in names and "cluster" in client.get("/api/taxonomy").json()["ui_kinds"]
