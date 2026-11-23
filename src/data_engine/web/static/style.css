@@ -68,6 +68,17 @@ textarea { resize: vertical; }
 
 /* ------- dashboard */
 .dash-section { margin-bottom: 22px; }
+/* the main page: what to do now, a few numbers, the people, the open tasks; the engine's workings below, closed */
+.now-card { align-items: start; } .now-headline { font-size: 22px; font-weight: 650; line-height: 1.25; }
+.now-card .banner-detail { margin: 6px 0 4px; font-size: 15px; color: var(--text); max-width: 70ch; }
+.now-engine { margin: 6px 0 0; color: var(--muted); font-size: 13px; } .now-engine.is-running { color: var(--amber); }
+.now-operator { margin: 8px 0 0; padding-left: 0; list-style: none; font-size: 13px; } .now-operator code { margin-left: 8px; }
+.now-card .banner-buttons { min-width: 210px; } .now-card .banner-buttons .btn { justify-content: center; } .now-round { text-align: right; margin-top: 2px; }
+.stat-tiles { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); } .stat-tiles .tile-value { font-size: 24px; }
+.task-list td.task-go { text-align: right; white-space: nowrap; } .task-list td.num { white-space: nowrap; }
+.engine-details { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 8px; }
+.engine-details > summary { cursor: pointer; padding: 6px 0 10px; font-size: 14px; }
+.engine-details-body { padding-top: 8px; }
 .dash-section > div > h2 { border-bottom: 1px solid var(--line); padding-bottom: 6px; }
 .count { color: var(--muted); font-weight: 400; font-size: 13px; margin-left: 6px; }
 .banner { display: grid; grid-template-columns: 1fr auto; gap: 12px 20px; background: var(--bg2); border: 1px solid var(--line); border-left: 5px solid var(--blue); border-radius: var(--radius); padding: 14px 16px; }

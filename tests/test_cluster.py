@@ -298,6 +298,7 @@ def test_the_dashboard_sees_the_people_as_built_so_far(workspace, monkeypatch):
                                                         "pieces": head[30] + head[22]}
     assert [lane["track"] for lane in start["lanes"]][0] == 20 and not any(lane["built"] for lane in start["lanes"])
     assert start["pieces"]["with_clear_views"] == 2 and start["pieces"]["without_clear_views"] == 0
+    assert start["to_build"] == len(TRACKS), "everybody still has a screen coming"
     task = cluster.open_or_next(workspace)
     answer(workspace, task, {by_track(task)[11]: "in"})
     joined = cluster.overview(workspace, min_seconds=9.0)
@@ -308,6 +309,7 @@ def test_the_dashboard_sees_the_people_as_built_so_far(workspace, monkeypatch):
     built = cluster.overview(workspace, min_seconds=9.0)
     [lane] = [lane for lane in built["lanes"] if lane["track"] == 10]
     assert lane["built"] and built["coverage"]["built"] == head[10] + head[11] and built["undecided"] > 0
+    assert built["to_build"] == len(TRACKS) - 2, "the person built (two tracks) has no screen coming in this pass"
     assert built["coverage"]["built"] + built["coverage"]["main_not_built"] + built["coverage"]["pieces"] == sum(head.values())
 
 

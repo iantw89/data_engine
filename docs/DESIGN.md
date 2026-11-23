@@ -1013,6 +1013,21 @@ would close `pose_quality`.
   it, and the round summary names what was held. What the stage produced before is kept: with `recover`
   held, the solve keeps using the positions recovered earlier where they still belong to today's tracks,
   and nothing new is recovered until the entry is removed.
+* **2026-11-22 - the main page is the labelling worker's page.** The owner: with the person as the main
+  builder, the page had accumulated every kind of status over time and was cluttered; a worker who does not
+  know the engine's details should see what to do and how far the work is. Now, in this order: *what to do
+  now* - one sentence and one button (build people while somebody still has a screen coming, `to_build` of
+  `tasks/cluster.overview`; else the open questions; else the undecided again; else "everything open is
+  answered", waiting for the engine) with "Run next round" beside it as the operator's button, never the
+  main one while work is open; *five numbers* (share of clear views in a finished person, main people
+  finished, pieces left over, questions open, answers waiting for the engine); *the people* (the lane chart);
+  *the open tasks* (Build people and every question type that has some open, each with a count and a
+  button). Everything else - the round's steps, earlier rounds, the pipeline, convergence, the unknowns
+  table, every task count, the engine's settled measure and people range, the triage rule, coverage tiles,
+  cameras, events - is unchanged under one "Engine details" disclosure, closed by default and remembered
+  per browser; the steps of a round are shown on top while it runs, and a suspended rule or a stuck stage
+  still raises a line in the top card. Felix: the page is 1,640 px tall closed, 7,230 px open (as before).
+  Words: "clear views" for head detections, "finished person" for a built lane, "pieces left over".
 * **2026-11-22 - the head area shows the people as built so far.** The owner asked for a chart of the main
   tracks, an indicator of the pieces left, and a head coverage that moves while people are built (the
   engine's "settled" share is measured by a solve, so it stood still: felix 31.2% all day).

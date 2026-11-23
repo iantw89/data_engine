@@ -36,13 +36,26 @@ const fact = (label, value) => h('div', {}, h('dt', {}, label), h('dd', {}, valu
 const phasePill = (phase) => h('span', { class: `pill phase-${phase}` }, PHASE_LABELS[phase] || phase);
 
 // ------------------------------------------------------------------ dataset dashboard
+// The page a labelling worker opens. On top, in this order: what to do now (one sentence and one button), a few
+// numbers, the people as built so far, and the tasks that are open. Everything about how the engine works - rounds
+// and stages, what it cannot decide, its own measures, cameras, the log - is under "Engine details", closed until
+// somebody opens it (the browser remembers). While a round runs, its steps are shown on top.
+const WORK = ['now', 'live', 'stats', 'people', 'open'];
+const DETAIL = ['timeline', 'history', 'pipeline', 'chart', 'unknowns', 'tasks', 'head', 'coverage', 'cameras', 'events'];
+const remembered = (key, fallback) => { try { const v = localStorage.getItem(key); return v === null ? fallback : v === '1'; } catch (_) { return fallback; } };
+const remember = (key, value) => { try { localStorage.setItem(key, value ? '1' : '0'); } catch (_) { /* private mode */ } };
+
 export async function renderDataset(root, id) {
   setCrumbs([{ text: 'Datasets', href: '/' }, { text: id }]);
   const q = encodeURIComponent(id);
   const sections = {};
-  const layout = h('div', { class: 'page dashboard' });
-  const order = ['banner', 'head', 'timeline', 'history', 'pipeline', 'chart', 'unknowns', 'tasks', 'coverage', 'cameras', 'events'];
-  for (const name of order) layout.append((sections[name] = h('section', { class: 'dash-section', dataset: { section: name } })));
+  const make = (name) => (sections[name] = h('section', { class: 'dash-section', dataset: { section: name } }));
+  const details = h('details', { class: 'engine-details' },
+    h('summary', {}, h('strong', {}, 'Engine details'), h('span', { class: 'muted' }, ' - rounds and stages, what the engine cannot decide, every task count, its own measures, cameras, the log')),
+    h('div', { class: 'engine-details-body' }, DETAIL.map(make)));
+  details.open = remembered('dash.details', false);
+  details.addEventListener('toggle', () => remember('dash.details', details.open));
+  const layout = h('div', { class: 'page dashboard' }, WORK.map(make), details);
   root.replaceChildren(layout);
 
   const seen = {};
@@ -72,8 +85,8 @@ export async function renderDataset(root, id) {
   async function tick(force) {
     let s;
     try { s = await api(`/api/datasets/${q}/status`); } catch (e) {
-      sections.banner.replaceChildren(h('div', { class: 'panel error-box', role: 'alert' }, `Cannot load status: ${e.message}`));
-      seen.banner = null;
+      sections.now.replaceChildren(h('div', { class: 'panel error-box', role: 'alert' }, `Cannot load status: ${e.message}`));
+      seen.now = null;
       return schedule(8000);
     }
     state.status = s;
@@ -82,17 +95,27 @@ export async function renderDataset(root, id) {
       try { state.run = await api(`/api/datasets/${q}/run`); } catch (_) { /* log is optional */ }
     }
     const second = running ? Math.floor(Date.now() / 1000) : 0;
-    patch('banner', [s.phase, s.phase_detail, s.next_actions, s.run.running, s.run.reason, state.logOpen, state.run && state.run.tail, s.round,
-      running ? s.events.slice(0, 14) : null],
-      () => banner(s, id, startRun, state));
-    patch('head', [s.head, s.rules, s.build_people], () => headFirst(s));
-    patch('timeline', [s.timeline, s.run.running, second], () => timeline(s));
+    const build = s.build_people || {};
+    const buildKey = [build.available, build.tracks, build.round, build.to_build, build.undecided, build.pass];
+    patch('now', [s.phase, s.phase_detail, s.next_actions, s.run, state.logOpen, state.run && state.run.tail, s.round, s.tasks, buildKey,
+      (s.rules || []).map((r) => r.state), running ? s.events.slice(0, 14) : null, running ? (s.timeline || {}).steps : null],
+      () => nowCard(s, id, startRun, state));
+    // the steps of the round, on top while it runs; under "Engine details" otherwise
+    sections.live.hidden = !running;
+    patch('live', [running, running ? s.timeline : null, second], () => (running ? timeline(s) : h('div', {})));
+    patch('stats', [s.tasks.open_total, s.tasks.answered_pending, build.coverage, (build.lanes || []).map((x) => x.built), build.pieces && [build.pieces.with_clear_views, build.pieces.without_clear_views],
+      build.undecided, s.head && s.head.settled_share, s.tasks.by_type.map((t) => t.open)], () => statTiles(s));
+    patch('people', [build], () => people(s));
+    patch('open', [s.tasks, buildKey], () => openTasks(s, id));
+    patch('timeline', [running, running ? null : s.timeline], () => (running
+      ? h('div', {}, h('h2', {}, 'This round'), h('p', { class: 'muted' }, 'The round is running: its steps are shown at the top of the page.')) : timeline(s)));
     // its own section: it changes only when a round ends, so an opened list stays open while a run ticks
     patch('history', [(s.timeline || {}).history, (s.timeline || {}).round], () => roundHistory(s));
     patch('pipeline', [s.stages, s.tasks.open_total, s.tasks.answered_pending, second], () => pipeline(s));
     patch('chart', [s.rounds, s.phase === 'running'], () => roundsChart(s));
     patch('unknowns', s.unknowns, () => unknownsTable(s, id));
-    patch('tasks', [s.tasks, (s.build_people || {}).available, (s.build_people || {}).tracks, (s.build_people || {}).undecided], () => tasksTable(s, id));
+    patch('tasks', [s.tasks, buildKey], () => tasksTable(s, id));
+    patch('head', [s.head, s.rules, s.task_phase], () => engineMeasure(s));
     patch('coverage', s.coverage, () => coverage(s));
     patch('cameras', s.cameras, () => cameras(s));
     patch('events', s.events, () => events(s));
@@ -105,37 +128,88 @@ export async function renderDataset(root, id) {
   await tick();
 }
 
-// ------------------------------------------------------------------ banner
-function banner(s, id, startRun, state) {
-  const actor = PHASE_ACTOR[s.phase] || 'machine';
+// ------------------------------------------------------------------ what to do now
+// One sentence and one button for the person who opens the page: build people while somebody is left to go through,
+// else the open questions, else the undecided again, else wait for the engine. Running the next round is the
+// operator's button (it takes long and uses the GPU); it sits beside it, never as the main one while work is open.
+function nowCard(s, id, startRun, state) {
   const running = s.run.running || s.phase === 'running';
-  const groups = { human: [], machine: [], operator: [] };
-  for (const a of s.next_actions) (groups[a.kind] || groups.operator).push(a);
-  const actions = h('div', { class: 'next-actions' }, ['human', 'machine', 'operator'].map((kind) => groups[kind].length ? h('div', { class: `action-group ${kind}` },
-    h('span', { class: `actor ${kind}` }, ACTOR_LABEL[kind]),
-    h('ul', {}, groups[kind].map((a) => h('li', {},
-      a.task_type ? h('a', { href: `/d/${encodeURIComponent(id)}/tasks?type=${encodeURIComponent(a.task_type)}` }, a.text) : a.text,
-      a.command ? h('code', {}, a.command) : null)))) : null));
+  const build = s.build_people || {};
+  const link = (type) => `/d/${encodeURIComponent(id)}/tasks${type ? `?type=${encodeURIComponent(type)}` : ''}`;
+  const questions = s.tasks.by_type.filter((t) => t.type !== 'cluster').reduce((n, t) => n + t.open, 0);
+  const waiting = s.tasks.answered_pending;
+  const toBuild = build.available ? (build.to_build || 0) : 0;
+  const undecided = build.available ? (build.undecided || 0) : 0;
+  const plural = (n, one, many) => `${fmtNumber(n)} ${n === 1 ? one : many}`;
+  const buildButton = (cls, text) => h('a', { class: `btn ${cls}`, href: link('cluster') }, text);
+  const questionButton = (cls) => h('a', { class: `btn ${cls}`, href: link('') }, `Answer ${plural(questions, 'question', 'questions')}`);
+  let headline, text, main = null;
+  const others = [];
+  if (['blocked', 'error'].includes(s.phase)) {
+    headline = 'The engine is stuck and needs an operator'; text = s.phase_detail;
+  } else if (toBuild) {
+    headline = 'Next: build people';
+    text = `${plural(toBuild, 'person or piece is', 'people or pieces are')} left to go through. For each one you pick the tracks that show the same person.`;
+    main = buildButton('primary big', 'Build people');
+    if (questions) others.push(questionButton(''));
+  } else if (questions) {
+    headline = `Next: answer ${plural(questions, 'open question', 'open questions')}`;
+    text = 'Each one shows a few images and asks one thing. "Unsure" is always a valid answer.';
+    main = questionButton('primary big');
+    if (undecided) others.push(buildButton('', `Undecided again (${fmtNumber(undecided)})`));
+  } else if (undecided) {
+    headline = 'Next: look at the undecided again';
+    text = `Everybody has been gone through once. ${plural(undecided, 'pair of a person and a track was', 'pairs of a person and a track were')} left open.`;
+    main = buildButton('primary big', 'Build people');
+  } else if (waiting) {
+    headline = 'Everything open is answered';
+    text = `${plural(waiting, 'answer waits', 'answers wait')} for the engine. It has to run the next round to use them; new questions may follow.`;
+  } else {
+    headline = PHASE_LABELS[s.phase] || s.phase; text = s.phase_detail;
+  }
+  const step = running && s.timeline ? (s.timeline.steps || []).find((x) => x.status === 'running') : null;
+  const engine = running
+    ? h('p', { class: 'now-engine is-running' }, h('strong', {}, `The engine is running round ${s.round}`), step ? `: ${step.title}. ` : '. ',
+      main ? 'You can keep answering meanwhile; answers given now are used by the round after this one.' : 'Its steps are listed below.')
+    : waiting && main ? h('p', { class: 'now-engine' }, `${plural(waiting, 'answer is', 'answers are')} waiting for the engine's next round.`) : null;
   const runButton = h('button', {
-    class: 'btn primary', type: 'button', disabled: running, onclick: startRun,
-    title: running ? 'A run is already in progress' : 'Apply answered tasks and run the machine stages',
+    class: `btn ${main ? '' : 'primary big'}`, type: 'button', disabled: running, onclick: startRun,
+    title: running ? 'A run is already in progress' : 'For the operator: applies the answers and runs the machine stages. It can take over an hour and uses the GPU.',
   }, running ? 'Running...' : 'Run next round');
-  const reviewButton = s.tasks.open_total
-    ? h('a', { class: 'btn', href: `/d/${encodeURIComponent(id)}/tasks` }, `Review ${s.tasks.open_total} open tasks`) : null;
+  const operator = (s.next_actions || []).filter((a) => a.kind === 'operator');
+  const suspended = (s.rules || []).filter((r) => r.state === 'suspended');
   const recent = () => s.events.slice(0, 14).reverse().map((e) => `${fmtTime(e.time)}  ${e.stage ? '[' + e.stage + '] ' : ''}${e.message}`).join(String.fromCharCode(10));
   const logBox = (state.logOpen || running) && state.run ? h('details', { class: 'runlog', open: true },
     h('summary', {}, state.run.tail ? `Run log ${state.run.log ? '(' + state.run.log + ')' : ''}` : 'Latest engine messages (this run was not started from this page)'),
-    h('pre', {}, state.run.tail || recent() || '(no output yet)')) : (state.run && state.run.log ? h('details', { class: 'runlog' },
-    h('summary', {}, `Last run log (${state.run.log})`), h('pre', {}, state.run.tail || '')) : null);
-  return h('div', { class: `banner phase-${s.phase}` },
+    h('pre', {}, state.run.tail || recent() || '(no output yet)')) : null;
+  return h('div', { class: `banner now-card phase-${s.phase}` },
     h('div', { class: 'banner-main' },
-      h('div', { class: 'banner-head' }, phasePill(s.phase), h('span', { class: `actor ${actor}` }, actor === 'none' ? 'done' : `next: ${ACTOR_LABEL[actor] || actor}`),
-        h('span', { class: 'muted' }, `round ${s.round < 0 ? '-' : s.round}`)),
-      h('p', { class: 'banner-detail' }, s.phase_detail),
+      h('div', { class: 'now-headline' }, headline),
+      h('p', { class: 'banner-detail' }, text),
+      engine,
+      suspended.length ? h('p', { class: 'warn-text', role: 'alert' }, 'A rule that answers questions by itself was suspended after a failed check. See "Engine details".') : null,
       s.run.reason === 'stage' && !s.run.pid ? h('p', { class: 'warn-text' }, `A stage (${s.run.stages_running.join(', ')}) is marked running but no web-started process exists; it may be a CLI run, or a crashed one.`) : null,
-      actions),
-    h('div', { class: 'banner-buttons' }, runButton, reviewButton),
+      operator.length ? h('ul', { class: 'now-operator' }, operator.map((a) => h('li', {}, h('span', { class: 'actor operator' }, 'Operator'), ' ', a.text, a.command ? h('code', {}, a.command) : null))) : null),
+    h('div', { class: 'banner-buttons' }, main, others, runButton,
+      h('span', { class: 'muted small now-round' }, phasePill(s.phase), ` round ${s.round < 0 ? '-' : s.round}`)),
     logBox);
+}
+
+// A few numbers, in a worker's words.
+function statTiles(s) {
+  const build = s.build_people || {}, cover = build.coverage || {}, pieces = build.pieces || {}, lanes = build.lanes || [];
+  const questions = s.tasks.by_type.filter((t) => t.type !== 'cluster').reduce((n, t) => n + t.open, 0);
+  const tile = (value, label, title) => h('div', { class: 'tile', title: title || '' }, h('div', { class: 'tile-value' }, value), h('div', { class: 'tile-label' }, label));
+  const tiles = [];
+  if (build.lanes) {
+    tiles.push(tile(pct((cover.built || 0) / (cover.head || 1)), 'of the clear views are in a finished person',
+      'Clear views: detections of a person seen clearly by two or more cameras. A person is finished when the last Build people screen about them added nothing.'));
+    tiles.push(tile(`${lanes.filter((x) => x.built).length} of ${lanes.length}`, 'main people finished', 'A main person: a track, or the tracks you joined, tracked for five minutes or more in all.'));
+    tiles.push(tile(fmtNumber((pieces.with_clear_views || 0) + (pieces.without_clear_views || 0)), 'pieces left over', 'Short tracks that belong to nobody yet, and tracks too unclear to be shown.'));
+  } else if (s.head) tiles.push(tile(pct(s.head.settled_share), 'of the clear views are settled', 'The engine\'s measure at its last solve.'));
+  tiles.push(tile(fmtNumber(questions), questions === 1 ? 'question open' : 'questions open'));
+  tiles.push(tile(fmtNumber(s.tasks.answered_pending), 'answers waiting for the engine', 'Answers are used when the engine runs its next round.'));
+  return h('div', { class: 'tiles stat-tiles' }, tiles);
 }
 
 // ------------------------------------------------------------------ head first
@@ -183,28 +257,59 @@ function peopleChart(build) {
     h('div', { class: 'pl-bar' }, (pieces.segments || []).map((seg) => h('span', { class: 'pl-seg', style: place(seg) }))));
   const builtLanes = lanes.filter((item) => item.built).length;
   return h('div', { class: 'panel people-chart' },
-    h('div', {}, h('strong', {}, `Head coverage ${pct(share(cover.built))}`),
-      h('span', { class: 'muted' }, ` of ${fmtNumber(cover.head)} head detections lie in people that are built (Build people: the person's last screen added nothing). It moves with every screen; the next round turns it into labels.`)),
+    h('div', {}, h('strong', {}, `${pct(share(cover.built))} done`),
+      h('span', { class: 'muted', title: `${fmtNumber(cover.head)} clear views (detections of a person seen clearly by two or more cameras). Finished: the last Build people screen about the person added nothing. The next round of the engine turns this into labels.` },
+        ' - the share of the clear views of people that belong to a finished person. It moves with every screen you answer.')),
     h('div', { class: 'head-bar', role: 'img', 'aria-label': `built ${pct(share(cover.built))}, main tracks not built yet ${pct(share(cover.main_not_built))}, pieces ${pct(share(cover.pieces))}` },
       h('span', { class: 'settled', style: { width: `${100 * share(cover.built)}%` } }), h('span', { class: 'open-head', style: { width: `${100 * share(cover.main_not_built)}%` } }),
       h('span', { class: 'open-other', style: { width: `${100 * share(cover.pieces)}%` } })),
     h('div', { class: 'head-legend' },
-      h('span', {}, h('i', { style: { background: 'var(--same)' } }), `in people that are built ${pct(share(cover.built))} (${builtLanes} of ${lanes.length} lanes)`),
-      h('span', {}, h('i', { style: { background: 'var(--amber)' } }), `in main tracks not built yet ${pct(share(cover.main_not_built))}`),
-      h('span', {}, h('i', { style: { background: 'var(--dim)' } }), `in pieces ${pct(share(cover.pieces))}`)),
+      h('span', {}, h('i', { style: { background: 'var(--same)' } }), `finished people ${pct(share(cover.built))} (${builtLanes} of ${lanes.length})`),
+      h('span', {}, h('i', { style: { background: 'var(--amber)' } }), `people not finished yet ${pct(share(cover.main_not_built))}`),
+      h('span', {}, h('i', { style: { background: 'var(--dim)' } }), `pieces left over ${pct(share(cover.pieces))}`)),
     h('div', { class: 'pl-lanes', role: 'img', 'aria-label': `${lanes.length} main tracks over ${fmtDuration(T)} and ${loose} pieces` }, axis, lanes.map(lane), rest),
     h('p', { class: 'muted small', style: { margin: '8px 0 0' } },
-      h('strong', {}, `${fmtNumber(loose)} pieces remain. `),
-      `${fmtNumber(pieces.with_clear_views || 0)} tracks or groups tracked for less than ${Math.round((build.min_seconds || 300) / 60)} minutes (${pct(share(pieces.head))} of the head detections), ` +
-      `and ${fmtNumber(pieces.without_clear_views || 0)} tracks without enough clear views to be offered (${pct(share(pieces.head_without_clear_views))}). ` +
-      `A lane is a track, or the tracks you joined, tracked for ${Math.round((build.min_seconds || 300) / 60)} minutes or more in all; +n: the tracks joined to it. ` +
-      (build.undecided ? `${fmtNumber(build.undecided)} pairs of a person and a track were left undecided${build.pass > 1 ? ` (pass ${build.pass})` : ''}.` : '')));
+      `One row per person tracked for ${Math.round((build.min_seconds || 300) / 60)} minutes or more: when in the recording they are tracked, and +n for the tracks you joined to them. `,
+      h('strong', {}, `${fmtNumber(loose)} pieces are left over: `),
+      `${fmtNumber(pieces.with_clear_views || 0)} short tracks (${pct(share(pieces.head))} of the clear views) and ${fmtNumber(pieces.without_clear_views || 0)} too unclear to be shown (${pct(share(pieces.head_without_clear_views))}).` +
+      (build.undecided ? ` ${fmtNumber(build.undecided)} pairs of a person and a track were left undecided${build.pass > 1 ? ` (pass ${build.pass})` : ''}.` : '')));
 }
 
-function headFirst(s) {
-  const head = s.head, phase = s.task_phase, rules = s.rules || [], build = s.build_people || {};
-  const title = h('h2', {}, 'Head first ', h('span', { class: 'count' }, 'clear views of people seen by 2+ cameras are settled before the rest is asked'));
-  if (!head && !rules.length && !build.lanes) return h('div', {});
+function people(s) {
+  const build = s.build_people || {};
+  return h('div', {}, h('h2', {}, 'People ', h('span', { class: 'count' }, 'who is tracked when, as built so far')),
+    build.lanes ? peopleChart(build) : h('p', { class: 'muted' }, build.overview_error ? `The people cannot be shown (${build.overview_error}).`
+      : 'People can be built once the engine has solved a round and the recording has its own appearance model.'));
+}
+
+// The tasks a person can work on now: Build people first, then every type of question that has some open.
+function openTasks(s, id) {
+  const build = s.build_people || {};
+  const link = (type) => `/d/${encodeURIComponent(id)}/tasks?type=${encodeURIComponent(type)}`;
+  const row = (title, text, count, button) => h('tr', {}, h('td', {}, h('strong', {}, title), h('div', { class: 'muted small' }, text)),
+    h('td', { class: `num ${typeof count === 'number' && count ? 'hot' : 'muted'}` }, count), h('td', { class: 'task-go' }, button));
+  const rows = [];
+  if (build.available) {
+    const left = build.to_build || 0, undecided = build.undecided || 0;
+    rows.push(row('Build people', left ? 'Pick the tracks that show the same person, one person at a time. Do this first: it answers many of the questions below.'
+      : undecided ? `Everybody has been gone through once. ${fmtNumber(undecided)} pairs of a person and a track were left undecided and can be gone through again.`
+        : 'Everybody has been gone through. More may follow after the engine\'s next round.',
+    left || (undecided ? `${fmtNumber(undecided)} undecided` : 'done'),
+    left || undecided ? h('a', { class: `btn small ${left ? 'primary' : ''}`, href: link('cluster') }, left ? 'Build people' : 'Go through again') : null));
+  }
+  for (const t of s.tasks.by_type) if (t.open && t.type !== 'cluster') rows.push(row(t.title, t.question, t.open, h('a', { class: 'btn small primary', href: link(t.type) }, 'Start')));
+  const waiting = s.tasks.answered_pending;
+  return h('div', {}, h('h2', {}, 'Open tasks'),
+    rows.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'task-list' },
+      h('thead', {}, h('tr', {}, ['Task', 'Open', ''].map((t) => h('th', { scope: 'col' }, t)))), h('tbody', {}, rows)))
+      : h('p', { class: 'muted' }, 'Nothing is open.'),
+    waiting ? h('p', { class: 'muted small', style: { margin: '8px 0 0' } }, `${fmtNumber(waiting)} answers are waiting for the engine\'s next round.`) : null);
+}
+
+function engineMeasure(s) {
+  const head = s.head, phase = s.task_phase, rules = s.rules || [];
+  const title = h('h2', {}, 'Head first ', h('span', { class: 'count' }, 'the engine\'s own measure of the clear views of people seen by 2+ cameras, and the rules that answer for it'));
+  if (!head && !rules.length) return h('div', {});
   const parts = [];
   if (head) {
     const people = head.people || {};
@@ -226,7 +331,7 @@ function headFirst(s) {
         `Up to ${people.at_once_max} identities are measured at one instant. People seen by one camera only are not counted. The range narrows as questions are answered. ` +
         `Head detections are ${pct(head.head_share)} of all; ${head.identities_settled} of ${head.identities} identities are settled.`)));
   } else parts.push(h('div', { class: 'panel muted' }, 'The last solve ran before the head was measured; the next round measures it.'));
-  return h('div', {}, title, build.lanes ? h('div', { style: { marginBottom: '12px' } }, peopleChart(build)) : null,
+  return h('div', {}, title,
     h('div', { class: 'head-grid' }, parts), rules.filter((r) => r.state !== 'off').map((r) => h('div', { style: { marginTop: '12px' } }, ruleBox(r, s.dataset_id))));
 }
 
@@ -467,7 +572,7 @@ function tasksTable(s, id) {
     h('td', {}, h('code', {}, people.ui)), h('td', { class: 'num muted' }, 'on demand'), h('td', { class: 'num' }, people.answered),
     h('td', { class: 'num' }, people.applied), h('td', { class: 'num' }, people.skipped),
     h('td', {}, h('a', { class: 'btn small primary', href: `/d/${encodeURIComponent(id)}/tasks?type=cluster` }, 'Build people'))) : null;
-  return h('div', {}, h('h2', {}, 'Human tasks ', h('span', { class: 'count' }, `${s.tasks.open_total} open`)),
+  return h('div', {}, h('h2', {}, 'All task types ', h('span', { class: 'count' }, `${s.tasks.open_total} open`)),
     h('div', { class: 'table-wrap' }, h('table', {},
       h('thead', {}, h('tr', {}, ['Task type', 'Interface', 'Open', 'Answered', 'Applied', 'Skipped', ''].map((t) => h('th', { scope: 'col' }, t)))),
       h('tbody', {}, buildRow, s.tasks.by_type.filter((t) => !(buildRow && t.type === 'cluster')).map((t) => h('tr', { class: t.open + t.answered + t.applied + t.skipped ? '' : 'dim' },

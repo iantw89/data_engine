@@ -431,11 +431,14 @@ def overview(workspace, min_seconds: float = 300.0) -> dict:
             pieces, piece_head = pieces + 1, piece_head + head
             piece_spans += segments
     lanes.sort(key=lambda lane: (-lane["tracked_s"], lane["track"]))
+    now = state.groups()
+    # groups that would still get a screen in this pass: not finished, and somebody left to offer
+    to_build = sum(1 for group, members in now.items() if group not in state.finished and state.candidates(members, now)[0])
     built = sum(lane["head"] for lane in lanes if lane["built"])
     main = sum(lane["head"] for lane in lanes if not lane["built"])
     not_indexed = max(0, int(meta.get("identities_in_solution") or len(index)) - len(index))
     result = {
-        **info, "pass": state.passes, "undecided": state.undecided(), "min_seconds": float(min_seconds),
+        **info, "pass": state.passes, "undecided": state.undecided(), "to_build": to_build, "min_seconds": float(min_seconds),
         "duration_s": round((int(index.last.max()) + 1) / HZ, 1) if len(index) else 0.0,
         "lanes": lanes,
         "pieces": {"with_clear_views": pieces, "head": piece_head, "segments": sorted(piece_spans)[:600],
