@@ -108,6 +108,9 @@ def test_a_join_between_tracks_tracked_at_the_same_time_is_not_made_here():
     assert 0 in state.finished or state.find(0) in state.finished, "nothing was joined: the screen added nothing"
     two = cluster.State(index, same=[(0, 4)])
     assert two.find(0) != two.find(4)
+    # nor one that a reviewer's "different" stands against (two answers that contradict each other)
+    both = cluster.State(index, same=[(0, 1)], different=[(0, 1)])
+    assert both.find(0) != both.find(1) and both.held == [(0, 1)]
 
 
 def test_two_candidates_tracked_at_the_same_time_are_marked_and_everyone_gets_a_turn():

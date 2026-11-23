@@ -91,22 +91,26 @@ export async function renderRunner(root, id) {
 
   function renderChips() {
     const total = ctx.remaining;
+    const headPhase = !ctx.phase || ctx.phase.phase === 'head';
+    const build = ctx.cluster && ctx.cluster.available ? h('button', {
+      type: 'button', class: `chip link build ${ctx.type === CLUSTER ? 'active' : ''}`,
+      title: `Gather the tracks of one person at a time (${ctx.cluster.tracks} tracks with clear views in the last solve)`,
+      onclick: () => { ctx.type = ctx.type === CLUSTER ? '' : CLUSTER; typeSelect.value = ctx.type; syncUrl(); ctx.prefetch = null; loadNext(null); },
+    }, 'Build people') : null;
     setChildren(chips,
       h('span', { class: 'chip ok', title: 'Answered in this browser session' }, `answered ${ctx.answered}`),
       ctx.skipped ? h('span', { class: 'chip', title: 'Skipped in this session' }, `skipped ${ctx.skipped}`) : null,
       h('span', { class: 'chip hot', title: 'Open tasks remaining' }, `remaining ${total === null ? '-' : total}`),
-      // Build people: screens made on demand from the tracks of the last solve (not a list of tasks).
-      ctx.cluster && ctx.cluster.available ? h('button', {
-        type: 'button', class: `chip link build ${ctx.type === CLUSTER ? 'active' : ''}`,
-        title: `Gather the tracks of one person at a time (${ctx.cluster.tracks} tracks with clear views in the last solve)`,
-        onclick: () => { ctx.type = ctx.type === CLUSTER ? '' : CLUSTER; typeSelect.value = ctx.type; syncUrl(); ctx.prefetch = null; loadNext(null); },
-      }, 'Build people') : null,
+      // Build people: screens made on demand from the tracks of the last solve (not a list of tasks). First while
+      // the round is about the head - it settles more of it per answer than any other question - else last.
+      headPhase ? build : null,
       Object.entries(ctx.byType).filter(([t, n]) => n && t !== CLUSTER).map(([t, n]) => h('button', {
         type: 'button', class: `chip link ${ctx.type === t ? 'active' : ''}`, title: `Only ${titleOf(t)} tasks`,
         onclick: () => { ctx.type = ctx.type === t ? '' : t; typeSelect.value = ctx.type; syncUrl(); ctx.prefetch = null; loadNext(null); },
-      }, `${titleOf(t)} ${n}`)));
+      }, `${titleOf(t)} ${n}`)),
+      headPhase ? null : build);
     const known = Object.keys(ctx.byType).filter((t) => ctx.byType[t] && t !== CLUSTER);
-    if (ctx.cluster && ctx.cluster.available) known.unshift(CLUSTER);
+    if (ctx.cluster && ctx.cluster.available) { if (headPhase) known.unshift(CLUSTER); else known.push(CLUSTER); }
     if (ctx.type && !known.includes(ctx.type)) known.push(ctx.type);
     setChildren(typeSelect,h('option', { value: '' }, 'All types'), known.map((t) => h('option', { value: t }, t === CLUSTER ? titleOf(t) : `${titleOf(t)} (${ctx.byType[t] || 0})`)));
     typeSelect.value = ctx.type;
@@ -119,7 +123,7 @@ export async function renderRunner(root, id) {
     if (result.remaining !== undefined) ctx.remaining = result.remaining_by_type && !ctx.type ? Object.entries(result.remaining_by_type).reduce((a, [t, n]) => a + (t === CLUSTER ? 0 : n), 0) : result.remaining;
     if (result.remaining_by_type) ctx.byType = result.remaining_by_type;
     if (result.cluster !== undefined) ctx.cluster = result.cluster;
-    if (result.phase !== undefined) renderPhase(result.phase);
+    if (result.phase !== undefined) { ctx.phase = result.phase; renderPhase(result.phase); }
     renderChips();
   }
 

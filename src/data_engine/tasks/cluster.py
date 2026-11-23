@@ -14,7 +14,8 @@ reviewer's answer on the crops that were shown, recorded and applied by the next
                  screens answered since the index was built (``screens``). In: joins the group. Out: kept apart.
                  Unmarked or "unsure": not offered to that group again in this pass. A screen with nothing ruled
                  in (or skipped) finishes its anchor for this pass. A join between groups that are tracked at the
-                 same time is not made here (the solver holds such an answer and asks about the moment).
+                 same time, or that a reviewer also called different, is not made here (the solver holds such an
+                 answer and asks about it).
 ``next_screen``  the next screen as track positions and scores, or None when nobody is left to build. Pure and
                  deterministic: the same state gives the same screen.
 ``payload``      the task for that screen (crops as panels).
@@ -91,11 +92,13 @@ class State:
         return any(frozenset((i, j)) in pairs for i in a for j in inside)
 
     def join(self, a: int, b: int) -> bool:
-        """One person, said by a reviewer. Not made (and noted) when the two groups are tracked at the same time."""
+        """One person, said by a reviewer. Not made (and noted) when the two groups are tracked at the same time, or
+        a reviewer also called them different: the solver holds such a join too, and asks."""
         ra, rb = self.find(a), self.find(b)
         if ra == rb:
             return True
-        if self.coexists(self.members(ra), self.members(rb)):
+        first, second = self.members(ra), self.members(rb)
+        if self.coexists(first, second) or self._between(self.apart, first, second):
             self.held.append((a, b))
             return False
         root, other = (ra, rb) if ra < rb else (rb, ra)
