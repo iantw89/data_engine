@@ -217,3 +217,28 @@ def test_the_people_pages_are_for_everybody_who_may_see_the_dataset_and_signals_
     assert vera.post(url(f"/tasks/{question}/reopen")).status_code == 200
     assert vera.post(url(f"/tasks/{question}/answer"), json={"answer": {"choice": "visible"}}).json()["task"]["answered_by"] == "vera"
     assert not ana.get(url("/people")).json()["can_mark"], "the labeler looks, no longer marks"
+
+
+def test_answers_that_wait_start_no_round_while_solving_again_would_not_pay_off(env, monkeypatch):
+    """tasks/live.py: answers count at once; a round runs on the signal, or when nothing is left to ask without one."""
+    site, clients, ids = env
+    ana = clients["ana"]
+    assign(site, stage="questions", labeler="ana", validator="vera")
+    for name in ("question", "second"):
+        assert ana.post(url(f"/tasks/{ids[(DATASET, name)]}/answer"), json={"answer": {"choice": "visible"}}).status_code == 200
+    assert ana.post(url("/done")).json() == {"stage": "engine"}
+    started = []
+    monkeypatch.setitem(site.values, "auto_rounds", True)
+    monkeypatch.setattr(web_app, "start_round", lambda workspace, dataset_id, by: started.append(by))
+    db = Workspace(DATASET, site).db
+    db.add_task("visibility_check", "fourth-1", DECISION, priority=1, round_number=0)  # something left to ask
+    db.close()
+    conduct = ana.app.state.conduct
+    assert conduct() == [f"{DATASET}: questions"] and started == [], "nothing a solve would change: back to the labeler"
+    signal = clients["root"].get(url("/live")).json()["signal"]
+    assert signal["pending_answers"] == 2 and not signal["suggest"]
+    db = Workspace(DATASET, site).db
+    db.execute("UPDATE tasks SET status = 'answered', answer = '{\"choice\": \"visible\"}' WHERE subject = 'fourth-1'")
+    db.close()
+    assign(site, stage="engine")
+    assert conduct() == [f"{DATASET}: round started"] and len(started) == 1, "nothing is left for the labeler without a solve"

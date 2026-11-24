@@ -726,12 +726,8 @@ def phase_status(db) -> dict | None:
     return db.get_meta(PHASE_KEY, None)
 
 
-def run(context: Context) -> StageResult:
-    from ..tasks import triage_rule
-
-    db = context.db
-    settings = RECIPE["task_phases"]
-    # Questions already answered "unsure" with identical evidence are not repeated.
+def _unsure(db) -> set[tuple[str, str]]:
+    """Questions already answered "unsure" with identical evidence: (subject, evidence signature). Not repeated."""
     unsure = set()
     for task in db.tasks(status="applied"):
         answer = task["answer"] or {}
@@ -739,6 +735,109 @@ def run(context: Context) -> StageResult:
         values += [flags.get("exclude") for flags in (answer.get("images") or {}).values() if isinstance(flags, dict)]
         if ("unsure" in values or "keep_open" in values) and "same" not in values:
             unsure.add((task["subject"], evidence_signature(task["payload"])))
+    return unsure
+
+
+def _open_counts(open_tasks: list[dict], by_subject: dict[str, dict]) -> dict:
+    counts = {"by_type": {}, "head": 0, "other": 0}
+    for task in open_tasks:
+        counts["by_type"][task["type"]] = counts["by_type"].get(task["type"], 0) + 1
+        if task["type"] not in OWN_BUDGET_TYPES:
+            known = by_subject.get(task["subject"])
+            info = head_of(known) if known is not None else (task["payload"].get("unknown") or {}).get("head") or {}
+            counts["head" if info.get("class") == "head" else "other"] += 1
+    return counts
+
+
+def _builder(context: Context, rule: dict):
+    def build(unknown: dict) -> tuple[str, dict]:
+        task_type, payload = BUILDERS[unknown["kind"]](context, unknown)
+        reopened = unknown["subject"] in rule["reopened"]
+        payload["unknown"] = unknown_info(unknown, audit=unknown["subject"] in rule["audits"], reopened=reopened)
+        if reopened:
+            payload["evidence"]["re-opened"] = ("the triage rule had closed this as a person seen by one camera; the "
+                                                "rule was suspended and its closure withdrawn")
+        return task_type, payload
+    return build
+
+
+def top_up(workspace, *, keep=None) -> tuple[dict[str, int], list[str]]:
+    """Between rounds (``tasks/live.py``): as answers empty the queue, open the questions of the last solve that
+    are not asked yet - held back by the round budget, or asked before and closed while an answer that has since
+    been taken back stood - by the same budget and phase as the task stage (``choose``; the phase the last task
+    stage recorded). The triage rule closes what it may first, as at a round. ``keep(task_type, subject,
+    payload)``: what the live state says about a question (``live.settle``; None: open); a question it answers
+    is not opened. A question a person skipped is not opened again here (the next round decides, as before).
+    Returns (opened, by task type; subjects whose candidates are all ruled out while the solve holds more)."""
+    from ..tasks import triage_rule
+
+    db = workspace.db
+    settings = RECIPE["task_phases"]
+    phase = (db.get_meta(PHASE_KEY, None) or {}).get("phase") or "tail"
+    context = Context(workspace, db.current_round(), "tasks")
+    open_unknowns = db.unknowns(status="open")
+    by_subject = {unknown["subject"]: unknown for unknown in open_unknowns}
+    counts = _open_counts(db.tasks(status="open"), by_subject)
+    if phase == "head":
+        room = int(settings["round_tasks"]) - counts["head"] - counts["other"]
+        room += sum(max(ROUND_BUDGET.get(t, 0) - counts["by_type"].get(t, 0), 0) for t in OWN_BUDGET_TYPES)
+    else:
+        room = sum(max(budget - counts["by_type"].get(t, 0), 0) for t, budget in ROUND_BUDGET.items())
+    if room <= 0:
+        return {}, []
+    rule = triage_rule.adopt(db, str(getattr(workspace, "dataset_id", "")), context.round,
+                             [unknown for unknown in open_unknowns if unknown["kind"] == triage_rule.KIND])
+    if rule["closed"]:
+        open_unknowns = db.unknowns(status="open")
+    build = _builder(context, rule)
+    unsure = _unsure(db)
+    asked = {task["subject"] for status in ("open", "answered", "skipped") for task in db.tasks(status=status)}
+    candidates, starved = [], []
+    for unknown in open_unknowns:
+        if unknown["kind"] not in BUILDERS or unknown["subject"] in asked or (unknown.get("detail") or {}).get("not_askable"):
+            continue
+        try:
+            task_type, payload = build(unknown)
+        except (KeyError, IndexError, ValueError):
+            continue
+        if (unknown["subject"], evidence_signature(payload)) in unsure:
+            continue
+        found = keep(task_type, unknown["subject"], payload) if keep is not None else None
+        if found is not None:
+            if found[0] == "starved":
+                starved.append(unknown["subject"])
+            continue
+        info = head_of(unknown)
+        candidates.append({"unknown": unknown, "task_type": task_type, "payload": payload, "kind": unknown["kind"],
+                           "class": info.get("class"), "n_head": int(info.get("n_head") or 0),
+                           "severity": float(unknown["severity"]), "audit": unknown["subject"] in rule["audits"],
+                           "reopened": rule["reopened"].get(unknown["subject"])})
+    chosen, _held = choose(candidates, phase, counts, settings)
+    opened: dict[str, int] = {}
+    for item in chosen:
+        unknown = item["unknown"]
+        task_id = db.add_task(item["task_type"], unknown["subject"], item["payload"], priority=priority_of(unknown, phase),
+                              round_number=context.round, unknown_ids=[unknown["id"]])
+        if task_id is not None:
+            opened[item["task_type"]] = opened.get(item["task_type"], 0) + 1
+    if opened:
+        db.log(f"live: {sum(opened.values())} question(s) opened as the queue emptied "
+               f"({', '.join(f'{n} {t}' for t, n in opened.items())})", stage="tasks")
+    return opened, starved
+
+
+def _warn(context, message: str) -> None:
+    log = getattr(context, "log", None)
+    if log is not None:
+        log(message, level="warning")
+
+
+def run(context: Context) -> StageResult:
+    from ..tasks import live, triage_rule
+
+    db = context.db
+    settings = RECIPE["task_phases"]
+    unsure = _unsure(db)
     # Single-camera triage: what the rule may close is closed before anything is asked (tasks/triage_rule.py).
     rule = triage_rule.adopt(db, str(getattr(context.workspace, "dataset_id", "")), context.round,
                              db.unknowns(status="open", kind=triage_rule.KIND))
@@ -753,15 +852,15 @@ def run(context: Context) -> StageResult:
             db.set_task_status(task["id"], "superseded")
             superseded += 1
     by_subject = {unknown["subject"]: unknown for unknown in open_unknowns}
-
-    def build(unknown: dict) -> tuple[str, dict]:
-        task_type, payload = BUILDERS[unknown["kind"]](context, unknown)
-        reopened = unknown["subject"] in rule["reopened"]
-        payload["unknown"] = unknown_info(unknown, audit=unknown["subject"] in rule["audits"], reopened=reopened)
-        if reopened:
-            payload["evidence"]["re-opened"] = ("the triage rule had closed this as a person seen by one camera; the "
-                                                "rule was suspended and its closure withdrawn")
-        return task_type, payload
+    build = _builder(context, rule)
+    # What the answers given so far already answer is not asked (tasks/live.py; answers that wait count too)
+    state_now = None
+    if live.recipe().get("enabled"):
+        try:
+            state_now = live.Live.of(context.workspace)
+        except Exception as exc:  # never a reason for a round to fail: everything is asked, as before
+            _warn(context, f"live state not available, nothing is left out as already answered: {type(exc).__name__}: {exc}")
+    settled_now = 0
 
     # Every open unknown that can be asked and is not asked yet, in the ledger's order (largest volume first).
     asked = {task["subject"] for status in ("open", "answered") for task in db.tasks(status=status)}
@@ -778,6 +877,9 @@ def run(context: Context) -> StageResult:
         if (unknown["subject"], evidence_signature(payload)) in unsure:
             skipped_unsure += 1
             continue
+        if state_now is not None and live.settle(state_now, task_type, unknown["subject"], payload) is not None:
+            settled_now += 1
+            continue
         info = head_of(unknown)
         candidates.append({"unknown": unknown, "task_type": task_type, "payload": payload, "kind": unknown["kind"],
                            "class": info.get("class"), "n_head": int(info.get("n_head") or 0),
@@ -785,13 +887,7 @@ def run(context: Context) -> StageResult:
                            "reopened": rule["reopened"].get(unknown["subject"])})
     # The phase: head while the head is being settled (decide_phase).
     open_tasks = db.tasks(status="open")
-    counts = {"by_type": {}, "head": 0, "other": 0}
-    for task in open_tasks:
-        counts["by_type"][task["type"]] = counts["by_type"].get(task["type"], 0) + 1
-        if task["type"] not in OWN_BUDGET_TYPES:
-            known = by_subject.get(task["subject"])
-            info = head_of(known) if known is not None else (task["payload"].get("unknown") or {}).get("head") or {}
-            counts["head" if info.get("class") == "head" else "other"] += 1
+    counts = _open_counts(open_tasks, by_subject)
     solve = db.latest_stage_run("solve", "done")
     head = (solve or {}).get("metrics", {}).get("head")
     history = [entry for entry in db.get_meta(PHASE_HISTORY_KEY, []) if entry.get("round") != context.round]
@@ -846,6 +942,7 @@ def run(context: Context) -> StageResult:
                                                  ("round", "phase", "why", "answers_applied", "settled_share")}])[-200:])
     metrics = {"created": created, "created_total": total, "withdrawn": superseded, "refreshed": refreshed,
                "held_back_by_round_budget": len(held), "not_repeated_after_unsure": skipped_unsure,
+               "already_answered": settled_now,
                "open_tasks": len(db.tasks(status="open")), "build_failures": failed,
                "phase": phase, "phase_why": why, "created_by_class": classes, "head_detections_at_stake": stake,
                "waiting_by_kind": waiting,
@@ -855,4 +952,10 @@ def run(context: Context) -> StageResult:
                + (f"{refreshed} open tasks updated to the current solve; " if refreshed else "")
                + (f"the triage rule closed {rule['closed']} single-camera pieces; " if rule["closed"] else "")
                + f"{len(held)} unknowns held back for a later round")
+    if state_now is not None:  # open questions that answers given meanwhile answer, and the round signal
+        try:
+            after = live.refresh(context.workspace, in_round=True, force=True)
+            metrics["live"] = {"closed": len(after.get("closed") or []), "signal": after.get("signal")}
+        except Exception as exc:
+            _warn(context, f"live refresh failed: {type(exc).__name__}: {exc}")
     return StageResult(metrics=metrics, message=message)

@@ -1246,6 +1246,51 @@ would close `pose_quality`.
   *Not switched.* Nothing in production was changed; the model is a site setting (`models.vitpose_onnx`) and
   a switch on a processed dataset would mix models between detect and recovery (the detect stage's input
   hash does not hold the model). Open for the owner: a completed B fine-tune on v7 first, then L+ or H+.
+* **2026-11-24 - answers count the moment they are given; questions open and close with the state; a round
+  runs on a signal.** The owner: tasks are as dynamic and up to date as possible, and a round is suggested and
+  run only when solving again from scratch would pay off (it may settle many unknowns at once, or catch
+  inconsistencies). Before this, only Build-people screens, person reviews and inconsistency verdicts counted
+  before a round; an answer of any other type (a re-identification, a contradiction answered) waited for it,
+  and so did closing the questions it answered and opening the ones held back. `tasks/live.py`:
+  *Pending answers count.* `cluster.state_of` adds what every answered, unapplied task will record
+  (`apply.outcome`: its "same"/"different", the crops it calls no person) and leaves out every constraint an
+  answer takes back (`live.withdrawn`; before, only inconsistency verdicts). Build people, the people board,
+  person pages and the suspected inconsistencies follow every answer. `state_of(pending=False)` is what the
+  last solve had. The overview's cache now watches every task type (it missed verdicts).
+  *Questions close.* After every answer (in the background, one at a time per dataset), every half minute from
+  the server, and at the end of each round's task stage: an open question the live state answers is set
+  `superseded`, with the reason in the meta key `live_closed` - a re-identification whose person, as built now,
+  has a track that ends before the moment asked about, or whose candidate is already that person, or all of
+  whose candidates are ruled out ("starved" when the solve holds more: only a solve can offer them); any
+  question with a reference and candidates about whose very detections a person has already said "same" /
+  "different", or whose reference was said to be no person; a contradiction one of whose two answers has been
+  taken back. A question about the inside of one track (a continuity strip; a swap) is never closed by
+  identities. An open Build-people screen that an answer has overtaken (its person changed, a candidate was
+  ruled out or now overlaps it) is made again. Nothing is written as evidence: the question is answered by
+  answers people gave; the round makes them durable as before.
+  *Questions open.* As the queue empties, the open unknowns of the last solve that are not asked are opened by
+  the same phase and budget as the task stage (`stages/tasks.top_up`; the triage rule closes what it may first),
+  without those the state answers and those a person skipped. A question closed while an answer stood that was
+  taken back since is opened again this way. The round's task stage leaves out what the state answers too.
+  A clash among the suspected inconsistencies that an open "two answers contradict each other" question asks is
+  listed there only (`inconsistency._asked_elsewhere`), and comes back if that question closes unanswered.
+  *A round on a signal* (`live.signal`, meta `round_signal`, on the dashboard with its reasons): people joined
+  since the last solve that it has as separate identities (head detections it would label differently, at
+  least `min_head_share` 2% and `min_merges` 3), answers taken back that it still follows (`min_withdrawn` 1),
+  starved questions (`min_starved` 5), open questions about people that changed (`min_touched_share` 25%), or
+  answers waiting with nothing left to ask. The server starts a round for a dataset whose labeler finished a
+  step only on the signal or when nothing is left for the labeler; otherwise the dataset goes back to them.
+  The admin's button is unchanged; the dashboard makes it the main button when a round is suggested.
+  *Measured on felix* (copy of its database, before the live run): 70 of the 83 open re-identification
+  questions closed (69: the person as built already has a track before that moment; 1: every candidate ruled
+  out), and the open Build-people screen (a candidate ruled out, another now overlapping the person); 10
+  continuity questions opened in their place. Signal: suggest - 28 people the solve has in pieces, 500,331
+  head detections (57.8%) it would label differently, 4 answers taken back that it still follows (constraints
+  27, 210, 765, 766), 36 of 64 open questions about people that changed. A refresh takes 0.5 s (state 1.8 s
+  the first time; then cached while nothing changes).
+  *Not done.* Further candidates for a starved question and the questions of geometry (continuity, swaps,
+  cross-camera matches) still come only from a solve: the signal counts them. Unknowns closed this way stay
+  open in the ledger until the next solve closes them.
 * **2026-11-23 - a person's page and the board, for every role; skip is the flag; signals for the admin.**
   The owner: the validator is a final checker, not a live helper, so labelers must not wait on them; the
   person review and the completeness board are tools for all three roles; per-labeler signals are for the

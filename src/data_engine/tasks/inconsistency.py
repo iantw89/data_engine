@@ -520,8 +520,8 @@ def _signature(db, index) -> tuple:
             json.dumps({name: (RECIPE.get("reid_join") or {}).get(name) for name in ("recording_min", "generic_min", "enabled")}),
             tuple(db.query("SELECT COUNT(*) AS n, COALESCE(MAX(id), 0) AS m, COALESCE(SUM(active), 0) AS a FROM constraints")[0]),
             tuple(tuple(row) for row in db.query("SELECT status, COUNT(*) AS n, COALESCE(MAX(answered), 0) AS m, COALESCE(MAX(id), 0) AS i "
-                                                 "FROM tasks WHERE status IN ('answered', 'skipped') OR type = ? GROUP BY status ORDER BY status",
-                                                 (TASK_TYPE,))),
+                                                 "FROM tasks WHERE status IN ('answered', 'skipped') OR type IN (?, 'answer_conflict') "
+                                                 "GROUP BY status ORDER BY status", (TASK_TYPE,))),
             json.dumps(db.get_meta("cluster_restarts", None), sort_keys=True))
 
 
@@ -542,9 +542,34 @@ def found(workspace, index=None) -> tuple[list[dict], dict[str, Statement]]:
         by_id = {item.sid: item for item in statements(workspace, index)}
         confirmed, _ = verdicts(workspace.db)
         done = settled(workspace.db, index.round)
-        items = [item for item in items if item["id"] not in confirmed and item["id"] not in done]
+        asked = _asked_contradictions(workspace.db)
+        items = [item for item in items if item["id"] not in confirmed and item["id"] not in done
+                 and not _asked_elsewhere(item, by_id, asked)]
         held = _FOUND[str(index.directory)] = (signature, items, by_id)
     return held[1], held[2]
+
+
+def _asked_contradictions(db) -> list[set[int]]:
+    """The pairs of constraints (a "same" and a "different") that an open "two answers contradict each other"
+    question of the solve asks about (``stages/tasks.contradiction_task``)."""
+    pairs = []
+    for task in db.tasks(status="open", task_type="answer_conflict"):
+        info = task["payload"].get("contradiction") or {}
+        pair = {int(side["constraint"]) for side in (info.get("same"), info.get("different"))
+                if side and side.get("constraint") is not None}
+        if len(pair) == 2:
+            pairs.append(pair)
+    return pairs
+
+
+def _asked_elsewhere(item: dict, by_id: dict[str, Statement], asked: list[set[int]]) -> bool:
+    """A clash that an open contradiction question already asks (its suspect and another of its answers are that
+    question's two): asked once, there - with the options a track holding two people needs. Once that question is
+    answered, the answer counts at once (``tasks/live.py``) and the clash is gone or listed again as it stands."""
+    if item["kind"] != "clash" or not asked:
+        return False
+    named = {by_id[sid].constraint for sid in item["statements"] if sid in by_id and by_id[sid].constraint is not None}
+    return any(len(pair & named) == 2 for pair in asked)
 
 
 def listing(workspace, user: str = "") -> list[dict]:
@@ -848,8 +873,8 @@ def settle(workspace, task: dict, round_number: int) -> int:
 
 
 def pending_withdrawn(db) -> set[int]:
-    """Constraints a verdict has taken back that no round has superseded yet. (Build people still counts such a
-    "different" until the round: ``cluster.state_of`` could leave these rows out to follow a verdict at once.)"""
+    """Constraints a verdict has taken back that no round has superseded yet. They no longer count from the moment
+    of the verdict (``live.withdrawn``, which ``cluster.state_of`` leaves out)."""
     return {int(item["constraint"]) for task in _resolutions(db, ("answered",)) for item in task["payload"].get("withdraws") or []
             if item.get("constraint") is not None}
 

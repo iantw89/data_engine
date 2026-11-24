@@ -397,18 +397,22 @@ def screen_of(workspace, index: ClusterIndex, task: dict) -> dict | None:
     return screen
 
 
-def state_of(workspace, index: ClusterIndex, extra_different=(), extra_same=(), machine: bool = True) -> State:
+def state_of(workspace, index: ClusterIndex, extra_different=(), extra_same=(), machine: bool = True,
+             pending: bool = True) -> State:
     """The state of a workspace: applied answers, the screens answered since, and the person reviews no round has
     applied yet (``tasks/review.py``). ``extra_*``: further pairs of track positions, to try a change out.
     ``machine``: with the joins of the audited machine rule on top (``tasks/reid_join.py``: worked out on all of
     the above, so a reviewer's answer always wins); False: what reviewers said, alone.
     An answer that a verdict on a suspected inconsistency has taken back (``tasks/inconsistency.py``) no longer
-    counts, from the moment of the verdict - the round that supersedes it only makes that durable."""
-    from . import inconsistency, reid_join, review
+    counts, from the moment of the verdict - the round that supersedes it only makes that durable.
+    Every other answer that no round has applied yet counts at once too (``tasks/live.py``: what it will record,
+    and the constraints it takes back). ``pending``: False gives what the last solve had - applied constraints
+    alone, no screen, review, verdict or answer since, no machine joins."""
+    from . import live, reid_join, review
 
     db = workspace.db
     same, different = [], []
-    withdrawn = inconsistency.pending_withdrawn(db)
+    withdrawn = live.withdrawn(db) if pending else set()
     for row in db.constraints():
         if row.get("source") != "human" or not row["a"] or not row["b"] or int(row["id"]) in withdrawn:
             continue
@@ -418,12 +422,21 @@ def state_of(workspace, index: ClusterIndex, extra_different=(), extra_same=(), 
         elif row["kind"] in DIFFERENT_KINDS:
             first, second = index.tracks_of_keys(workspace, row["a"]), index.tracks_of_keys(workspace, row["b"])
             different += [(a, b) for a in first for b in second if a != b]
+    if not pending:
+        return State(index, same, different)
+    waiting = live.pending(db)
+    for a, b, _task in waiting.same:
+        tracks = index.tracks_of_keys(workspace, list(a) + list(b))
+        same += [(tracks[0], other) for other in tracks[1:]]
+    for a, b, _task in waiting.different:
+        first, second = index.tracks_of_keys(workspace, a), index.tracks_of_keys(workspace, b)
+        different += [(x, y) for x in first for y in second if x != y]
     screens = []
-    pending = [task for status in ("answered", "skipped") for task in db.tasks(status=status, task_type=TASK_TYPE)
-               if int((task["payload"].get("cluster") or {}).get("round", -1)) == index.round]
-    flagged: set[str] = set()
+    answered = [task for status in ("answered", "skipped") for task in db.tasks(status=status, task_type=TASK_TYPE)
+                if int((task["payload"].get("cluster") or {}).get("round", -1)) == index.round]
+    flagged: set[str] = set(waiting.not_person)
     restarts = sorted(_restarts(db, index))
-    for task in sorted(pending, key=lambda task: task["id"]):
+    for task in sorted(answered, key=lambda task: task["id"]):
         while restarts and restarts[0] < task["id"]:
             screens.append({"restart": True})  # the screens after it belong to the next pass
             restarts.pop(0)
@@ -491,8 +504,9 @@ def overview(workspace, min_seconds: float = 300.0) -> dict:
     signature = (index.round, index.weights_sha256, float(min_seconds), bool(reid_join.enabled(db)),
                  (adoption or {}).get("updated"), (adoption or {}).get("state"),
                  tuple(db.query("SELECT COUNT(*) AS n, COALESCE(MAX(id), 0) AS m, COALESCE(SUM(active), 0) AS a FROM constraints")[0]),
-                 tuple(tuple(row) for row in db.query("SELECT type, status, COUNT(*) AS n, COALESCE(MAX(answered), 0) AS m FROM tasks "
-                                                      "WHERE type IN (?, 'person_review') GROUP BY type, status ORDER BY type, status", (TASK_TYPE,))),
+                 # every type: an answer of any type moves the people at once (tasks/live.py)
+                 tuple(tuple(row) for row in db.query("SELECT type, status, COUNT(*) AS n, COALESCE(MAX(answered), 0) AS m, "
+                                                      "COALESCE(MAX(id), 0) AS i FROM tasks GROUP BY type, status ORDER BY type, status")),
                  json.dumps(db.get_meta(RESTARTS, None), sort_keys=True))
     held = _OVERVIEW.get(str(index.directory))
     if held is not None and held[0] == signature:
@@ -601,6 +615,42 @@ def available(workspace) -> dict:
     return {"available": True, "round": int(meta.get("round", -1)), "tracks": int(tracks)}
 
 
+def stale_screen(state: State, index: ClusterIndex, task: dict) -> bool:
+    """An open screen that the state has overtaken since it was made (an answer of any type, given meanwhile):
+    its person is no longer one group or is finished for this pass, or a candidate has joined it, been ruled out,
+    left undecided or joined another candidate. A screen of an older index is stale too (``open_or_next``)."""
+    info = task["payload"].get("cluster") or {}
+    if int(info.get("round", -1)) != index.round:
+        return True
+    position = index.position()
+    anchor = [position[t] for t in info.get("anchor_tracks") or [] if t in position]
+    if not anchor or len({state.find(k) for k in anchor}) != 1:
+        return True
+    root = state.find(anchor[0])
+    if root in state.finished:
+        return True
+    members = state.members(root)
+    seen: set[int] = set()
+    for candidate in task["payload"].get("candidates") or []:
+        tracks = [position[t] for t in candidate.get("tracks") or [candidate.get("track")] if t in position]
+        if not tracks:
+            return True
+        roots = {state.find(k) for k in tracks}
+        if len(roots) != 1:
+            return True
+        other = roots.pop()
+        if other == root or other in seen:
+            return True
+        seen.add(other)
+        if candidate.get("decoy"):
+            continue
+        group = state.members(other)
+        if (state._between(state.apart, members, group) or state._between(state.unsure, members, group)
+                or state.coexists(members, group)):
+            return True
+    return False
+
+
 def open_or_next(workspace, round_number: int | None = None) -> dict | None:
     """The open cluster task, or the next screen as a new open task; None when there is nothing (left) to build."""
     db = workspace.db
@@ -608,11 +658,13 @@ def open_or_next(workspace, round_number: int | None = None) -> dict | None:
     if index is None:
         return None
     waiting = sorted(db.tasks(status="open", task_type=TASK_TYPE), key=lambda task: task["id"])
+    state = state_of(workspace, index) if waiting else None
     for task in waiting:
-        if int((task["payload"].get("cluster") or {}).get("round", -1)) == index.round:
+        if not stale_screen(state, index, task):
             return task
-        db.set_task_status(task["id"], "superseded")  # a screen of an older solution: its tracks no longer exist
-    state = state_of(workspace, index)
+        # a screen of an older solution (its tracks no longer exist), or one an answer given since has overtaken
+        db.set_task_status(task["id"], "superseded")
+    state = state if state is not None else state_of(workspace, index)
     screen = next_screen(state)
     if screen is None:
         return None

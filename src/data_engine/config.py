@@ -327,6 +327,16 @@ RECIPE: dict[str, Any] = {
         # reach the head; a link question can take 5 rounds of "none of these" to run out of candidates).
         "enabled": True, "round_tasks": 150, "tail_share": 0.1, "coverage_gate": 0.8, "max_head_rounds": 6,
     },
+    "live": {
+        # NEW 2026-11-24 (tasks/live.py, docs/DESIGN.md): answers count the moment they are given; questions the
+        # live state answers are closed and held-back ones opened between rounds; a round is suggested when
+        # solving again would pay off (any of the min_* below). background: the refresh after an answer runs in
+        # a thread of the server (False: in the request). track_slack: sync instants within which a track
+        # "ends before" the moment a re-identification asks about. No label depends on these.
+        "enabled": True, "close": True, "top_up": True, "background": True,
+        "min_head_share": 0.02, "min_merges": 3, "min_withdrawn": 1, "min_starved": 5, "min_touched_share": 0.25,
+        "track_slack": 10,
+    },
     "triage_rule": {
         # NEW 2026-11-22 (tasks/triage_rule.py, experiments/answer_generalisation/REPORT.md 3b, 4): single-camera
         # pieces ("is this a real person?") are closed by rule as what a reviewer's "a person" means - a person

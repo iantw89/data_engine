@@ -255,6 +255,78 @@ def create_app(site: Site | None = None) -> FastAPI:
 
     WS = Depends(workspace_dep)
 
+    # ------------------------------------------------------------------ live state (tasks/live.py)
+    live_jobs: dict[str, str] = {}  # dataset -> "running" | "again"
+    live_lock = threading.Lock()
+
+    def _refresh_now(dataset_id: str) -> dict:
+        from ..tasks import live
+
+        workspace = Workspace(dataset_id, site)
+        try:
+            if workspace.dataset_json.is_file():  # the long-lived store: questions and screens look up many keys
+                workspace.__dict__["detections"] = registry.get(dataset_id).detections
+            return live.refresh(workspace)
+        finally:
+            if "db" in workspace.__dict__:
+                workspace.db.close()
+
+    def refresh_live(dataset_id: str, *, wait: bool = False) -> dict | None:
+        """Answers take effect the moment they are given: close the questions they answer, open what the queue has
+        room for, and work out whether a round is worth it (``tasks/live.py``). In the background, one at a time
+        per dataset (an answer given while one runs has it run once more); ``wait``, or RECIPE live.background
+        False: here and now."""
+        from ..tasks import live
+
+        if not live.recipe().get("enabled"):
+            return None
+        if wait or not live.recipe().get("background", True):
+            try:
+                return _refresh_now(dataset_id)
+            except Exception as exc:  # an answer is never refused for this
+                print(f"live refresh of {dataset_id}: {type(exc).__name__}: {exc}", file=sys.stderr)
+                return None
+
+        def work() -> None:
+            while True:
+                try:
+                    _refresh_now(dataset_id)
+                except Exception as exc:
+                    print(f"live refresh of {dataset_id}: {type(exc).__name__}: {exc}", file=sys.stderr)
+                with live_lock:
+                    if live_jobs.get(dataset_id) == "again":
+                        live_jobs[dataset_id] = "running"
+                        continue
+                    live_jobs.pop(dataset_id, None)
+                    return
+
+        with live_lock:
+            if dataset_id in live_jobs:
+                live_jobs[dataset_id] = "again"
+                return None
+            live_jobs[dataset_id] = "running"
+        threading.Thread(target=work, name=f"live-{dataset_id}", daemon=True).start()
+        return None
+
+    app.state.refresh_live = refresh_live
+
+    @app.get("/api/datasets/{dataset_id}/live")
+    def live_view(dataset_id: str, workspace: Workspace = WS, _scope: access.Scope = SC) -> dict:
+        """What answers did between rounds (questions closed as already answered) and whether a round is worth
+        running now, with its reasons."""
+        from ..tasks import live
+
+        return {"signal": workspace.db.get_meta(live.META_SIGNAL, None), "closed": live.closed_recently(workspace.db, 100),
+                "refreshing": dataset_id in live_jobs}
+
+    @app.post("/api/datasets/{dataset_id}/live/refresh")
+    def live_refresh(dataset_id: str, _workspace: Workspace = WS, scope: access.Scope = SC) -> dict:
+        if not scope.admin:
+            raise HTTPException(403, "for the admin")
+        found = refresh_live(dataset_id, wait=True) or {}
+        return {"closed": len(found.get("closed") or []), "opened": found.get("opened") or {}, "signal": found.get("signal"),
+                "skipped": found.get("skipped")}
+
     # ------------------------------------------------------------------ datasets / status
     @app.get("/api/datasets")
     def datasets() -> list[dict]:
@@ -410,6 +482,7 @@ def create_app(site: Site | None = None) -> FastAPI:
         except AnswerError as exc:
             raise HTTPException(422, str(exc)) from exc
         db.answer_task(task_id, cleaned, scope.user["name"])  # who answered is who is signed in
+        refresh_live(dataset_id)
         return {"task": _task_detail(workspace, db.task(task_id)), "remaining_by_type": _open_by_type(workspace, scope)}
 
     @app.post("/api/datasets/{dataset_id}/tasks/{task_id}/skip")
@@ -421,6 +494,7 @@ def create_app(site: Site | None = None) -> FastAPI:
         # a skipped task is how a labeler sets something aside for the final check (owner, 2026-11-23: no separate
         # flag): who set it aside, and when, is kept with it
         workspace.db.execute("UPDATE tasks SET answered_by = ?, answered = ? WHERE id = ?", (scope.user["name"], time.time(), task_id))
+        refresh_live(dataset_id)
         return {"task": _task_detail(workspace, workspace.db.task(task_id)),
                 "remaining_by_type": _open_by_type(workspace, scope)}
 
@@ -446,6 +520,7 @@ def create_app(site: Site | None = None) -> FastAPI:
                 for later in db.tasks(status="open", task_type="cluster"):
                     if later["id"] != task_id:
                         db.set_task_status(later["id"], "superseded")
+            refresh_live(dataset_id)
         return {"task": _task_detail(workspace, db.task(task_id)), "remaining_by_type": _open_by_type(workspace, scope)}
 
     # ------------------------------------------------------------------ a worker's view of their datasets
@@ -591,6 +666,7 @@ def create_app(site: Site | None = None) -> FastAPI:
                                          statement=body.get("statement"), shown=body.get("shown") if isinstance(body.get("shown"), dict) else {})
         except inconsistency.InconsistencyError as exc:
             raise HTTPException(422, str(exc)) from exc
+        refresh_live(dataset_id)
         return {"task": task["id"], "count": inconsistency.count(ready, scope.user["name"])}
 
     @app.post("/api/datasets/{dataset_id}/inconsistencies/{task_id}/undo")
@@ -599,9 +675,11 @@ def create_app(site: Site | None = None) -> FastAPI:
 
         scope.need("inconsistency")
         try:
-            return {"undone": inconsistency.undo(workspace, task_id, scope.user["name"], scope.admin)}
+            undone = inconsistency.undo(workspace, task_id, scope.user["name"], scope.admin)
         except inconsistency.InconsistencyError as exc:
             raise HTTPException(403, str(exc)) from exc
+        refresh_live(dataset_id)
+        return {"undone": undone}
 
     @app.get("/api/datasets/{dataset_id}/people/{track}")
     def person_page(dataset_id: str, track: int, workspace: Workspace = WS, scope: access.Scope = SC) -> dict:
@@ -631,6 +709,7 @@ def create_app(site: Site | None = None) -> FastAPI:
             raise HTTPException(422, f"bad marks: {exc}") from exc
         remaining = body.get("stay") if isinstance(body.get("stay"), int) else track
         found = review.person(ready, index, cluster.state_of(ready, index), remaining)
+        refresh_live(dataset_id)
         return {"task": task["id"], "person": found}
 
     @app.post("/api/datasets/{dataset_id}/people/review/{task_id}/undo")
@@ -686,6 +765,15 @@ def create_app(site: Site | None = None) -> FastAPI:
         from ..accounts import LABELER_STAGES, AccountError, Accounts, task_types
 
         moved: list[str] = []
+        for other in list_workspaces(site):  # answers given by any route, or by a CLI, take effect here too
+            try:
+                if not run_state(other)["running"]:
+                    refresh_live(other.dataset_id)
+            except Exception as exc:
+                print(f"conduct: live refresh of {other.dataset_id}: {type(exc).__name__}: {exc}", file=sys.stderr)
+            finally:
+                if "db" in other.__dict__:
+                    other.db.close()
         with Accounts(site.data_root) as book:
             waiting = [row for row in book.assignments() if row["stage"] == "engine"]
             if not waiting:
@@ -706,18 +794,23 @@ def create_app(site: Site | None = None) -> FastAPI:
                     if run_state(workspace)["running"]:
                         continue
                     pending = int(workspace.db.query("SELECT COUNT(*) AS n FROM tasks WHERE status = 'answered'")[0]["n"])
-                    if pending:
-                        if not busy and site.values.get("auto_rounds", True):
-                            start_round(workspace, dataset_id, "by the server: the labeler finished a step")
-                            busy = True
-                            moved.append(f"{dataset_id}: round started")
-                        continue
                     labeler = book.user(user_id=row["labeler"]) if row["labeler"] is not None else None
                     left = 0
+                    if pending:
+                        # answers count already (tasks/live.py): a round only where solving again pays off, or
+                        # where nothing is left to ask without one
+                        found = (refresh_live(dataset_id, wait=True) or {}).get("signal") or {}
                     if labeler is not None:
                         as_questions = {**row, "stage": "questions"}
                         scope = access.Scope(book.public(labeler), as_questions, task_types(book.public(labeler), as_questions, TASK_TYPES))
                         left = sum(item["open"] for item in _work(dataset_id, workspace, scope)["types"])
+                    if pending and (found.get("suggest") or not left or not found):
+                        if not busy and site.values.get("auto_rounds", True):
+                            why = "; ".join(found.get("reasons") or []) or "the labeler finished a step"
+                            start_round(workspace, dataset_id, f"by the server: {why}")
+                            busy = True
+                            moved.append(f"{dataset_id}: round started")
+                        continue
                     try:
                         book.assign(dataset_id, by="server", stage="questions" if left else "check",
                                     note=f"the engine's round is through; {left} open for the labeler")

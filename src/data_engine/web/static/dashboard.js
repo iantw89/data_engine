@@ -99,7 +99,7 @@ export async function renderDataset(root, id) {
     const build = s.build_people || {};
     const buildKey = [build.available, build.tracks, build.round, build.to_build, build.undecided, build.pass];
     patch('now', [s.phase, s.phase_detail, s.next_actions, s.run, state.logOpen, state.run && state.run.tail, s.round, s.tasks, buildKey,
-      (s.rules || []).map((r) => r.state), running ? s.events.slice(0, 14) : null, running ? (s.timeline || {}).steps : null],
+      (s.rules || []).map((r) => r.state), s.live, running ? s.events.slice(0, 14) : null, running ? (s.timeline || {}).steps : null],
       () => nowCard(s, id, startRun, state));
     // the steps of the round, on top while it runs; under "Engine details" otherwise
     sections.live.hidden = !running;
@@ -146,6 +146,9 @@ function nowCard(s, id, startRun, state) {
   const link = (type) => `/d/${encodeURIComponent(id)}/tasks${type ? `?type=${encodeURIComponent(type)}` : ''}`;
   const questions = s.tasks.by_type.filter((t) => t.type !== 'cluster').reduce((n, t) => n + t.open, 0);
   const waiting = s.tasks.answered_pending;
+  // answers count the moment they are given; a round is worth running only on its signal (tasks/live.py)
+  const live = s.live || {}, signal = live.signal || null;
+  const suggest = !!(signal && signal.suggest && waiting);
   const toBuild = build.available ? (build.to_build || 0) : 0;
   const undecided = build.available ? (build.undecided || 0) : 0;
   const plural = (n, one, many) => `${fmtNumber(n)} ${n === 1 ? one : many}`;
@@ -171,7 +174,8 @@ function nowCard(s, id, startRun, state) {
     main = buildButton('primary big', 'Build people');
   } else if (waiting) {
     headline = 'Everything open is answered';
-    text = `${plural(waiting, 'answer waits', 'answers wait')} for the engine. It has to run the next round to use them; new questions may follow.`;
+    text = suggest ? `A new round would pay off: ${signal.reasons.join('; ')}.`
+      : `${plural(waiting, 'answer already counts', 'answers already count')}. The next round makes them durable; new questions may follow.`;
   } else {
     headline = PHASE_LABELS[s.phase] || s.phase; text = s.phase_detail;
   }
@@ -179,9 +183,14 @@ function nowCard(s, id, startRun, state) {
   const engine = running
     ? h('p', { class: 'now-engine is-running' }, h('strong', {}, `The engine is running round ${s.round}`), step ? `: ${step.title}. ` : '. ',
       main ? 'You can keep answering meanwhile; answers given now are used by the round after this one.' : 'Its steps are listed below.')
-    : waiting && main ? h('p', { class: 'now-engine' }, `${plural(waiting, 'answer is', 'answers are')} waiting for the engine's next round.`) : null;
+    : suggest ? h('p', { class: 'now-engine' }, h('strong', {}, 'A new round is suggested: '), `${signal.reasons.join('; ')}.`)
+      : waiting && main ? h('p', { class: 'now-engine' }, `${plural(waiting, 'answer already counts', 'answers already count')}: questions they answer are closed at once. A new round is not needed yet.`) : null;
+  const closed = live.closed || [];
+  const closedBox = closed.length ? h('details', { class: 'live-closed' },
+    h('summary', { class: 'muted small' }, `Closed as already answered by answers given: ${fmtNumber(live.closed_total || closed.length)} (latest ${closed.length})`),
+    h('ul', { class: 'small' }, closed.map((c) => h('li', {}, `${fmtTime(c.at)}  ${c.type} #${c.task}: ${c.why}${c.kind === 'starved' ? ' (needs a new solve for further candidates)' : ''}`)))) : null;
   const runButton = h('button', {
-    class: `btn ${main ? '' : 'primary big'}`, type: 'button', disabled: running, onclick: startRun,
+    class: `btn ${main && !suggest ? '' : 'primary big'}`, type: 'button', disabled: running, onclick: startRun,
     title: running ? 'A run is already in progress' : 'For the operator: applies the answers and runs the machine stages. It can take over an hour and uses the GPU.',
   }, running ? 'Running...' : 'Run next round');
   const operator = (s.next_actions || []).filter((a) => a.kind === 'operator');
@@ -197,7 +206,8 @@ function nowCard(s, id, startRun, state) {
       engine,
       suspended.length ? h('p', { class: 'warn-text', role: 'alert' }, 'A rule that answers questions by itself was suspended after a failed check. See "Engine details".') : null,
       s.run.reason === 'stage' && !s.run.pid ? h('p', { class: 'warn-text' }, `A stage (${s.run.stages_running.join(', ')}) is marked running but no web-started process exists; it may be a CLI run, or a crashed one.`) : null,
-      operator.length ? h('ul', { class: 'now-operator' }, operator.map((a) => h('li', {}, h('span', { class: 'actor operator' }, 'Operator'), ' ', a.text, a.command ? h('code', {}, a.command) : null))) : null),
+      operator.length ? h('ul', { class: 'now-operator' }, operator.map((a) => h('li', {}, h('span', { class: 'actor operator' }, 'Operator'), ' ', a.text, a.command ? h('code', {}, a.command) : null))) : null,
+      closedBox),
     h('div', { class: 'banner-buttons' }, main, others, runButton,
       h('span', { class: 'muted small now-round' }, phasePill(s.phase), ` round ${s.round < 0 ? '-' : s.round}`)),
     logBox);
@@ -216,7 +226,8 @@ function statTiles(s) {
     tiles.push(tile(fmtNumber((pieces.with_clear_views || 0) + (pieces.without_clear_views || 0)), 'pieces left over', 'Short tracks that belong to nobody yet, and tracks too unclear to be shown.'));
   } else if (s.head) tiles.push(tile(pct(s.head.settled_share), 'of the clear views are settled', 'The engine\'s measure at its last solve.'));
   tiles.push(tile(fmtNumber(questions), questions === 1 ? 'question open' : 'questions open'));
-  tiles.push(tile(fmtNumber(s.tasks.answered_pending), 'answers waiting for the engine', 'Answers are used when the engine runs its next round.'));
+  tiles.push(tile(fmtNumber(s.tasks.answered_pending), 'answers not yet re-solved',
+    'They count already: Build people, the people board and the open questions follow them at once. The engine solves again when that would pay off.'));
   return h('div', { class: 'tiles stat-tiles' }, tiles);
 }
 

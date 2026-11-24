@@ -452,6 +452,9 @@ class Engine:
         pending_answers = sum(t["answered"] for t in by_type)
         states = {s["name"]: s["status"] for s in stages}
         timeline = self.timeline()
+        # answers count the moment they are given (tasks/live.py); a round is worth it only on its signal
+        signal = self.db.get_meta("round_signal", None)
+        resolve = bool(pending_answers) and (signal is None or bool(signal.get("suggest")))
         if any(v == "running" for v in states.values()):
             title = next(s["title"] for s in stages if s["status"] == "running")
             step = next((step for step in timeline["steps"] if step["status"] == "running"), None)
@@ -468,10 +471,15 @@ class Engine:
         elif states["solve"] != "done":
             phase = "new" if states["ingest"] == "pending" else "machine_pending"
             detail = "Machine stages have not all run yet"
+        elif resolve:
+            reasons = "; ".join((signal or {}).get("reasons") or [])
+            phase, detail = "answers_pending", (f"a new round would pay off: {reasons}" if reasons
+                                                else f"{pending_answers} answered tasks wait for the next round")
+        elif open_tasks:
+            phase, detail = "waiting_for_human", f"{open_tasks} human tasks are open" + (
+                f"; {pending_answers} answers already count, a new round is not needed yet" if pending_answers else "")
         elif pending_answers:
             phase, detail = "answers_pending", f"{pending_answers} answered tasks wait for the next round"
-        elif open_tasks:
-            phase, detail = "waiting_for_human", f"{open_tasks} human tasks are open"
         elif open_unknowns:
             phase, detail = "machine_pending", f"{open_unknowns} unknowns are open without tasks; run a round"
         elif states["publish"] == "done":
@@ -484,7 +492,7 @@ class Engine:
                 actions.append({"kind": "machine", "text": f"Run {stage['title']} ({stage['status']})",
                                 "command": f"data-engine run {self.workspace.dataset_id}"})
                 break
-        if pending_answers:
+        if resolve:
             actions.append({"kind": "machine", "text": f"Apply {pending_answers} answers and run the next round",
                             "command": f"data-engine run {self.workspace.dataset_id}"})
         for task in by_type:
@@ -497,13 +505,16 @@ class Engine:
         solve = self.db.latest_stage_run("solve", "done")
         events = [dict(row) for row in self.db.query("SELECT * FROM events ORDER BY id DESC LIMIT 60")]
         from .stages.tasks import phase_status
-        from .tasks import cluster, reid_join, triage_rule
+        from .tasks import cluster, live, reid_join, triage_rule
         return {
             "build_people": cluster.available(self.workspace),  # "build a person" screens (tasks/cluster.py)
             # head first: how far the clear, multi-view detections are settled, the phase of task creation
             # and the machine rules that close questions (solve/head.py, stages/tasks.py, tasks/triage_rule.py)
             "head": (solve or {}).get("metrics", {}).get("head"), "task_phase": phase_status(self.db),
             "rules": [triage_rule.summary(self.db), reid_join.summary(self.db, self.workspace)],
+            # what answers did between rounds, and whether a round is worth running (tasks/live.py)
+            "live": {"signal": signal, "closed": live.closed_recently(self.db, 20),
+                     "closed_total": len(self.db.get_meta(live.META_CLOSED, []) or [])},
             "dataset_id": self.workspace.dataset_id, "phase": phase, "phase_detail": detail,
             "round": self.db.current_round(),
             "cameras": [{"camera_id": c.camera_id, "frames": c.frame_count, "fps": round(c.fps, 4),
