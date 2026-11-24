@@ -29,6 +29,8 @@ Run with the AUTOFIT interpreter from the Autofit repository root. It is ``exper
                   (makes a long ``track_buffer`` safe)
     lost_max_dist cosine distance a lost track's candidate may have at most; ``lost_offset`` is added to a lost
                   track's appearance cost (it then takes only detections no live track explains well)
+    rebirth       {"max_dist", "margin", "reach", "speed"}: a NEW track that looks like a lost one takes its id (see
+                  below). Needs a ``track_buffer`` long enough to keep the lost tracks.
     feature       "combined" (Autofit: the mean of the track's smoothed vectors over cameras) or "same_camera" (the
                   track's smoothed vector of the detection's own camera where it has one, else the mean)
     stats         true: counters of what appearance did are written to ``fusion_stats.json`` next to the labels
@@ -133,8 +135,8 @@ BOTrack.update_features = counted_update_features
 # ---------------------------------------------------------------- the appearance memory of a track
 # Autofit's HumanKeypointsTrack.update / re_activate return on their ray-net path without BOTrack.update, the only
 # place a live track takes the vectors of the detections it was matched with: a track's appearance memory stays the
-# detections it was born from (diagnosis of the "reid-check" fork, C:\data_engine_data\_scratch
-eid_check# autofit_handover.md). "memory": "refresh" does what BOTrack.update would; "frozen" is Autofit as it is.
+# detections it was born from (diagnosis of the "reid-check" fork: autofit_handover.md in its scratch directory
+# reid_check). "memory": "refresh" does what BOTrack.update would; "frozen" is Autofit as it is.
 if overrides.get("memory", "frozen") == "refresh":
     _update, _re_activate = hbs.HumanKeypointsTrack.update, hbs.HumanKeypointsTrack.re_activate
 
@@ -151,6 +153,91 @@ if overrides.get("memory", "frozen") == "refresh":
         return _re_activate(self, new_track, frame_id, new_id)
 
     hbs.HumanKeypointsTrack.update, hbs.HumanKeypointsTrack.re_activate = update, re_activate
+
+# ---------------------------------------------------------------- a new track that is a lost one come back
+# Tracks break while the person stays in view (a few frames without a match), and a NEW track is born from the
+# person's detections at once - so a lost track never gets them back by matching. "rebirth": when a new track is
+# activated, it is compared with the lost tracks; if one looks alike (and is within reach of where it was last
+# seen), the new track takes its id and its appearance memory, and the lost one is retired. Keys: ``max_dist``
+# (cosine distance, own-camera memories where both have one), ``margin`` (the next most alike lost track must be
+# this much less alike), ``reach`` + ``speed`` * frames lost (inches from where the lost track was last seen).
+REBIRTH = (FUSION or {}).get("rebirth")
+TRACKER = None
+
+
+def _center(track) -> np.ndarray:
+    return np.nanmean(np.asarray(track.tracked_points, float)[:, :3], axis=0)
+
+
+def _alike(a, b) -> float | None:
+    sims = [float(np.dot(x, y)) for x, y in zip(a._smooth_feat, b._smooth_feat) if x is not None and y is not None]
+    if not sims:
+        x, y = a.combined_smooth_feat, b.combined_smooth_feat
+        if x is None or y is None:
+            return None
+        sims = [float(np.dot(x, y) / max(np.linalg.norm(x) * np.linalg.norm(y), 1e-12))]
+    return 1.0 - float(np.mean(sims))
+
+
+def _adopt(track, frame_id: int) -> None:
+    r = REBIRTH
+    here, found = _center(track), []
+    for lost in TRACKER.lost_stracks:
+        if lost.state != TrackState.Lost or not lost.is_activated or getattr(lost, "_adopted", False):
+            continue
+        gap = frame_id - lost.end_frame
+        seen = getattr(lost, "_seen_xyz", None)
+        if gap < 1 or seen is None or np.linalg.norm(here - seen) > float(r.get("reach", 40)) + float(r.get("speed", 6)) * gap:
+            continue
+        dist = _alike(track, lost)
+        if dist is not None:
+            found.append((dist, lost))
+    found.sort(key=lambda item: item[0])
+    STATS["births_with_candidates"] = STATS.get("births_with_candidates", 0) + bool(found)
+    if not found or found[0][0] > float(r.get("max_dist", 0.25)):
+        return
+    if len(found) > 1 and found[1][0] - found[0][0] < float(r.get("margin", 0.05)):
+        STATS["rebirths_ambiguous"] = STATS.get("rebirths_ambiguous", 0) + 1
+        return
+    lost = found[0][1]
+    track.track_id = lost.track_id
+    for i, old in enumerate(lost._smooth_feat):
+        if old is None:
+            continue
+        if track._smooth_feat[i] is None:
+            track._smooth_feat[i] = old.copy()
+        else:
+            mixed = old + track._smooth_feat[i]
+            track._smooth_feat[i] = mixed / max(np.linalg.norm(mixed), 1e-12)
+    track._vectors_seen = getattr(track, "_vectors_seen", 0) + getattr(lost, "_vectors_seen", 0)
+    lost._adopted = True
+    STATS["rebirths"] = STATS.get("rebirths", 0) + 1
+
+
+_activate, _update_seen, _re_activate_seen = hbs.HumanKeypointsTrack.activate, hbs.HumanKeypointsTrack.update, hbs.HumanKeypointsTrack.re_activate
+
+
+def activate(self, kalman_filter, frame_id):
+    _activate(self, kalman_filter, frame_id)
+    self._seen_xyz = _center(self)
+    if REBIRTH and TRACKER is not None:
+        _adopt(self, frame_id)
+
+
+def update_seen(self, new_track, frame_id):
+    result = _update_seen(self, new_track, frame_id)
+    self._seen_xyz = _center(self)
+    return result
+
+
+def re_activate_seen(self, new_track, frame_id, new_id=False):
+    result = _re_activate_seen(self, new_track, frame_id, new_id)
+    self._seen_xyz = _center(self)
+    return result
+
+
+hbs.HumanKeypointsTrack.activate = activate
+hbs.HumanKeypointsTrack.update, hbs.HumanKeypointsTrack.re_activate = update_seen, re_activate_seen
 
 # ---------------------------------------------------------------- the fusion
 def raw_distances(tracker, tracks, detections) -> np.ndarray:
@@ -210,11 +297,15 @@ def fused(tracker, tracks, detections):
         vetoed = in_range & known & (emb >= float(f["veto"])) & seen[:, None]
         cost[vetoed] = 1.0
         STATS["cells_vetoed"] += int(vetoed.sum())
+    retired = np.array([getattr(t, "_adopted", False) for t in tracks])
+    cost[retired] = 1.0  # a lost track whose id a new track has taken (rebirth) is never matched again
+    gone = np.array([getattr(d, "_adopted", False) for d in detections])
+    cost[:, gone] = 1.0
     lost = np.array([t.state == TrackState.Lost for t in tracks])
     age = np.array([max(0, tracker.frame_id - t.end_frame) if t.state == TrackState.Lost else 0 for t in tracks], float)
     gate = np.where(lost, float(f.get("prox_lost", f.get("prox_tracked", 0.0))) + float(f.get("lost_growth", 0.0)) * age,
                     float(f.get("prox_tracked", 0.0)))
-    in_gate = known & (raw <= gate[:, None])
+    in_gate = known & (raw <= gate[:, None]) & ~retired[:, None] & ~gone[None, :]
     if f.get("lost_after") is not None:
         # a track lost for longer than this is not where it was predicted any more: distance alone cannot bring it
         # back, only appearance inside its (growing) gate
@@ -255,6 +346,8 @@ class Tracker(hbs.HumanBotSort):
         if "cluster_keypoint_confidence" in CONSTANTS:
             kwargs["cluster_keypoint_confidence"] = float(CONSTANTS["cluster_keypoint_confidence"])
         super().__init__(args, cameras=cameras, frame_rate=frame_rate, **kwargs)
+        global TRACKER
+        TRACKER = self
 
     def get_dists(self, tracks, detections):
         if FUSION is None:

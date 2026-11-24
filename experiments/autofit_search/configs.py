@@ -119,3 +119,55 @@ def reid_core(vectors: str = "general_blank") -> dict:
         "lower prox 12": py(vectors, {"prox_tracked": 12, **own}),
         "veto 0.8": py(vectors, {"veto": 0.8, **own}),
     }
+
+
+BACK = {"prox_lost": 40, "lost_growth": 4, "lost_after": 20, "lost_offset": 0.3, "scale": 0.5, "feature": "same_camera"}
+
+
+def reacquire(vectors: str = "general_blank") -> dict:
+    """Lost tracks kept for longer and brought back by appearance: how long, how alike, on which terms."""
+    found = {"no vectors": py()}
+    for buffer, label in ((9000, "300 s"), (30000, "1000 s")):
+        found[f"buffer {label}, no vectors"] = py(config={"track_buffer": buffer})
+        for max_dist in (0.15, 0.2, 0.25, 0.3, 0.4):
+            found[f"buffer {label}, <= {max_dist}"] = py(vectors, {**BACK, "lost_max_dist": max_dist}, config={"track_buffer": buffer})
+    for offset in (0.0, 0.6):
+        found[f"buffer 300 s, <= 0.3, offset {offset}"] = py(vectors, {**BACK, "lost_max_dist": 0.3, "lost_offset": offset},
+                                                            config={"track_buffer": 9000})
+    found["buffer 300 s, <= 0.3, combined memory"] = py(vectors, {**BACK, "lost_max_dist": 0.3, "feature": "combined"},
+                                                       config={"track_buffer": 9000})
+    found["buffer 300 s, <= 0.3, distance still counts"] = py(vectors, {**{k: v for k, v in BACK.items() if k != "lost_after"},
+                                                                         "lost_max_dist": 0.3}, config={"track_buffer": 9000})
+    found["buffer 300 s, <= 0.3, + weight 0.2"] = py(vectors, {**BACK, "lost_max_dist": 0.3, "weight": 0.2, "scale": 1.0},
+                                                    config={"track_buffer": 9000})
+    return found
+
+
+def reacquire_g0() -> dict:
+    return reacquire("g0_blank")
+
+
+def rebirth(vectors: str = "general_blank") -> dict:
+    """A new track that looks like a lost one takes its id (tracks break while the person stays in view, and the new
+    track is born at once - golden: persons 6, 8 and 11 on the tuning half)."""
+    own = {"feature": "same_camera"}
+
+    def spec(max_dist, buffer=9000, margin=0.05, speed=6, reach=40, lost_after=20, more=None, v=vectors):
+        fusion = {**own, "rebirth": {"max_dist": max_dist, "margin": margin, "reach": reach, "speed": speed}, **(more or {})}
+        if lost_after is not None:
+            fusion["lost_after"] = lost_after
+        return py(v, fusion, config={"track_buffer": buffer})
+
+    found = {"no vectors": py(), "buffer 300 s, no vectors": py(config={"track_buffer": 9000})}
+    for max_dist in (0.3, 0.2, 0.4):
+        found[f"rebirth <= {max_dist}"] = spec(max_dist)
+    found["rebirth <= 0.3, g0 vectors"] = spec(0.3, v="g0_blank")
+    found["rebirth <= 0.3, distance still counts for lost tracks"] = spec(0.3, lost_after=None)
+    found["rebirth <= 0.3, margin 0.15"] = spec(0.3, margin=0.15)
+    found["rebirth <= 0.3, anywhere in the room"] = spec(0.3, reach=2000)
+    found["rebirth <= 0.3, + weight 0.2"] = spec(0.3, more={"weight": 0.2, "scale": 1.0})
+    found["rebirth <= 0.3, buffer 1000 s"] = spec(0.3, buffer=30000)
+    found["rebirth <= 0.2, g0 vectors"] = spec(0.2, v="g0_blank")
+    found["rebirth <= 0.3, + back by appearance <= 0.3"] = spec(0.3, more={**{k: v for k, v in BACK.items() if k != "feature"},
+                                                                          "lost_max_dist": 0.3})
+    return found
