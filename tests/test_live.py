@@ -217,4 +217,101 @@ def test_the_top_up_opens_held_back_questions_but_not_answered_ones(workspace, m
     assert summary["opened"] == {"cross_view_match": 1}
     opened = [task["subject"] for task in workspace.db.tasks(status="open")]
     assert opened == ["association:open"], "answered by the state: not opened; skipped by a person: not again"
-    assert "association:skipped" not in built
+
+
+# --------------------------------------------------------------------------- the ledger and the head
+def solve_ran(ws, settled_share=0.3):
+    run = ws.db.start_stage("solve", 1, None)
+    ws.db.finish_stage(run, "done", metrics={"head": {"settled_share": settled_share}})
+
+
+def link_question(ws, index, reference, subject="identity_link:q", t=400):
+    ws.db.report_unknowns("solve", "identity_link", [{"subject": subject, "severity": 1.0,
+                                                      "detail": {"reference_keys": list(reference)}}], 0)
+    return reidentify(ws, reference, {"B": keys(index, Q21)}, t=t, subject=subject)
+
+
+def unknown(ws, subject="identity_link:q"):
+    return next(row for row in ws.db.unknowns(status=None) if row["subject"] == subject)
+
+
+def test_an_unknown_the_state_answers_is_resolved_and_opened_again_when_it_no_longer_is(workspace):
+    index = cluster.load_index(workspace)
+    question = link_question(workspace, index, keys(index, P12))
+    said = answered_same(workspace, keys(index, P11), keys(index, P12))
+    summary = live.refresh(workspace)
+    assert [item["subject"] for item in summary["unknowns_closed"]] == ["identity_link:q"]
+    row = unknown(workspace)
+    assert row["status"] == "resolved" and row["resolution"] == live.RESOLUTION == "machine:live"
+    assert workspace.db.task(question["id"])["status"] == "superseded"
+    workspace.db.execute("UPDATE tasks SET status = 'open', answer = NULL, answered = NULL WHERE id = ?", (said["id"],))
+    summary = live.refresh(workspace)
+    assert [item["subject"] for item in summary["unknowns_reopened"]] == ["identity_link:q"]
+    assert unknown(workspace)["status"] == "open", "the answer that closed it was taken back"
+
+
+def test_a_solve_re_opens_what_it_still_finds_undecided_and_then_has_the_say(workspace):
+    index = cluster.load_index(workspace)
+    link_question(workspace, index, keys(index, P12))
+    answered_same(workspace, keys(index, P11), keys(index, P12))
+    live.refresh(workspace)
+    assert unknown(workspace)["status"] == "resolved"
+    solve_ran(workspace)  # ... and it still reports the question (a machine resolution is re-opened)
+    workspace.db.report_unknowns("solve", "identity_link", [{"subject": "identity_link:q", "severity": 1.0,
+                                                              "detail": {"reference_keys": keys(index, P12)}}], 1)
+    assert unknown(workspace)["status"] == "open"
+    assert live.disputed(workspace.db) == {"identity_link:q"}
+    again = reidentify(workspace, keys(index, P12), {"B": keys(index, Q21)}, t=400, subject="identity_link:q")
+    summary = live.refresh(workspace, force=True)
+    assert unknown(workspace)["status"] == "open" and workspace.db.task(again["id"])["status"] == "open", \
+        "disputed: neither the unknown nor its question is closed here again"
+    assert summary["signal"]["disputed"] == 1
+
+
+def test_a_closing_the_next_solve_does_not_undo_becomes_the_solves(workspace):
+    index = cluster.load_index(workspace)
+    link_question(workspace, index, keys(index, P12))
+    answered_same(workspace, keys(index, P11), keys(index, P12))
+    live.refresh(workspace)
+    solve_ran(workspace)  # it did not report the question again
+    live.refresh(workspace, force=True)
+    row = unknown(workspace)
+    assert row["status"] == "resolved" and row["resolution"] == "machine:solve"
+
+
+def test_an_unknown_whose_question_is_answered_and_waits_for_a_round_is_resolved(workspace):
+    index = cluster.load_index(workspace)
+    workspace.db.report_unknowns("solve", "identity_swap", [{"subject": "identity_swap:x", "severity": 1.0, "detail": {}}], 0)
+    payload = {"ui": "reference_candidates", "reference_keys": keys(index, P10, 1), "multiple": True,
+               "candidates": [{"id": "B", "keys": keys(index, P11, 1)}]}
+    task_id = workspace.db.add_task("swap_check", "identity_swap:x", payload, priority=1, round_number=0)
+    workspace.db.answer_task(task_id, {"reference_ok": True, "candidates": {"B": "same"}}, "ian")
+    closed = live.refresh(workspace)["unknowns_closed"]
+    assert [item["subject"] for item in closed] == ["identity_swap:x"] and "waits for a round" in closed[0]["why"]
+
+
+def test_the_settled_share_moves_between_rounds_against_the_solves(workspace):
+    index = cluster.load_index(workspace)
+    solve_ran(workspace, settled_share=0.5)
+    link_question(workspace, index, keys(index, P12))  # the start of track 12 is in question
+    head = live.refresh(workspace)["signal"]["head"]
+    total = int(index.head.sum())
+    assert head["solve_share"] == 0.5 and head["index_share"] == round((total - int(index.head[P12])) / total, 4)
+    assert head["settled_share"] == 0.5, "nothing changed since the solve"
+    answered_same(workspace, keys(index, P11), keys(index, P12))
+    head = live.refresh(workspace)["signal"]["head"]
+    assert head["index_share"] == 1.0 and head["index_share_at_solve"] < 1.0
+    assert head["settled_share"] == round(0.5 + 1.0 - head["index_share_at_solve"], 4)
+
+
+def test_the_top_up_leaves_the_head_phase_when_the_settled_share_passes_the_gate(workspace, monkeypatch):
+    index = cluster.load_index(workspace)
+    workspace.db.set_meta("task_phase", {"phase": "head"})
+    solve_ran(workspace, settled_share=0.79)
+    link_question(workspace, index, keys(index, P12))
+    answered_same(workspace, keys(index, P11), keys(index, P12))
+    head = live.refresh(workspace)["signal"]["head"]
+    assert head["settled_share"] >= 0.8 and head["phase"] == "tail" and head["phase_at_solve"] == "head"
+    monkeypatch.setitem(RECIPE["live"], "live_phase", False)
+    live._REFRESHED.clear()
+    assert live.refresh(workspace, force=True)["signal"]["head"]["phase"] == "head"

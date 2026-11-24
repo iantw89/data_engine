@@ -1288,9 +1288,26 @@ would close `pose_quality`.
   head detections (57.8%) it would label differently, 4 answers taken back that it still follows (constraints
   27, 210, 765, 766), 36 of 64 open questions about people that changed. A refresh takes 0.5 s (state 1.8 s
   the first time; then cached while nothing changes).
+  *The ledger follows too* (same day, the owner's go). An open unknown whose question the state answers - or
+  whose question is answered and waits for a round - is resolved as `machine:live` (why: meta `live_unknowns`)
+  and opened again when that no longer holds. Not `human:`: a solve never re-opens a human resolution, so a
+  question a solve still finds undecided (a join held by geometry) would be hidden for good. A `machine:`
+  resolution is one the next solve re-opens when it still reports the question; then it is *disputed* - neither
+  it nor its question is closed between rounds again, the solve has the say. A closing the next solve does not
+  undo becomes its own (`machine:solve`).
+  *The settled share between rounds* (`live.head_measure`, the solve's definition from `solve/head.py`): head
+  detections in identities that no still-open identity question is about, on the people index (865,644 of the
+  solve's 867,694 head detections on felix; the same method gives 30.9% on what the solve left open, against its
+  own 31.2%), reported as the solve's share moved by the change since. Past `task_phases.coverage_gate` the
+  top-up opens questions as in the tail phase (`RECIPE["live"]["live_phase"]`, on); the dashboard shows both.
+  *Measured on felix* (live, after the above): 146 unknowns resolved (134 identity links, 10 contradictions, 2
+  held answers; 111 because the person as built has an earlier track, 30 answered and waiting, 5 every candidate
+  ruled out); settled share 31.2% -> 84.3% (index 30.9% -> 84.0%); the head phase is over by the gate, and the
+  top-up opened 86 questions held back for the tail (30 cross-camera matches, 27 re-identifications, 17
+  single-camera pieces, 6 swaps, 6 double poses): 150 open.
   *Not done.* Further candidates for a starved question and the questions of geometry (continuity, swaps,
-  cross-camera matches) still come only from a solve: the signal counts them. Unknowns closed this way stay
-  open in the ledger until the next solve closes them.
+  cross-camera matches) still come only from a solve: the signal counts them. The people range and the other
+  parts of the head measure are the solve's.
 * **2026-11-23 - a person's page and the board, for every role; skip is the flag; signals for the admin.**
   The owner: the validator is a final checker, not a live helper, so labelers must not wait on them; the
   person review and the completeness board are tools for all three roles; per-labeler signals are for the

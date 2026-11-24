@@ -14,6 +14,15 @@ only when solving again from scratch would pay off. This module is that, between
               before and closed here while an answer that has since been taken back stood - are opened up to the
               budget, without the ones the state answers. Nothing here writes a constraint: a question closed here
               is answered by answers people gave, and the next round makes them durable as it always did.
+``unknowns``  the ledger follows too: an open unknown of the last solve whose question the state answers is
+              resolved as ``machine:live`` (why, in the meta key ``live_unknowns``) and opened again here when it no
+              longer is (an answer taken back). A ``machine:`` resolution is one a solve re-opens when it still finds
+              the question undecided - so the next solve confirms each such closure or undoes it, and an unknown a
+              solve re-reported after it was closed here (the solve could not apply what people said: a join held by
+              geometry, say) is *disputed*: it is not closed here again, nor its question; the solve has the say.
+``head``      the settled share between rounds (``head_measure``): the head detections in identities that no
+              still-open identity question is about, worked out on the people index (it holds nearly every head
+              detection; the solve's own measure needs the whole scene) and reported against the solve's figure.
 ``signal``    is a round worth running now? The live state against the last solve (``Signal``): people joined
               since that the solve has as separate identities (by head detections), answers it still honours that
               were taken back, questions whose shown candidates are all ruled out while the solve holds others,
@@ -41,6 +50,10 @@ from ..config import RECIPE
 
 META_CLOSED = "live_closed"  # [{"task", "type", "subject", "kind": settled|starved, "why", "at"}], newest last
 META_SIGNAL = "round_signal"
+# unknowns of the ledger closed here: {subject: {"kind", "why", "at"}}; their resolution is RESOLUTION
+META_UNKNOWNS = "live_unknowns"
+RESOLUTION = "machine:live"
+IDENTITY_KINDS = ("identity_link", "identity_swap", "identity_conflict", "answer_conflict")
 KEEP_CLOSED = 400
 SAME_KINDS, DIFFERENT_KINDS = ("same", "duplicate"), ("different", "split")
 # answered tasks whose effect on Build people their own module already gives at once (screens; review marks)
@@ -56,6 +69,7 @@ DEFAULTS = {
     "min_touched_share": 0.25,  # open questions about people that changed since the solve, of the open ones
     "min_merges": 3,  # ... and only with at least this many joins the solve has not seen (else it is noise)
     "track_slack": 10,  # sync instants: a track "ends before" a moment it ends within this of
+    "live_phase": True,  # the top-up follows the settled share now (head phase ends at the gate between rounds)
 }
 
 
@@ -272,6 +286,180 @@ def settle(live: Live, task_type: str, subject: str, payload: dict) -> tuple[str
     return _decide(verdicts, payload, multiple=bool(payload.get("multiple")), what="candidate")
 
 
+# --------------------------------------------------------------------------- the ledger
+def disputed(db) -> set[str]:
+    """Subjects closed here that a solve run after the closing reported as open again: the solve has the say."""
+    solve = db.latest_stage_run("solve", "done")
+    if solve is None:
+        return set()
+    started = float(solve.get("started") or 0.0)
+    history = db.get_meta(META_UNKNOWNS, {}) or {}
+    open_now = {unknown["subject"] for unknown in db.unknowns(status="open")}
+    return {subject for subject, entry in history.items() if subject in open_now and float(entry.get("at") or 0) < started}
+
+
+class Questions:
+    """The question of an unknown as it is (or would be) asked: an open or answered task's payload, else built now
+    the way the task stage builds it. Kept for one refresh."""
+
+    def __init__(self, workspace):
+        self.workspace = workspace
+        self.tasks = {task["subject"]: task for status in ("open", "answered") for task in workspace.db.tasks(status=status)}
+        self.built: dict[str, tuple[str, dict] | None] = {}
+        self._build = None
+
+    def __call__(self, unknown: dict) -> tuple[str, dict] | None:
+        subject = unknown["subject"]
+        if subject in self.tasks:
+            return self.tasks[subject]["type"], self.tasks[subject]["payload"]
+        if subject not in self.built:
+            from ..engine import Context
+            from ..stages import tasks as stage
+
+            if unknown["kind"] not in stage.BUILDERS:
+                self.built[subject] = None
+                return None
+            if self._build is None:
+                self._build = stage._builder(Context(self.workspace, self.workspace.db.current_round(), "tasks"),
+                                             {"reopened": {}, "audits": set()})
+            try:
+                self.built[subject] = self._build(unknown)
+            except (KeyError, IndexError, ValueError, TypeError):
+                self.built[subject] = None
+        return self.built[subject]
+
+
+def _answered(task: dict | None) -> tuple[str, str] | None:
+    """A question a person has answered, decidedly, that waits for a round: its unknown is answered."""
+    from .apply import outcome
+
+    if task is None or task.get("status") != "answered":
+        return None
+    try:
+        decided = outcome(task)["decided"]
+    except Exception:
+        return None
+    return ("settled", f"answered (task {task['id']}); the answer waits for a round") if decided else None
+
+
+def ledger(workspace, live: "Live", questions: Questions, skip: set[str]) -> tuple[list[dict], list[dict]]:
+    """Resolve the open unknowns the state answers (``machine:live``) and re-open the ones resolved so that it no
+    longer answers. Returns (closed, re-opened), as ``{"subject", "kind", "why"}``."""
+    db = workspace.db
+    history = db.get_meta(META_UNKNOWNS, {}) or {}
+    closed, reopened = [], []
+    round_number = db.current_round()
+    for unknown in db.unknowns(status="open"):
+        if unknown["subject"] in skip:
+            continue
+        found = _answered(questions.tasks.get(unknown["subject"]))
+        question = questions(unknown) if found is None else None
+        if found is None and question is None:
+            continue
+        if found is None:
+            found = settle(live, question[0], unknown["subject"], question[1])
+        if found is None or found[0] != "settled":
+            continue  # a starved one is undecided: only a solve can offer its other candidates
+        db.close_unknown(unknown["id"], round_number, RESOLUTION)
+        history[unknown["subject"]] = {"kind": unknown["kind"], "why": found[1], "at": time.time()}
+        closed.append({"subject": unknown["subject"], "kind": unknown["kind"], "why": found[1]})
+    solve = db.latest_stage_run("solve", "done")
+    solved_at = float((solve or {}).get("started") or 0.0)
+    for unknown in db.unknowns(status="resolved"):
+        if unknown.get("resolution") != RESOLUTION:
+            continue
+        if float((history.get(unknown["subject"]) or {}).get("at") or 0.0) < solved_at:
+            # a solve has run since and did not report it again: the solve confirmed the closing; it is its own now
+            db.execute("UPDATE unknowns SET resolution = 'machine:solve' WHERE id = ? AND resolution = ?",
+                       (unknown["id"], RESOLUTION))
+            history.pop(unknown["subject"], None)
+            reopened.append({"subject": unknown["subject"], "kind": unknown["kind"], "why": "confirmed by the solve",
+                             "confirmed": True})
+            continue
+        found = _answered(questions.tasks.get(unknown["subject"]))
+        if found is None:
+            question = questions(unknown)
+            found = settle(live, question[0], unknown["subject"], question[1]) if question is not None else None
+        if found is not None and found[0] == "settled":
+            continue
+        if db.reopen_unknown(unknown["kind"], unknown["subject"], RESOLUTION):
+            history.pop(unknown["subject"], None)
+            reopened.append({"subject": unknown["subject"], "kind": unknown["kind"],
+                             "why": "what answered it no longer stands"})
+    if closed or reopened:
+        db.set_meta(META_UNKNOWNS, history)
+        confirmed = sum(1 for item in reopened if item.get("confirmed"))
+        db.log(f"live: {len(closed)} unknown(s) of the last solve resolved as already answered ({RESOLUTION}), "
+               f"{len(reopened) - confirmed} re-opened, {confirmed} confirmed by the solve", stage="tasks")
+    return closed, [item for item in reopened if not item.get("confirmed")]
+
+
+# --------------------------------------------------------------------------- the settled share between rounds
+def _named_keys(unknown: dict) -> list[str]:
+    """Detection keys of the identities an identity question is about (``solve/head.annotate``): for a link, the
+    track whose start is in question - not the earlier tracks it offers; for the others, every track it shows."""
+    detail = unknown.get("detail") or {}
+    anchor = unknown["subject"].split(":", 1)[1].split("|") if ":" in unknown["subject"] else []
+    if unknown["kind"] == "identity_link":
+        return list(detail.get("member_keys") or detail.get("reference_keys") or []) + anchor[:1]
+    found: list[str] = []
+
+    def walk(value) -> None:
+        if isinstance(value, str):
+            parts = value.split("/")
+            if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+                found.append(value)
+        elif isinstance(value, dict):
+            for item in value.values():
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    walk({name: value for name, value in detail.items() if name != "head"})
+    return found + anchor
+
+
+def head_measure(workspace, live: "Live") -> dict | None:
+    """How far the head is settled now (module docstring): ``{"settled_share": the solve's share moved by what
+    changed since, "index_share": the share on the people index now, "index_share_at_solve": the same method on
+    the unknowns the solve left open, "solve_share": the solve's own, "gate", "phase"}``. None without an index or
+    a solve that measured the head."""
+    from ..config import RECIPE
+
+    db, index = workspace.db, live.index
+    solve = db.latest_stage_run("solve", "done")
+    measured = ((solve or {}).get("metrics") or {}).get("head")
+    if index is None or not measured:
+        return None
+    total = int(index.head.sum())
+    if not total:
+        return None
+    started = float(solve.get("started") or 0.0)
+
+    def share(unknowns) -> float:
+        named: set[int] = set()
+        for unknown in unknowns:
+            named.update(int(index.track[k]) for k in index.tracks_of_keys(workspace, _named_keys(unknown)))
+        return sum(int(index.head[k]) for k in range(len(index)) if int(index.track[k]) not in named) / total
+
+    identity = [unknown for kind in IDENTITY_KINDS for unknown in db.unknowns(status=None, kind=kind)]
+    now = share([unknown for unknown in identity if unknown["status"] == "open"])
+    history = db.get_meta(META_UNKNOWNS, {}) or {}
+    # what the solve left open: open now, or closed here since it ran
+    then = share([unknown for unknown in identity if unknown["status"] == "open"
+                  or (unknown.get("resolution") == RESOLUTION and float((history.get(unknown["subject"]) or {}).get("at") or 0) >= started)])
+    solve_share = float(measured.get("settled_share") or 0.0)
+    settled = min(max(solve_share + now - then, 0.0), 1.0)
+    phases = RECIPE["task_phases"]
+    gate = float(phases["coverage_gate"])
+    recorded = (db.get_meta("task_phase", None) or {}).get("phase") or "tail"
+    switch = bool(recipe().get("live_phase", True))  # the head phase ends between rounds when the gate is passed
+    phase = "tail" if switch and recorded == "head" and phases.get("enabled") and settled >= gate else recorded
+    return {"settled_share": round(settled, 4), "index_share": round(now, 4), "index_share_at_solve": round(then, 4),
+            "solve_share": round(solve_share, 4), "gate": gate, "phase": phase, "phase_at_solve": recorded}
+
+
 # --------------------------------------------------------------------------- refresh
 _REFRESHED: dict[str, tuple[tuple, dict]] = {}
 
@@ -306,8 +494,12 @@ def refresh(workspace, *, in_round: bool = False, force: bool = False) -> dict:
     started = time.time()
     live = Live.of(workspace, index)
     closed = []
+    contested = disputed(db)
+    questions = Questions(workspace)  # before any is closed: an unknown is judged on the question it was asked
     if settings.get("close"):
         for task in db.tasks(status="open"):
+            if task["subject"] in contested:
+                continue
             if task["type"] == "cluster":
                 if index is not None and cluster.stale_screen(live.state, index, task):
                     db.set_task_status(task["id"], "superseded")
@@ -325,14 +517,22 @@ def refresh(workspace, *, in_round: bool = False, force: bool = False) -> dict:
             db.set_meta(META_CLOSED, history[-KEEP_CLOSED:])
             db.log(f"live: {len(closed)} open question(s) closed, already answered by the answers given "
                    f"({', '.join(sorted({item['type'] for item in closed}))})", stage="tasks")
+    unknowns_closed, unknowns_reopened = ledger(workspace, live, questions, contested) if settings.get("close") else ([], [])
+    head = head_measure(workspace, live)
     opened, starved = {}, []
     if settings.get("top_up") and not in_round:
         from ..stages.tasks import top_up
 
-        opened, starved = top_up(workspace, keep=lambda task_type, subject, payload: settle(live, task_type, subject, payload))
+        opened, starved = top_up(workspace, keep=lambda task_type, subject, payload: settle(live, task_type, subject, payload),
+                                 phase=(head or {}).get("phase"), skip_keep=contested)
     found_signal = signal(workspace, live, starved=starved)
+    found_signal["head"] = head
+    found_signal["disputed"] = len(contested)
+    found_signal["unknowns_closed_live"] = sum(1 for unknown in db.unknowns(status="resolved")
+                                               if unknown.get("resolution") == RESOLUTION)
     db.set_meta(META_SIGNAL, found_signal)
-    summary = {"closed": closed, "opened": opened, "signal": found_signal, "seconds": round(time.time() - started, 2)}
+    summary = {"closed": closed, "opened": opened, "unknowns_closed": unknowns_closed, "unknowns_reopened": unknowns_reopened,
+               "signal": found_signal, "seconds": round(time.time() - started, 2)}
     _REFRESHED[key] = (_signature(db, index), summary)
     return summary
 

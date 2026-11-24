@@ -761,19 +761,21 @@ def _builder(context: Context, rule: dict):
     return build
 
 
-def top_up(workspace, *, keep=None) -> tuple[dict[str, int], list[str]]:
+def top_up(workspace, *, keep=None, phase: str | None = None, skip_keep=()) -> tuple[dict[str, int], list[str]]:
     """Between rounds (``tasks/live.py``): as answers empty the queue, open the questions of the last solve that
     are not asked yet - held back by the round budget, or asked before and closed while an answer that has since
     been taken back stood - by the same budget and phase as the task stage (``choose``; the phase the last task
     stage recorded). The triage rule closes what it may first, as at a round. ``keep(task_type, subject,
     payload)``: what the live state says about a question (``live.settle``; None: open); a question it answers
     is not opened. A question a person skipped is not opened again here (the next round decides, as before).
+    ``phase``: the phase now (``live.head_measure``: the head may have been settled since the last stage);
+    ``skip_keep``: subjects ``keep`` is not asked about (disputed: the solve has the say).
     Returns (opened, by task type; subjects whose candidates are all ruled out while the solve holds more)."""
     from ..tasks import triage_rule
 
     db = workspace.db
     settings = RECIPE["task_phases"]
-    phase = (db.get_meta(PHASE_KEY, None) or {}).get("phase") or "tail"
+    phase = phase or (db.get_meta(PHASE_KEY, None) or {}).get("phase") or "tail"
     context = Context(workspace, db.current_round(), "tasks")
     open_unknowns = db.unknowns(status="open")
     by_subject = {unknown["subject"]: unknown for unknown in open_unknowns}
@@ -802,7 +804,7 @@ def top_up(workspace, *, keep=None) -> tuple[dict[str, int], list[str]]:
             continue
         if (unknown["subject"], evidence_signature(payload)) in unsure:
             continue
-        found = keep(task_type, unknown["subject"], payload) if keep is not None else None
+        found = keep(task_type, unknown["subject"], payload) if keep is not None and unknown["subject"] not in skip_keep else None
         if found is not None:
             if found[0] == "starved":
                 starved.append(unknown["subject"])
@@ -854,10 +856,11 @@ def run(context: Context) -> StageResult:
     by_subject = {unknown["subject"]: unknown for unknown in open_unknowns}
     build = _builder(context, rule)
     # What the answers given so far already answer is not asked (tasks/live.py; answers that wait count too)
-    state_now = None
+    state_now, contested = None, set()
     if live.recipe().get("enabled"):
         try:
             state_now = live.Live.of(context.workspace)
+            contested = live.disputed(db)  # re-reported by this solve after a closing between rounds: asked
         except Exception as exc:  # never a reason for a round to fail: everything is asked, as before
             _warn(context, f"live state not available, nothing is left out as already answered: {type(exc).__name__}: {exc}")
     settled_now = 0
@@ -877,7 +880,8 @@ def run(context: Context) -> StageResult:
         if (unknown["subject"], evidence_signature(payload)) in unsure:
             skipped_unsure += 1
             continue
-        if state_now is not None and live.settle(state_now, task_type, unknown["subject"], payload) is not None:
+        if (state_now is not None and unknown["subject"] not in contested
+                and live.settle(state_now, task_type, unknown["subject"], payload) is not None):
             settled_now += 1
             continue
         info = head_of(unknown)

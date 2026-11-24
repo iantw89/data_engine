@@ -336,6 +336,10 @@ RECIPE: dict[str, Any] = {
         "enabled": True, "close": True, "top_up": True, "background": True,
         "min_head_share": 0.02, "min_merges": 3, "min_withdrawn": 1, "min_starved": 5, "min_touched_share": 0.25,
         "track_slack": 10,
+        # the ledger and the head (2026-11-24, same day): unknowns the state answers are resolved "machine:live"
+        # (a solve re-opens one it still finds undecided); the settled share is worked out between rounds on the
+        # people index, and with live_phase the top-up leaves the head phase once it passes task_phases.coverage_gate
+        "live_phase": True,
     },
     "triage_rule": {
         # NEW 2026-11-22 (tasks/triage_rule.py, experiments/answer_generalisation/REPORT.md 3b, 4): single-camera
