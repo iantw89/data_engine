@@ -48,7 +48,7 @@ def run(name: str, spec_path: str, passes: list[str], t_end: str | None) -> None
         target = OUT / name / sweep.key_of(spec) / p
         if (target / "labels.npz").is_file():
             continue
-        while sweep.free_commit_gb() < sweep.FLOOR_GB + 3:
+        while sweep.free_commit_gb() < sweep.FLOOR_GB + 2:
             import time
             time.sleep(15)
         _, code, seconds = sweep.run_one(spec, p, threads=2, workspace=LIVE, root=OUT / name, extra=extra,

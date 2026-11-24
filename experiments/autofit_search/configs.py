@@ -238,3 +238,13 @@ def finalists_all() -> dict:
     f = finalists()
     return {name: f[name] for name in ("default", "match 30, cluster 3", "match 30, cluster 3 + rebirth, fine-tuned vectors",
                                        "match 30, cluster 3 + rebirth, generic vectors")}
+
+
+def native_test() -> dict:
+    """Which of the two changes of the best native set does the work, and is 30 the right matching range?"""
+    c3 = {"cluster_distance_threshold": 3.0}
+    return {"default": {}, "match 30, cluster 3": dict(BEST_NATIVE), "cluster 3": {"constants": c3},
+            "match 30": {"config": {"match_thresh": 30}}, "match 28, cluster 3": {"config": {"match_thresh": 28}, "constants": c3},
+            "match 32, cluster 3": {"config": {"match_thresh": 32}, "constants": c3},
+            "match 35, cluster 3": {"config": {"match_thresh": 35}, "constants": c3},
+            "match 40, cluster 3": {"config": {"match_thresh": 40}, "constants": c3}}

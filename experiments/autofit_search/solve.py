@@ -48,7 +48,7 @@ def copy() -> None:
 def engine(*stages: str) -> int:
     assert os.environ.get("DATA_ENGINE_CONFIG", "").replace("\\", "/").lower() == str(ROOT / "site.json").replace("\\", "/").lower(), \
         "set DATA_ENGINE_CONFIG to the copy's site file: this command writes into the workspace it opens"
-    while sweep.free_commit_gb() < sweep.FLOOR_GB + 6:
+    while sweep.free_commit_gb() < sweep.FLOOR_GB + 3:  # the solve of golden holds about 3 GB
         time.sleep(15)
     log = ROOT / "engine.log"
     with open(log, "a", encoding="utf-8") as stream:
