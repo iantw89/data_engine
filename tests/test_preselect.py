@@ -114,7 +114,6 @@ def env(tmp_path):
     round_number = db.open_round("init")
     task_id = db.add_task("cross_view_match", "association:0/10/0", payload_of([by_pose()]), priority=5, round_number=round_number)
     db.close_round(round_number, {})
-    db.set_meta(stage_tasks.PHASE_KEY, {"round": 0, "phase": "head", "why": "w", "text": "Head phase: joining long tracks."})
     db.close()
     client = admin_client(site)
     yield client, task_id, site
@@ -126,7 +125,6 @@ def test_a_confirmed_pre_selection_goes_through_the_api_like_any_answer_and_is_r
     shown = client.get(f"/api/datasets/{DATASET}/tasks/next").json()
     assert shown["task"]["payload"]["preselect"]["candidates"] == {"B": "same"}
     assert shown["task"]["status"] == "open" and shown["task"]["answer"] is None, "nothing is answered by the engine"
-    assert shown["phase"]["phase"] == "head" and shown["phase"]["text"].startswith("Head phase"), "the phase is shown above the task"
     sent = client.post(f"/api/datasets/{DATASET}/tasks/{task_id}/answer",
                        json={"answer": {"images": {}, "candidates": {"B": "same"}, "preselected": True}, "user": "reviewer"})
     assert sent.status_code == 200
@@ -142,8 +140,8 @@ def test_a_confirmed_pre_selection_goes_through_the_api_like_any_answer_and_is_r
         workspace.db.close()
 
 
-def test_status_reports_head_phase_and_rules(env):
+def test_status_reports_the_head_measure_and_rules(env):
     client, _, _ = env
     status = client.get(f"/api/datasets/{DATASET}/status").json()
-    assert status["task_phase"]["phase"] == "head" and status["head"] is None
+    assert "task_phase" not in status and status["head"] is None
     assert status["rules"][0]["rule"] == "triage_rule" and status["rules"][0]["state"] == "collecting"

@@ -358,12 +358,6 @@ def fake_state(workspace: Workspace, *, running: bool = False) -> None:
                        ("info", "[tasks] 52 tasks created, 7 deduplicated"), ("warning", "[align] felix-4 offset unstable over 10 min"),
                        ("info", "[detect] 35099 frames x 7 cameras in 41m")]:
         db.execute("INSERT INTO events(time, level, stage, message) VALUES (?, ?, ?, ?)", (now - 600 - 60 * len(text) % 500, kind, "", text))
-    db.set_meta("task_phase", {
-        "round": 2, "phase": "head", "why": "42% of the head detections are in settled identities (gate 80%); 17 head question(s) are open",
-        "text": "Head phase: joining long tracks. 53 other questions wait (28 cross-camera matches, 19 single-camera pieces, 6 double poses).",
-        "waiting": {"association": 28, "unassigned": 19, "pose_ownership": 6}, "waiting_total": 53, "head_rounds": 1,
-        "max_head_rounds": 6, "coverage_gate": 0.8, "settled_share": 0.4186, "created_by_class": {"head": 17, "tail": 5},
-        "head_detections_at_stake": 395_000, "answers_applied": 31})
     if running:
         run_id = db.start_stage("solve", 3, "running-demo")
         _insert_round(db, 3, now - 400, None, "human_answers", {})

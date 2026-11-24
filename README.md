@@ -47,14 +47,10 @@ Then open <http://127.0.0.1:8600>: the dashboard shows the state of every datase
 pipeline, the open unknowns and the human tasks; **Review tasks** opens the task runner.
 After answering, press **Run next round** (or `data-engine run <dataset>` again).
 
-**Head first.** The questions about long, clear tracks come first: while less than 80% of the
-*head* detections (clear views of people seen by two or more cameras) lie in settled
-identities, a round asks the head questions - who a long track is - largest stake first, and
-only a tenth of the round goes to everything else. The dashboard ("Head first") shows the
-coverage against the gate, how many people the tracks could be (a range estimated from the
-tracks; nobody enters a number), and the phase with its reason; the task runner shows the
-phase above every task ("Head phase: joining long tracks. 342 other questions wait"). What
-waits stays listed as open. A cross-camera match whose only candidate has strong pose evidence
+**Which questions are open.** Each task type has a budget of open questions, largest label volume first;
+what does not fit waits in the ledger and opens as the queue empties. The dashboard ("Settled people") shows
+how far the clear views of people seen by two or more cameras lie in settled identities, at the last solve and
+now, and how many people the tracks could be (a range estimated from the tracks; nobody enters a number). A cross-camera match whose only candidate has strong pose evidence
 opens with that candidate pre-selected as "same" and says why: check the images and press
 Enter, or change the answer.
 
@@ -124,7 +120,7 @@ Everybody who may see the recording sees the list; a verdict goes with Build peo
 theirs, validator at the check, admin). Measured hit rates: `experiments/inconsistencies/RESULTS.md`.
 
 **Build people.** With the recording's own model in place, the task runner offers *Build people*
-(first in the head phase; also on the dashboard): the largest track not yet finished and the eight
+(first in the runner; also on the dashboard): the largest track not yet finished and the eight
 tracks that look most like it and are never seen somewhere else at the same time. A track that is tracked
 while the person is - without being seen apart from them - carries a "same time" chip: it may be the same
 person tracked twice by other cameras, and ruling it in joins it (`experiments/identity_rules/RESULTS.md`;

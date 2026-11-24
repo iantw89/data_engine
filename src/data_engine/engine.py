@@ -111,7 +111,7 @@ STAGES: list[Stage] = [
           "recover", requires=("solve",), recipe=("coverage", "geometry"), every_round=True),
     Stage("tasks", "Human tasks", "Turn the remaining unknowns into the smallest set of human questions.",
           # Which questions are asked first is decided by these sections (no label depends on them).
-          "tasks", requires=("solve",), recipe=("task_phases", "triage_rule", "preselect"), every_round=True),
+          "tasks", requires=("solve",), recipe=("triage_rule", "preselect"), every_round=True),
     Stage("publish", "Publish", "Publish alignment, 2D tracklets and 3D tracks as data_management label sets.",
           "publish", requires=("solve",)),
 ]
@@ -504,13 +504,12 @@ class Engine:
                             "command": f"data-engine publish {self.workspace.dataset_id}"})
         solve = self.db.latest_stage_run("solve", "done")
         events = [dict(row) for row in self.db.query("SELECT * FROM events ORDER BY id DESC LIMIT 60")]
-        from .stages.tasks import phase_status
         from .tasks import cluster, live, reid_join, triage_rule
         return {
             "build_people": cluster.available(self.workspace),  # "build a person" screens (tasks/cluster.py)
-            # head first: how far the clear, multi-view detections are settled, the phase of task creation
+            # how far the clear, multi-view detections are settled (solve/head.py)
             # and the machine rules that close questions (solve/head.py, stages/tasks.py, tasks/triage_rule.py)
-            "head": (solve or {}).get("metrics", {}).get("head"), "task_phase": phase_status(self.db),
+            "head": (solve or {}).get("metrics", {}).get("head"),
             "rules": [triage_rule.summary(self.db), reid_join.summary(self.db, self.workspace)],
             # what answers did between rounds, and whether a round is worth running (tasks/live.py)
             "live": {"signal": signal, "closed": live.closed_recently(self.db, 20),

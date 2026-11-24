@@ -306,26 +306,13 @@ RECIPE: dict[str, Any] = {
     "head": {
         # NEW 2026-11-22 (solve/head.py, experiments/head_first/REPORT.md): what the solve stage measures about the
         # "head" - clear views (link_ranking's rule above) of people seen by 2+ cameras - and which open questions
-        # count as head questions. No label depends on it: it orders and selects questions (task_phases below).
+        # count as head questions. No label depends on it: it is a measure of how far people are settled.
         # A head question puts at least min_detections head detections at stake (10 s of clear multi-view footage
         # at 10 Hz) and they are at least min_share of its stake (the study's cut-off; 30 to 1,000 detections give
         # nearly the same split). A swap check is a head question only between identities of long_identity_s or
         # more, counted over swap_window_s after the moment. long_s: durations the measure is also reported for.
         "min_detections": 100, "min_share": 0.5, "long_identity_s": 60.0, "swap_window_s": 300.0,
         "long_s": [60.0, 300.0, 1200.0],
-    },
-    "task_phases": {
-        # NEW 2026-11-22 (stages/tasks.py, experiments/head_first/REPORT.md sections 4 and 7): the head is asked
-        # about first. Head phase: a round holds round_tasks questions about people and tracks, filled with head
-        # questions by head detections at stake; tail_share of them go to the tail kinds so that nothing starves
-        # (felix round 19: 108 of 165 tasks were tail tasks while 54 head questions were held back). Operator
-        # decisions (calibration, alignment, policy) are asked as before. The tail phase is the behaviour before
-        # this rule: a fixed budget per task type (stages/tasks.py: ROUND_BUDGET).
-        # The head phase ends when coverage_gate of the head detections lie in settled identities (solve/head.py:
-        # no open identity question is about them), or no head question is open or can be asked, or after
-        # max_head_rounds rounds of reviewer answers in the head phase (liveness: people seen by one camera never
-        # reach the head; a link question can take 5 rounds of "none of these" to run out of candidates).
-        "enabled": True, "round_tasks": 150, "tail_share": 0.1, "coverage_gate": 0.8, "max_head_rounds": 6,
     },
     "live": {
         # NEW 2026-11-24 (tasks/live.py, docs/DESIGN.md): answers count the moment they are given; questions the
@@ -336,10 +323,9 @@ RECIPE: dict[str, Any] = {
         "enabled": True, "close": True, "top_up": True, "background": True,
         "min_head_share": 0.02, "min_merges": 3, "min_withdrawn": 1, "min_starved": 5, "min_touched_share": 0.25,
         "track_slack": 10,
-        # the ledger and the head (2026-11-24, same day): unknowns the state answers are resolved "machine:live"
-        # (a solve re-opens one it still finds undecided); the settled share is worked out between rounds on the
-        # people index, and with live_phase the top-up leaves the head phase once it passes task_phases.coverage_gate
-        "live_phase": True,
+        # the ledger and the settled share (2026-11-24, same day): unknowns the state answers are resolved
+        # "machine:live" (a solve re-opens one it still finds undecided); the settled share is worked out between
+        # rounds on the people index.
     },
     "triage_rule": {
         # NEW 2026-11-22 (tasks/triage_rule.py, experiments/answer_generalisation/REPORT.md 3b, 4): single-camera

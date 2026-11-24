@@ -105,7 +105,7 @@ def test_a_labeler_reaches_only_their_dataset_and_only_what_its_stage_offers(env
     assert ana.get(url("/tasks/next")).json()["task"] is None
     assert ana.get(url(f"/tasks/{question}")).status_code == 404
     assert ana.post(url(f"/tasks/{question}/answer"), json={"answer": {"choice": "visible"}}).status_code == 404
-    assert "phase" not in ana.get(url("/tasks/next")).json() and "phase" in root.get(url("/tasks/next")).json()
+    assert "phase" not in ana.get(url("/tasks/next")).json() and "phase" not in root.get(url("/tasks/next")).json()
     # then the questions the round raised - never the admin's or the validator's
     assign(site, stage="questions")
     work = ana.get(url("/work")).json()

@@ -302,16 +302,3 @@ def test_the_settled_share_moves_between_rounds_against_the_solves(workspace):
     head = live.refresh(workspace)["signal"]["head"]
     assert head["index_share"] == 1.0 and head["index_share_at_solve"] < 1.0
     assert head["settled_share"] == round(0.5 + 1.0 - head["index_share_at_solve"], 4)
-
-
-def test_the_top_up_leaves_the_head_phase_when_the_settled_share_passes_the_gate(workspace, monkeypatch):
-    index = cluster.load_index(workspace)
-    workspace.db.set_meta("task_phase", {"phase": "head"})
-    solve_ran(workspace, settled_share=0.79)
-    link_question(workspace, index, keys(index, P12))
-    answered_same(workspace, keys(index, P11), keys(index, P12))
-    head = live.refresh(workspace)["signal"]["head"]
-    assert head["settled_share"] >= 0.8 and head["phase"] == "tail" and head["phase_at_solve"] == "head"
-    monkeypatch.setitem(RECIPE["live"], "live_phase", False)
-    live._REFRESHED.clear()
-    assert live.refresh(workspace, force=True)["signal"]["head"]["phase"] == "head"

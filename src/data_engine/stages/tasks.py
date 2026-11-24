@@ -4,14 +4,9 @@ One task per unknown, capped per round: answers are applied as constraints and t
 many of the remaining unknowns by itself (a confirmed link removes competitors elsewhere), so asking everything
 up front would waste human time on questions that are about to answer themselves.
 
-**Head first** (``RECIPE["task_phases"]``, ``experiments/head_first/REPORT.md``). Every unknown carries how many
-head detections - clear views of people seen by 2+ cameras - it puts at stake (``solve/head.py``). While the
-head is not settled the round is in the *head phase*: its questions are the head questions (who a long track
-is: identity links of long fragments, swaps between long identities, held answers, continuity questions inside
-head tracks), largest stake first, plus a small share of everything else so that nothing starves. The *tail
-phase* is the behaviour before this rule: a fixed budget per task type, largest label volume first. The phase
-and why are recorded every round and shown to the reviewer. Tail unknowns stay open in the ledger; they wait.
-Which question is asked first changes no label.
+Which questions are open: a budget per task type (``ROUND_BUDGET``), each type's questions in the ledger's order
+(largest label volume first); what does not fit waits in the ledger, and between rounds it is opened as the
+queue empties (``top_up``, ``tasks/live.py``). Which question is asked first changes no label.
 
 Single-camera triage questions the recording has shown to have one answer are closed by rule, with an audit
 (``tasks/triage_rule.py``). A cross-camera match whose only candidate has strong pose evidence is shown with
@@ -31,18 +26,10 @@ from ..engine import Context, StageResult
 from ..store import parse_det_key
 from ..taxonomy import KINDS, TASK_TYPES
 
-# Tail phase (and every round before the head measure existed): new tasks per round and type.
+# Open questions per task type: what does not fit waits in the ledger.
 ROUND_BUDGET = {"cross_view_match": 40, "reidentify": 40, "detection_triage": 25, "pose_ownership": 15,
                 "swap_check": 30, "answer_conflict": 20,
                 "calibration_review": 10, "alignment_review": 10, "operator_decision": 10, "continuity": 20}
-# Decisions about the input and the configuration: asked in every phase, with their own budget.
-OPERATOR_TYPES = ("calibration_review", "alignment_review", "operator_decision")
-# Asked in every phase with their own budget: those, and answers that contradict each other - there are few, and
-# an answer a reviewer gave is held until each is answered. (As a head question it would wait whenever the
-# round's head questions are already open as tasks: felix round 22 created none of its 10 for that reason.)
-OWN_BUDGET_TYPES = (*OPERATOR_TYPES, "answer_conflict")
-HEAD_PRIORITY = 1e7  # head phase: head questions come before every other task in the runner, largest stake first
-PHASE_KEY, PHASE_HISTORY_KEY = "task_phase", "task_phase_history"
 WAITING = {"unassigned": "single-camera pieces", "association": "cross-camera matches", "pose_ownership": "double poses",
            "identity_link": "short tracks", "identity_swap": "swap checks", "tracklet_purity": "continuity questions",
            "identity_conflict": "held answers", "answer_conflict": "contradicting answers"}
@@ -613,117 +600,41 @@ def unknown_info(unknown: dict, *, audit: bool = False, reopened: bool = False) 
     return info
 
 
-def decide_phase(head: dict | None, head_work: int, head_rounds: int, settings: dict) -> tuple[str, str]:
-    """(phase, why): ``head`` while the head is being settled, else ``tail``.
-
-    ``head``: the solve's head measure (None: the last solve ran before it existed). ``head_work``: head
-    questions that are open as tasks or can be asked now. ``head_rounds``: earlier rounds of the head phase in
-    which reviewer answers were applied."""
-    if not settings.get("enabled"):
-        return "tail", "phases are switched off (RECIPE task_phases.enabled)"
-    if not head:
-        return "tail", "the last solve did not measure the head (it ran before the measure existed)"
-    covered, gate = float(head.get("settled_share") or 0.0), float(settings["coverage_gate"])
-    if covered >= gate:
-        return "tail", f"{covered:.0%} of the head detections are in settled identities (gate {gate:.0%})"
-    if head_work <= 0:
-        return "tail", (f"no head question is open or can be asked ({covered:.0%} of the head detections are in "
-                        f"settled identities, gate {gate:.0%})")
-    if head_rounds >= int(settings["max_head_rounds"]):
-        return "tail", (f"{head_rounds} rounds of answers were spent in the head phase (limit "
-                        f"{settings['max_head_rounds']}): the other questions no longer wait ({covered:.0%} of the head "
-                        f"detections are in settled identities, gate {gate:.0%})")
-    return "head", (f"{covered:.0%} of the head detections are in settled identities (gate {gate:.0%}); "
-                    f"{head_work} head question(s) are open")
-
-
-def choose(candidates: list[dict], phase: str, open_tasks: dict, settings: dict,
-           budgets: dict[str, int] | None = None) -> tuple[list[dict], list[dict]]:
-    """Which questions become tasks this round: (chosen, held back).
+def choose(candidates: list[dict], open_tasks: dict, budgets: dict[str, int] | None = None) -> tuple[list[dict], list[dict]]:
+    """Which questions become tasks: (chosen, held back).
 
     ``candidates``: the open unknowns that can be asked and are not asked yet, in the ledger's order (largest
-    label volume first): ``{"task_type", "kind", "class" (head | tail | policy), "n_head", "severity",
-    "audit", "reopened" (rank or None)}`` (other keys are passed through). ``open_tasks``: tasks that are
-    already open, ``{"by_type": {type: n}, "head": n, "other": n}``.
-
-    Tail phase: ``budgets`` per task type, in the given order; questions the triage rule re-opened come first
-    among theirs, nearest in evidence first. Head phase: ``round_tasks`` questions about people and tracks -
-    head questions by head detections at stake, and ``tail_share`` of the round for the rest: re-opened
-    questions first, then one of each type in turn. Operator decisions and contradicting answers
-    (``OWN_BUDGET_TYPES``) keep their budgets in both phases.
-    Audits of the triage rule are always asked, in both phases (they take a place of their budget where one is
-    left): what the rule closed is vouched for only by their answers. Pure: the replay of earlier rounds calls
-    it too."""
+    label volume first): ``{"task_type", "kind", "audit", "reopened" (rank or None)}`` (other keys are passed
+    through). ``open_tasks``: ``{"by_type": {type: n}}`` already open. ``budgets`` per task type: what is open
+    already counts against it; questions the triage rule re-opened come first among theirs, nearest in evidence
+    first. Audits of the triage rule are always asked (they take a place of their budget where one is left): what
+    the rule closed is vouched for only by their answers. Pure: the replay of earlier rounds calls it too."""
     budgets = dict(ROUND_BUDGET if budgets is None else budgets)
     left = {task_type: budget - int(open_tasks.get("by_type", {}).get(task_type, 0)) for task_type, budget in budgets.items()}
     audits = [item for item in candidates if item.get("audit")]
-    candidates = [item for item in candidates if not item.get("audit")]
+    rest = [item for item in candidates if not item.get("audit")]
     chosen, held = list(audits), []
-
-    def by_type_budget(items: list[dict]) -> None:
-        for item in items:
-            if left.get(item["task_type"], 0) > 0:
-                left[item["task_type"]] -= 1
-                chosen.append(item)
-            else:
-                held.append(item)
-
-    def urgent_first(items: list[dict]) -> list[dict]:
-        """Re-opened questions before the others (stable), nearest in evidence first."""
-        return sorted(items, key=lambda item: (item.get("reopened") is None, item.get("reopened") or 0))
-
-    if phase != "head":
-        for item in audits:
-            left[item["task_type"]] = left.get(item["task_type"], 0) - 1
-        by_type_budget(urgent_first(candidates))
-        return chosen, held
-    by_type_budget([item for item in candidates if item["task_type"] in OWN_BUDGET_TYPES])
-    people = [item for item in candidates if item["task_type"] not in OWN_BUDGET_TYPES]
-    total = int(settings["round_tasks"])
-    tail_budget = int(round(total * float(settings["tail_share"])))
-    head_left = max((total - tail_budget) - int(open_tasks.get("head", 0)), 0)
-    tail_left = max(tail_budget - int(open_tasks.get("other", 0)) - len(audits), 0)
-    heads = sorted((item for item in people if item.get("class") == "head"),
-                   key=lambda item: (-int(item.get("n_head") or 0), -float(item.get("severity") or 0)))
-    chosen.extend(heads[:head_left])
-    held.extend(heads[head_left:])
-    others = [item for item in people if item.get("class") != "head"]
-    first = urgent_first([item for item in others if item.get("reopened") is not None])
-    queues: dict[str, list[dict]] = {}
-    for item in others:
-        if item.get("reopened") is None:
-            queues.setdefault(item["task_type"], []).append(item)
-    turn = []  # one of each type in turn, so that no kind of question starves
-    while any(queues.values()):
-        for task_type in list(queues):
-            if queues[task_type]:
-                turn.append(queues[task_type].pop(0))
-    ordered = first + turn
-    chosen.extend(ordered[:tail_left])
-    held.extend(ordered[tail_left:])
+    for item in audits:
+        left[item["task_type"]] = left.get(item["task_type"], 0) - 1
+    for item in sorted(rest, key=lambda item: (item.get("reopened") is None, item.get("reopened") or 0)):
+        if left.get(item["task_type"], 0) > 0:
+            left[item["task_type"]] -= 1
+            chosen.append(item)
+        else:
+            held.append(item)
     return chosen, held
 
 
-def priority_of(unknown: dict, phase: str) -> float:
-    """The order in the task runner: in the head phase head questions first, by head detections at stake."""
-    info = head_of(unknown)
-    if phase == "head" and info.get("class") == "head":
-        return HEAD_PRIORITY + float(info.get("n_head") or 0)
+def priority_of(unknown: dict) -> float:
+    """The order in the task runner: the label volume that depends on the question."""
     return float(unknown["severity"])
 
 
-def phase_text(phase: str, waiting: dict[str, int]) -> str:
-    """One line for the reviewer: what this round's questions are about and what waits."""
+def waiting_text(waiting: dict[str, int]) -> str:
+    """One line on what waits in the ledger for room in the queue."""
     count = sum(waiting.values())
-    if phase != "head":
-        return "Tail phase: every kind of question is asked." + (f" {count} more wait for a later round." if count else "")
     parts = ", ".join(f"{n} {WAITING.get(kind, kind)}" for kind, n in sorted(waiting.items(), key=lambda item: -item[1]) if n)
-    return "Head phase: joining long tracks." + (f" {count} other questions wait ({parts})." if count else "")
-
-
-def phase_status(db) -> dict | None:
-    """The phase recorded by the last tasks stage (for the dashboard and the task runner)."""
-    return db.get_meta(PHASE_KEY, None)
+    return f"{count} more questions wait for room ({parts})." if count else ""
 
 
 def _unsure(db) -> set[tuple[str, str]]:
@@ -738,14 +649,10 @@ def _unsure(db) -> set[tuple[str, str]]:
     return unsure
 
 
-def _open_counts(open_tasks: list[dict], by_subject: dict[str, dict]) -> dict:
-    counts = {"by_type": {}, "head": 0, "other": 0}
+def _open_counts(open_tasks: list[dict]) -> dict:
+    counts = {"by_type": {}}
     for task in open_tasks:
         counts["by_type"][task["type"]] = counts["by_type"].get(task["type"], 0) + 1
-        if task["type"] not in OWN_BUDGET_TYPES:
-            known = by_subject.get(task["subject"])
-            info = head_of(known) if known is not None else (task["payload"].get("unknown") or {}).get("head") or {}
-            counts["head" if info.get("class") == "head" else "other"] += 1
     return counts
 
 
@@ -761,30 +668,22 @@ def _builder(context: Context, rule: dict):
     return build
 
 
-def top_up(workspace, *, keep=None, phase: str | None = None, skip_keep=()) -> tuple[dict[str, int], list[str]]:
+def top_up(workspace, *, keep=None, skip_keep=()) -> tuple[dict[str, int], list[str]]:
     """Between rounds (``tasks/live.py``): as answers empty the queue, open the questions of the last solve that
     are not asked yet - held back by the round budget, or asked before and closed while an answer that has since
-    been taken back stood - by the same budget and phase as the task stage (``choose``; the phase the last task
-    stage recorded). The triage rule closes what it may first, as at a round. ``keep(task_type, subject,
+    been taken back stood - by the same budgets as the task stage (``choose``). The triage rule closes what it may
+    first, as at a round. ``keep(task_type, subject,
     payload)``: what the live state says about a question (``live.settle``; None: open); a question it answers
     is not opened. A question a person skipped is not opened again here (the next round decides, as before).
-    ``phase``: the phase now (``live.head_measure``: the head may have been settled since the last stage);
     ``skip_keep``: subjects ``keep`` is not asked about (disputed: the solve has the say).
     Returns (opened, by task type; subjects whose candidates are all ruled out while the solve holds more)."""
     from ..tasks import triage_rule
 
     db = workspace.db
-    settings = RECIPE["task_phases"]
-    phase = phase or (db.get_meta(PHASE_KEY, None) or {}).get("phase") or "tail"
     context = Context(workspace, db.current_round(), "tasks")
     open_unknowns = db.unknowns(status="open")
-    by_subject = {unknown["subject"]: unknown for unknown in open_unknowns}
-    counts = _open_counts(db.tasks(status="open"), by_subject)
-    if phase == "head":
-        room = int(settings["round_tasks"]) - counts["head"] - counts["other"]
-        room += sum(max(ROUND_BUDGET.get(t, 0) - counts["by_type"].get(t, 0), 0) for t in OWN_BUDGET_TYPES)
-    else:
-        room = sum(max(budget - counts["by_type"].get(t, 0), 0) for t, budget in ROUND_BUDGET.items())
+    counts = _open_counts(db.tasks(status="open"))
+    room = sum(max(budget - counts["by_type"].get(t, 0), 0) for t, budget in ROUND_BUDGET.items())
     if room <= 0:
         return {}, []
     rule = triage_rule.adopt(db, str(getattr(workspace, "dataset_id", "")), context.round,
@@ -809,16 +708,13 @@ def top_up(workspace, *, keep=None, phase: str | None = None, skip_keep=()) -> t
             if found[0] == "starved":
                 starved.append(unknown["subject"])
             continue
-        info = head_of(unknown)
         candidates.append({"unknown": unknown, "task_type": task_type, "payload": payload, "kind": unknown["kind"],
-                           "class": info.get("class"), "n_head": int(info.get("n_head") or 0),
-                           "severity": float(unknown["severity"]), "audit": unknown["subject"] in rule["audits"],
-                           "reopened": rule["reopened"].get(unknown["subject"])})
-    chosen, _held = choose(candidates, phase, counts, settings)
+                           "audit": unknown["subject"] in rule["audits"], "reopened": rule["reopened"].get(unknown["subject"])})
+    chosen, _held = choose(candidates, counts)
     opened: dict[str, int] = {}
     for item in chosen:
         unknown = item["unknown"]
-        task_id = db.add_task(item["task_type"], unknown["subject"], item["payload"], priority=priority_of(unknown, phase),
+        task_id = db.add_task(item["task_type"], unknown["subject"], item["payload"], priority=priority_of(unknown),
                               round_number=context.round, unknown_ids=[unknown["id"]])
         if task_id is not None:
             opened[item["task_type"]] = opened.get(item["task_type"], 0) + 1
@@ -838,7 +734,6 @@ def run(context: Context) -> StageResult:
     from ..tasks import live, triage_rule
 
     db = context.db
-    settings = RECIPE["task_phases"]
     unsure = _unsure(db)
     # Single-camera triage: what the rule may close is closed before anything is asked (tasks/triage_rule.py).
     rule = triage_rule.adopt(db, str(getattr(context.workspace, "dataset_id", "")), context.round,
@@ -884,23 +779,10 @@ def run(context: Context) -> StageResult:
                 and live.settle(state_now, task_type, unknown["subject"], payload) is not None):
             settled_now += 1
             continue
-        info = head_of(unknown)
         candidates.append({"unknown": unknown, "task_type": task_type, "payload": payload, "kind": unknown["kind"],
-                           "class": info.get("class"), "n_head": int(info.get("n_head") or 0),
-                           "severity": float(unknown["severity"]), "audit": unknown["subject"] in rule["audits"],
-                           "reopened": rule["reopened"].get(unknown["subject"])})
-    # The phase: head while the head is being settled (decide_phase).
+                           "audit": unknown["subject"] in rule["audits"], "reopened": rule["reopened"].get(unknown["subject"])})
     open_tasks = db.tasks(status="open")
-    counts = _open_counts(open_tasks, by_subject)
-    solve = db.latest_stage_run("solve", "done")
-    head = (solve or {}).get("metrics", {}).get("head")
-    history = [entry for entry in db.get_meta(PHASE_HISTORY_KEY, []) if entry.get("round") != context.round]
-    head_rounds = sum(1 for entry in history if entry.get("phase") == "head" and entry.get("answers_applied"))
-    # head questions still to be worked on: open, answered since this round started, or askable now
-    pending = sum(1 for task in db.tasks(status="answered")
-                  if head_of(by_subject.get(task["subject"]) or {}).get("class") == "head")
-    head_work = counts["head"] + pending + sum(1 for item in candidates if item["class"] == "head")
-    phase, why = decide_phase(head, head_work, head_rounds, settings)
+    counts = _open_counts(open_tasks)
     # An open task shows the question as the last solve states it: candidates, their track numbers and what
     # can be answered may have changed since the task was created. Answered tasks are never touched.
     refreshed = 0
@@ -914,45 +796,31 @@ def run(context: Context) -> StageResult:
             continue
         if task_type != task["type"]:
             continue
-        priority = priority_of(unknown, phase)
+        priority = priority_of(unknown)
         if (task["payload"].get("unknown") or {}).get("audit"):
             payload["unknown"]["audit"] = task["payload"]["unknown"]["audit"]  # once drawn as an audit, it stays one
         if json.dumps(payload, sort_keys=True) != json.dumps(task["payload"], sort_keys=True) or priority != task["priority"]:
             db.update_task(task["id"], payload, priority=priority)
             refreshed += 1
-    chosen, held = choose(candidates, phase, counts, settings)
-    classes: dict[str, int] = {}
-    stake = 0
+    chosen, held = choose(candidates, counts)
     for item in chosen:
         unknown = item["unknown"]
-        task_id = db.add_task(item["task_type"], unknown["subject"], item["payload"], priority=priority_of(unknown, phase),
+        task_id = db.add_task(item["task_type"], unknown["subject"], item["payload"], priority=priority_of(unknown),
                               round_number=context.round, unknown_ids=[unknown["id"]])
         if task_id is not None:
             created[item["task_type"]] = created.get(item["task_type"], 0) + 1
-            classes[item["class"] or "unclassified"] = classes.get(item["class"] or "unclassified", 0) + 1
-            stake += item["n_head"]
     waiting: dict[str, int] = {}
     for item in held:
         waiting[item["kind"]] = waiting.get(item["kind"], 0) + 1
     total = sum(created.values())
-    applied = int(db.query("SELECT COUNT(*) AS n FROM tasks WHERE applied_round = ?", (context.round,))[0]["n"])
-    record = {"round": context.round, "phase": phase, "why": why, "text": phase_text(phase, waiting),
-              "waiting": waiting, "waiting_total": len(held), "head_rounds": head_rounds,
-              "max_head_rounds": int(settings["max_head_rounds"]), "coverage_gate": float(settings["coverage_gate"]),
-              "settled_share": (head or {}).get("settled_share"), "created_by_class": classes,
-              "head_detections_at_stake": stake, "answers_applied": applied}
-    db.set_meta(PHASE_KEY, record)
-    db.set_meta(PHASE_HISTORY_KEY, (history + [{name: record[name] for name in
-                                                 ("round", "phase", "why", "answers_applied", "settled_share")}])[-200:])
     metrics = {"created": created, "created_total": total, "withdrawn": superseded, "refreshed": refreshed,
                "held_back_by_round_budget": len(held), "not_repeated_after_unsure": skipped_unsure,
                "already_answered": settled_now,
                "open_tasks": len(db.tasks(status="open")), "build_failures": failed,
-               "phase": phase, "phase_why": why, "created_by_class": classes, "head_detections_at_stake": stake,
-               "waiting_by_kind": waiting,
+               "waiting_by_kind": waiting, "waiting_text": waiting_text(waiting),
                "triage_rule": {"state": rule["state"], "closed": rule["closed"], "audits": len(rule["audits"]),
                                "left_to_people": rule["left"]}}
-    message = (f"{phase} phase ({why}): {total} new tasks ({', '.join(f'{n} {t}' for t, n in created.items()) or 'none'}); "
+    message = (f"{total} new tasks ({', '.join(f'{n} {t}' for t, n in created.items()) or 'none'}); "
                + (f"{refreshed} open tasks updated to the current solve; " if refreshed else "")
                + (f"the triage rule closed {rule['closed']} single-camera pieces; " if rule["closed"] else "")
                + f"{len(held)} unknowns held back for a later round")

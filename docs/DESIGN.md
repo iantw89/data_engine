@@ -43,7 +43,7 @@ from its previous result: seconds to minutes).
 | `autofit` | whenever reviewer answers change its hints (a *replay*); again as a lap when `recover` produced enough detections it has not seen | `evidence/autofit/labels.npz` and `evidence/autofit/reverse/labels.npz`: Autofit raw track id per detection from a forward and a backward pass, `hints.npz` (what reviewers said, as the tracker takes it), `tracker.json` (CPU; per pass Autofit's native C++ tracker when it reproduces the Python one on 300 sync frames of the recording with the same hints and direction: 80 s per pass for the felix hour, 12 s for golden's 10 min; otherwise the Python tracker: 13 min per pass for the felix hour, 2.5 min for golden's 10 min); input: the kept detections minus those reviewers rejected, plus `evidence/autofit/extra.npz` (recovered poses). Autofit's global track merger is not run | - |
 | `solve` | every round; again as an identity lap when `recover` measured positions that make more tracks linkable (association reused from `solve_state/`) | `solution.npz`, `tracks3d.npz`, `solve.json` (with `answer_check`: did the answers take effect), `alignment_check.json`, `swap_check.json` | `association`, `identity_link`, `unassigned`, `pose_ownership`, `tracklet_purity`, `coverage`, `alignment`, `identity_swap`, `identity_conflict`, `answer_conflict`, `pose_quality` |
 | `recover` | every round, after `solve` | `tracks3d_recovered.npz` (positions triangulated from poses read at each track's expected place), `recover_rejected.npz`, `recover.json` (incl. the decisions about an Autofit lap and an identity lap); crop poses cached in `recovered/`. After an identity lap it keeps its previous positions and looks again only around the people whose tracks were joined | - |
-| `tasks` | every round | human tasks: head questions first while the head is not settled (phases, below); closes single-camera triage by rule once the recording has earned it | - |
+| `tasks` | every round | human tasks: a budget per task type, largest label volume first; closes single-camera triage by rule once the recording has earned it | - |
 | `publish` | on request | label-set drafts / published sets | - |
 
 The dashboard shows the round as it happens ("This round"): every stage run in the order
@@ -111,19 +111,19 @@ in CVAT because it needs a skeleton editor.
 
 Tasks are generated one per unknown, with a per-round budget: the next round usually
 resolves many remaining unknowns by itself. Open tasks are rebuilt from the current solve at
-the end of every round; answered ones are never touched. Which unknowns are asked first is
-decided by the phase of the round (next).
+the end of every round; answered ones are never touched. Each task type has a budget of open
+questions (`ROUND_BUDGET`), filled in the ledger's order (largest label volume first); what does not
+fit waits in the ledger and is opened between rounds as the queue empties (`tasks/live.py`).
 
-**Head first** (`solve/head.py`, `stages/tasks.py`, `RECIPE["head"]`, `RECIPE["task_phases"]`,
-`experiments/head_first/REPORT.md`). The *head* is the clear, matchable part of the recording:
+**The head measure** (`solve/head.py`, `RECIPE["head"]`, `experiments/head_first/REPORT.md`). The
+*head* is the clear, matchable part of the recording:
 detections that are clear views (the rule of the link ranking below: 13 of 17 joints, not cut
 by the image border, not overlapped, 96 px tall) of a person seen by two or more cameras at
 that instant in the current solution - 62% of the felix detections. A box cut by the border is
 never head. Everything else is the *tail* (single-camera pieces, slivers, overlapped and small
-boxes). On felix 46% of the reviewer's minutes had gone to tail questions that barely move the
-head, because every task type had its own budget per round.
+boxes).
 
-Every solve therefore measures (written to `solve.json` under `head`, to the stage's metrics
+Every solve measures (written to `solve.json` under `head`, to the stage's metrics
 and shown on the dashboard):
 
 * per unknown, the detections it puts *at stake* and how many of them are head detections
@@ -141,7 +141,8 @@ and shown on the dashboard):
   track in somebody else's question does not unsettle an identity. A short track is settled as
   soon as its question is closed, by a join or by "none of these": someone who walks out after
   a minute does not count against the measure. Next to it: the share in identities with an open
-  head question (what the head phase works off) and with only other identity questions open.
+  head question and with only other identity questions open. Between rounds `tasks/live.py`
+  works the settled share out again on the people index.
 * a *people range* instead of an expected number of people (an hour can hold one class, or a
   class leaving, another arriving, staff and passers-by). At most: the identities the solution
   has. At least: the fewest people that could be all of them - two identities can be one person
@@ -154,22 +155,7 @@ and shown on the dashboard):
   narrows from both sides: a join removes an identity, a "different" or "none of these"
   removes a way two identities could be one person. Felix round 19: 14 to 240.
 
-The tasks stage is in one of two phases, recorded every round with the reason
-(`task_phase` in the database, the stage's metrics; shown on the dashboard and above every
-task: "Head phase: joining long tracks. 342 other questions wait (...)"):
-
-* **head phase** - the round holds `round_tasks` (150) questions about people and tracks:
-  the head questions, largest head stake first, and `tail_share` (10%) for everything else,
-  one of each task type in turn, so that nothing starves. Head tasks also come first in the
-  task runner. Unknowns that are not asked stay open in the ledger; they wait.
-* **tail phase** - the behaviour before: a budget per task type (`ROUND_BUDGET`), largest
-  label volume first.
-
-The head phase ends when head coverage reaches `coverage_gate` (80%), or no head question
-is open or can be asked, or after `max_head_rounds` (6) rounds of reviewer answers in the
-head phase - people seen by one camera never reach the head, so the tail must not wait for
-ever. Operator decisions (calibration, alignment, policy) are asked in both phases. Order
-and selection change no label.
+Which questions are asked first changes no label; the measure orders nothing.
 
 **Single-camera triage closed by rule, with an audit** (`tasks/triage_rule.py`,
 `RECIPE["triage_rule"]`, `experiments/answer_generalisation/REPORT.md`). The reviewer answered
@@ -1246,6 +1232,17 @@ would close `pose_quality`.
   *Not switched.* Nothing in production was changed; the model is a site setting (`models.vitpose_onnx`) and
   a switch on a processed dataset would mix models between detect and recovery (the detect stage's input
   hash does not hold the model). Open for the owner: a completed B fine-tune on v7 first, then L+ or H+.
+* **2026-11-24 - no head and tail phases.** The owner: the "head phase" was his thinking, not a concept with a
+  specific meaning; it and every reference to it go. The task stage and the top-up have one rule: a budget per
+  task type (`ROUND_BUDGET`), each type's questions in the ledger's order (largest label volume first),
+  priority = that volume; triage audits and re-opened questions first as before. Gone: `RECIPE["task_phases"]`
+  (150 a round, 10% tail share, gate 80%, 6 rounds), the meta keys `task_phase` / `task_phase_history`, the
+  phase line above every task, the gate on the dashboard, `RECIPE["live"]["live_phase"]`; Build people is always
+  first in the runner. Kept: the head *measure* (`solve/head.py`, the settled share, `detail["head"]` per unknown)
+  - a measure of how far people are settled that orders nothing. The tasks stage's input hash changes (its
+  recipe no longer holds `task_phases`): it runs again at the next round. Open tasks keep their priorities until
+  then (head ones 1e7 + stake); the round re-sets them to the label volume. The entries of 2026-11-22 and 2026-11-24
+  below that describe phases are kept as history.
 * **2026-11-24 - answers count the moment they are given; questions open and close with the state; a round
   runs on a signal.** The owner: tasks are as dynamic and up to date as possible, and a round is suggested and
   run only when solving again from scratch would pay off (it may settle many unknowns at once, or catch
@@ -1269,7 +1266,7 @@ would close `pose_quality`.
   ruled out or now overlaps it) is made again. Nothing is written as evidence: the question is answered by
   answers people gave; the round makes them durable as before.
   *Questions open.* As the queue empties, the open unknowns of the last solve that are not asked are opened by
-  the same phase and budget as the task stage (`stages/tasks.top_up`; the triage rule closes what it may first),
+  the same budgets as the task stage (`stages/tasks.top_up`; the triage rule closes what it may first),
   without those the state answers and those a person skipped. A question closed while an answer stood that was
   taken back since is opened again this way. The round's task stage leaves out what the state answers too.
   A clash among the suspected inconsistencies that an open "two answers contradict each other" question asks is
@@ -1298,12 +1295,11 @@ would close `pose_quality`.
   *The settled share between rounds* (`live.head_measure`, the solve's definition from `solve/head.py`): head
   detections in identities that no still-open identity question is about, on the people index (865,644 of the
   solve's 867,694 head detections on felix; the same method gives 30.9% on what the solve left open, against its
-  own 31.2%), reported as the solve's share moved by the change since. Past `task_phases.coverage_gate` the
-  top-up opens questions as in the tail phase (`RECIPE["live"]["live_phase"]`, on); the dashboard shows both.
+  own 31.2%), reported as the solve's share moved by the change since; the dashboard shows both.
   *Measured on felix* (live, after the above): 146 unknowns resolved (134 identity links, 10 contradictions, 2
   held answers; 111 because the person as built has an earlier track, 30 answered and waiting, 5 every candidate
-  ruled out); settled share 31.2% -> 84.3% (index 30.9% -> 84.0%); the head phase is over by the gate, and the
-  top-up opened 86 questions held back for the tail (30 cross-camera matches, 27 re-identifications, 17
+  ruled out); settled share 31.2% -> 84.3% (index 30.9% -> 84.0%); the
+  top-up opened 86 questions held back (30 cross-camera matches, 27 re-identifications, 17
   single-camera pieces, 6 swaps, 6 double poses): 150 open.
   *Not done.* Further candidates for a starved question and the questions of geometry (continuity, swaps,
   cross-camera matches) still come only from a solve: the signal counts them. The people range and the other

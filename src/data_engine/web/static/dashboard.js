@@ -123,7 +123,7 @@ export async function renderDataset(root, id) {
     patch('chart', [s.rounds, s.phase === 'running'], () => roundsChart(s));
     patch('unknowns', s.unknowns, () => unknownsTable(s, id));
     patch('tasks', [s.tasks, buildKey], () => tasksTable(s, id));
-    patch('head', [s.head, s.rules, s.task_phase, ((s.live || {}).signal || {}).head], () => engineMeasure(s));
+    patch('head', [s.head, s.rules, ((s.live || {}).signal || {}).head], () => engineMeasure(s));
     patch('coverage', s.coverage, () => coverage(s));
     patch('cameras', s.cameras, () => cameras(s));
     patch('events', s.events, () => events(s));
@@ -232,7 +232,7 @@ function statTiles(s) {
 }
 
 // ------------------------------------------------------------------ head first
-// How far the head (clear views of people seen by 2+ cameras) is settled, which phase the tasks are in and why,
+// How far the clear views of people seen by 2+ cameras are settled,
 // how many people the tracks could be, and the machine rules that close questions (solve/head.py,
 // stages/tasks.py, tasks/triage_rule.py).
 
@@ -321,28 +321,24 @@ function openTasks(s, id) {
 }
 
 function engineMeasure(s) {
-  const head = s.head, phase = s.task_phase, rules = s.rules || [];
+  const head = s.head, rules = s.rules || [];
   const nowHead = ((s.live || {}).signal || {}).head || null;  // the same measure between rounds (tasks/live.py)
-  const title = h('h2', {}, 'Head first ', h('span', { class: 'count' }, 'the engine\'s own measure of the clear views of people seen by 2+ cameras, and the rules that answer for it'));
+  const title = h('h2', {}, 'Settled people ', h('span', { class: 'count' }, 'the engine\'s own measure of the clear views of people seen by 2+ cameras, and the rules that answer for it'));
   if (!head && !rules.length) return h('div', {});
   const parts = [];
   if (head) {
     const people = head.people || {};
-    const gate = phase ? phase.coverage_gate : null;
     parts.push(h('div', { class: 'panel' },
       h('div', {}, h('strong', {}, `At the last solve: ${pct(head.settled_share)} settled`), h('span', { class: 'muted' }, ` of ${fmtNumber(head.head)} head detections lie in settled identities (no open identity question is about them). The engine's own measure: it changes when a round runs`)),
       nowHead ? h('div', { class: 'live-head' }, h('strong', {}, `Now, with the answers given since: ${pct(nowHead.settled_share)} settled`),
-        h('span', { class: 'muted' }, ` (worked out on the people index between rounds: ${pct(nowHead.index_share)} there, against ${pct(nowHead.index_share_at_solve)} at the solve)` +
-          (nowHead.phase !== nowHead.phase_at_solve ? `. The ${nowHead.phase_at_solve} phase is over: questions are now opened as in the ${nowHead.phase} phase` : ''))) : null,
+        h('span', { class: 'muted' }, ` (worked out on the people index between rounds: ${pct(nowHead.index_share)} there, against ${pct(nowHead.index_share_at_solve)} at the solve)`)) : null,
       h('div', { class: 'head-bar', role: 'img', 'aria-label': `settled ${pct(head.settled_share)}, open head questions ${pct(head.open_head_share)}, other open identity questions ${pct(head.open_other_share)}` },
         h('span', { class: 'settled', style: { width: `${100 * head.settled_share}%` } }), h('span', { class: 'open-head', style: { width: `${100 * head.open_head_share}%` } }),
-        h('span', { class: 'open-other', style: { width: `${100 * head.open_other_share}%` } }),
-        gate ? h('span', { class: 'gate', style: { left: `${100 * gate}%` }, title: `gate ${pct(gate)}` }) : null),
+        h('span', { class: 'open-other', style: { width: `${100 * head.open_other_share}%` } })),
       h('div', { class: 'head-legend' },
         h('span', {}, h('i', { style: { background: 'var(--same)' } }), `settled ${pct(head.settled_share)}`),
         h('span', {}, h('i', { style: { background: 'var(--amber)' } }), `in identities with an open head question ${pct(head.open_head_share)} (${head.open_head_unknowns} questions)`),
-        h('span', {}, h('i', { style: { background: 'var(--dim)' } }), `only other identity questions open ${pct(head.open_other_share)}`),
-        gate ? h('span', {}, `| gate ${pct(gate)}`) : null),
+        h('span', {}, h('i', { style: { background: 'var(--dim)' } }), `only other identity questions open ${pct(head.open_other_share)}`)),
       h('p', { class: 'muted small', style: { margin: '8px 0 0' } },
         h('strong', {}, `People: ${people.lower} to ${people.upper}. `),
         `At most the ${people.upper} identities the tracks have now; at least ${people.lower}, the fewest people that could be all of them (two identities can be one person unless they are measured apart at the same time, a reviewer called them different, or one starts out of reach of where the other ended). ` +

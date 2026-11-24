@@ -1,7 +1,7 @@
 """The head measure (solve/head.py): which detections are head, what a question puts at stake, how far the head
 is settled and how many people the identities could be.
 
-Nothing here changes a label: the measure orders and selects questions (tests/test_task_phases.py).
+Nothing here changes a label: the measure says how far people are settled.
 """
 from __future__ import annotations
 

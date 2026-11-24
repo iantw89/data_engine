@@ -94,12 +94,10 @@ export async function renderRunner(root, id) {
     h('button', { type: 'button', class: 'btn small', id: 'btn-context', 'aria-pressed': 'false', title: tr('runner.room.title'), onclick: toggleContext }, tr('runner.room')),
     h('button', { type: 'button', class: 'btn small', id: 'btn-lens', 'aria-pressed': String(ctx.lens), title: tr('runner.lens.title'), onclick: toggleLens }, tr('runner.lens')),
     h('button', { type: 'button', class: 'btn small', onclick: () => toggleHelp(), 'aria-label': tr('runner.keys.aria'), title: tr('runner.keys.title') }, tr('runner.keys')));
-  // Which questions this round asks first, and what waits (head or tail phase; stages/tasks.py).
-  const phaseLine = h('div', { class: 'phase-line', role: 'status', hidden: true });
   // Suspected inconsistencies (tasks/inconsistency.py): a section under the task, and its count among the chips.
   const incSection = inconsistencySection(id);
   incSection.onCount((n) => { if (n !== ctx.inconsistencies) { ctx.inconsistencies = n; renderChips(); } });
-  root.replaceChildren(h('div', { class: 'runner' }, bar, phaseLine, stage, keybar, incSection.node));
+  root.replaceChildren(h('div', { class: 'runner' }, bar, stage, keybar, incSection.node));
   document.body.classList.add('runner-page');
   // Buttons must not keep focus: Enter submits the task, it must not re-click the last option.
   root.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setTimeout(() => b.blur(), 0); });
@@ -113,7 +111,6 @@ export async function renderRunner(root, id) {
 
   function renderChips() {
     const total = ctx.remaining;
-    const headPhase = !ctx.phase || ctx.phase.phase === 'head';
     const build = ctx.cluster && ctx.cluster.available ? h('button', {
       type: 'button', class: `chip link build ${ctx.type === CLUSTER ? 'active' : ''}`,
       title: tr('runner.chip.buildTitle', { n: ctx.cluster.tracks }),
@@ -123,18 +120,16 @@ export async function renderRunner(root, id) {
       h('span', { class: 'chip ok', title: tr('runner.chip.answeredTitle') }, tr('runner.chip.answered', { n: ctx.answered })),
       ctx.skipped ? h('span', { class: 'chip', title: tr('runner.chip.skippedTitle') }, tr('runner.chip.skipped', { n: ctx.skipped })) : null,
       h('span', { class: 'chip hot', title: tr('runner.chip.remainingTitle') }, tr('runner.chip.remaining', { n: total === null ? '-' : total })),
-      // Build people: screens made on demand from the tracks of the last solve (not a list of tasks). First while
-      // the round is about the head - it settles more of it per answer than any other question - else last.
-      headPhase ? build : null,
+      // Build people: screens made on demand from the tracks of the last solve (not a list of tasks), first.
+      build,
       Object.entries(ctx.byType).filter(([t, n]) => n && t !== CLUSTER).map(([t, n]) => h('button', {
         type: 'button', class: `chip link ${ctx.type === t ? 'active' : ''}`, title: tr('runner.chip.only', { title: titleOf(t) }),
         onclick: () => { ctx.type = ctx.type === t ? '' : t; typeSelect.value = ctx.type; syncUrl(); ctx.prefetch = null; loadNext(null); },
       }, `${titleOf(t)} ${n}`)),
-      headPhase ? null : build,
       ctx.inconsistencies ? h('button', { type: 'button', class: 'chip link warn', title: tr('inc.chipTitle'), onclick: () => incSection.open() },
         tr('inc.chip', { n: ctx.inconsistencies })) : null);
     const known = Object.keys(ctx.byType).filter((t) => ctx.byType[t] && t !== CLUSTER);
-    if (ctx.cluster && ctx.cluster.available) { if (headPhase) known.unshift(CLUSTER); else known.push(CLUSTER); }
+    if (ctx.cluster && ctx.cluster.available) known.unshift(CLUSTER);
     if (ctx.type && !known.includes(ctx.type)) known.push(ctx.type);
     setChildren(typeSelect,h('option', { value: '' }, tr('runner.allTypes')), known.map((t) => h('option', { value: t }, t === CLUSTER ? titleOf(t) : `${titleOf(t)} (${ctx.byType[t] || 0})`)));
     typeSelect.value = ctx.type;
@@ -155,16 +150,8 @@ export async function renderRunner(root, id) {
     if (result.remaining !== undefined) ctx.remaining = result.remaining_by_type && !ctx.type ? Object.entries(result.remaining_by_type).reduce((a, [t, n]) => a + (t === CLUSTER ? 0 : n), 0) : result.remaining;
     if (result.remaining_by_type) ctx.byType = result.remaining_by_type;
     if (result.cluster !== undefined) ctx.cluster = result.cluster;
-    if (result.phase !== undefined) { ctx.phase = result.phase; renderPhase(result.phase); }
     incSection.refresh();  // an answer can make or remove a suspicion
     renderChips();
-  }
-
-  function renderPhase(phase) {
-    phaseLine.hidden = !phase || !phase.text;
-    if (phaseLine.hidden) return;
-    phaseLine.className = `phase-line phase-${phase.phase}`;
-    setChildren(phaseLine, h('strong', {}, phase.text), phase.why ? h('span', { class: 'muted' }, ` Why: ${phase.why}.`) : null);
   }
 
   async function fetchNext(after) {

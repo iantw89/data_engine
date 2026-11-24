@@ -399,18 +399,14 @@ def create_app(site: Site | None = None) -> FastAPI:
     def next_cluster(dataset_id: str, workspace: Workspace = WS, scope: access.Scope = SC) -> dict:
         """Build a person: the open screen, or the next one, made now from everything answered so far
         (``tasks/cluster.py``). ``task`` is None when nobody is left to build in this pass - or there is no index."""
-        from ..stages.tasks import phase_status
         from ..tasks import cluster
 
-        db = workspace.db
         info = cluster.available(workspace) if scope.offered("cluster") else {"available": False}
         task = cluster.open_or_next(_cluster_workspace(dataset_id, workspace)) if info["available"] else None
         if info["available"] and task is None:  # the pass is through: how much was left undecided
             info = {**info, **cluster.progress(_cluster_workspace(dataset_id, workspace))}
         result = {"task": _task_detail(workspace, task) if task is not None else None, "remaining": 1 if task else 0,
                   "remaining_by_type": _open_by_type(workspace, scope), "cluster": info}
-        if scope.admin:  # the engine's phase of task creation: not a worker's concern
-            result["phase"] = phase_status(db)
         return result
 
     @app.post("/api/datasets/{dataset_id}/cluster/again")
@@ -450,12 +446,9 @@ def create_app(site: Site | None = None) -> FastAPI:
             else:
                 chosen = ids[0]
         task = _task_detail(workspace, db.task(chosen)) if chosen is not None else None
-        from ..stages.tasks import phase_status  # head or tail phase, and why: shown above the task
         from ..tasks import cluster
         result = {"task": task, "remaining": len(rows), "remaining_by_type": _open_by_type(workspace, scope),
                   "cluster": cluster.available(workspace) if scope.offered("cluster") else {"available": False}}
-        if scope.admin:
-            result["phase"] = phase_status(db)
         return result
 
     def _own_task(workspace: Workspace, task_id: int, scope: access.Scope) -> dict:

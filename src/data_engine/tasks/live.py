@@ -69,7 +69,6 @@ DEFAULTS = {
     "min_touched_share": 0.25,  # open questions about people that changed since the solve, of the open ones
     "min_merges": 3,  # ... and only with at least this many joins the solve has not seen (else it is noise)
     "track_slack": 10,  # sync instants: a track "ends before" a moment it ends within this of
-    "live_phase": True,  # the top-up follows the settled share now (head phase ends at the gate between rounds)
 }
 
 
@@ -423,9 +422,8 @@ def _named_keys(unknown: dict) -> list[str]:
 def head_measure(workspace, live: "Live") -> dict | None:
     """How far the head is settled now (module docstring): ``{"settled_share": the solve's share moved by what
     changed since, "index_share": the share on the people index now, "index_share_at_solve": the same method on
-    the unknowns the solve left open, "solve_share": the solve's own, "gate", "phase"}``. None without an index or
+    the unknowns the solve left open, "solve_share": the solve's own}``. None without an index or
     a solve that measured the head."""
-    from ..config import RECIPE
 
     db, index = workspace.db, live.index
     solve = db.latest_stage_run("solve", "done")
@@ -451,13 +449,25 @@ def head_measure(workspace, live: "Live") -> dict | None:
                   or (unknown.get("resolution") == RESOLUTION and float((history.get(unknown["subject"]) or {}).get("at") or 0) >= started)])
     solve_share = float(measured.get("settled_share") or 0.0)
     settled = min(max(solve_share + now - then, 0.0), 1.0)
-    phases = RECIPE["task_phases"]
-    gate = float(phases["coverage_gate"])
-    recorded = (db.get_meta("task_phase", None) or {}).get("phase") or "tail"
-    switch = bool(recipe().get("live_phase", True))  # the head phase ends between rounds when the gate is passed
-    phase = "tail" if switch and recorded == "head" and phases.get("enabled") and settled >= gate else recorded
     return {"settled_share": round(settled, 4), "index_share": round(now, 4), "index_share_at_solve": round(then, 4),
-            "solve_share": round(solve_share, 4), "gate": gate, "phase": phase, "phase_at_solve": recorded}
+            "solve_share": round(solve_share, 4)}
+
+
+def reorder(db) -> int:
+    """Open questions of the ledger in the runner's order now (``stages/tasks.priority_of``: the label volume at
+    stake), as the task stage sets it at a round. Returns how many changed."""
+    from ..stages.tasks import priority_of
+
+    rows = db.query("SELECT t.id AS task, t.priority AS priority, u.severity AS severity FROM tasks t "
+                    "JOIN task_unknowns tu ON tu.task_id = t.id JOIN unknowns u ON u.id = tu.unknown_id "
+                    "WHERE t.status = 'open'")
+    changed = 0
+    for row in rows:
+        wanted = priority_of({"severity": row["severity"]})
+        if float(row["priority"]) != wanted:
+            db.execute("UPDATE tasks SET priority = ? WHERE id = ?", (wanted, row["task"]))
+            changed += 1
+    return changed
 
 
 # --------------------------------------------------------------------------- refresh
@@ -496,6 +506,7 @@ def refresh(workspace, *, in_round: bool = False, force: bool = False) -> dict:
     closed = []
     contested = disputed(db)
     questions = Questions(workspace)  # before any is closed: an unknown is judged on the question it was asked
+    reorder(db)
     if settings.get("close"):
         for task in db.tasks(status="open"):
             if task["subject"] in contested:
@@ -524,7 +535,7 @@ def refresh(workspace, *, in_round: bool = False, force: bool = False) -> dict:
         from ..stages.tasks import top_up
 
         opened, starved = top_up(workspace, keep=lambda task_type, subject, payload: settle(live, task_type, subject, payload),
-                                 phase=(head or {}).get("phase"), skip_keep=contested)
+                                 skip_keep=contested)
     found_signal = signal(workspace, live, starved=starved)
     found_signal["head"] = head
     found_signal["disputed"] = len(contested)

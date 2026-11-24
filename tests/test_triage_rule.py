@@ -374,7 +374,7 @@ def test_the_engine_reviews_the_rule_when_a_round_starts_and_reports_it(workspac
     assert workspace.db.adoption("triage_rule")["state"] == "adopting"
     status = engine.status()
     assert status["rules"][0]["state"] == "adopting" and status["rules"][0]["source"] == "machine:triage_rule:v1"
-    assert status["task_phase"] is None and status["head"] is None
+    assert "task_phase" not in status and status["head"] is None
 
 
 def test_the_command_line_shows_and_changes_the_rule(workspace, monkeypatch, capsys):
