@@ -2,6 +2,8 @@
 
 The worker is resumable (finished shards are skipped), so re-running the stage continues where
 a previous run stopped; if every shard already exists the worker is not launched at all.
+The pose model is the workspace's (``pose_model.py``): the site's model for a dataset without detections, pinned
+with the first run, and the pinned one for every later run - a resumed detect never mixes two models.
 Coverage is verified afterwards: every frame of every camera must have been processed.
 """
 
@@ -9,6 +11,7 @@ from __future__ import annotations
 
 import time
 
+from .. import pose_model
 from ..engine import Context, StageResult
 from ..store import load_camera
 from ..workers.detect_trt import pending_shards
@@ -21,7 +24,8 @@ def run(context: Context) -> StageResult:
     site = workspace.site
     dataset = workspace.dataset
     out = workspace.detections_dir
-    yolo, vitpose = site.model("yolo_onnx"), site.model("vitpose_onnx")
+    yolo = site.model("yolo_onnx")
+    vitpose, source = pose_model.choice(workspace)
 
     broken = {c: cam.issues for c, cam in sorted(dataset.cameras.items()) if cam.issues}
     if broken:
@@ -30,14 +34,20 @@ def run(context: Context) -> StageResult:
 
     pending = {c: pending_shards(cam, out) for c, cam in dataset.cameras.items()}
     pending_frames = sum(e - s for shards in pending.values() for s, e in shards)
-    inputs = {"yolo_onnx": str(yolo), "vitpose_onnx": str(vitpose), "dataset_json_sha256": file_sha256(workspace.dataset_json),
+    inputs = {"yolo_onnx": str(yolo), "vitpose_onnx": str(vitpose), "vitpose_onnx_source": source,
+              "dataset_json_sha256": file_sha256(workspace.dataset_json),
               "interpreter": str(site.interpreter("data_management")), "pending_frames_at_start": pending_frames}
     wall = 0.0
     if pending_frames:
-        for model in (yolo, vitpose):
-            if not model.is_file():
-                return StageResult(status="failed", message=f"model file missing: {model}", inputs=inputs)
-        inputs["yolo_onnx_sha256"], inputs["vitpose_onnx_sha256"] = file_sha256(yolo), file_sha256(vitpose)
+        if not yolo.is_file():
+            return StageResult(status="failed", message=f"model file missing: {yolo}", inputs=inputs)
+        try:
+            pose = pose_model.resolve(workspace)
+        except pose_model.PoseModelUnavailable as exc:
+            return StageResult(status="failed", message=str(exc), inputs=inputs)
+        # the model is all of its bytes (weight files outside the .onnx too), and it is this workspace's from now on
+        inputs["yolo_onnx_sha256"], inputs["vitpose_onnx_sha256"], inputs["vitpose_onnx_files"] = file_sha256(yolo), pose.sha256, pose.files
+        pose_model.pin(workspace, pose, "detect")
         command = [site.interpreter("data_management"), WORKERS / "detect_trt.py", "--dataset-json", workspace.dataset_json,
                    "--out", out, "--yolo", yolo, "--vitpose", vitpose,
                    "--progress", workspace.path("logs", "detect_progress.json")]
@@ -50,9 +60,14 @@ def run(context: Context) -> StageResult:
                                message=f"detect worker exited with code {code}: {log_tail(context)}")
     else:
         context.log("all detection shards already exist; worker not launched")
-        for model in (yolo, vitpose):
-            if model.is_file():
-                inputs[f"{model.stem}_sha256"] = file_sha256(model)
+        if yolo.is_file():
+            inputs["yolo_onnx_sha256"] = file_sha256(yolo)
+        try:
+            pose = pose_model.resolve(workspace)
+            inputs["vitpose_onnx_sha256"], inputs["vitpose_onnx_files"] = pose.sha256, pose.files
+            pose_model.pin(workspace, pose, "detect")
+        except pose_model.PoseModelUnavailable as exc:
+            context.log(f"pose model not recorded: {exc}")
 
     per_camera, incomplete = {}, {}
     for camera_id, camera in sorted(dataset.cameras.items()):

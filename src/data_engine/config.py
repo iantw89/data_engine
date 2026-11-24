@@ -53,7 +53,10 @@ SITE_DEFAULTS: dict[str, Any] = {
     "calibration": r"C:\cvat_labeling_data\20250505071549\pseudo3d_20261031\calibration\v5_tracks_ransac.json",
     "models": {
         "yolo_onnx": str(GIT_ROOT / "data_management" / "models" / "yolov8x-pose-p6-curated-v6-1280.onnx"),
+        # The pose refiner of datasets that have no detections yet. A workspace keeps the model its detections were
+        # made with (pose_model.py); one from before that record reads with vitpose_onnx_legacy.
         "vitpose_onnx": str(GIT_ROOT / "data_management" / "models" / "vitpose-curated-v6.onnx"),
+        "vitpose_onnx_legacy": str(GIT_ROOT / "data_management" / "models" / "vitpose-curated-v6.onnx"),
         "yolo_pt": str(GIT_ROOT / "cvat_labeling" / "finetuning" / "runs" / "curated_v7_al" / "weights" / "best.pt"),
         "reid_fastreid": str(GIT_ROOT / "fast-reid" / "pretrained_download" / "msmt_sbs_R50.pth"),
         # Ray-net weights for Autofit's native (C++) tracker: `native/tools/export_raynet_weights.py --output ...`

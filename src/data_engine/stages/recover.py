@@ -37,7 +37,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import autofit_refresh
+from .. import autofit_refresh, pose_model
 from ..config import RECIPE
 from ..engine import Context, StageResult
 from ..solve import coverage
@@ -370,10 +370,11 @@ def run(context: Context) -> StageResult:
     directory = latest_solution(workspace.root)
     if directory is None:
         return StageResult(status="blocked", message="no solution yet; run the solve stage")
-    vitpose = site.model("vitpose_onnx")
-    if not vitpose.is_file():
-        return StageResult(status="failed", message=f"model file missing: {vitpose}")
-    model_sha = file_sha256(vitpose)
+    try:  # the model this workspace's detections were made with, never another one (pose_model.py)
+        pose = pose_model.resolve(workspace)
+    except pose_model.PoseModelUnavailable as exc:
+        return StageResult(status="failed", message=str(exc))
+    vitpose, model_sha = pose.path, pose.sha256
     scene = load_scene(workspace, joint_peak=geometry["joint_peak"], rays=False)
     with np.load(directory / "tracks3d.npz") as data:
         tracks = {name: data[name] for name in ("identity", "t", "root", "xyz", "component", "rows")}
@@ -385,7 +386,7 @@ def run(context: Context) -> StageResult:
         context.log(f"the measured positions are those of the previous recovery: its {len(seed['arrays']['t'])} positions "
                     f"are kept; looking again only around {len(seed['changed'])} people whose tracks were joined since")
     inputs = {"solution": str(directory.relative_to(workspace.root)), "tracks3d_sha256": tracks_sha,
-              "vitpose_onnx_sha256": model_sha}
+              "vitpose_onnx": str(vitpose), "vitpose_onnx_source": pose.source, "vitpose_onnx_sha256": model_sha}
     reader = CropReader(context, [camera.camera for camera in scene.cameras], vitpose, model_sha, recipe["box_margin"])
     started = time.time()
     try:
