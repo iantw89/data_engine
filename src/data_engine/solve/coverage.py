@@ -507,10 +507,23 @@ class AcceptPool:
 
     def __init__(self, scene: Scene, processes: int, *, chunk: int = 48, at_least: int = 192):
         import multiprocessing
+        import os
 
         self.chunk, self.at_least = int(chunk), int(at_least)
-        self.pool = multiprocessing.get_context("spawn").Pool(
-            int(processes), initializer=_pool_start, initargs=([camera.cam for camera in scene.cameras],))
+        # The processes do small linear algebra, each on one core: without this every one of them starts a BLAS
+        # thread pool of the machine's size (0.7 GB of buffers each on 32 threads) that it never uses.
+        names = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")
+        before = {name: os.environ.get(name) for name in names}
+        os.environ.update({name: "1" for name in names})
+        try:
+            self.pool = multiprocessing.get_context("spawn").Pool(
+                int(processes), initializer=_pool_start, initargs=([camera.cam for camera in scene.cameras],))
+        finally:
+            for name, value in before.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
 
     def judge(self, items: list[dict], geometry: dict, recipe: dict, ranges: np.ndarray) -> list[dict] | None:
         """The outcome of every case in order, or None when there are too few to be worth handing out."""

@@ -31,10 +31,13 @@ GOLDEN = "golden_20250505071549_20250505080000@first600s"
 OUTPUTS = ("tracks3d_recovered.npz", "recover_rejected.npz", "recover.json")
 
 
-def copy(dataset: str = GOLDEN) -> None:
+def copy(dataset: str = GOLDEN, light: str = "") -> None:
+    """``light``: only what reading the scene and the solution needs (no evidence, no association state) - enough
+    for ``profile_cpu.py``, not for running stages."""
     source, target = Path("C:/data_engine_data") / dataset, SCRATCH / "data_root" / dataset
     target.mkdir(parents=True, exist_ok=True)
-    for name in ("frame_index", "detections", "tracklets", "manifests", "calibration", "alignment", "evidence", "solve_state"):
+    names = ("frame_index", "detections", "tracklets", "manifests", "calibration", "alignment") +         (() if light else ("evidence", "solve_state"))
+    for name in names:
         if (source / name).is_dir() and not (target / name).exists():
             shutil.copytree(source / name, target / name)
     latest = sorted(path.parent for path in (source / "rounds").glob("*/tracks3d.npz"))[-1]
@@ -145,7 +148,7 @@ def compare(a: str, b: str) -> None:
 if __name__ == "__main__":
     command = sys.argv[1]
     if command == "copy":
-        copy(*sys.argv[2:3])
+        copy(*sys.argv[2:4])
     elif command == "stage":
         rest = [value for value in sys.argv[2:] if not value.startswith("--")]
         stage(rest[0], *(rest[1:2]), keep_cache="--keep-cache" in sys.argv)

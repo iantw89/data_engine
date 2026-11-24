@@ -26,6 +26,7 @@ import argparse
 import json
 import os
 import sys
+import threading
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -68,6 +69,23 @@ class Reader:
         self.seconds = {"model_load": time.perf_counter() - started, "wait_for_frames": 0.0, "gpu": 0.0}
         self._times: dict[str, np.ndarray] = {}
         self._frame_times = frame_times
+        self._local = threading.local()
+
+    def stage(self, _camera: str, _frame: int, image: np.ndarray):
+        """In a decoding thread: the frame on the GPU (as ``live_gpu``'s ``stage`` does for the detector), so the
+        one thread that runs the model does not spend its time uploading 9 MB frames one after the other."""
+        import cupy as cp
+
+        if not hasattr(self._local, "stream"):
+            self._local.stream = cp.cuda.Stream(non_blocking=True)
+        pinned = cp.cuda.alloc_pinned_memory(image.nbytes)
+        host = np.frombuffer(pinned, np.uint8, count=image.size).reshape(image.shape)
+        np.copyto(host, image)
+        with self._local.stream:
+            source = cp.empty(image.shape, np.uint8)
+            source.set(host, stream=self._local.stream)
+        self._local.stream.synchronize()  # the frame is on the device before the pinned buffer goes
+        return source
 
     def times_of(self, path: str) -> np.ndarray:
         if path not in self._times:
@@ -113,7 +131,8 @@ class Reader:
             jobs = [groups[(item[0], item[1])] for item in batch]
             rows = [box[job_list].reshape(-1, 4) for job_list in jobs]
             shapes = [(image.shape[1], image.shape[0]) for image in images]
-            sources = self.model.upload(images)
+            # frames of the feed are on the GPU already (uploaded by the thread that decoded them)
+            sources = self.model.upload(images) if isinstance(images[0], np.ndarray) else images
             once = self.read(sources, rows, shapes)
             again_boxes = [np.stack([second_box(poses[j], part[j], self.margins) for j in range(len(part))]).astype(np.float32)
                            for part, poses in zip(rows, once)]
@@ -125,7 +144,8 @@ class Reader:
         decoded = 0
         if count:
             feed = self.legacy_feed(wanted) if self.legacy_decode else \
-                FrameFeed(self.dataset, self.times_of, wanted, workers=self.decoders, queue_items=2 * BATCH)
+                FrameFeed(self.dataset, self.times_of, wanted, workers=self.decoders, queue_items=2 * BATCH,
+                          transform=self.stage)
             try:
                 batch, done, tick = [], 0, time.perf_counter()
                 for item in feed:
@@ -157,7 +177,6 @@ class Reader:
     def legacy_feed(self, wanted: dict):
         """The reader of before 2026-11-23 (OpenCV, one thread per camera, frames in order): kept to compare."""
         import queue
-        import threading
 
         from data_management.frame_index import ExactFrameReader
 

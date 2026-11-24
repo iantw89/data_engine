@@ -66,11 +66,15 @@ def main() -> None:
         tick = time.perf_counter()
         wanted = np.ascontiguousarray(job_keys(plan), np.int64).tobytes()
         index = np.fromiter((slot.get(wanted[i:i + 48], -1) for i in range(0, len(wanted), 48)), np.int64, len(wanted) // 48)
-        if (index < 0).any():
-            raise SystemExit(f"{int((index < 0).sum())} of {len(index)} crops are not in the cache: another solution or code")
+        missing = index < 0
+        if missing.any() and "--allow-missing" not in sys.argv:
+            raise SystemExit(f"{int(missing.sum())} of {len(index)} crops are not in the cache: another solution or code")
         clock["read"] += time.perf_counter() - tick
         clock["crops"] += len(index)
-        return keypoints_all[index], box_all[index]
+        clock["missing"] = clock.get("missing", 0) + int(missing.sum())
+        keypoints, boxes = keypoints_all[np.maximum(index, 0)].copy(), box_all[np.maximum(index, 0)].copy()
+        keypoints[missing], boxes[missing] = np.nan, np.nan  # as a crop the worker could not read (timing runs only)
+        return keypoints, boxes
 
     profiler = cProfile.Profile() if "--profile" in sys.argv else None
     processes = int(option("--processes", 1))
@@ -91,7 +95,8 @@ def main() -> None:
     seconds = time.perf_counter() - started
     arrays = result["arrays"]
     print(f"{processes} process(es) (started in {pool_seconds:.1f} s): {len(result['passes'])} passes, {clock['crops']} crops "
-          f"looked up, {len(arrays['t'])} positions recovered in {seconds:.1f} s (cache lookups {clock['read']:.1f} s)")
+          f"looked up ({clock.get('missing', 0)} not in the cache), {len(arrays['t'])} positions recovered in {seconds:.1f} s "
+          f"(cache lookups {clock['read']:.1f} s)")
     if profiler:
         stats = pstats.Stats(profiler)
         stats.sort_stats("cumulative").print_stats(28)
