@@ -1,4 +1,4 @@
-"""Tracks joined across a gap by appearance (tasks/reid_join.py): an audited machine rule, off by default.
+"""Tracks joined across a gap by appearance (tasks/reid_join.py): an audited machine rule, on for new recordings.
 
 It joins two groups of tracks only when the recording's own model AND the generic model call every pair of their
 tracks alike, never against anything a reviewer said, never two groups tracked at the same time. What it records
@@ -47,8 +47,9 @@ def run(index, state=None, **settings):
 
 
 # --------------------------------------------------------------------------- what it joins
-def test_it_is_off_until_the_owner_switches_it_on():
-    assert RECIPE["reid_join"]["enabled"] is False
+def test_the_owner_switched_it_on_for_new_recordings_and_its_thresholds_are_not_below_the_measured_rule():
+    # (2026-11-23: on for recordings created from then on - tests/test_identity_rules.py)
+    assert RECIPE["reid_join"]["enabled"] is True and RECIPE["reid_join"]["new_recordings_from"]
     assert RECIPE["reid_join"]["recording_min"] >= 0.95 and RECIPE["reid_join"]["generic_min"] >= 0.7, "never below the measured rule"
     assert RECIPE["reid_join"]["max_rejected"] == 0 and RECIPE["reid_join"]["warmup"] >= 20
 

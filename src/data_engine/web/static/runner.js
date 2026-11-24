@@ -1301,7 +1301,9 @@ function buildCluster(ctx, task, sizes) {
     const card = h('div', { class: 'ctile', dataset: { cand: id }, title: tr('runner.cl.tileTitle'), onclick: () => cycle(id) },
       h('div', { class: 'ctile-head' }, h('span', { class: 'num-badge' }, idx + 1), h('span', { class: 'chip small' }, tr('runner.track', { n: c.track })),
         h('span', { class: 'muted cap' }, said(c, 'caption') || ''), typeof c.score === 'number' ? h('span', { class: 'chip small', title: tr('runner.cl.scoreTitle') }, c.score.toFixed(2)) : null,
-        c.flagged_before ? h('span', { class: 'chip small flagged-before', title: trn('runner.cl.flaggedBeforeTitle', c.flagged_before) }, tr('runner.cl.flaggedBefore', { n: c.flagged_before })) : null, state),
+        c.flagged_before ? h('span', { class: 'chip small flagged-before', title: trn('runner.cl.flaggedBeforeTitle', c.flagged_before) }, tr('runner.cl.flaggedBefore', { n: c.flagged_before })) : null,
+        // tracked while the person on top is tracked, never measured apart from them: perhaps the same person seen by other cameras
+        c.same_time ? h('span', { class: 'chip small', title: said(c, 'note') || '' }, tr('runner.cl.sameTime')) : null, state),
       h('div', { class: 'ctile-images' }, (c.panels || []).map((panel) => image(panel, id, { clickZoom: false }))));
     card._state = state;
     // The popover follows a pointer that moves onto the tile and rests - not a tile that appears under a resting

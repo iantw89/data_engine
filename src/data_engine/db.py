@@ -142,8 +142,13 @@ class Database:
         self.connection.row_factory = sqlite3.Row
         self.connection.execute("PRAGMA journal_mode=WAL")
         self.connection.execute("PRAGMA foreign_keys=ON")
+        fresh = not self.connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").fetchall()
         self.connection.executescript(SCHEMA)
         self.set_meta("schema_version", SCHEMA_VERSION, overwrite=False)
+        if fresh:
+            # when this workspace was created: rules that are adopted "for recordings from now on" read it
+            # (tasks/reid_join.py). A database made before 2026-11-23 has no such entry.
+            self.set_meta("workspace_created", time.time(), overwrite=False)
         self.connection.commit()
 
     def close(self) -> None:

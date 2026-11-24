@@ -1,4 +1,10 @@
-"""Tracks joined across a gap by appearance: an audited machine rule, off until the owner switches it on.
+"""Tracks joined across a gap by appearance: an audited machine rule, on for recordings created from 2026-11-23.
+
+The owner switched it on "for the next recording" (2026-11-23): ``RECIPE["reid_join"]["enabled"]`` is True, and the
+rule acts in a workspace created on or after ``new_recordings_from`` (the database's ``workspace_created`` entry) or where an
+operator switched it on (``data-engine reid-join DATASET --enable``; ``--disable`` switches it off). Workspaces
+made before that - felix, golden - stay as they are (``enabled``). No stage reads this section of the recipe, so
+the switch makes nothing stale.
 
 The owner lifted the rule that appearance never joins (2026-11-23: "If we can safely use re-id to join or cut,
 then we should do it. It's not a universal rule."). What was measured (``experiments/reid_tracking/CHECK.md``
@@ -11,7 +17,10 @@ keeps checking it:
 * **What it joins.** Two groups of tracks of the Build-people index (``solve/cluster_index.py``; a group is what
   reviewers have joined so far) when EVERY pair of their tracks passes both thresholds (complete linkage on the
   cosine of the tracks' mean vectors over their clear crops), every track has ``min_crops`` clear crops, and
-  nothing speaks against it: never two groups tracked at the same time, never across a reviewer's "different" -
+  nothing speaks against it: never two groups tracked at the same time - measured apart or not: whether one
+  person tracked twice can be told from appearance was not measured, so the rule leaves every such pair to
+  people (``ClusterIndex.same_time``; golden: 18 of 22 such pairs that are not measured together are two people) -
+  never across a reviewer's "different" -
   also not through other joins (a join that would put two tracks a reviewer separated into one person is not
   made) - never a pair a reviewer was shown and left undecided, never a track of a join that was withdrawn.
   The most alike pair of groups first, until none passes.
@@ -48,10 +57,54 @@ import numpy as np
 from ..config import RECIPE
 
 RULE = "reid_join"
+SWITCH = "reid_join_switch"  # meta: {"on": bool, "by", "time"} - an operator's decision for this recording
 
 
 def recipe() -> dict:
     return RECIPE["reid_join"]
+
+
+def _from(settings: dict) -> float:
+    """``new_recordings_from`` (a date, YYYY-MM-DD, local time) as a timestamp."""
+    return time.mktime(time.strptime(str(settings["new_recordings_from"]), "%Y-%m-%d"))
+
+
+def enabled(db) -> bool:
+    """Is the rule on for this recording? The recipe's switch, and then: an operator's decision for this recording
+    (``set_switch``), else whether the workspace was created on or after ``new_recordings_from`` (a database made
+    before that date has no ``workspace_created`` entry: off)."""
+    settings = recipe()
+    if not settings.get("enabled"):
+        return False
+    switch = db.get_meta(SWITCH, None)
+    if isinstance(switch, dict) and "on" in switch:
+        return bool(switch["on"])
+    created = db.get_meta("workspace_created", None)
+    return created is not None and float(created) >= _from(settings)
+
+
+def why_off(db) -> str:
+    settings = recipe()
+    if not settings.get("enabled"):
+        return "switched off in the recipe"
+    switch = db.get_meta(SWITCH, None)
+    if isinstance(switch, dict) and "on" in switch:
+        return f"switched off for this recording by {switch.get('by', 'an operator')}"
+    return (f"this recording was created before {settings['new_recordings_from']}; the rule is on for recordings from "
+            "then on (data-engine reid-join DATASET --enable switches it on here)")
+
+
+def set_switch(workspace, on: bool, by: str = "operator") -> str:
+    """Operator decision: the rule on or off for this recording, whatever its date. Switching it off does not
+    withdraw what it joined (``revoke`` does)."""
+    db = workspace.db
+    db.set_meta(SWITCH, {"on": bool(on), "by": by, "time": time.time()})
+    db.log(f"re-id join rule switched {'on' if on else 'off'} for this recording by {by}", stage="tasks")
+    if on and not recipe().get("enabled"):
+        return "switched on for this recording - but the rule is off in the recipe, so it does nothing"
+    return (f"switched on for this recording: it joins once reviewers have joined {recipe()['warmup']} pairs it would "
+            "have joined (the index needs the generic model's vectors: data-engine cluster-index rebuilds an old one)") if on \
+        else "switched off for this recording (what it joined stays; --revoke withdraws it)"
 
 
 def source(version: int | None = None) -> str:
@@ -94,7 +147,7 @@ def passes(found: Sims, index, settings: dict | None = None) -> np.ndarray:
     settings = settings or recipe()
     enough = found.crops >= int(settings["min_crops"])
     ok = (found.own >= float(settings["recording_min"])) & (found.generic >= float(settings["generic_min"]))
-    ok &= enough[:, None] & enough[None, :] & ~index.coexist
+    ok &= enough[:, None] & enough[None, :] & ~index.same_time()
     np.fill_diagonal(ok, False)
     return ok
 
@@ -158,7 +211,7 @@ def propose(index, state, settings: dict | None = None, *, dataset_id: str = "",
                 proposal.rejected.append((int(i), int(j)))
     proposal.rejected.sort()
     bad = ~ok
-    bad |= index.coexist
+    bad |= index.same_time()
     for pairs in (state.apart, state.unsure, state.revisit):
         for pair in pairs:
             if len(pair) == 2:
@@ -391,7 +444,7 @@ def review(workspace, round_number: int) -> dict:
 
     settings = recipe()
     db = workspace.db
-    if not settings.get("enabled"):
+    if not enabled(db):
         return {"state": "off"}
     row = _row(db)
     stored, state = row["evidence"], row["state"]
@@ -454,11 +507,13 @@ def review(workspace, round_number: int) -> dict:
             if not mine:
                 continue
             apart = sorted(tuple(sorted(pair)) for pair in said.apart if len(pair) == 2 and all(find(k) == root for k in pair))
+            # measured apart: a contradiction. (Tracked at the same time without being measured apart is none -
+            # a reviewer may have joined one person tracked twice; an old index cannot tell the two apart.)
             same_time = bool(then.coexist[np.ix_(tracks, tracks)].any())
             if not apart and not same_time:
                 continue
             why = ("a reviewer said two of the tracks it joined are different people" if apart
-                   else "tracks it joined are tracked at the same time as a track a reviewer put with them")
+                   else "tracks it joined are measured apart at the same time from a track a reviewer put with them")
             withdraw(db, [edge[2] for edge in mine], why)
             contested.update(_crop_keys(then, tracks))
             for edge in mine:
@@ -513,7 +568,7 @@ def live(workspace, index, human) -> Proposal:
     """What the rule adds to ``human`` (``cluster.State`` of the reviewers' answers alone) right now: for the
     screens, the lane chart and the round. Nothing unless the rule is on and adopting."""
     settings = recipe()
-    if not settings.get("enabled"):
+    if not enabled(workspace.db):
         return Proposal(why="off")
     if sims(index) is None:
         return Proposal(why="the index has no vectors of the generic model")
@@ -539,9 +594,9 @@ def adopt(workspace, round_number: int) -> dict:
 
     settings = recipe()
     result = {"state": "off", "joined": 0, "audits": 0}
-    if not settings.get("enabled"):
-        return result
     db = workspace.db
+    if not enabled(db):
+        return result
     row = _row(db)
     result["state"] = row["state"]
     index = cluster.load_index(workspace)
@@ -612,18 +667,20 @@ def summary(db, workspace=None) -> dict:
     settings = recipe()
     row = db.adoption(RULE)
     stored = (row or {}).get("evidence") or {}
-    if workspace is not None and settings.get("enabled"):
+    on = enabled(db)
+    if workspace is not None and on:
         try:
             stored = evidence(workspace, stored=stored)
         except Exception:  # the summary never fails a page
             pass
-    state = "off" if not settings.get("enabled") else (row or {}).get("state", "collecting")
+    state = "off" if not on else (row or {}).get("state", "collecting")
     history = (row or {}).get("history") or []
     since = int(stored.get("rejected_before_resume", 0))
     rejected = (stored.get("rejected") or [])[since:]
     made = joins(db, active_only=False)
     confirmed = int(stored.get("confirmed", 0))
     return {"rule": RULE, "version": int(settings["version"]), "source": source(), "state": state,
+            "why_off": None if on else why_off(db), "new_recordings_from": str(settings["new_recordings_from"]),
             "recording_min": float(settings["recording_min"]), "generic_min": float(settings["generic_min"]),
             "warmup": int(settings["warmup"]), "audit_share": float(settings["audit_share"]),
             "audit_share_near": float(settings["audit_share_near"]), "max_rejected": int(settings["max_rejected"]),

@@ -220,6 +220,10 @@ def cmd_cluster_index(args) -> int:
         return REFUSED
     try:
         scene = load_scene(workspace, joint_peak=RECIPE["geometry"]["joint_peak"], rays=False)
+        if args.retime:
+            # what is known about two tracks at the same time, for an index written before 2026-11-23: nothing
+            # is embedded, no crop changes
+            return OK if cluster_index.retime(workspace, scene, solution.parent) is not None else REFUSED
         constraints, _ = stage.load_constraints(Context(workspace, 0, "solve"), scene)
         index = cluster_index.build(workspace, scene, solution.parent, exclude=sample.untrusted_rows(constraints),
                                     bad_pose=constraints.bad_pose)
@@ -307,22 +311,27 @@ def cmd_store_calibration(args) -> int:
 
 
 def cmd_reid_join(args) -> int:
-    """Show the re-id join rule's state and evidence; --resume / --revoke are operator decisions."""
+    """Show the re-id join rule's state and evidence; --resume / --revoke / --enable / --disable are operator
+    decisions."""
     from . import runlock
     from .tasks import reid_join
     workspace = _existing(args.dataset_id)
     if workspace is None:
         return REFUSED
-    if args.resume or args.revoke:
+    if args.resume or args.revoke or args.enable or args.disable:
         if not runlock.acquire(workspace, "data-engine " + args.command_line):
             print("refused: a run is already in progress", file=sys.stderr)
             return REFUSED
         try:
-            print((reid_join.resume if args.resume else reid_join.revoke)(workspace, by="operator (command line)"))
+            if args.enable or args.disable:
+                print(reid_join.set_switch(workspace, bool(args.enable), by="operator (command line)"))
+            else:
+                print((reid_join.resume if args.resume else reid_join.revoke)(workspace, by="operator (command line)"))
         finally:
             runlock.release(workspace)
     info = reid_join.summary(workspace.db, workspace)
     print(f"re-id join rule v{info['version']} ({info['source']}): {info['state']}"
+          + (f" - {info['why_off']}" if info.get("why_off") else "")
           + (f" - idle: {info['idle']}" if info.get("idle") and info["state"] != "off" else ""))
     print(f"  joins when: the recording's model >= {info['recording_min']} and the generic model >= {info['generic_min']} "
           "for every pair of tracks of the two groups")
@@ -507,6 +516,9 @@ def build_parser() -> argparse.ArgumentParser:
                             "own model: reid-finetune; the solve stage builds it after every solve)")
     p.add_argument("dataset_id")
     p.add_argument("--round", type=int, default=None, help="the round to index (default: the latest solved one)")
+    p.add_argument("--retime", action="store_true",
+                   help="only add what is known about two tracks at the same time (tracked together / measured apart) "
+                        "to an index written before 2026-11-23; nothing is embedded")
     p.set_defaults(func=cmd_cluster_index)
 
     p = sub.add_parser("triage-rule",
@@ -520,11 +532,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_triage_rule)
 
     p = sub.add_parser("reid-join", help="the rule that joins tracks across a gap by appearance: state, evidence; "
-                                         "--resume after a suspension, --revoke to withdraw what it joined")
+                                         "--enable / --disable for this recording, --resume after a suspension, "
+                                         "--revoke to withdraw what it joined")
     p.add_argument("dataset_id")
     group = p.add_mutually_exclusive_group()
     group.add_argument("--resume", action="store_true", help="a suspended or revoked rule may start again (operator decision)")
     group.add_argument("--revoke", action="store_true", help="switch the rule off for this recording and withdraw every join it made")
+    group.add_argument("--enable", action="store_true",
+                       help="switch the rule on for this recording (it is on by itself only for recordings created "
+                            "from the recipe's new_recordings_from on)")
+    group.add_argument("--disable", action="store_true", help="switch the rule off for this recording; what it joined stays")
     p.set_defaults(func=cmd_reid_join)
 
     p = sub.add_parser("user", help="accounts of the web application: add, list, passwd, set, disable, enable")
