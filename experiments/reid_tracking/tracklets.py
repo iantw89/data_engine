@@ -68,6 +68,14 @@ def variants() -> dict[str, dict]:
                                                     "set": {"proximity_thresh": 0.1, "appearance_thresh": 0.7}}
     # no appearance, one unrelated setting changed: how much the solve moves when the tracklets barely do (solve check)
     found["adopted/full/buffer3600"] = {"features": None, "window": "full", "set": {"track_buffer": 3600}}
+    # 2026-11-23 check (CHECK.md): how much does one solve move? Neighbouring settings over the whole recording, as
+    # replicates of "generic with a widened gate" and "fine-tuned with a widened gate", and two more of "no appearance"
+    for features in ("general_blank", "g0_blank"):
+        for proximity, appearance in ((0.1, 0.8), (0.1, 0.9), (0.3, 0.8)):
+            found[f"{features}/full/prox{proximity}_app{appearance}"] = {
+                "features": features, "window": "full", "set": {"proximity_thresh": proximity, "appearance_thresh": appearance}}
+    found["adopted/full/buffer300"] = {"features": None, "window": "full", "set": {"track_buffer": 300}}
+    found["adopted/full/new0.45"] = {"features": None, "window": "full", "set": {"new_track_thresh": 0.45}}
     return found
 
 

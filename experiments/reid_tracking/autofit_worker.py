@@ -89,6 +89,7 @@ COCO_BODY_JOINTS = [
 # Autofit joint j  <->  COCO keypoint 5 + KEYPOINT_REMAP[j]
 JOINT_TO_COCO = [5 + k for k in [6, 7, 0, 1, 2, 3, 4, 5, 8, 9, 10, 11]]
 UNMERGED_BASE = 1_000_000
+PROBE_HOOK = None  # set by autofit_probe.py
 
 
 def install_calibration(path: Path, camera_ids: list[int]) -> tuple[str, np.ndarray, float]:
@@ -323,6 +324,8 @@ def main() -> int:
             groups.append(c["group"][rows])
             tfed[i][rows] = t
             n_det += len(rows)
+        if PROBE_HOOK is not None:  # autofit_probe.py: which store rows the detections of this frame are
+            PROBE_HOOK(t, used, sources, slot_of)
         if relations is not None:
             tracker.update(detections, hints=AssignmentHints(groups, relations, bind=bind))
         else:

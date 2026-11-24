@@ -118,6 +118,35 @@ def _load_model(workspace, state_file: Path, sha: str, where: str = "cuda"):
     return _MODELS[(sha, where)]
 
 
+def embed_crops(model, images: np.ndarray, others: np.ndarray | None, *, batch: int = 512, half: bool = True,
+                where: str = "cuda") -> np.ndarray:
+    """Unit vectors (n, 2048) float16 of stored crops: uint8 BGR (n, 384, 128, 3), with the other people blanked
+    where ``others`` (uint8 (n, 384, 128)) is given.
+
+    ``regions.model_input`` for a whole batch on the device (the crops go up as bytes), and half precision on a GPU:
+    the vectors are kept as float16 anyway. Measured 2026-11-23 against the per-crop input built on the CPU at full
+    precision: see ``experiments/reid_tracking/CHECK.md``."""
+    import torch
+
+    from .regions import MEAN_BGR
+
+    n = len(images)
+    out = np.zeros((n, DIM), np.float16)
+    mean = torch.from_numpy(np.asarray(MEAN_BGR, np.float32)).to(where).view(1, 1, 1, 3)
+    half = bool(half) and where == "cuda"
+    with torch.inference_mode():
+        for start in range(0, n, batch):
+            x = torch.from_numpy(np.ascontiguousarray(images[start:start + batch])).to(where).float()
+            if others is not None:
+                weight = torch.from_numpy(np.ascontiguousarray(others[start:start + batch])).to(where).float().unsqueeze(-1) / 255.0
+                x = x * (1.0 - weight) + mean * weight
+            x = x.flip(-1).permute(0, 3, 1, 2).contiguous()  # RGB, channels first
+            with torch.autocast(where, enabled=half):
+                z = model(x)
+            out[start:start + len(x)] = torch.nn.functional.normalize(z.float(), dim=1).cpu().numpy().astype(np.float16)
+    return out
+
+
 def embedder(workspace, scene, log: Callable[[str], None] = print, *, directory: str = "appearance_recording",
              state_file: Path | None = None, tracks3d: Path | dict | None = None, bad_pose=(),
              batch: int = 128, allow_cpu: bool = False) -> Callable | None:
