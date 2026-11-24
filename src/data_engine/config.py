@@ -55,7 +55,9 @@ SITE_DEFAULTS: dict[str, Any] = {
         "yolo_onnx": str(GIT_ROOT / "data_management" / "models" / "yolov8x-pose-p6-curated-v6-1280.onnx"),
         # The pose refiner of datasets that have no detections yet. A workspace keeps the model its detections were
         # made with (pose_model.py); one from before that record reads with vitpose_onnx_legacy.
-        "vitpose_onnx": str(GIT_ROOT / "data_management" / "models" / "vitpose-curated-v6.onnx"),
+        # ViTPose+-H fine-tuned on curated v8 since 2026-11-23 (owner: "Let's use the larger model (huge). Machine
+        # time is much less expensive than people time."; experiments/vitpose_h/REPORT.md section 9).
+        "vitpose_onnx": r"C:\data_engine_data\_models\vitpose\vitpose-plus-huge-curated-v8-9daf041ffba4\model.onnx",
         "vitpose_onnx_legacy": str(GIT_ROOT / "data_management" / "models" / "vitpose-curated-v6.onnx"),
         "yolo_pt": str(GIT_ROOT / "cvat_labeling" / "finetuning" / "runs" / "curated_v7_al" / "weights" / "best.pt"),
         "reid_fastreid": str(GIT_ROOT / "fast-reid" / "pretrained_download" / "msmt_sbs_R50.pth"),

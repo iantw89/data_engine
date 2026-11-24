@@ -1039,8 +1039,10 @@ would close `pose_quality`.
   workspace from before the pin (felix, golden) reads with `models.vitpose_onnx_legacy` (curated v6) and must
   match the hash its detect run recorded. `models.vitpose_onnx` is the model of datasets without detections.
   Not a recipe threshold: no label of an existing dataset changes.
-  *Not switched on yet*: the default stays curated v6 until the owner sets `models.vitpose_onnx` to the release
-  (one line; README). *Not built*: re-reading an existing recording with H+ (a refine-only pass into a second
+  *Switched on 2026-11-23* (the owner had decided for Huge before the fine-tune; the numbers above confirmed
+  it): `SITE_DEFAULTS["models"]["vitpose_onnx"]` is the release, so a dataset without detections is read with
+  H+; felix and golden keep curated v6 (`vitpose_onnx_legacy`, checked against the hash their detect run
+  recorded). Not yet run: a whole new dataset through the detect stage with the release. *Not built*: re-reading an existing recording with H+ (a refine-only pass into a second
   generation of the detection store; everything after detect goes stale; human evidence stays attached to its
   detection keys) - written down in the report. The labelling recipe in cvat_labeling still names curated v6.
 * **2026-11-23 - a rule that joins tracks across a gap by appearance: built, measured, OFF.** After the owner
