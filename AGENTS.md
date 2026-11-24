@@ -50,6 +50,8 @@ Read [README.md](README.md) and [docs/DESIGN.md](docs/DESIGN.md) first.
   opened between rounds, and a round is suggested and started only on `live.signal`. A new answer type or
   question type must say what it records (`apply.outcome`) and, where it can, when the state answers it
   (`live.settle`); never write evidence to close a question.
+- "Done" for a person is `tasks/done.py`: complete, pure, covered, solved (owner, 2026-11-24). Never report
+  Build people's "finished" or the settled share as a person being done.
 - Labels are published only through the data_management label store
   (`stages/publish.py`), never by writing files into `data/labels`. Publication to the real
   store is an explicit operator action; machine provenance needs a commit of this repo.

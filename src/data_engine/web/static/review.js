@@ -44,8 +44,9 @@ export async function renderPeople(root, id) {
     setChildren(page,
       h('h1', {}, t('board.title'), ' ', h('span', { class: 'count' }, `${recordingName(id)} - ${t(`stage.${data.stage}`)}`)),
       h('div', { class: 'tiles stat-tiles' },
-        build.lanes ? [tile(pct((cover.built || 0) / (cover.head || 1)), t('tile.done')),
-          tile(`${lanes.filter((x) => x.built).length} / ${lanes.length}`, t('tile.people')),
+        build.lanes ? [tile(pct((build.done || {}).done_share || 0), t('tile.done')),
+          tile(pct((build.done || {}).estimated_share || 0), t('tile.estimated')),
+          tile(`${(build.done || {}).done || 0} / ${(build.done || {}).people || 0}`, t('tile.people')),
           tile(fmtNumber((pieces.with_clear_views || 0) + (pieces.without_clear_views || 0)), t('tile.pieces')),
           tile(fmtNumber(build.undecided || 0), t('board.undecided'))] : null,
         tile(fmtNumber(questions), questions === 1 ? t('tile.question') : t('tile.questions')),
@@ -120,9 +121,35 @@ export async function renderPerson(root, id, track) {
         can ? h('button', { class: 'btn small review-crop-out', type: 'button', title: t('review.cropOut'),
           onclick: () => { marked.crops.has(item.keys[i]) ? marked.crops.delete(item.keys[i]) : marked.crops.add(item.keys[i]); paint(); } }, '✕') : null)))));
     const marks = (person.marks || []).filter((mark) => mark.removed.length || mark.crops);
+    // Is this person done? The four checks of tasks/done.py, each with its estimate and what is still open.
+    const doneBox = () => {
+      const d = person.done, about = person.done_summary || {};
+      if (!d) return null;
+      const c = d.checks, pc = (v) => `${(100 * v).toFixed(0)}%`;
+      const named = (items) => { const n = {}; items.forEach((x) => { n[x.kind] = (n[x.kind] || 0) + 1; });
+        return Object.entries(n).map(([kind, count]) => `${count > 1 ? `${count} x ` : ''}${t(`done.kind.${kind}`)}`).join(', '); };
+      const list = (items, key) => items.length ? h('li', {}, t(key, { list: named(items) })) : null;
+      const row = (name, what, details) => h('div', { class: `done-row ${c[name].ok ? 'ok' : 'open'}` },
+        h('div', { class: 'done-head' }, h('strong', {}, `${c[name].ok ? '✓' : '○'} ${t(`done.${name}`)}`),
+          h('span', { class: 'muted' }, ` ${t('done.estimate', { pct: pc(c[name].estimate) })} - ${what}`)),
+        c[name].ok ? null : h('ul', { class: 'small' }, details.filter(Boolean).length ? details : h('li', {}, t('done.nothing'))));
+      return h('section', { class: 'panel done-box' },
+        h('h2', {}, `${t('done.title')} `, h('span', { class: `pill ${d.done ? 'phase-published' : 'phase-waiting_for_human'}` }, d.done ? t('done.yes') : t('done.no'))),
+        h('p', { class: 'muted' }, t('done.overall', { pct: pc(d.estimate) })),
+        row('complete', t('done.completeWhat'), [
+          c.complete.undecided ? h('li', {}, t('done.undecided', { n: c.complete.undecided, min: Math.round(100 * (about.min_chance || 0.05)), views: fmtNumber(c.complete.expected_missing_clear_views) }),
+            h('ul', {}, c.complete.likeliest.map((x) => h('li', {}, h('a', { href: `/d/${q}/people/${x.track}` },
+              t('done.candidate', { track: x.track, chance: Math.round(100 * x.chance), views: fmtNumber(x.clear_views), unsure: x.left_unsure ? t('done.leftUnsure') : '' })))))) : null,
+          list(c.complete.questions, 'done.questions')]),
+        row('pure', t('done.pureWhat'), [list(c.pure.questions, 'done.questions'), list(c.pure.suspicions, 'done.suspicions')]),
+        row('covered', t('done.coveredWhat', { s: about.gap_s || 30 }), c.covered.gaps.map((g) => h('li', {}, t('done.gap', { from: clock(g.from_s), to: clock(g.to_s), s: g.seconds })))),
+        row('solved', t('done.solvedWhat'), [h('li', {}, t('done.identities', { n: c.solved.identities, pct: pc(c.solved.estimate) }))]),
+        about.calibration ? h('p', { class: 'muted small' }, t('done.calibration', { source: about.calibration.source })) : null);
+    };
     setChildren(page,
       h('h1', {}, t('review.title', { n: person.track }), ' ', h('span', { class: 'count' },
         `${t('review.summary', { tracks: person.tracks.length, views: fmtNumber(person.clear_views) })}${person.built ? ` - ${t('review.built')}` : ''}`)),
+      doneBox(),
       h('p', { class: 'muted' }, can ? t('review.how') : t('review.howRead')),
       rows,
       marks.length ? [h('h2', {}, t('review.pending')), h('ul', { class: 'review-marks' }, marks.map((mark) => h('li', {},

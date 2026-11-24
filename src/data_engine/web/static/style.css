@@ -412,3 +412,11 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; white-space: nowrap
 .inc-strip.side-1 .pfig.inc-fig { outline: 2px solid #d43fd4; outline-offset: -2px; } .inc-strip.side-2 .pfig.inc-fig { outline: 2px solid #2fc6d6; outline-offset: -2px; }
 .inc-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 10px; }
 a.tile.tile-link { text-decoration: none; color: inherit; } a.tile.tile-link:hover { border-color: var(--blue); }
+
+/* Is this person done? (review.js, tasks/done.py) */
+.done-box { margin: 10px 0 14px; }
+.done-box h2 { margin: 0 0 6px; }
+.done-row { padding: 6px 0; border-top: 1px solid var(--line); }
+.done-row.ok .done-head strong { color: var(--same); }
+.done-row.open .done-head strong { color: var(--amber); }
+.done-row ul { margin: 4px 0 0 18px; padding: 0; }

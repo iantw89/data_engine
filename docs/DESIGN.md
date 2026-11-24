@@ -1232,6 +1232,28 @@ would close `pose_quality`.
   *Not switched.* Nothing in production was changed; the model is a site setting (`models.vitpose_onnx`) and
   a switch on a processed dataset would mix models between detect and recovery (the detect stage's input
   hash does not hold the model). Open for the owner: a completed B fine-tune on v7 first, then L+ or H+.
+* **2026-11-24 - when a person is done, and how complete each one is.** Before, "done" was two things that
+  meant neither: Build people's "finished" (the last screen about a person added nothing - a step of the
+  workflow; the less alike pieces, the purity of the tracks and the gaps are not looked at) and the engine's
+  "settled" (no open identity question - it knows only what the solve chose to ask). The owner's definition
+  (`tasks/done.py`, `RECIPE["done"]`): a person - a group of tracks as every answer has it now - is done when it
+  is **complete** (no other track that could be this person is undecided, and no question about who it is is
+  open), **pure** (no open question about the inside of its tracks, no suspected inconsistency on it),
+  **covered** (no gap over 30 s in its timeline that nothing explains) and **solved** (the last solve has it as
+  one identity). Each check has an estimate: complete = clear views / (clear views + those it may be missing,
+  each undecided track counted with its chance of being this person - the appearance score of the group means,
+  calibrated by a logistic fit on the recording's own joined and ruled-out pairs); pure = the share of its clear
+  views no open question or suspicion is about; covered = the share of its span outside open gaps; solved = the
+  share in its largest identity. A person's *estimated completeness* = complete x pure x covered (a round makes
+  it solved). The board, the dashboard and the worker's home page show the share of clear views in done people
+  and the clear-view-weighted mean of the estimates; each lane shows a tick or its estimate; the person page
+  lists, under each check, what is still open (the likeliest undecided tracks with their chance, the open
+  questions in plain words, the gaps). Build people's "finished" stays the workflow state that decides which
+  screen comes next. *Felix:* 44 people, 1 done (3.8% of the clear views), estimated completeness 72.3%; by
+  check (share of clear views passing): complete 44.4%, pure 11.4%, covered 33.2%, solved 5.2%; calibration on
+  797 joined and 890 ruled-out pairs (joined median score 0.98, ruled out 0.08). *Not yet:* a gap's reason
+  (left the calibrated space, not visible) needs the solve - until then every gap over 30 s is open; short
+  pieces outside the people index (tracks without enough clear crops) are not counted in complete.
 * **2026-11-24 - no head and tail phases.** The owner: the "head phase" was his thinking, not a concept with a
   specific meaning; it and every reference to it go. The task stage and the top-up have one rule: a budget per
   task type (`ROUND_BUDGET`), each type's questions in the ledger's order (largest label volume first),

@@ -327,6 +327,13 @@ RECIPE: dict[str, Any] = {
         # "machine:live" (a solve re-opens one it still finds undecided); the settled share is worked out between
         # rounds on the people index.
     },
+    "done": {
+        # NEW 2026-11-24 (tasks/done.py): when a person is done - complete, pure, covered, solved. min_chance: an
+        # undecided track with at least this chance of being the person (appearance, calibrated on the recording's
+        # decided pairs) keeps it from complete; gap_s: a gap in its timeline longer than this needs a reason;
+        # shown: undecided tracks listed on the person page. No label depends on these.
+        "min_chance": 0.05, "gap_s": 30.0, "shown": 5,
+    },
     "triage_rule": {
         # NEW 2026-11-22 (tasks/triage_rule.py, experiments/answer_generalisation/REPORT.md 3b, 4): single-camera
         # pieces ("is this a real person?") are closed by rule as what a reviewer's "a person" means - a person

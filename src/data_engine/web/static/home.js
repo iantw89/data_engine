@@ -51,8 +51,9 @@ function tiles(work) {
   const tile = (value, label) => h('div', { class: 'tile' }, h('div', { class: 'tile-value' }, value), h('div', { class: 'tile-label' }, label));
   const found = [];
   if (build.lanes) {
-    found.push(tile(pct((cover.built || 0) / (cover.head || 1)), t('tile.done')));
-    found.push(tile(`${lanes.filter((x) => x.built).length} / ${lanes.length}`, t('tile.people')));
+    found.push(tile(pct((build.done || {}).done_share || 0), t('tile.done')));
+    found.push(tile(pct((build.done || {}).estimated_share || 0), t('tile.estimated')));
+    found.push(tile(`${(build.done || {}).done || 0} / ${(build.done || {}).people || 0}`, t('tile.people')));
     found.push(tile(fmtNumber((pieces.with_clear_views || 0) + (pieces.without_clear_views || 0)), t('tile.pieces')));
   }
   if (work.types.some((x) => x.type !== 'cluster')) found.push(tile(fmtNumber(questions), questions === 1 ? t('tile.question') : t('tile.questions')));

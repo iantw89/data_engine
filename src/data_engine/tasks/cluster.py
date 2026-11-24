@@ -518,6 +518,9 @@ def overview(workspace, min_seconds: float = 300.0) -> dict:
         meta = {}
     indexed_head = int(index.head.sum())
     total_head = max(int(meta.get("head_detections") or 0), indexed_head)
+    from . import done as done_module
+
+    checked = done_module.assess(workspace, index)
     lanes, pieces, piece_head, piece_spans = [], 0, 0, []
     for group, members in state.groups().items():
         spans: list[list[int]] = []
@@ -532,7 +535,7 @@ def overview(workspace, min_seconds: float = 300.0) -> dict:
         if tracked >= min_seconds:
             lanes.append({"track": min(int(index.track[k]) for k in members), "tracks": len(members), "tracked_s": round(tracked, 1),
                           "head": head, "segments": segments, "built": group in state.finished,
-                          "screens": int(state.asked.get(group, 0))})
+                          "screens": int(state.asked.get(group, 0)), **_done_of(checked, members)})
         else:
             pieces, piece_head = pieces + 1, piece_head + head
             piece_spans += segments
@@ -550,11 +553,22 @@ def overview(workspace, min_seconds: float = 300.0) -> dict:
         "pieces": {"with_clear_views": pieces, "head": piece_head, "segments": sorted(piece_spans)[:600],
                    "without_clear_views": not_indexed, "head_without_clear_views": total_head - indexed_head},
         "coverage": {"head": total_head, "built": built, "main_not_built": main, "pieces": total_head - built - main},
+        # when a person is done, and how complete each is estimated to be (tasks/done.py)
+        "done": checked["summary"],
     }
     if state.machine or state.audits:  # joins of the audited machine rule (tasks/reid_join.py), counted, not named
         result["machine"] = {"joins": len(state.machine)}
     _OVERVIEW[str(index.directory)] = (signature, result)
     return result
+
+
+def _done_of(checked: dict, members: list[int]) -> dict:
+    root = checked["by_track"].get(members[0])
+    person = checked["people"].get(root) if root is not None else None
+    if person is None:
+        return {}
+    return {"done": person.done, "estimate": round(person.estimate, 4),
+            "checks": {name: {"ok": check["ok"], "estimate": check["estimate"]} for name, check in person.checks.items()}}
 
 
 def look_again(workspace, user: str = "") -> bool:

@@ -294,7 +294,7 @@ def disputed(db) -> set[str]:
     started = float(solve.get("started") or 0.0)
     history = db.get_meta(META_UNKNOWNS, {}) or {}
     open_now = {unknown["subject"] for unknown in db.unknowns(status="open")}
-    return {subject for subject, entry in history.items() if subject in open_now and float(entry.get("at") or 0) < started}
+    return {subject for subject, entry in history.items() if subject in open_now and float(entry.get("at") or 0) <= started}
 
 
 class Questions:

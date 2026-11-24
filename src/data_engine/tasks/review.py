@@ -94,7 +94,14 @@ def person(workspace, index: ClusterIndex, state, identity: int) -> dict | None:
                        "panels": [panel(context, index.crop_key[c], label="") for c in shown],
                        "keys": [index.crop_key[c] for c in shown]})
     root = state.find(position)
+    from . import done as done_module
+
+    checked = done_module.assess(workspace, index)
+    person_checked = checked["people"].get(checked["by_track"].get(position))
     return {"track": min(item["track"] for item in tracks), "tracks": tracks, "built": root in state.finished,
+            # the four checks of tasks/done.py, with what is still open under each and the estimates
+            "done": done_module.of_person(person_checked, index) if person_checked is not None else None,
+            "done_summary": {name: checked["summary"].get(name) for name in ("calibration", "min_chance", "gap_s")},
             "clear_views": int(index.head[members].sum()), "detections": int(index.detections[members].sum()),
             "round": int(index.round),
             "marks": [{"task": task["id"], "by": task["answered_by"], "time": task["answered"],

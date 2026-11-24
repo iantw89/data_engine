@@ -220,9 +220,11 @@ function statTiles(s) {
   const tile = (value, label, title) => h('div', { class: 'tile', title: title || '' }, h('div', { class: 'tile-value' }, value), h('div', { class: 'tile-label' }, label));
   const tiles = [];
   if (build.lanes) {
-    tiles.push(tile(pct((cover.built || 0) / (cover.head || 1)), 'of the clear views are in a finished person',
-      'Clear views: detections of a person seen clearly by two or more cameras. A person is finished when the last Build people screen about them added nothing.'));
-    tiles.push(tile(`${lanes.filter((x) => x.built).length} of ${lanes.length}`, 'main people finished', 'A main person: a track, or the tracks you joined, tracked for five minutes or more in all.'));
+    const done = build.done || {};
+    tiles.push(tile(pct(done.done_share || 0), 'of the clear views are in a person who is done',
+      'Clear views: detections of a person seen clearly by two or more cameras. Done: complete, pure, covered and solved (open a person to see each check).'));
+    tiles.push(tile(pct(done.estimated_share || 0), 'estimated completeness', 'The clear-view-weighted mean of the estimate of every person: complete x pure x covered.'));
+    tiles.push(tile(`${done.done || 0} of ${done.people || 0}`, 'people done', 'People: the groups of tracks as built so far, every answer counted.'));
     tiles.push(tile(fmtNumber((pieces.with_clear_views || 0) + (pieces.without_clear_views || 0)), 'pieces left over', 'Short tracks that belong to nobody yet, and tracks too unclear to be shown.'));
   } else if (s.head) tiles.push(tile(pct(s.head.settled_share), 'of the clear views are settled', 'The engine\'s measure at its last solve.'));
   tiles.push(tile(fmtNumber(questions), questions === 1 ? 'question open' : 'questions open'));

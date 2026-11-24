@@ -19,25 +19,33 @@ export function peopleChart(build, href) {
   for (let s = 0; s <= T; s += 600) ticks.push(s);
   const axis = h('div', { class: 'pl-lane axis' }, h('div', { class: 'pl-label' }), h('div', { class: 'pl-bar' },
     ticks.map((s) => h('span', { class: 'pl-tick', style: { left: `${100 * s / T}%` } }, t('chart.min', { n: s / 60 })))));
-  const lane = (item, n) => h('div', { class: `pl-lane ${item.built ? 'built' : ''}`,
-    title: `${t('chart.track', { n: item.track })}${item.tracks > 1 ? ` +${item.tracks - 1}` : ''}: ${fmtDuration(item.tracked_s)}` },
+  // a lane is green when the person is done (tasks/done.py); otherwise it says how complete it is estimated to be
+  const lane = (item, n) => h('div', { class: `pl-lane ${item.done ? 'built' : ''}`,
+    title: `${t('chart.track', { n: item.track })}${item.tracks > 1 ? ` +${item.tracks - 1}` : ''}: ${fmtDuration(item.tracked_s)}`
+      + (item.estimate !== undefined ? ` - ${t('chart.laneEstimate', { pct: pct(item.estimate) })}` : '') + (item.built ? ` - ${t('chart.screened')}` : '') },
     h(href ? 'a' : 'div', { class: 'pl-label', href: href ? href(item.track) : null }, h('span', { class: 'pl-n' }, n + 1), t('chart.track', { n: item.track }), item.tracks > 1 ? h('span', { class: 'muted' }, ` +${item.tracks - 1}`) : null,
-      item.built ? h('span', { class: 'pl-done' }, ' ✓') : null),
+      item.done ? h('span', { class: 'pl-done' }, ' ✓') : item.estimate !== undefined ? h('span', { class: 'muted small' }, ` ${Math.round(100 * item.estimate)}%`) : null),
     h('div', { class: 'pl-bar' }, item.segments.map((seg) => h('span', { class: 'pl-seg', style: place(seg), title: `${clock(seg[0])} - ${clock(seg[1])}` }))));
   const loose = (pieces.with_clear_views || 0) + (pieces.without_clear_views || 0);
   const rest = h('div', { class: 'pl-lane pieces' },
     h('div', { class: 'pl-label' }, t('chart.piecesRow', { n: fmtNumber(pieces.with_clear_views || 0) })),
     h('div', { class: 'pl-bar' }, (pieces.segments || []).map((seg) => h('span', { class: 'pl-seg', style: place(seg) }))));
-  const builtLanes = lanes.filter((item) => item.built).length;
+  // done: the share of the clear views in people that pass all four checks; the estimate: how complete they all are
+  const done = build.done || {};
+  const doneShare = done.done_share || 0, estimated = done.estimated_share || 0;
+  const head = done.available
+    ? [h('div', {}, h('strong', {}, t('chart.isDone', { pct: pct(doneShare) })), h('span', { class: 'muted' }, t('chart.isDoneText', { est: pct(estimated) }))),
+      h('div', { class: 'head-bar', role: 'img', 'aria-label': t('chart.isDone', { pct: pct(doneShare) }) },
+        h('span', { class: 'settled', style: { width: `${100 * doneShare}%` } }),
+        h('span', { class: 'open-head', style: { width: `${100 * Math.max(0, estimated - doneShare)}%` } }),
+        h('span', { class: 'open-other', style: { width: `${100 * Math.max(0, 1 - estimated)}%` } })),
+      h('div', { class: 'head-legend' },
+        h('span', {}, h('i', { style: { background: 'var(--same)' } }), t('chart.donePeople', { pct: pct(doneShare), n: done.done || 0, m: done.people || 0 })),
+        h('span', {}, h('i', { style: { background: 'var(--amber)' } }), t('chart.notYet', { pct: pct(Math.max(0, estimated - doneShare)) })),
+        h('span', {}, h('i', { style: { background: 'var(--dim)' } }), t('chart.toDo', { pct: pct(Math.max(0, 1 - estimated)) })))]
+    : [];
   return h('div', { class: 'panel people-chart' },
-    h('div', {}, h('strong', {}, t('chart.done', { pct: pct(share(cover.built)) })), h('span', { class: 'muted' }, t('chart.doneText'))),
-    h('div', { class: 'head-bar', role: 'img', 'aria-label': t('chart.done', { pct: pct(share(cover.built)) }) },
-      h('span', { class: 'settled', style: { width: `${100 * share(cover.built)}%` } }), h('span', { class: 'open-head', style: { width: `${100 * share(cover.main_not_built)}%` } }),
-      h('span', { class: 'open-other', style: { width: `${100 * share(cover.pieces)}%` } })),
-    h('div', { class: 'head-legend' },
-      h('span', {}, h('i', { style: { background: 'var(--same)' } }), t('chart.finished', { pct: pct(share(cover.built)), n: builtLanes, m: lanes.length })),
-      h('span', {}, h('i', { style: { background: 'var(--amber)' } }), t('chart.unfinished', { pct: pct(share(cover.main_not_built)) })),
-      h('span', {}, h('i', { style: { background: 'var(--dim)' } }), t('chart.pieces', { pct: pct(share(cover.pieces)) }))),
+    head,
     h('div', { class: 'pl-lanes', role: 'img' }, axis, lanes.map(lane), rest),
     h('p', { class: 'muted small', style: { margin: '8px 0 0' } },
       t('chart.rows', { min: Math.round((build.min_seconds || 300) / 60) }),
