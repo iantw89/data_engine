@@ -1044,6 +1044,10 @@ would close `pose_quality`.
   wrong, no group mixing two people. The recording's model alone joins golden's persons 14 and 16 (tracklets);
   the generic model puts that pair at up to 0.68 - hence 0.75, not the 0.7 the check read off: on felix it costs
   no join, on golden's units 7%.
+  Real rounds on a golden copy with the rule on: its 3 joins recorded, the solve made 7 identity links from
+  them and held none, reference person 8 became one identity instead of four and nothing else changed; a
+  reviewer's "different" between crops of that (by then single) track withdrew all three joins at the next
+  round's start, suspended the rule and gave the four identities back.
   *Not proven.* The thresholds were read off the two recordings they are scored on; 17 and about 35 people, one
   site. By people the bound on wrong joins is a few percent, not a fraction of one. The warm-up, the audit and
   the suspension are what stands in for a third recording. On felix as it stands the rule would have nothing

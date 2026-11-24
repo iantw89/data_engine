@@ -61,7 +61,8 @@ directly or through other joins - is never made.
 * `cluster.state_of` works the joins out on top of everything reviewers have said, each time: the lane chart, the
   board and the next screens include them at once, and a reviewer's later "different" (a screen, a person review)
   takes a track out again without anybody superseding anything. `state_of(..., machine=False)` is what reviewers
-  said, alone.
+  said, alone. Once a solve has applied a join its tracks are one track of the next index; a "different" between
+  its crops is then judged, at the next round's start, on the index the join was made on.
 * `Engine.advance`, after the reviewers' answers became constraints and before any stage: `reid_join.review`
   (withdraw what a reviewer or the last solve contradicted, count the evidence, decide the state), then
   `reid_join.adopt` (record the joins). A recorded join is `same(crops of the one group, crops of the other)`,
@@ -199,7 +200,39 @@ to warm up on, and no audit sample; recovery held): see section 5.
 
 ## 5. What the engine does with the joins (golden copy, a real round)
 
-ROUND_RESULTS
+Three rounds on the scratch copy, each `Engine.advance` with Autofit and the solve forced (11 to 13 minutes;
+recovery held, so no recovery laps - round 8 of the live workspace had them, which is why its numbers differ a little
+from all three):
+
+| | round 8 (as copied) | round 9: the rule on | round 11: a reviewer contradicts a join |
+|---|---|---|---|
+| joins of the rule in force | - | 3 | 0 (3 withdrawn) |
+| identity links the solve made from them / could not make | - | 7 / 0 | - |
+| identities in the solution | 29 | 25 | 28 |
+| identities of reference person 8 | 4 | 1 (2,677 labelled detections, 99.96% person 8) | 4 |
+| fragments per person | 1.59 | 1.47 | 1.65 |
+| identities that mix people / impure observations | 4 / 50 | 4 / 43 | 4 / 43 |
+| pair precision / recall (simultaneous, across cameras) | 0.9980 / 0.902 | 0.9984 / 0.9004 | 0.9984 / 0.9004 |
+| coverage | 0.9694 | 0.9673 | 0.9673 |
+| open questions (of them identity links) | 77 (15) | 81 (12) | 84 (15) |
+
+* **Round 9** (`replay_golden.py round`). At the round's start the rule recorded three joins - tracks 470 + 553
+  (0.998 / 0.927), 6 + 769 (0.997 / 0.884), then the two pairs (0.995 / 0.766) - as `machine:reid_join:v1`. The
+  solve made seven identity links from them (a join names several pieces), held none, and nobody was asked
+  anything about them: reference person 8 is one identity instead of four. The new round's index was built by the
+  solve with the generic vectors, and shows the four tracks as one.
+* **Round 11** (`replay_golden.py contradict`) is also the control. A "different" as a person review records it,
+  between two crops of what had been tracks 470 and 553 - by then inside ONE track. At the round's start the rule,
+  looking at the joins on the index they were made on, found the contradiction, withdrew all three joins of that
+  person (kept, inactive, with the reason "a reviewer said two of the tracks it joined are different people";
+  nothing says which of the three was wrong) and suspended itself. The solve made no machine link; the person is
+  four identities again and the "different" stands. Every score that does not count identities is the same in
+  rounds 9 and 11: the joins changed nothing but the three identities they merged (and three identity-link
+  questions fewer).
+* Found and fixed on the way: with no warm-up the rule failed at its first review; a "different" inside a track
+  that a solve had already merged was not seen as a contradiction (the first contradiction round, stopped, ran
+  that code: the solve respected the "different", but the rule would only have withdrawn two of the three joins a
+  round later and would not have suspended). Both have tests now.
 
 ## 6. Proposal
 
@@ -227,7 +260,10 @@ ROUND_RESULTS
   model is not trained and is the brake on that loop; it was not measured over several rounds.
 * **The screens saved are a replay**, not a measurement: one simulated reviewer who answers as the owner did.
 * **felix's own solve with machine joins was not run** (a felix round takes 75 to 100 minutes and there is
-  nothing for the rule to join there today); the round was run on golden.
+  nothing for the rule to join there today); the rounds were run on golden, where the rule had three joins to
+  make. A round with dozens of machine joins has not been seen.
+* **The dashboard box and the command** were checked by their code and tests, not looked at in a browser with the
+  rule on.
 * **Motion** between the two tracks is not used. CHECK.md found it adds nothing at felix's gap lengths; short
   gaps were not separated.
 

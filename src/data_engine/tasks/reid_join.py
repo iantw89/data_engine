@@ -488,9 +488,11 @@ def review(workspace, round_number: int) -> dict:
         passed = stored.get("audits_passed") or []
         last = max((int(item["round"]) for item in passed if item.get("round") is not None), default=None)
         mine = [c for c in joins(db) if last is None or int(c["round"]) > last]
-        count = withdraw(db, mine, "the rule was suspended: a reviewer ruled out a pair it would join")
+        count = withdraw(db, mine, "the rule was suspended: a reviewer ruled out a pair it would join") + len(withdrawn)
+        first = (f"task #{rejected[0]['task']}" if rejected[0].get("task") is not None
+                 else "a reviewer's 'different' between tracks it had joined")
         what = (f"{len(rejected)} pair(s) the rule would join were ruled out by a reviewer "
-                f"(limit {int(settings['max_rejected'])}); the first: task #{rejected[0].get('task')}, "
+                f"(limit {int(settings['max_rejected'])}); the first: {first}, "
                 f"similarity {rejected[0].get('recording')} / {rejected[0].get('generic')}")
         stored["suspended_by"] = {"round": round_number, "what": what, "withdrawn": count, "since_round": last}
         state = "suspended"
