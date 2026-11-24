@@ -59,7 +59,8 @@ class WorkerSession:
                                         stderr=subprocess.STDOUT, env=env, cwd=str(cwd) if cwd else None,
                                         text=True, encoding="utf-8", errors="replace", bufsize=1)
         self.requests = 0
-        if self._until("READY") is None:
+        self.ready = self._until("READY")  # what the worker says about itself when it can take requests
+        if self.ready is None:
             code = self.close()
             raise RuntimeError(f"worker did not start (exit code {code}): {log_tail(context)}")
 

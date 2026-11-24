@@ -26,6 +26,7 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[2]
 SCRATCH = Path("C:/data_engine_data/_scratch/throughput")
 SITE = SCRATCH / "site.json"
+SITE_GPU = SCRATCH / "site_gpu.json"
 GIT = Path("C:/Users/iantw/git")
 GOLDEN = "golden_20250505071549_20250505080000@first600s"
 OUTPUTS = ("tracks3d_recovered.npz", "recover_rejected.npz", "recover.json")
@@ -64,6 +65,8 @@ def copy(dataset: str = GOLDEN, light: str = "") -> None:
                        "vitpose_onnx_legacy": str(GIT / "data_management" / "models" / "vitpose-curated-v6.onnx"),
                        "reid_fastreid": str(GIT / "fast-reid" / "pretrained_download" / "msmt_sbs_R50.pth")}}
     SITE.write_text(json.dumps(site, indent=1), encoding="utf-8")
+    # the same site with frames decoded on the GPU (NVDEC), for `stage` runs under DATA_ENGINE_CONFIG=site_gpu.json
+    SITE_GPU.write_text(json.dumps({**site, "throughput": {"decode": "gpu"}}, indent=1), encoding="utf-8")
     print(f"copy in {target} (solution {latest.name}); site file {SITE}")
 
 
@@ -72,8 +75,9 @@ def workspace_root(dataset: str) -> Path:
 
 
 def stage(name: str, dataset: str = GOLDEN, keep_cache: bool = False) -> None:
-    assert os.environ.get("DATA_ENGINE_CONFIG", "").replace("\\", "/").lower() == str(SITE).replace("\\", "/").lower(), \
-        f"set DATA_ENGINE_CONFIG={SITE}"
+    given = os.environ.get("DATA_ENGINE_CONFIG", "").replace(chr(92), "/").lower()
+    assert given in (str(SITE).replace(chr(92), "/").lower(), str(SITE_GPU).replace(chr(92), "/").lower()), \
+        f"set DATA_ENGINE_CONFIG={SITE} (or {SITE_GPU}: frames decoded on the GPU)"
     root = workspace_root(dataset)
     for path in root.glob("rounds/*/*"):
         if path.name in OUTPUTS:
@@ -83,7 +87,9 @@ def stage(name: str, dataset: str = GOLDEN, keep_cache: bool = False) -> None:
     log = root / "logs" / "recover.log"
     log.unlink(missing_ok=True)
     started = time.time()
-    env = {**os.environ, "PYTHONPATH": str(REPO / "src"), "PYTHONIOENCODING": "utf-8"}
+    # anything already on PYTHONPATH stays behind the repository (e.g. a package the worker's interpreter lacks)
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8",
+           "PYTHONPATH": os.pathsep.join(p for p in (str(REPO / "src"), os.environ.get("PYTHONPATH", "")) if p)}
     done = subprocess.run([sys.executable, "-m", "data_engine.cli", "run", dataset, "--force", "recover", "--until", "recover"],
                           env=env, cwd=str(REPO), capture_output=True, text=True)
     seconds = time.time() - started

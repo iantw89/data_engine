@@ -23,7 +23,8 @@ from data_engine.video import FrameFeed  # noqa: E402
 from data_management.frame_index import ExactFrameReader, frame_times  # noqa: E402
 
 dataset = Dataset.load(Path(sys.argv[1]))
-per_camera = int(sys.argv[2]) if len(sys.argv) > 2 else 40
+numbers = [value for value in sys.argv[2:] if value.isdigit()]
+per_camera = int(numbers[0]) if numbers else 40
 rng = np.random.default_rng(0)
 wanted = {}
 for name, camera in dataset.cameras.items():
@@ -34,10 +35,15 @@ for name, camera in dataset.cameras.items():
 total = sum(len(frames) for frames in wanted.values())
 
 started = time.perf_counter()
-feed = FrameFeed(dataset, frame_times, wanted, workers=12)
+if "--gpu" in sys.argv:  # NVDEC + the table conversion, downloaded for the comparison
+    from data_engine.video_gpu import GpuFrameFeed
+
+    feed = GpuFrameFeed(dataset, frame_times, wanted, workers=4, transform=lambda camera, frame, image: image.get())
+else:
+    feed = FrameFeed(dataset, frame_times, wanted, workers=12)
 mine = {(camera, frame): image for camera, frame, image in feed}
 feed_seconds = time.perf_counter() - started
-print(f"FrameFeed: {total} frames in {feed_seconds:.1f} s ({feed.decoded} decoded)")
+print(f"{type(feed).__name__}: {total} frames in {feed_seconds:.1f} s ({feed.decoded} decoded)")
 
 started = time.perf_counter()
 worst, differing = 0, 0

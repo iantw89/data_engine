@@ -9,6 +9,7 @@ Coverage is verified afterwards: every frame of every camera must have been proc
 
 from __future__ import annotations
 
+import json
 import time
 
 from .. import pose_model
@@ -17,6 +18,18 @@ from ..store import load_camera
 from ..workers.detect_trt import pending_shards
 from ..workspace import file_sha256
 from .ingest import WORKERS, log_tail, run_worker
+
+
+DECODER_RECORD = ("detections", "decoder.json")  # per detect run: how its frames were decoded (next to pose_model.json)
+
+
+def decoder_runs(workspace) -> list[dict]:
+    """How the frames of this workspace's detect runs were decoded (``[]``: before the record, i.e. on the CPU)."""
+    path = workspace.path(*DECODER_RECORD)
+    try:
+        return list(json.loads(path.read_text(encoding="utf-8")).get("runs", []))
+    except (OSError, ValueError):
+        return []
 
 
 def run(context: Context) -> StageResult:
@@ -48,12 +61,19 @@ def run(context: Context) -> StageResult:
         # the model is all of its bytes (weight files outside the .onnx too), and it is this workspace's from now on
         inputs["yolo_onnx_sha256"], inputs["vitpose_onnx_sha256"], inputs["vitpose_onnx_files"] = file_sha256(yolo), pose.sha256, pose.files
         pose_model.pin(workspace, pose, "detect")
+        decode = str(site.values.get("throughput", {}).get("decode", "cpu"))
         command = [site.interpreter("data_management"), WORKERS / "detect_trt.py", "--dataset-json", workspace.dataset_json,
                    "--out", out, "--yolo", yolo, "--vitpose", vitpose,
-                   "--progress", workspace.path("logs", "detect_progress.json")]
+                   "--progress", workspace.path("logs", "detect_progress.json"),
+                   "--record", workspace.path(*DECODER_RECORD)]
         context.log(f"{pending_frames} frames pending; launching detector (resumable)")
         started = time.time()
-        code = run_worker(context, command)
+        code = run_worker(context, [*command, "--decode", decode])
+        if code == 3 and decode == "gpu":
+            # the GPU decoder reported a damaged picture: what was written before it is the same on either decoder;
+            # the rest is read by the CPU reader, whose frames are the reference
+            context.log("the GPU decoder reported a damaged picture; reading the remaining frames on the CPU", level="warning")
+            code = run_worker(context, [*command, "--decode", "cpu"])
         wall = time.time() - started
         if code != 0:
             return StageResult(status="failed", inputs=inputs, metrics={"wall_seconds": round(wall, 1)},
@@ -69,6 +89,7 @@ def run(context: Context) -> StageResult:
         except pose_model.PoseModelUnavailable as exc:
             context.log(f"pose model not recorded: {exc}")
 
+    inputs["decode_runs"] = decoder_runs(workspace)
     per_camera, incomplete = {}, {}
     for camera_id, camera in sorted(dataset.cameras.items()):
         detections = load_camera(out, camera_id, camera.frame_count)

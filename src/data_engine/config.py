@@ -43,7 +43,12 @@ SITE_DEFAULTS: dict[str, Any] = {
     #   recover_frames    frames the recovery's worker gathers on the GPU before the pose model runs (9.4 MB each)
     #   cut_processes     processes that decode and cut crops for the pass that embeds every detection
     #                     (reid_finetune/dense.py; about 0.2 GB each)
-    "throughput": {"decoders": 12, "accept_processes": 6, "recover_frames": 32, "cut_processes": 8},
+    #   decode            "cpu" or "gpu": where the detect and recover workers decode video. "gpu" is NVDEC into GPU
+    #                     memory (video_gpu.py) - the same frames, value for value; a recording with a damaged
+    #                     picture is read on the CPU from there on, and an interpreter without PyNvVideoCodec
+    #                     decodes on the CPU. gpu_decoders: decoder sessions of the recovery (about 0.2 GB of GPU each)
+    "throughput": {"decoders": 12, "accept_processes": 6, "recover_frames": 32, "cut_processes": 8,
+                   "decode": "cpu", "gpu_decoders": 4},
     # Where per-dataset workspaces live (state database, detections, manifests, task media).
     "data_root": r"C:\data_engine_data",
     "repos": {

@@ -74,6 +74,45 @@ def decode_camera(camera: Camera, shards, sink: queue.Queue, stop: threading.Eve
         sink.put((camera.camera_id, None, None, None))
 
 
+def decode_camera_gpu(camera: Camera, shards, sink: queue.Queue, stop: threading.Event, errors: list, converter,
+                      staged_like) -> None:
+    """``decode_camera`` with the frames decoded by the GPU (``data_engine.video_gpu``): NVDEC, then the CPU
+    reader's own colour conversion as a table, so the BGR frame on the GPU holds the values ``ExactFrameReader``
+    returns - without the CPU decoding it and without an upload. ``staged_like(source)`` wraps the frame as the
+    detector's staged image."""
+    from data_engine.video_gpu import GpuDecoder
+    from data_management.frame_index import frame_times
+
+    decoder = None
+    try:
+        runs: list[tuple[str, int, list[int]]] = []  # file, native - local, local frames in order
+        for start, end in shards:
+            for frame in range(start, end):
+                path, local = camera.locate(frame)
+                if runs and runs[-1][0] == path and runs[-1][2][-1] == local - 1 and runs[-1][1] == frame - local:
+                    runs[-1][2].append(local)
+                else:
+                    runs.append((path, frame - local, [local]))
+        for path, offset, frames in runs:
+            if decoder is None or decoder.path != str(path):
+                if decoder is not None:
+                    decoder.close()
+                decoder = GpuDecoder(path, frame_times(path), converter)
+            for local, source in decoder.stretch(frames):
+                if stop.is_set():
+                    return
+                if source.shape[1] != camera.width or source.shape[0] != camera.height:
+                    raise RuntimeError(f"{camera.camera_id} frame {local + offset}: unexpected size {source.shape}")
+                sink.put((camera.camera_id, local + offset, None, staged_like(source)))
+    except Exception as exc:  # surfaced by the main thread; never swallowed
+        errors.append(f"{camera.camera_id}: {type(exc).__name__}: {exc}")
+        stop.set()
+    finally:
+        if decoder is not None:
+            decoder.close()
+        sink.put((camera.camera_id, None, None, None))
+
+
 def write_shard(out: Path, camera_id: str, start: int, rows: dict) -> None:
     frames = np.array(sorted(rows), dtype=np.int32)
     boxes = [rows[int(frame)][0] for frame in frames]
@@ -100,6 +139,10 @@ def main() -> None:
     parser.add_argument("--batch", type=int, default=8)
     parser.add_argument("--no-gpu-staging", action="store_true",
                         help="do not upload frames to the GPU in the decode threads (the earlier behaviour)")
+    parser.add_argument("--decode", choices=["cpu", "gpu"], default="cpu",
+                        help="gpu: decode with NVDEC into GPU memory (the same frames; falls back to cpu when the "
+                             "interpreter cannot)")
+    parser.add_argument("--record", help="JSON file: how the frames of each run were decoded (appended)")
     parser.add_argument("--progress", help="JSON progress file updated while running")
     args = parser.parse_args()
 
@@ -132,10 +175,57 @@ def main() -> None:
     errors: list[str] = []
     sink: queue.Queue = queue.Queue(maxsize=8 * len(cameras))
     stage = None if args.no_gpu_staging or detector.gpu_preparer is None else detector.gpu_preparer.stage
-    threads = [
-        threading.Thread(target=decode_camera, args=(camera, plan[camera.camera_id], sink, stop, errors, stage), daemon=True)
-        for camera in cameras if plan[camera.camera_id]
-    ]
+    decode = args.decode
+    if decode == "gpu":
+        from data_engine import video_gpu
+
+        why_not = video_gpu.available() or (None if detector.gpu_preparer is not None else "the detector does not stage frames")
+        if why_not:
+            print(f"decoding on the CPU: {why_not}", flush=True)
+            decode = "cpu"
+    if decode == "gpu":
+        from data_management.live_gpu import StagedImage
+
+        converter = video_gpu.Nv12ToBgr()
+        templates: dict[tuple[int, int], object] = {}
+        lock = threading.Lock()
+
+        def staged_like(source):
+            """The detector's staged image of a frame that is on the GPU already: its letterbox geometry is the
+            one the detector's own ``stage`` gives a frame of that size."""
+            size = (int(source.shape[0]), int(source.shape[1]))
+            with lock:
+                if size not in templates:
+                    templates[size] = detector.gpu_preparer.stage(np.zeros((*size, 3), np.uint8))
+                template = templates[size]
+            return StagedImage(template.resolution, template.geometry, source, template.size)
+
+        threads = [
+            threading.Thread(target=decode_camera_gpu, daemon=True,
+                             args=(camera, plan[camera.camera_id], sink, stop, errors, converter, staged_like))
+            for camera in cameras if plan[camera.camera_id]
+        ]
+    else:
+        threads = [
+            threading.Thread(target=decode_camera, args=(camera, plan[camera.camera_id], sink, stop, errors, stage), daemon=True)
+            for camera in cameras if plan[camera.camera_id]
+        ]
+    print(f"decoding: {decode}", flush=True)
+    # The GPU decoder's frames are the CPU reader's unless a picture is damaged (video_gpu.ErrorWatch): shards are
+    # written only while no damaged picture has been reported; at the first one this run stops with exit code 3
+    # and the stage reads what is left on the CPU. What was written before is from before any report: the same.
+    watch = video_gpu.ErrorWatch().__enter__() if decode == "gpu" else None
+    damaged = 0
+
+    def record(frames: int) -> None:
+        if not args.record:
+            return
+        path = Path(args.record)
+        held = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {"runs": []}
+        held["runs"].append({"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "decode": decode, "requested": args.decode,
+                             "frames": int(frames), "damaged_pictures_reported": int(damaged)})
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(held, indent=1), encoding="utf-8")
     for thread in threads:
         thread.start()
 
@@ -162,7 +252,7 @@ def main() -> None:
     shard_end = {(cid, s): e for cid, shards in plan.items() for s, e in shards}
     buffers: dict[tuple[str, int], dict] = {}
     done, started, last_report = 0, time.time(), time.time()
-    people = 0
+    people = written = 0
     for poses in detector.infer_batches(batches(), stop):
         ids = meta.popleft()
         if len(ids) != len(poses):
@@ -176,7 +266,14 @@ def main() -> None:
             rows[frame] = (np.asarray(pose.boxes), np.asarray(pose.keypoints))
             people += len(pose.boxes)
             if len(rows) == shard_end[(camera_id, start)] - start:
+                damaged = watch.count() if watch is not None else 0
+                if damaged:
+                    break
                 write_shard(out, camera_id, start, buffers.pop((camera_id, start)))
+                written += len(rows)
+        if damaged:
+            stop.set()
+            break
         done += len(ids)
         now = time.time()
         if now - last_report > 15 or done == total:
@@ -187,6 +284,14 @@ def main() -> None:
             print(json.dumps(status), flush=True)
             if args.progress:
                 Path(args.progress).write_text(json.dumps(status), encoding="utf-8")
+    if watch is not None:
+        damaged = damaged or watch.count()
+        watch.__exit__(None, None, None)
+    record(written)
+    if damaged:
+        print(f"the GPU decoder reported {damaged} damaged picture(s): what a decoder shows for those is not specified, "
+              f"so the rest of this recording has to be read on the CPU ({written} frames written before the report)", flush=True)
+        raise SystemExit(3)
     if errors:
         raise SystemExit("; ".join(errors))
     if buffers:

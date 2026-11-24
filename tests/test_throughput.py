@@ -254,3 +254,66 @@ def test_the_dense_pass_embeds_every_kept_detection_once_and_can_be_continued(tm
     assert np.allclose(norms[state == 1], 1.0, atol=1e-3) and norms[2] == 0
     again = dense.embed_all(workspace, scene, Mean().eval(), tmp_path / "vectors", log=lambda m: None)
     assert again["crops"] == 0 and again["frames"] == 0
+
+
+# --------------------------------------------------------------------------- the GPU decoder's colour conversion (its CPU twin)
+def test_the_colour_table_is_libswscale_for_every_value_and_any_frame():
+    """``video_gpu`` converts NV12 by a table asked of libswscale itself: the table must be what libswscale makes of
+    a frame, whatever the frame (own Y, nearest chroma - no dependence on position or neighbours)."""
+    from data_engine import video_gpu
+
+    rng = np.random.default_rng(5)
+    for width, height in ((96, 64), (132, 72), (2048, 16)):
+        y = rng.integers(0, 256, (height, width), np.uint8)
+        u = rng.integers(0, 256, (height // 2, width // 2), np.uint8)
+        v = rng.integers(0, 256, (height // 2, width // 2), np.uint8)
+        assert np.array_equal(video_gpu.bgr_from_tables(y, u, v), video_gpu.swscale_bgr(y, u, v)), (width, height)
+    blue, green, red = video_gpu.conversion_tables()
+    assert blue.shape == (256, 256) and green.shape == (256, 256, 256) and red.shape == (256, 256)
+    assert tuple(int(table[16, 128] if table.ndim == 2 else table[16, 128, 128]) for table in (blue, green, red)) == (0, 0, 0)
+    assert tuple(int(table[235, 128] if table.ndim == 2 else table[235, 128, 128]) for table in (blue, green, red)) == (255, 255, 255)
+
+
+def test_the_table_conversion_gives_the_decoders_frames_of_an_encoded_clip(tmp_path):
+    """Decoded planes through the table = the BGR frame the CPU decoder (and OpenCV's reader) hands out."""
+    from data_engine import video_gpu
+
+    times = encode_clip(tmp_path / "clip.mp4", frames=12)
+    reference = ExactReader(str(tmp_path / "clip.mp4"), times)
+    with av.open(str(tmp_path / "clip.mp4")) as container:
+        for index, frame in enumerate(container.decode(container.streams.video[0])):
+            planes = [np.frombuffer(p, np.uint8).reshape(p.height, p.line_size)[:, :p.width] for p in frame.planes]
+            assert np.array_equal(video_gpu.bgr_from_tables(*planes), reference.read(index)), index
+    reference.close()
+
+
+def test_gpu_decoding_says_why_it_is_not_available_instead_of_failing():
+    from data_engine import video_gpu
+
+    reason = video_gpu.available()
+    assert reason is None or isinstance(reason, str) and reason  # the engine's own interpreter has no CuPy: a reason
+
+
+def test_the_decoders_damage_reports_are_counted_and_still_reach_the_output(tmp_path):
+    """NVDEC reports a damaged picture only as a printed line; ``ErrorWatch`` counts those lines (child process:
+    it reroutes the process's standard output)."""
+    import subprocess
+
+    script = tmp_path / "watch.py"
+    script.write_text(
+        "import os, sys\n"
+        "from data_engine.video_gpu import ErrorWatch\n"
+        "print('before', flush=True)\n"
+        "with ErrorWatch() as watch:\n"
+        "    print('a line of the worker', flush=True)\n"
+        "    os.write(1, b'Decode Error occurred for picture 0\\nsomething else\\nDecode Error occurred for picture 8\\n')\n"
+        "    first = watch.count()\n"
+        "    os.write(1, b'Decode Error occurred for picture 9\\n')\n"
+        "    second = watch.count()\n"
+        "print('counted', first, second, watch.errors, flush=True)\n", encoding="utf-8")
+    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
+                          env={**__import__("os").environ, "PYTHONPATH": str(__import__("pathlib").Path(recover.__file__).parents[2])})
+    assert done.returncode == 0, done.stderr
+    lines = done.stdout.split("\n")
+    assert "counted 2 3 3" in lines and "a line of the worker" in lines and lines.count("something else") == 1
+    assert sum("Decode Error occurred" in line for line in lines) == 3

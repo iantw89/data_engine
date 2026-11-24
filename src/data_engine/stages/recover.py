@@ -100,6 +100,7 @@ class CropReader:
         self.passes = self.recovered = 0
         self.dirty = False
         self.session: WorkerSession | None = None
+        self.decode: str | None = None  # how the worker decoded, once it ran
 
     def worker(self) -> WorkerSession:
         if self.session is None:
@@ -108,11 +109,14 @@ class CropReader:
                        "--dataset-json", workspace.dataset_json, "--vitpose", self.vitpose,
                        "--margins", ",".join(str(self.margin[side]) for side in ("left", "right", "top", "bottom")),
                        "--decoders", str(int(workspace.site.values.get("throughput", {}).get("decoders", 12))),
-                       "--frames", str(int(workspace.site.values.get("throughput", {}).get("recover_frames", 32)))]
+                       "--frames", str(int(workspace.site.values.get("throughput", {}).get("recover_frames", 32))),
+                       "--decode", str(workspace.site.values.get("throughput", {}).get("decode", "cpu")),
+                       "--gpu-decoders", str(int(workspace.site.values.get("throughput", {}).get("gpu_decoders", 4)))]
             try:
                 self.session = WorkerSession(self.context, command)
             except RuntimeError as exc:
                 raise WorkerFailed(str(exc)) from exc
+            self.decode = "gpu" if self.session.ready.endswith("decoding gpu") else "cpu"
         return self.session
 
     def close(self) -> None:
@@ -460,7 +464,7 @@ def run(context: Context) -> StageResult:
                "still_missing_after_looking": remaining, "stopped_by_pass_limit": result["stopped_by_pass_limit"],
                "kept_from_previous_recovery": kept, "recovered_now": count - kept,
                "people_looked_at_again": len(seed["changed"]) if seed else None,
-               "crops_read_now": reader.read_now,
+               "crops_read_now": reader.read_now, "decode": reader.decode,
                "worker_seconds": round(reader.worker_seconds, 1), "seconds": round(time.time() - started, 1)}
     solved_identity = tracks["identity"][tracks["identity"] >= 0]
     refresh = consider_autofit_refresh(context, scene, arrays, int(len(np.unique(solved_identity))))

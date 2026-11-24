@@ -66,6 +66,8 @@ class Reader:
 
         self.dataset, self.margins, self.decoders, self.legacy_decode = dataset, margins, decoders, legacy_decode
         self.frames = max(1, int(frames))
+        self.gpu_decode, self.gpu_decoders, self._converter = False, 4, None
+        self.watch, self.damaged = None, 0
         self.decode_peaks = decode_peaks
         started = time.perf_counter()
         self.model = GpuViTPose(vitpose)
@@ -73,6 +75,14 @@ class Reader:
         self._times: dict[str, np.ndarray] = {}
         self._frame_times = frame_times
         self._local = threading.local()
+
+    def gpu_feed(self, wanted: dict):
+        from data_engine.video_gpu import GpuFrameFeed, Nv12ToBgr
+
+        if self._converter is None:
+            self._converter = Nv12ToBgr()
+        return GpuFrameFeed(self.dataset, self.times_of, wanted, workers=self.gpu_decoders, queue_items=self.frames,
+                            converter=self._converter)
 
     def stage(self, _camera: str, _frame: int, image: np.ndarray):
         """In a decoding thread: the frame on the GPU (as ``live_gpu``'s ``stage`` does for the detector), so the
@@ -120,6 +130,24 @@ class Reader:
         return out
 
     def process(self, requests: Path, out: Path) -> str:
+        """One request. With GPU decoding: if the decoder reports a damaged picture meanwhile (the one case where
+        its frame may differ from the CPU reader's), the request is read again on the CPU."""
+        if not self.gpu_decode or self.watch is None:
+            return self.read_request(requests, out)
+        before = self.watch.count()
+        seconds = self.read_request(requests, out)
+        damaged = self.watch.count() - before
+        if not damaged:
+            return seconds
+        print(f"the GPU decoder reported {damaged} damaged picture(s): reading this request again on the CPU", flush=True)
+        self.damaged += damaged
+        self.gpu_decode = False
+        try:
+            return self.read_request(requests, out)
+        finally:
+            self.gpu_decode = True
+
+    def read_request(self, requests: Path, out: Path) -> str:
         started = time.perf_counter()
         with np.load(requests) as data:
             names = [str(name) for name in data["cameras"]]
@@ -157,9 +185,13 @@ class Reader:
 
         decoded = 0
         if count:
-            feed = self.legacy_feed(wanted) if self.legacy_decode else \
-                FrameFeed(self.dataset, self.times_of, wanted, workers=self.decoders, queue_items=self.frames,
-                          transform=self.stage)
+            if self.legacy_decode:
+                feed = self.legacy_feed(wanted)
+            elif self.gpu_decode:  # NVDEC: the frame is on the GPU when it is decoded, the same values
+                feed = self.gpu_feed(wanted)
+            else:
+                feed = FrameFeed(self.dataset, self.times_of, wanted, workers=self.decoders, queue_items=self.frames,
+                                 transform=self.stage)
             size = BATCH if self.legacy_decode else self.frames
             try:
                 batch, done, tick = [], 0, time.perf_counter()
@@ -239,6 +271,9 @@ def main() -> int:
     parser.add_argument("--serve", action="store_true", help="answer request files named on stdin until it closes")
     parser.add_argument("--decoders", type=int, default=12, help="decoding threads")
     parser.add_argument("--frames", type=int, default=FRAMES, help="frames gathered before the model runs")
+    parser.add_argument("--decode", choices=["cpu", "gpu"], default="cpu",
+                        help="gpu: decode with NVDEC into GPU memory (the same frames; cpu when the interpreter cannot)")
+    parser.add_argument("--gpu-decoders", type=int, default=4, help="NVDEC sessions side by side")
     parser.add_argument("--legacy-decode", action="store_true", help="decode as before 2026-11-23 (to compare)")
     args = parser.parse_args()
     if not args.serve and not (args.requests and args.out):
@@ -246,6 +281,16 @@ def main() -> int:
 
     reader = Reader(Dataset.load(Path(args.dataset_json)), Path(args.vitpose),
                     tuple(float(v) for v in args.margins.split(",")), args.decoders, args.legacy_decode, args.frames)
+    if args.decode == "gpu" and not args.legacy_decode:
+        from data_engine import video_gpu
+
+        why_not = video_gpu.available()
+        if why_not:
+            print(f"decoding on the CPU: {why_not}", flush=True)
+        else:
+            reader.gpu_decode, reader.gpu_decoders = True, max(1, args.gpu_decoders)
+            reader.watch = video_gpu.ErrorWatch().__enter__()
+    decoding = "gpu" if reader.gpu_decode else "cpu"
     if not args.serve:
         try:
             reader.process(Path(args.requests), Path(args.out))
@@ -253,7 +298,7 @@ def main() -> int:
             print(f"failed: {type(exc).__name__}: {exc}", flush=True)
             return 2
         return 0
-    print(f"READY model loaded in {reader.seconds['model_load']:.1f} s", flush=True)
+    print(f"READY model loaded in {reader.seconds['model_load']:.1f} s; decoding {decoding}", flush=True)
     for line in sys.stdin:
         line = line.strip()
         if not line:
