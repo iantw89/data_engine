@@ -773,9 +773,11 @@ def apply(workspace, task: dict, round_number: int, add) -> tuple[int, bool]:
     for record in info.get("records") or []:
         if record["why"] == "taken_back":
             said = withdraws[0]
-            # "the same person" between tracks that are not tracked at the same time joins identities across a gap,
-            # as a re-identification answer does (stages/solve.py and autofit_hints.py tell by the task type)
-            across = {"task_type": "reidentify", "origin_task_type": TASK_TYPE} if record["kind"] == "same" and not said.get("coexist") else {}
+            # "the same person" joins identities, as a re-identification answer does (stages/solve.py and
+            # autofit_hints.py tell by the task type) - also between tracks that are tracked at the same time: the
+            # crops of a verdict are not views of one moment, and one person tracked twice is an identity link
+            # that the solve makes unless the two are measured apart (experiments/identity_rules/RESULTS.md)
+            across = {"task_type": "reidentify", "origin_task_type": TASK_TYPE} if record["kind"] == "same" else {}
             new = add(workspace, record["kind"], record["a"], record["b"], task, round_number, withdraws=said.get("constraint"), **across,
                       withdraws_statement={"sid": said["sid"], "task": said.get("task"), "kind": said["raw"], "a": said["a"], "b": said["b"]},
                       inconsistency=info.get("item"),

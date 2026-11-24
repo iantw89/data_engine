@@ -301,8 +301,12 @@ def load_constraints(context: Context, scene: Scene) -> tuple[Constraints, dict]
             constraints.machine_ids.append(int(row["id"]))
         elif kind == "same" and a and b:
             constraints.same.append((a, b))
-            if row["detail"].get("task_type") in ("reidentify", "cluster", "person_review"):
-                # joins identities, not detections (a cluster answer rules whole tracks in: tasks/cluster.py)
+            if row["detail"].get("task_type") in ("reidentify", "cluster", "person_review", "inconsistency"):
+                # joins identities, not detections (a cluster answer rules whole tracks in: tasks/cluster.py; a
+                # verdict on an inconsistency is about two tracks, whose crops are not of one moment). Also where
+                # the two tracks are tracked at the same time: "one person tracked twice" is an identity link
+                # that the identity step makes unless they are measured apart - the detections named are not
+                # simultaneous views, so they are no must-link for the association (2026-11-23)
                 constraints.across_time.append(constraints.same[-1])
             if row["detail"].get("despite_apart"):
                 constraints.together.append(constraints.same[-1])

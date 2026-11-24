@@ -119,6 +119,45 @@ def test_a_different_that_a_join_contradicts_is_listed_and_the_one_that_looks_wr
     assert state.find(P10) == state.find(P11) == state.find(P12) and not state.held
 
 
+def test_a_different_taken_back_stops_counting_in_build_people_at_once(workspace):
+    """Before any round: the verdict "this 'different' was wrong" releases the join it held (cluster.state_of)."""
+    index = cluster.load_index(workspace)
+    task = cluster.open_or_next(workspace)
+    answer(workspace, task, {by_track(task)[12]: "in"})
+    wrong = say(workspace, "different", keys(index, P10), keys(index, P11), by="ana")
+    say(workspace, "same", keys(index, P11), keys(index, P12))
+    before = cluster.state_of(workspace, index)
+    assert before.held and frozenset((P10, P11)) in before.apart
+    resolve(workspace, one(workspace, "clash"), "wrong")
+    assert workspace.db.constraint_active(wrong), "the earlier answer is still in the database"
+    after = cluster.state_of(workspace, index)
+    assert frozenset((P10, P11)) not in after.apart and not after.held
+    assert after.find(P10) == after.find(P11) == after.find(P12), "the join it held is made"
+
+
+def test_a_verdicts_same_joins_identities_not_detections(tmp_path):
+    """stages/solve.load_constraints: a "same" recorded by a verdict is an identity link, never a must-link of the
+    association - whatever task type it carries (old verdicts: "inconsistency"; now: "reidentify")."""
+    from types import SimpleNamespace
+
+    from synthetic_scene import SceneBuilder, stationary
+
+    from data_engine.stages import solve as stage
+    from data_engine.workspace import Workspace
+
+    ws = Workspace("z", root=tmp_path)
+    sim = SceneBuilder(60, seed=1)
+    p = sim.add_person(stationary((-100, -50), 60))
+    sim.see(p, ["0", "1"])
+    scene = sim.build()
+    a, b = ([scene.scene.cameras[c].detections.key(int(r))] for c, r in (scene.endpoint(p, "0", 10), scene.endpoint(p, "1", 40)))
+    for task_type in ("inconsistency", "reidentify", "cross_view_match"):
+        ws.db.add_constraint("same", a, b, source="human", round_number=1, detail={"task_type": task_type})
+    constraints, _ = stage.load_constraints(SimpleNamespace(db=ws.db), scene.scene)
+    assert len(constraints.same) == 3 and len(constraints.across_time) == 2
+    ws.db.close()
+
+
 def test_a_join_that_looks_wrong_is_the_suspect_and_taking_it_back_supersedes_it(workspace):
     index = cluster.load_index(workspace)
     say(workspace, "same", keys(index, P10), keys(index, P11))

@@ -401,13 +401,16 @@ def state_of(workspace, index: ClusterIndex, extra_different=(), extra_same=(), 
     """The state of a workspace: applied answers, the screens answered since, and the person reviews no round has
     applied yet (``tasks/review.py``). ``extra_*``: further pairs of track positions, to try a change out.
     ``machine``: with the joins of the audited machine rule on top (``tasks/reid_join.py``: worked out on all of
-    the above, so a reviewer's answer always wins); False: what reviewers said, alone."""
-    from . import reid_join, review
+    the above, so a reviewer's answer always wins); False: what reviewers said, alone.
+    An answer that a verdict on a suspected inconsistency has taken back (``tasks/inconsistency.py``) no longer
+    counts, from the moment of the verdict - the round that supersedes it only makes that durable."""
+    from . import inconsistency, reid_join, review
 
     db = workspace.db
     same, different = [], []
+    withdrawn = inconsistency.pending_withdrawn(db)
     for row in db.constraints():
-        if row.get("source") != "human" or not row["a"] or not row["b"]:
+        if row.get("source") != "human" or not row["a"] or not row["b"] or int(row["id"]) in withdrawn:
             continue
         if row["kind"] in SAME_KINDS:
             tracks = index.tracks_of_keys(workspace, list(row["a"]) + list(row["b"]))

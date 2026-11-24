@@ -224,6 +224,19 @@ each "different" stands, the "same" is held, and Build people keeps holding the 
 The way to say which answer is wrong is the question itself (#876, #877; a third after the next round): choosing
 the wrong one there is the later explicit answer that supersedes it.
 
+## With the section of suspected inconsistencies (`tasks/inconsistency.py`, merged meanwhile)
+
+* A verdict there that takes an answer back counts in Build people at once: `cluster.state_of` leaves out the
+  constraints of `inconsistency.pending_withdrawn` (the round that supersedes them makes it durable).
+* A "same" recorded by a verdict joins identities, like a re-identification or Build-people answer - also between
+  tracks that are tracked at the same time: the crops of a verdict are not views of one moment, and "one person
+  tracked twice" is an identity link the solve makes unless the two are measured apart. `stages/solve.py` treats
+  the task type `inconsistency` as across-time, and a verdict's "same" is always recorded as such.
+* Its list "Joined, but tracked at the same time" is `State.held` minus what a "different" explains, so it follows
+  the new definition. On the retimed felix copy it is empty: all 15 joins still held also have a reviewer's
+  "different" between their two groups and are listed as clashes (10 items) - among them the 8 whose groups are
+  measured 1.3 to 16 m apart. The section does not show that distance (`ClusterIndex.distance` has it).
+
 ## Reproduce
 
     set DATA_ENGINE_CONFIG=C:\data_engine_data\_scratch\identity_rules\golden_site.json
