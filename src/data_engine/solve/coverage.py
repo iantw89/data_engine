@@ -55,10 +55,12 @@ def build_presence(identity: np.ndarray, t: np.ndarray, root: np.ndarray, xyz: n
     ok = np.flatnonzero((identity >= 0) & np.isfinite(root).all(axis=1))
     ok = ok[np.lexsort((t[ok], identity[ok]))]
     times, rows = {}, {}
-    for who in np.unique(identity[ok]):
-        mine = ok[identity[ok] == who]
-        _, first = np.unique(t[mine], return_index=True)  # one entry per instant
-        times[int(who)], rows[int(who)] = t[mine][first].astype(np.int64), mine[first]
+    who_sorted, t_sorted = identity[ok], t[ok]
+    bounds = np.flatnonzero(np.concatenate(([True], who_sorted[1:] != who_sorted[:-1], [True]))) if len(ok) else np.zeros(1, np.int64)
+    for start, end in zip(bounds[:-1].tolist(), bounds[1:].tolist()):
+        mine, when = ok[start:end], t_sorted[start:end]
+        first = np.flatnonzero(np.concatenate(([True], when[1:] != when[:-1])))  # one entry per instant: its first row
+        times[int(who_sorted[start])], rows[int(who_sorted[start])] = when[first].astype(np.int64), mine[first]
     return Presence(times, rows, xyz, root)
 
 
@@ -172,8 +174,12 @@ def view_of(scene: Scene, camera_index: int, t: int, pose: np.ndarray, recipe: d
     if camera.cam is None or scene.native[t, camera_index] < 0:
         return None
     described = scene.workspace.dataset.cameras[camera.camera]
-    width, height = float(described.width), float(described.height)
-    points = project(camera.cam, pose)
+    return view_in(camera.cam, float(described.width), float(described.height), pose, recipe)
+
+
+def view_in(cam, width: float, height: float, pose: np.ndarray, recipe: dict):
+    """``view_of`` for a camera that has a frame at the instant: (box, projected joints) or None."""
+    points = project(cam, pose)
     body = points[5:17]
     inside = np.isfinite(body).all(axis=1) & (body[:, 0] >= 0) & (body[:, 0] < width) & (body[:, 1] >= 0) & (body[:, 1] < height)
     box = keypoint_box(points, recipe["box_margin"])
@@ -201,12 +207,23 @@ class Plan:
     counts: dict = field(default_factory=dict)
 
 
+def hint_views(scene, pose: np.ndarray, cameras: list[int], sizes: list, recipe: dict) -> dict[int, np.ndarray]:
+    """{camera index: box} of a hinted pose in the cameras that should see it (of ``cameras``: those with a frame)."""
+    views = {}
+    for camera_index in cameras:
+        view = view_in(scene.cameras[camera_index].cam, sizes[camera_index][0], sizes[camera_index][1], pose, recipe)
+        if view is not None:
+            views[camera_index] = view[0]
+    return views
+
+
 def plan(scene: Scene, presence: Presence, recipe: dict, min_angle_deg: float,
-         only: set[tuple[int, int]] | None = None, identities: set[int] | None = None) -> Plan:
+         only: set[tuple[int, int]] | None = None, identities: set[int] | None = None,
+         pool: "AcceptPool | None" = None) -> Plan:
     """Cases and crops for the missing instants (``only``: restrict to these (identity, t) - used when a
     later pass looks again around positions that were just recovered; ``identities``: restrict to these
     people - used when only they changed since an earlier recovery)."""
-    cases, jobs = [], []
+    cases, jobs, hinted = [], [], []
     counts = {"missing_instants": 0, "without_hint": 0, "seen_by_fewer_than_2_cameras": 0}
     centers = [camera.cam.center if camera.cam is not None else None for camera in scene.cameras]
     for who, t in missing_instants(presence, scene.T, int(recipe["end_frames"])):
@@ -219,11 +236,17 @@ def plan(scene: Scene, presence: Presence, recipe: dict, min_angle_deg: float,
         if hint is None:
             counts["without_hint"] += 1
             continue
-        views = {}
-        for camera_index in range(len(scene.cameras)):
-            view = view_of(scene, camera_index, t, hint.pose, recipe)
-            if view is not None:
-                views[camera_index] = view[0]
+        hinted.append(hint)
+    # the boxes of every hint in every camera that has a frame then: the costly part, and each hint's own
+    sizes = [(float(scene.workspace.dataset.cameras[camera.camera].width),
+              float(scene.workspace.dataset.cameras[camera.camera].height)) for camera in scene.cameras]
+    items = [(hint.pose, [index for index, camera in enumerate(scene.cameras)
+                          if camera.cam is not None and scene.native[hint.t, index] >= 0]) for hint in hinted]
+    found = pool.views(items, sizes, recipe) if pool is not None else None
+    if found is None:
+        found = [hint_views(scene, pose, cameras, sizes, recipe) for pose, cameras in items]
+    for hint, views in zip(hinted, found):
+        t = hint.t
         cameras = sorted(views)
         directions = {c: (centers[c] - hint.root) / np.linalg.norm(centers[c] - hint.root) for c in cameras}
         wide = any(np.degrees(np.arccos(np.clip(directions[a] @ directions[b], -1, 1))) >= min_angle_deg
@@ -401,89 +424,158 @@ class Recovered:
     rejected: list = field(default_factory=list)
 
 
+def accept_case(scene, item: dict, geometry: dict, recipe: dict, ranges: np.ndarray) -> dict:
+    """One case: which reads are the person, their triangulation, and the gate. ``item`` holds everything the
+    case needs (``accept`` builds it), so cases can be judged in any order and in other processes; ``scene`` only
+    gives the cameras (``.cameras[i].index`` and ``.cam``). Returns ``{"reason": ...}`` and what belongs to it."""
+    others_xyz, others_root = item["others_xyz"], item["others_root"]
+    reads, dropped = [], 0
+    for job, camera_index, hint_box, pose, box in item["jobs"]:
+        if not np.isfinite(pose).all():
+            continue
+        camera = scene.cameras[camera_index]
+        follows_hint = keypoint_agreement(camera.cam, project(camera.cam, item["pose"]), pose, hint_box,
+                                          geometry["joint_peak"])
+        # Competitor rule: another measured person overlaps the hint box and the pose follows them at least as well.
+        overlap, follows_other = 0.0, 0.0
+        for other_xyz in others_xyz:
+            other_points = project(camera.cam, other_xyz)
+            other_box = keypoint_box(other_points, recipe["box_margin"])
+            if other_box is None:
+                continue
+            iou = box_iou(hint_box, other_box)
+            overlap = max(overlap, iou)
+            if iou > 0.1:
+                follows_other = max(follows_other, keypoint_agreement(camera.cam, other_points, pose, hint_box,
+                                                                      geometry["joint_peak"]))
+        if overlap >= recipe["competitor_iou"] and follows_other >= follows_hint:
+            dropped += 1
+            continue
+        reads.append(Read(camera.index, pose, box, job))
+    if len({read.camera for read in reads}) < 2:
+        return {"reason": "crops follow another person" if dropped else "no pose read in two cameras"}
+    found = consistent_set(scene, reads, geometry, recipe, item["root"])
+    if found is None:
+        return {"reason": "no consistent pose in two cameras"}
+    xyz, root = found["xyz"], found["root"]
+    worst = np.nanmax(np.where(found["used"], found["residual"], np.nan), axis=0) if found["used"].any() else np.zeros(17)
+    bad = sum(1 for (a, b), (low, high) in zip(BONES, ranges)
+              if np.isfinite(xyz[a, 0]) and np.isfinite(xyz[b, 0]) and not low <= np.linalg.norm(xyz[a] - xyz[b]) <= high)
+    other_distance = min((float(np.linalg.norm(other[:2] - root[:2])) for other in others_root), default=np.inf)
+    features = {"cameras": len(found["reads"]), "body_joints": int(np.isfinite(xyz[5:17, 0]).sum()),
+                "median_residual_px": float(np.nanmedian(worst)) if np.isfinite(worst).any() else np.inf,
+                "bad_bones": bad, "hint_distance_in": float(np.linalg.norm(root[:2] - item["root"][:2])),
+                "weakest_view_peak": float(min(read.keypoints[5:17, 2].mean() for read in found["reads"])),
+                "other_identity_in": other_distance, "hint_kind": item["kind"], "hint_frames": item["distance"]}
+    accepted = tier(features, recipe)
+    if accepted is None:
+        name = "A" if features["cameras"] >= recipe["tiers"]["A"]["min_cameras"] else "B"
+        return {"reason": "rejected by the acceptance gate", "features": features,
+                "failed": failed_gates(features, recipe, name), "tier_tried": name, "root": root, "xyz": xyz}
+    per_camera = np.full(len(scene.cameras), -1, np.int64)
+    for read in found["reads"]:
+        per_camera[read.camera] = read.job
+    return {"reason": "accepted", "xyz": xyz, "used": found["used"], "residual": found["residual"], "root": root,
+            "tier": accepted, "jobs": per_camera}
+
+
+# Judging cases in other processes (``AcceptPool``): each process is given the cameras once.
+_POOL_SCENE = None
+
+
+def _pool_start(cams: list) -> None:
+    from types import SimpleNamespace
+
+    global _POOL_SCENE
+    _POOL_SCENE = SimpleNamespace(cameras=[SimpleNamespace(index=index, cam=cam) for index, cam in enumerate(cams)])
+
+
+def _pool_views(task: tuple) -> list[dict]:
+    items, sizes, recipe = task
+    return [hint_views(_POOL_SCENE, pose, cameras, sizes, recipe) for pose, cameras in items]
+
+
+def _pool_cases(task: tuple) -> list[dict]:
+    items, geometry, recipe, ranges = task
+    return [accept_case(_POOL_SCENE, item, geometry, recipe, ranges) for item in items]
+
+
+class AcceptPool:
+    """Processes that judge the cases of a pass side by side. A case depends on nothing but its own reads and
+    the measured people of its instant, so the outcome is the same as one after the other, in the same order.
+    The processes are daemons of this one; ``close`` ends them."""
+
+    def __init__(self, scene: Scene, processes: int, *, chunk: int = 48, at_least: int = 192):
+        import multiprocessing
+
+        self.chunk, self.at_least = int(chunk), int(at_least)
+        self.pool = multiprocessing.get_context("spawn").Pool(
+            int(processes), initializer=_pool_start, initargs=([camera.cam for camera in scene.cameras],))
+
+    def judge(self, items: list[dict], geometry: dict, recipe: dict, ranges: np.ndarray) -> list[dict] | None:
+        """The outcome of every case in order, or None when there are too few to be worth handing out."""
+        if len(items) < self.at_least:
+            return None
+        tasks = [(items[start:start + self.chunk], geometry, recipe, ranges) for start in range(0, len(items), self.chunk)]
+        return [outcome for part in self.pool.imap(_pool_cases, tasks) for outcome in part]
+
+    def views(self, items: list, sizes: list, recipe: dict) -> list[dict] | None:
+        """``hint_views`` of every (pose, cameras) in order, or None when there are too few to hand out."""
+        if len(items) < self.at_least:
+            return None
+        tasks = [(items[start:start + 4 * self.chunk], sizes, recipe) for start in range(0, len(items), 4 * self.chunk)]
+        return [views for part in self.pool.imap(_pool_views, tasks) for views in part]
+
+    def close(self) -> None:
+        if self.pool is not None:
+            self.pool.terminate()
+            self.pool.join()
+            self.pool = None
+
+
 def accept(scene: Scene, presence: Presence, tr_identity: np.ndarray, tr_t: np.ndarray, the_plan: Plan,
            keypoints: np.ndarray, boxes: np.ndarray, geometry: dict, recipe: dict,
-           ranges: np.ndarray | None = None) -> Recovered:
+           ranges: np.ndarray | None = None, pool: AcceptPool | None = None) -> Recovered:
     """Triangulate and gate every case. ``keypoints`` (J, 17, 3) and ``boxes`` (J, 4) are what the pose model
-    read for each job (NaN where it did not run). ``ranges``: plausible bone lengths (default: from ``presence``)."""
+    read for each job (NaN where it did not run). ``ranges``: plausible bone lengths (default: from ``presence``).
+    ``pool``: judge the cases in its processes (the same outcome, sooner)."""
     measured_at: dict[int, list[int]] = {}
-    for row in np.flatnonzero((tr_identity >= 0) & np.isfinite(presence.root).all(axis=1)):
+    asked = np.isin(tr_t, np.unique(the_plan.t)) if len(the_plan.t) else np.zeros(len(tr_t), bool)
+    for row in np.flatnonzero(asked & (tr_identity >= 0) & np.isfinite(presence.root).all(axis=1)):
         measured_at.setdefault(int(tr_t[row]), []).append(int(row))
     ranges = bone_ranges(presence.xyz) if ranges is None else ranges
     jobs_of: dict[int, list[int]] = {}
     for job, case in enumerate(the_plan.job_case):
         jobs_of.setdefault(int(case), []).append(job)
-    out = Recovered()
-    reasons = {"no pose read in two cameras": 0, "crops follow another person": 0, "no consistent pose in two cameras": 0,
-               "rejected by the acceptance gate": 0, "accepted": 0}
+    items = []
     for case in range(len(the_plan.t)):
         who, t = int(the_plan.identity[case]), int(the_plan.t[case])
         others = [row for row in measured_at.get(t, []) if int(tr_identity[row]) != who]
-        reads, dropped = [], 0
-        for job in jobs_of.get(case, []):
-            pose = keypoints[job].astype(np.float64)
-            if not np.isfinite(pose).all():
-                continue
-            camera = scene.cameras[int(the_plan.job_camera[job])]
-            hint_box = the_plan.job_box[job].astype(np.float64)
-            follows_hint = keypoint_agreement(camera.cam, project(camera.cam, the_plan.pose[case]), pose, hint_box,
-                                              geometry["joint_peak"])
-            # Competitor rule: another measured person overlaps the hint box and the pose follows them at least as well.
-            overlap, follows_other = 0.0, 0.0
-            for row in others:
-                other_points = project(camera.cam, presence.xyz[row].astype(np.float64))
-                other_box = keypoint_box(other_points, recipe["box_margin"])
-                if other_box is None:
-                    continue
-                iou = box_iou(hint_box, other_box)
-                overlap = max(overlap, iou)
-                if iou > 0.1:
-                    follows_other = max(follows_other, keypoint_agreement(camera.cam, other_points, pose, hint_box,
-                                                                          geometry["joint_peak"]))
-            if overlap >= recipe["competitor_iou"] and follows_other >= follows_hint:
-                dropped += 1
-                continue
-            reads.append(Read(camera.index, pose, boxes[job].astype(np.float64), job))
-        if len({read.camera for read in reads}) < 2:
-            reason = "crops follow another person" if dropped else "no pose read in two cameras"
-            reasons[reason] += 1
-            out.rejected.append({"case": case, "reason": reason})
+        items.append({
+            "pose": the_plan.pose[case], "root": the_plan.root[case], "kind": int(the_plan.kind[case]),
+            "distance": int(the_plan.distance[case]),
+            "others_xyz": [presence.xyz[row].astype(np.float64) for row in others],
+            "others_root": [presence.root[row] for row in others],
+            "jobs": [(job, int(the_plan.job_camera[job]), the_plan.job_box[job].astype(np.float64),
+                      keypoints[job].astype(np.float64), boxes[job].astype(np.float64)) for job in jobs_of.get(case, [])]})
+    outcomes = pool.judge(items, geometry, recipe, ranges) if pool is not None else None
+    if outcomes is None:
+        outcomes = [accept_case(scene, item, geometry, recipe, ranges) for item in items]
+    out = Recovered()
+    reasons = {"no pose read in two cameras": 0, "crops follow another person": 0, "no consistent pose in two cameras": 0,
+               "rejected by the acceptance gate": 0, "accepted": 0}
+    for case, outcome in enumerate(outcomes):
+        reasons[outcome["reason"]] += 1
+        if outcome["reason"] != "accepted":
+            out.rejected.append({"case": case, **outcome})
             continue
-        found = consistent_set(scene, reads, geometry, recipe, the_plan.root[case])
-        if found is None:
-            reasons["no consistent pose in two cameras"] += 1
-            out.rejected.append({"case": case, "reason": "no consistent pose in two cameras"})
-            continue
-        xyz, root = found["xyz"], found["root"]
-        worst = np.nanmax(np.where(found["used"], found["residual"], np.nan), axis=0) if found["used"].any() else np.zeros(17)
-        bad = sum(1 for (a, b), (low, high) in zip(BONES, ranges)
-                  if np.isfinite(xyz[a, 0]) and np.isfinite(xyz[b, 0]) and not low <= np.linalg.norm(xyz[a] - xyz[b]) <= high)
-        other_distance = min((float(np.linalg.norm(presence.root[row][:2] - root[:2])) for row in others), default=np.inf)
-        features = {"cameras": len(found["reads"]), "body_joints": int(np.isfinite(xyz[5:17, 0]).sum()),
-                    "median_residual_px": float(np.nanmedian(worst)) if np.isfinite(worst).any() else np.inf,
-                    "bad_bones": bad, "hint_distance_in": float(np.linalg.norm(root[:2] - the_plan.root[case][:2])),
-                    "weakest_view_peak": float(min(read.keypoints[5:17, 2].mean() for read in found["reads"])),
-                    "other_identity_in": other_distance, "hint_kind": int(the_plan.kind[case]),
-                    "hint_frames": int(the_plan.distance[case])}
-        accepted = tier(features, recipe)
-        if accepted is None:
-            reasons["rejected by the acceptance gate"] += 1
-            name = "A" if features["cameras"] >= recipe["tiers"]["A"]["min_cameras"] else "B"
-            out.rejected.append({"case": case, "reason": "rejected by the acceptance gate", "features": features,
-                                 "failed": failed_gates(features, recipe, name), "tier_tried": name,
-                                 "root": root, "xyz": xyz})
-            continue
-        reasons["accepted"] += 1
-        per_camera = np.full(len(scene.cameras), -1, np.int64)
-        for read in found["reads"]:
-            per_camera[read.camera] = read.job
         out.case.append(case)
-        out.xyz.append(xyz)
-        out.used.append(found["used"])
-        out.residual.append(found["residual"])
-        out.root.append(root)
-        out.tier.append(accepted)
-        out.jobs.append(per_camera)
+        out.xyz.append(outcome["xyz"])
+        out.used.append(outcome["used"])
+        out.residual.append(outcome["residual"])
+        out.root.append(outcome["root"])
+        out.tier.append(outcome["tier"])
+        out.jobs.append(outcome["jobs"])
     out.reasons = reasons
     return out
 
@@ -540,7 +632,8 @@ def nearest_component(identity: np.ndarray, t: np.ndarray, component: np.ndarray
 
 def recover_iteratively(scene: Scene, identity: np.ndarray, t: np.ndarray, root: np.ndarray, xyz: np.ndarray,
                         read, geometry: dict, recipe: dict, log=print, *, seed: dict | None = None,
-                        seed_rejected: dict | None = None, only_identities: set[int] | None = None) -> dict:
+                        seed_rejected: dict | None = None, only_identities: set[int] | None = None,
+                        pool: "AcceptPool | None" = None) -> dict:
     """Recover positions pass after pass, each pass looking around what the previous one found.
 
     A pass can only look where a known pose is at most ``reach_frames`` away. Every accepted recovery is
@@ -583,14 +676,15 @@ def recover_iteratively(scene: Scene, identity: np.ndarray, t: np.ndarray, root:
     for number in range(first_pass, first_pass + (int(recipe["max_passes"]) if limit_to is None or limit_to else 0)):
         presence = build_presence(known_identity, known_t, known_root, known_xyz)
         the_plan = plan(scene, presence, recipe, geometry["min_ray_angle_deg"], only=only,
-                        identities=limit_to if number == first_pass else None)
+                        identities=limit_to if number == first_pass else None, pool=pool)
         if first_counts is None:
             first_counts = dict(the_plan.counts)
         if not len(the_plan.t):
             exhausted = True
             break
         keypoints, boxes = read(the_plan)
-        result = accept(scene, presence, known_identity, known_t, the_plan, keypoints, boxes, geometry, recipe, ranges)
+        result = accept(scene, presence, known_identity, known_t, the_plan, keypoints, boxes, geometry, recipe, ranges,
+                        pool=pool)
         for record in result.rejected:
             case = record["case"]
             key = (int(the_plan.identity[case]), int(the_plan.t[case]))

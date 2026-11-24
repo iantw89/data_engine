@@ -37,6 +37,77 @@ def run_worker(context: Context, command: list[str], *, cwd: Path | None = None)
     return int(completed.returncode)
 
 
+class WorkerSession:
+    """A worker that stays up and answers one request after the other - for a stage that asks many times (the
+    recovery: once per pass) and should not pay for the worker's start, its model and its engine each time.
+
+    The worker is started like ``run_worker``'s (same environment, output to the stage log). It says ``READY ...``
+    when it can take requests; a request is one JSON line on its stdin; it answers with a line ``RESULT ok ...`` or
+    ``RESULT failed ...``. It ends when its stdin closes, so it cannot outlive this process; ``close`` ends it."""
+
+    def __init__(self, context: Context, command: list[str], *, cwd: Path | None = None):
+        self.context = context
+        log_path = context.workspace.path("logs", f"{context.stage}.log")
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1",
+               "PYTHONPATH": os.pathsep.join(p for p in (str(SRC), os.environ.get("PYTHONPATH", "")) if p)}
+        self.log = open(log_path, "a", encoding="utf-8")
+        self.log.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} round {context.round}: "
+                       f"{' '.join(str(c) for c in command)}\n")
+        self.log.flush()
+        self.process = subprocess.Popen([str(c) for c in command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, env=env, cwd=str(cwd) if cwd else None,
+                                        text=True, encoding="utf-8", errors="replace", bufsize=1)
+        self.requests = 0
+        if self._until("READY") is None:
+            code = self.close()
+            raise RuntimeError(f"worker did not start (exit code {code}): {log_tail(context)}")
+
+    def _until(self, prefix: str) -> str | None:
+        """Copy the worker's lines to the log until one starts with ``prefix``; None when the worker ended first."""
+        for line in self.process.stdout:
+            self.log.write(line)
+            self.log.flush()
+            if line.startswith(prefix):
+                return line[len(prefix):].strip()
+        return None
+
+    def request(self, payload: dict) -> tuple[bool, str]:
+        """(succeeded, what the worker said). A worker that died is ``(False, ...)`` with the end of its log."""
+        import json
+
+        try:
+            self.process.stdin.write(json.dumps(payload) + "\n")
+            self.process.stdin.flush()
+        except (OSError, ValueError):
+            return False, f"worker is gone: {log_tail(self.context)}"
+        self.requests += 1
+        answer = self._until("RESULT")
+        if answer is None:
+            return False, f"worker ended without an answer (exit code {self.process.wait()}): {log_tail(self.context)}"
+        state, _, rest = answer.partition(" ")
+        return state == "ok", rest
+
+    def close(self) -> int:
+        if self.process is None:
+            return 0
+        try:
+            self.process.stdin.close()
+        except OSError:
+            pass
+        try:
+            for line in self.process.stdout:
+                self.log.write(line)
+            code = self.process.wait(timeout=120)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            code = self.process.wait()
+        self.log.write(f"=== exit code {code} after {self.requests} requests\n")
+        self.log.close()
+        self.process = None
+        return int(code)
+
+
 def log_tail(context: Context, lines: int = 6) -> str:
     path = context.workspace.path("logs", f"{context.stage}.log")
     try:

@@ -44,7 +44,7 @@ from ..solve import coverage
 from ..solve.identity import links_between_identities
 from ..solve.scene import load_scene
 from ..workspace import file_sha256, stable_hash
-from .ingest import WORKERS, log_tail, run_worker
+from .ingest import WORKERS, WorkerSession, log_tail
 
 REASONS = ("no pose read in two cameras", "crops follow another person", "no consistent pose in two cameras",
            "rejected by the acceptance gate")
@@ -69,13 +69,24 @@ class WorkerFailed(RuntimeError):
     pass
 
 
+def key_bytes(keys: np.ndarray) -> list[bytes]:
+    """One hashable per row of (n, 6) int64 keys (the row's bytes): what the cache is looked up by."""
+    raw = np.ascontiguousarray(keys, np.int64).tobytes()
+    width = 8 * keys.shape[1] if keys.ndim == 2 else 48
+    return [raw[start:start + width] for start in range(0, len(raw), width)]
+
+
 class CropReader:
-    """Reads the crops of a plan: from the cache where this exact crop was read before, else with the worker."""
+    """Reads the crops of a plan: from the cache where this exact crop was read before, else with the worker.
+
+    The worker (``workers/recover_trt.py --serve``) is started at the first crop that is not cached and stays up
+    for all the passes of the stage: its model and TensorRT engine are loaded once. ``close()`` ends it."""
 
     def __init__(self, context: Context, camera_names: list[str], vitpose: Path, model_sha: str, margin: dict):
         self.context, self.names, self.vitpose, self.model_sha, self.margin = context, camera_names, vitpose, model_sha, margin
         self.path = context.workspace.path("recovered", "poses_cache.npz")
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.count = 0  # rows of the cache in use; the arrays grow by doubling
         self.keys = np.zeros((0, 6), np.int64)
         self.keypoints = np.zeros((0, 17, 3), np.float32)
         self.box = np.zeros((0, 4), np.float32)
@@ -83,10 +94,44 @@ class CropReader:
             with np.load(self.path, allow_pickle=False) as data:
                 if str(data["model_sha256"]) == model_sha:
                     self.keys, self.keypoints, self.box = data["keys"], data["keypoints"], data["box"]
-        self.slot = {tuple(int(v) for v in key): index for index, key in enumerate(self.keys)}
+                    self.count = len(self.keys)
+        self.slot = {key: index for index, key in enumerate(key_bytes(self.keys))}
         self.read_now = self.worker_seconds = 0
         self.passes = self.recovered = 0
         self.dirty = False
+        self.session: WorkerSession | None = None
+
+    def worker(self) -> WorkerSession:
+        if self.session is None:
+            workspace = self.context.workspace
+            command = [workspace.site.interpreter("data_management"), WORKERS / "recover_trt.py", "--serve",
+                       "--dataset-json", workspace.dataset_json, "--vitpose", self.vitpose,
+                       "--margins", ",".join(str(self.margin[side]) for side in ("left", "right", "top", "bottom")),
+                       "--decoders", str(int(workspace.site.values.get("throughput", {}).get("decoders", 12)))]
+            try:
+                self.session = WorkerSession(self.context, command)
+            except RuntimeError as exc:
+                raise WorkerFailed(str(exc)) from exc
+        return self.session
+
+    def close(self) -> None:
+        if self.session is not None:
+            self.session.close()
+            self.session = None
+
+    def append(self, keys: np.ndarray, keypoints: np.ndarray, boxes: np.ndarray) -> None:
+        need = self.count + len(keys)
+        if need > len(self.keys):
+            size = max(need, 2 * len(self.keys), 1024)
+            for name, width in (("keys", (6,)), ("keypoints", (17, 3)), ("box", (4,))):
+                old = getattr(self, name)
+                new = np.zeros((size, *width), old.dtype)
+                new[:self.count] = old[:self.count]
+                setattr(self, name, new)
+        self.keys[self.count:need], self.keypoints[self.count:need], self.box[self.count:need] = keys, keypoints, boxes
+        for offset, key in enumerate(key_bytes(keys)):
+            self.slot[key] = self.count + offset
+        self.count = need
 
     def progress(self, message: str) -> None:
         """What the stage is doing now, for the dashboard (the number of passes is not known in advance)."""
@@ -105,7 +150,7 @@ class CropReader:
 
     def __call__(self, plan: coverage.Plan) -> tuple[np.ndarray, np.ndarray]:
         keys = job_keys(plan)
-        slot = np.array([self.slot.get(tuple(int(v) for v in key), -1) for key in keys], np.int64)
+        slot = np.fromiter((self.slot.get(key, -1) for key in key_bytes(keys)), np.int64, len(keys))
         keypoints = np.full((len(keys), 17, 3), np.nan, np.float32)
         boxes = np.full((len(keys), 4), np.nan, np.float32)
         known = slot >= 0
@@ -117,25 +162,18 @@ class CropReader:
             results.unlink(missing_ok=True)
             np.savez(requests, cameras=np.array(self.names), camera=plan.job_camera[pending],
                      frame=plan.job_frame[pending], box=plan.job_box[pending])
-            command = [workspace.site.interpreter("data_management"), WORKERS / "recover_trt.py", "--dataset-json",
-                       workspace.dataset_json, "--requests", requests, "--vitpose", self.vitpose, "--out", results,
-                       "--margins", ",".join(str(self.margin[side]) for side in ("left", "right", "top", "bottom"))]
             self.context.log(f"reading {len(pending)} crops ({int(known.sum())} already cached)")
             self.progress(f"pass {self.passes + 1}: reading {len(pending)} crops")
             started = time.time()
-            code = run_worker(self.context, command)
+            succeeded, said = self.worker().request({"requests": str(requests), "out": str(results)})
             self.worker_seconds += time.time() - started
-            if code != 0 or not results.is_file():
-                raise WorkerFailed(f"recover worker exited with code {code}: {log_tail(self.context)}")
+            if not succeeded or not results.is_file():
+                self.close()
+                raise WorkerFailed(f"recover worker failed: {said or log_tail(self.context)}")
             with np.load(results) as data:
                 keypoints[pending], boxes[pending] = data["keypoints"], data["box"]
             read = pending[np.isfinite(keypoints[pending]).all(axis=(1, 2))]
-            base = len(self.keys)
-            self.keys = np.concatenate([self.keys, keys[read]])
-            self.keypoints = np.concatenate([self.keypoints, keypoints[read]])
-            self.box = np.concatenate([self.box, boxes[read]])
-            for offset, key in enumerate(keys[read]):
-                self.slot[tuple(int(v) for v in key)] = base + offset
+            self.append(keys[read], keypoints[read], boxes[read])
             self.read_now += int(len(pending))
             self.dirty = True
             requests.unlink(missing_ok=True)
@@ -144,8 +182,8 @@ class CropReader:
 
     def save(self) -> None:
         if self.dirty:
-            np.savez_compressed(self.path, model_sha256=np.array(self.model_sha), keys=self.keys,
-                                keypoints=self.keypoints, box=self.box)
+            np.savez_compressed(self.path, model_sha256=np.array(self.model_sha), keys=self.keys[:self.count],
+                                keypoints=self.keypoints[:self.count], box=self.box[:self.count])
             self.dirty = False
 
 
@@ -389,14 +427,21 @@ def run(context: Context) -> StageResult:
               "vitpose_onnx": str(vitpose), "vitpose_onnx_source": pose.source, "vitpose_onnx_sha256": model_sha}
     reader = CropReader(context, [camera.camera for camera in scene.cameras], vitpose, model_sha, recipe["box_margin"])
     started = time.time()
+    processes = int(site.values.get("throughput", {}).get("accept_processes", 1))
+    # nothing to look at when a continued recovery has nobody whose tracks were joined: no processes then
+    pool = coverage.AcceptPool(scene, processes) if processes > 1 and (seed is None or seed["changed"]) else None
     try:
         result = coverage.recover_iteratively(
             scene, tracks["identity"].astype(np.int64), tracks["t"].astype(np.int64), tracks["root"], tracks["xyz"],
             reader, geometry, recipe, log=reader.note, seed=seed["arrays"] if seed else None,
-            seed_rejected=seed["rejected"] if seed else None, only_identities=seed["changed"] if seed else None)
+            seed_rejected=seed["rejected"] if seed else None, only_identities=seed["changed"] if seed else None, pool=pool)
     except WorkerFailed as exc:
         reader.save()
         return StageResult(status="failed", inputs=inputs, message=str(exc))
+    finally:
+        reader.close()
+        if pool is not None:
+            pool.close()
     reader.save()
     arrays = result["arrays"]
     signatures["positions"] = coverage.positions_signature(arrays["t"], arrays["root"])

@@ -229,8 +229,9 @@ def extract_embeddings(workspace, *, stride: int = 5, cameras: Iterable[str] | N
                        backend: tuple | None = None, log: Callable[[str], None] = print) -> Path:
     """Embed every kept detection on every ``stride``-th native frame (or on ``frames[camera]`` when given).
 
-    One sequential decoding pass per camera; resumable per camera (an existing file with the same model and
-    row set is kept). ``out_dir`` defaults to ``<workspace>/reid``. ``backend`` optionally replaces the default
+    Camera after camera, resumable per camera (an existing file with the same model and row set is kept). Only
+    the wanted frames are decoded, many stretches side by side (``video.FrameFeed``; the site's
+    ``throughput.decoders`` threads), and a frame's crops are prepared in the thread that decoded it. ``out_dir`` defaults to ``<workspace>/reid``. ``backend`` optionally replaces the default
     OSNet with ``(model, meta, prepare(image_bgr, box) -> array | None, dim)``; ``meta`` needs ``weights_sha256``.
     Returns the output directory.
     """
@@ -264,26 +265,33 @@ def extract_embeddings(workspace, *, stride: int = 5, cameras: Iterable[str] | N
                     log(f"{camera}: up to date ({len(rows)} rows)")
                     continue
         order_frames = np.unique(frame_of_row[rows])
-        by_frame = {int(f): rows[frame_of_row[rows] == f] for f in order_frames}
+        by_order = rows[np.argsort(frame_of_row[rows], kind="stable")]  # rows frame by frame, in row order within one
+        cuts = np.flatnonzero(np.diff(frame_of_row[by_order])) + 1
+        by_frame = {int(frame_of_row[part[0]]): part for part in np.split(by_order, cuts)} if len(by_order) else {}
         embeddings = np.zeros((len(rows), dim), dtype=np.float16)
         position = {int(r): i for i, r in enumerate(rows)}
         valid = np.zeros(len(rows), dtype=bool)
         q: queue.Queue = queue.Queue(maxsize=3)
-        timings = {"decode_s": 0.0}
+
+        def prepared(_camera: str, frame: int, image: np.ndarray):
+            """The crops of one frame, in the thread that decoded it: (rows, arrays)."""
+            found = [(int(r), prepare(image, det.boxes[r, :4])) for r in by_frame[frame]]
+            return [r for r, x in found if x is not None], [x for _, x in found if x is not None]
 
         def producer():
+            from .video import FrameFeed, times_lookup
+
             try:
-                t0 = time.time()
                 chunk_rows, chunk_x = [], []
-                for frame, image in _frame_iterator(workspace, camera, order_frames):
-                    timings["decode_s"] = time.time() - t0
-                    for r in by_frame[frame]:
-                        x = prepare(image, det.boxes[r, :4])
-                        if x is not None:
-                            chunk_rows.append(int(r)); chunk_x.append(x)
-                    while len(chunk_rows) >= batch:
-                        q.put((chunk_rows[:batch], np.stack(chunk_x[:batch])))
-                        chunk_rows, chunk_x = chunk_rows[batch:], chunk_x[batch:]
+                decoders = int(workspace.site.values.get("throughput", {}).get("decoders", 12))
+                with FrameFeed(workspace.dataset, times_lookup(workspace.path("frame_index")), {camera: order_frames},
+                               workers=decoders, transform=prepared) as feed:
+                    for _, _, (frame_rows, frame_x) in feed:
+                        chunk_rows += frame_rows
+                        chunk_x += frame_x
+                        while len(chunk_rows) >= batch:
+                            q.put((chunk_rows[:batch], np.stack(chunk_x[:batch])))
+                            chunk_rows, chunk_x = chunk_rows[batch:], chunk_x[batch:]
                 if chunk_rows:
                     q.put((chunk_rows, np.stack(chunk_x)))
                 q.put(None)

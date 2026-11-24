@@ -35,6 +35,12 @@ SITE_DEFAULTS: dict[str, Any] = {
     # (web/app.py: conduct), one round at a time on this machine. False: a dataset then waits at "engine" until an
     # admin presses "Run next round". What a round may use stays with hold_stages.
     "auto_rounds": True,
+    # How much of the machine the engine's heavy passes take. None of these changes a result - only how soon it
+    # is there and how much memory is held meanwhile (docs/DESIGN.md, 2026-11-23).
+    #   decoders          threads that decode video side by side (recovery, re-id crops); each holds one 9.4 MB
+    #                     frame of a 2048x1536 recording, plus 16 to 64 queued items
+    #   accept_processes  processes that judge the recovery's cases side by side (about 0.2 GB each); 1 = none
+    "throughput": {"decoders": 12, "accept_processes": 6},
     # Where per-dataset workspaces live (state database, detections, manifests, task media).
     "data_root": r"C:\data_engine_data",
     "repos": {

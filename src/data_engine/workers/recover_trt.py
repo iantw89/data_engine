@@ -10,15 +10,22 @@ Output ``--out``: npz with ``keypoints_first`` and ``keypoints`` (J, 17, 3: x, y
 the image, heatmap peak - exactly as the detector stage stores them) and ``box`` (J, 4) the second box.
 Requests whose frame could not be read keep NaN.
 
-Frames are decoded once, in order, one thread per camera (random access costs about 0.75 s a frame).
+``--serve``: stay alive and answer one request file after the other (the recover stage asks once per pass,
+dozens of times): each line on stdin is a JSON object ``{"requests": path, "out": path}``; the answer is a line
+``RESULT ok <seconds>`` or ``RESULT failed <why>`` on stdout. The model is loaded once. The worker ends when
+stdin closes - so it never outlives the engine process that started it.
+
+Frames: only the wanted ones are decoded, from the key frame before each (``data_engine.video.FrameFeed``,
+``--decoders`` threads side by side); the pixels are those of ``ExactFrameReader``, byte for byte. What a pose
+is does not depend on the order or the grouping of the frames.
 """
 
 from __future__ import annotations
 
 import argparse
-import queue
+import json
+import os
 import sys
-import threading
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -28,8 +35,9 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from data_engine.dataset import Dataset  # noqa: E402
+from data_engine.video import FrameFeed  # noqa: E402
 
-BATCH = 8
+BATCH = 8  # frames per upload (the limit of GpuViTPose.upload); crops go to the model in its own batches
 
 
 def second_box(keypoints: np.ndarray, box: np.ndarray, margins: tuple[float, float, float, float],
@@ -45,67 +53,30 @@ def second_box(keypoints: np.ndarray, box: np.ndarray, margins: tuple[float, flo
     return np.array([x1 - left * height, y1 - top * height, x2 + right * height, y2 + bottom * height], np.float32)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--dataset-json", required=True)
-    parser.add_argument("--requests", required=True)
-    parser.add_argument("--vitpose", required=True)
-    parser.add_argument("--out", required=True)
-    parser.add_argument("--margins", default="0.10,0.10,0.13,0.14")
-    args = parser.parse_args()
+class Reader:
+    """The model and everything that stays between requests."""
 
-    from data_management.frame_index import ExactFrameReader
-    from data_management.live_vitpose import GpuViTPose, decode_peaks
+    def __init__(self, dataset: Dataset, vitpose: Path, margins: tuple[float, float, float, float], decoders: int,
+                 legacy_decode: bool = False):
+        from data_management.frame_index import frame_times
+        from data_management.live_vitpose import GpuViTPose, decode_peaks
 
-    dataset = Dataset.load(Path(args.dataset_json))
-    margins = tuple(float(v) for v in args.margins.split(","))
-    with np.load(args.requests) as data:
-        names = [str(name) for name in data["cameras"]]
-        camera, frame, box = data["camera"].astype(np.int64), data["frame"].astype(np.int64), data["box"].astype(np.float32)
-    count = len(camera)
-    first = np.full((count, 17, 3), np.nan, np.float32)
-    second = np.full((count, 17, 3), np.nan, np.float32)
-    boxes = np.full((count, 4), np.nan, np.float32)
-    groups: dict[tuple[int, int], list[int]] = defaultdict(list)
-    for job in range(count):
-        groups[(int(camera[job]), int(frame[job]))].append(job)
-    frames_of: dict[int, list[int]] = defaultdict(list)
-    for index, native in groups:
-        frames_of[index].append(native)
-    print(f"{count} boxes on {len(groups)} frames of {len(frames_of)} cameras", flush=True)
-    if not count:
-        np.savez_compressed(args.out, keypoints_first=first, keypoints=second, box=boxes)
-        return 0
+        self.dataset, self.margins, self.decoders, self.legacy_decode = dataset, margins, decoders, legacy_decode
+        self.decode_peaks = decode_peaks
+        started = time.perf_counter()
+        self.model = GpuViTPose(vitpose)
+        self.seconds = {"model_load": time.perf_counter() - started, "wait_for_frames": 0.0, "gpu": 0.0}
+        self._times: dict[str, np.ndarray] = {}
+        self._frame_times = frame_times
 
-    model = GpuViTPose(Path(args.vitpose))
-    sink: queue.Queue = queue.Queue(maxsize=3 * BATCH)
-    stop = threading.Event()
-    errors: list[str] = []
+    def times_of(self, path: str) -> np.ndarray:
+        if path not in self._times:
+            self._times[path] = self._frame_times(path)
+        return self._times[path]
 
-    def decode(index: int) -> None:
-        described = dataset.cameras[names[index]]
-        reader = None
-        try:
-            for native in sorted(frames_of[index]):
-                if stop.is_set():
-                    return
-                path, local = described.locate(native)
-                if reader is None or reader.path != path:
-                    if reader is not None:
-                        reader.close()
-                    reader = ExactFrameReader(path)
-                sink.put((index, native, reader.read(local)))
-        except Exception as exc:  # surfaced by the main thread; never swallowed
-            errors.append(f"{names[index]}: {type(exc).__name__}: {exc}")
-            stop.set()
-        finally:
-            if reader is not None:
-                reader.close()
-            sink.put((index, None, None))
-
-    def read(sources, rows: list[np.ndarray], shapes: list[tuple[int, int]]) -> list[np.ndarray]:
-        peaks = model.peaks_from_sources(sources, rows)
-        decoded = decode_peaks(peaks, np.concatenate(rows))
+    def read(self, sources, rows: list[np.ndarray], shapes: list[tuple[int, int]]) -> list[np.ndarray]:
+        peaks = self.model.peaks_from_sources(sources, rows)
+        decoded = self.decode_peaks(peaks, np.concatenate(rows))
         out, offset = [], 0
         for part, (width, height) in zip(rows, shapes):
             poses = decoded[offset:offset + len(part)].copy()
@@ -116,42 +87,148 @@ def main() -> int:
             offset += len(part)
         return out
 
-    def flush(batch: list) -> None:
-        images = [item[2] for item in batch]
-        jobs = [groups[(item[0], item[1])] for item in batch]
-        rows = [box[job_list].reshape(-1, 4) for job_list in jobs]
-        shapes = [(image.shape[1], image.shape[0]) for image in images]
-        sources = model.upload(images)
-        once = read(sources, rows, shapes)
-        again_boxes = [np.stack([second_box(poses[j], part[j], margins) for j in range(len(part))]).astype(np.float32)
-                       for part, poses in zip(rows, once)]
-        twice = read(sources, again_boxes, shapes)
-        for job_list, a, b, new_boxes in zip(jobs, once, twice, again_boxes):
-            first[job_list], second[job_list], boxes[job_list] = a, b, new_boxes
+    def process(self, requests: Path, out: Path) -> str:
+        started = time.perf_counter()
+        with np.load(requests) as data:
+            names = [str(name) for name in data["cameras"]]
+            camera, frame, box = data["camera"].astype(np.int64), data["frame"].astype(np.int64), data["box"].astype(np.float32)
+        count = len(camera)
+        first = np.full((count, 17, 3), np.nan, np.float32)
+        second = np.full((count, 17, 3), np.nan, np.float32)
+        boxes = np.full((count, 4), np.nan, np.float32)
+        order = np.lexsort((frame, camera))
+        groups: dict[tuple[str, int], np.ndarray] = {}
+        if count:
+            cuts = np.flatnonzero((np.diff(camera[order]) != 0) | (np.diff(frame[order]) != 0)) + 1
+            for part in np.split(order, cuts):
+                groups[(names[int(camera[part[0]])], int(frame[part[0]]))] = part
+        wanted: dict[str, list[int]] = defaultdict(list)
+        for name, native in groups:
+            wanted[name].append(native)
+        print(f"{count} boxes on {len(groups)} frames of {len(wanted)} cameras", flush=True)
 
-    threads = [threading.Thread(target=decode, args=(index,), daemon=True) for index in frames_of]
-    for thread in threads:
-        thread.start()
-    alive, done, started, batch = len(threads), 0, time.time(), []
-    while alive:
-        index, native, image = sink.get()
-        if native is None:
-            alive -= 1
+        def flush(batch: list) -> None:
+            tick = time.perf_counter()
+            images = [item[2] for item in batch]
+            jobs = [groups[(item[0], item[1])] for item in batch]
+            rows = [box[job_list].reshape(-1, 4) for job_list in jobs]
+            shapes = [(image.shape[1], image.shape[0]) for image in images]
+            sources = self.model.upload(images)
+            once = self.read(sources, rows, shapes)
+            again_boxes = [np.stack([second_box(poses[j], part[j], self.margins) for j in range(len(part))]).astype(np.float32)
+                           for part, poses in zip(rows, once)]
+            twice = self.read(sources, again_boxes, shapes)
+            for job_list, a, b, new_boxes in zip(jobs, once, twice, again_boxes):
+                first[job_list], second[job_list], boxes[job_list] = a, b, new_boxes
+            self.seconds["gpu"] += time.perf_counter() - tick
+
+        decoded = 0
+        if count:
+            feed = self.legacy_feed(wanted) if self.legacy_decode else \
+                FrameFeed(self.dataset, self.times_of, wanted, workers=self.decoders, queue_items=2 * BATCH)
+            try:
+                batch, done, tick = [], 0, time.perf_counter()
+                for item in feed:
+                    self.seconds["wait_for_frames"] += time.perf_counter() - tick
+                    batch.append(item)
+                    if len(batch) == BATCH:
+                        flush(batch)
+                        done += len(batch)
+                        batch = []
+                        if done % (BATCH * 250) == 0:
+                            print(f"{done}/{len(groups)} frames, {time.perf_counter() - started:.0f} s", flush=True)
+                    tick = time.perf_counter()
+                if batch:
+                    flush(batch)
+            finally:
+                if hasattr(feed, "close"):
+                    feed.close()
+            decoded = getattr(feed, "decoded", 0)
+        temporary = out.with_name(out.stem + ".tmp.npz")
+        np.savez_compressed(temporary, keypoints_first=first, keypoints=second, box=boxes)
+        os.replace(temporary, out)
+        seconds = time.perf_counter() - started
+        timers = ", ".join(f"{name} {value:.1f}" for name, value in {**self.seconds, **self.model.metrics}.items()
+                           if name != "people")
+        print(f"read {count} boxes on {len(groups)} frames ({decoded} decoded) in {seconds:.1f} s; "
+              f"running totals in seconds: {timers}", flush=True)
+        return f"{seconds:.1f}"
+
+    def legacy_feed(self, wanted: dict):
+        """The reader of before 2026-11-23 (OpenCV, one thread per camera, frames in order): kept to compare."""
+        import queue
+        import threading
+
+        from data_management.frame_index import ExactFrameReader
+
+        sink: queue.Queue = queue.Queue(maxsize=3 * BATCH)
+        errors: list[str] = []
+
+        def decode(name: str) -> None:
+            described, reader = self.dataset.cameras[name], None
+            try:
+                for native in sorted(wanted[name]):
+                    path, local = described.locate(native)
+                    if reader is None or reader.path != path:
+                        if reader is not None:
+                            reader.close()
+                        reader = ExactFrameReader(path)
+                    sink.put((name, native, reader.read(local)))
+            except Exception as exc:
+                errors.append(f"{name}: {type(exc).__name__}: {exc}")
+            finally:
+                if reader is not None:
+                    reader.close()
+                sink.put(None)
+
+        threads = [threading.Thread(target=decode, args=(name,), daemon=True) for name in wanted]
+        for thread in threads:
+            thread.start()
+        alive = len(threads)
+        while alive:
+            item = sink.get()
+            if item is None:
+                alive -= 1
+                continue
+            yield item
+        if errors:
+            raise RuntimeError("decode errors: " + "; ".join(errors))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--dataset-json", required=True)
+    parser.add_argument("--requests")
+    parser.add_argument("--vitpose", required=True)
+    parser.add_argument("--out")
+    parser.add_argument("--margins", default="0.10,0.10,0.13,0.14")
+    parser.add_argument("--serve", action="store_true", help="answer request files named on stdin until it closes")
+    parser.add_argument("--decoders", type=int, default=12, help="decoding threads")
+    parser.add_argument("--legacy-decode", action="store_true", help="decode as before 2026-11-23 (to compare)")
+    args = parser.parse_args()
+    if not args.serve and not (args.requests and args.out):
+        parser.error("--requests and --out, or --serve")
+
+    reader = Reader(Dataset.load(Path(args.dataset_json)), Path(args.vitpose),
+                    tuple(float(v) for v in args.margins.split(",")), args.decoders, args.legacy_decode)
+    if not args.serve:
+        try:
+            reader.process(Path(args.requests), Path(args.out))
+        except Exception as exc:
+            print(f"failed: {type(exc).__name__}: {exc}", flush=True)
+            return 2
+        return 0
+    print(f"READY model loaded in {reader.seconds['model_load']:.1f} s", flush=True)
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
             continue
-        batch.append((index, native, image))
-        if len(batch) == BATCH:
-            flush(batch)
-            done += len(batch)
-            batch = []
-            if done % (BATCH * 250) == 0:
-                print(f"{done}/{len(groups)} frames, {time.time() - started:.0f} s", flush=True)
-    if batch:
-        flush(batch)
-    if errors:
-        print("decode errors: " + "; ".join(errors), flush=True)
-        return 2
-    np.savez_compressed(args.out, keypoints_first=first, keypoints=second, box=boxes)
-    print(f"read {count} boxes on {len(groups)} frames in {time.time() - started:.0f} s", flush=True)
+        try:
+            request = json.loads(line)
+            seconds = reader.process(Path(request["requests"]), Path(request["out"]))
+            print(f"RESULT ok {seconds}", flush=True)
+        except Exception as exc:  # the stage decides what a failed pass means; the worker stays up for the next
+            print(f"RESULT failed {type(exc).__name__}: {exc}".replace("\n", " "), flush=True)
     return 0
 
 
