@@ -73,6 +73,12 @@ function taskTable(work) {
     return h('tr', {}, h('td', {}, h('strong', {}, title), h('div', { class: 'muted small' }, text)), h('td', { class: `num ${x.open ? 'hot' : 'muted'}` }, count),
       h('td', { class: 'task-go' }, x.open || work.undecided ? h('a', { class: `btn small ${x.open ? 'primary' : ''}`, href: link('cluster') }, x.open ? t('btn.build') : t('btn.goAgain')) : null));
   });
+  // suspected inconsistencies (tasks/inconsistency.py): not a queue of questions, a list to look through
+  if (work.inconsistencies) {
+    rows.push(h('tr', {}, h('td', {}, h('strong', {}, t('inc.title')), h('div', { class: 'muted small' }, t('inc.homeText'))),
+      h('td', { class: 'num hot' }, work.inconsistencies),
+      h('td', { class: 'task-go' }, h('a', { class: 'btn small', href: `/d/${q}/inconsistencies` }, t('inc.open')))));
+  }
   return rows.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'task-list' },
     h('thead', {}, h('tr', {}, [t('tasks.task'), t('tasks.open'), ''].map((x) => h('th', { scope: 'col' }, x)))), h('tbody', {}, rows)))
     : h('p', { class: 'muted' }, t('tasks.nothing'));

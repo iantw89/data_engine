@@ -1013,6 +1013,36 @@ would close `pose_quality`.
   it, and the round summary names what was held. What the stage produced before is kept: with `recover`
   held, the solve keeps using the positions recovered earlier where they still belong to today's tracks,
   and nothing new is recovered until the entry is removed.
+* **2026-11-23 - "Suspected inconsistencies" on the task page.** Three "different" answers on felix that both
+  models called the same person and that the owner had since contradicted on a Build-people screen were real
+  mistakes; the owner asked for a section that surfaces such suspicions. `tasks/inconsistency.py` lists, from the
+  evidence store, the Build-people index and its state (no model runs; kept until an answer changes it):
+  *clash* - a human "different" that a chain of human "same" answers contradicts, one item per SUSPECT answer (the
+  one appearance speaks against most), since one wrong answer clashes with many (felix: 55 contradicted pairs of
+  tracks, 10 suspects); *appearance* - an answer both models rate the other way with nothing contradicting it yet;
+  *same_time* - joins Build people holds (`State.held`, whatever it calls held); *two_people* - a track whose
+  earlier and later crops look unlike (`split_max` 0.45); *odd_crop* - an unflagged crop unlike the rest of its
+  track (`crop_max` 0.25). Thresholds are `RECIPE["inconsistency"]`; they choose what is shown and change no label.
+  Measured (`experiments/inconsistencies/RESULTS.md`): the three known mistakes are found and the suspect is the
+  "different" in each; the appearance rule would call a right answer wrong 0 times in 61 pairs of tracks on golden
+  and once in 1,197 on felix; of felix's 4 tracks and 10 crops listed, by eye 3 and 6 show a real problem, and 8
+  further crops under the threshold had already been flagged by the owner. Dropped: failed audits of the join
+  rule as a kind of its own (they are a "different" both models call the same: listed already), jumps in 3D.
+  *A suspicion is never a fact and decides nothing.* A verdict is an answered task of type `inconsistency`,
+  applied by a round like any answer: "this answer was wrong" records the opposite on the crops shown and
+  supersedes the answer (the supersede is by a later explicit human answer; what a "different" said about crops
+  not shown is said again); a cut is a `split`; a crop is an image flag. "Nothing is wrong" and "not sure" record
+  no evidence (the first hides the item and moves a clash to its next suspect, the second hides it from that
+  person). A verdict can be taken back until a round has applied it. A pending Build-people join that was taken
+  back is superseded whichever of the two the round applies first (`inconsistency.settle`, called by
+  `apply_task_answer`). A "same" recorded across a gap carries task type `reidentify` (`origin_task_type:
+  inconsistency`): `stages/solve.py` and `autofit_hints.py` tell a join of identities by the task type.
+  Before the round, `review.marks` gives Build people what can take effect at once (pairs kept apart, crops not
+  shown); a "different" taken back stands until the round (`pending_withdrawn` names those rows for
+  `cluster.state_of`, which this change did not touch). Who: everybody who may see the dataset sees the list; the
+  verdict is a People task (labeler while the dataset is theirs, validator at the check, admin); labelers and
+  validators get no similarity numbers and only their own name. The solve's `answer_conflict` questions are
+  unchanged: they are raised after a round; this list finds the clash before it.
 * **2026-11-23 - the engine moves to ViTPose-Huge; a workspace keeps the pose model of its detections.** The
   owner, on the comparison below: "Let's use the larger model (huge). Machine time is much less expensive than
   people time", with the ten accepted active-learning jobs as training data, and a correction: golden, felix,

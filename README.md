@@ -108,6 +108,18 @@ ordinary screens (its audit, asked first); a reviewer's "different" always wins,
 reviewer rules out suspends it. `data-engine reid-join DATASET` shows its state. It needs an index with the
 generic model's vectors: `data-engine cluster-index DATASET` rebuilds one written before 2026-11-23.
 
+**Suspected inconsistencies.** The task page has a section (and a chip with its count) that lists places where
+what people said cannot all be right, or where an answer looks wrong: a "different" that a chain of joins
+contradicts (one item per answer suspected, the one appearance speaks against first), a join held because the two
+people are tracked at the same time, a track whose earlier and later crops look unlike, a crop unlike the rest of its
+track. The same list is a page (`/d/DATASET/inconsistencies`), linked from *My work*, *People* and the dashboard.
+They are suspicions, never facts: an item opens a compact view with the crops side by side and the ways to resolve
+it - "this answer was wrong" (the opposite is recorded on the crops shown and supersedes it), "two people" (a cut),
+"someone else", "nothing is wrong" (not listed again), "not sure" (not shown to that person again). A verdict is a
+new answer of its own (`tasks/inconsistency.py`), applied by the next round; it can be taken back until then.
+Everybody who may see the recording sees the list; a verdict goes with Build people (labeler while the recording is
+theirs, validator at the check, admin). Measured hit rates: `experiments/inconsistencies/RESULTS.md`.
+
 **Build people.** With the recording's own model in place, the task runner offers *Build people*
 (first in the head phase; also on the dashboard): the largest track not yet finished and the eight
 tracks that look most like it and are never tracked at the same time. Click a track (or press its

@@ -50,6 +50,8 @@ export async function renderPeople(root, id) {
           tile(fmtNumber(build.undecided || 0), t('board.undecided'))] : null,
         tile(fmtNumber(questions), questions === 1 ? t('tile.question') : t('tile.questions')),
         tile(fmtNumber((data.set_aside || []).length), t('board.aside')),
+        data.inconsistencies ? h('a', { class: 'tile tile-link', href: `/d/${q}/inconsistencies` },
+          h('div', { class: 'tile-value' }, fmtNumber(data.inconsistencies)), h('div', { class: 'tile-label' }, t('inc.title'))) : null,
         tile(fmtNumber(data.answers_waiting), t('tile.waiting'))),
       h('h2', {}, t('section.people'), ' ', h('span', { class: 'count' }, t('board.open'))),
       build.lanes ? peopleChart(build, (track) => `/d/${q}/people/${track}`) : h('p', { class: 'muted' }, t('people.none')),

@@ -5,6 +5,8 @@
 export const LANGUAGES = { en: 'English', es: 'Español' };
 
 const EN = {
+  'inc.title': 'Suspected inconsistencies', 'inc.open': 'Look',
+  'inc.homeText': 'Answers that cannot all be right, and things that look wrong. Suspicions, not facts: look and say what you see.',
   'menu.help': 'How to', 'board.link': 'Open', 'board.title': 'People', 'board.open': 'click a row to open the person',
   'board.undecided': 'pairs left undecided', 'board.aside': 'tasks set aside', 'board.asideTitle': 'Set aside', 'board.asideSub': 'tasks that were skipped, for the final check',
   'board.asideNone': 'Nothing was set aside.', 'board.by': 'By', 'board.when': 'When', 'board.answer': 'Answer it',
@@ -62,6 +64,8 @@ const EN = {
 };
 
 const ES = {
+  'inc.title': 'Posibles incoherencias', 'inc.open': 'Mirar',
+  'inc.homeText': 'Respuestas que no pueden ser todas ciertas y cosas que parecen estar mal. Son sospechas, no hechos: mira y di lo que ves.',
   'menu.help': 'Cómo se hace', 'board.link': 'Abrir', 'board.title': 'Personas', 'board.open': 'pulsa una fila para abrir la persona',
   'board.undecided': 'pares sin decidir', 'board.aside': 'tareas apartadas', 'board.asideTitle': 'Apartadas', 'board.asideSub': 'tareas que se saltaron, para la revisión final',
   'board.asideNone': 'No se apartó nada.', 'board.by': 'Quién', 'board.when': 'Cuándo', 'board.answer': 'Responder',

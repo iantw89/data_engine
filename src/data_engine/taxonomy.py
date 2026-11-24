@@ -244,6 +244,15 @@ TASK_TYPES: dict[str, TaskType] = {task.name: task for task in [
         ("different", "same"),
         "A track taken out is a wrong join of the appearance ranking: a hard negative for the recording's ReID model."),
     TaskType(
+        "inconsistency", "Suspected inconsistency",
+        "Is something wrong here, and what? (A verdict on an item of the task page's 'Suspected inconsistencies' - "
+        "tasks/inconsistency.py; never a question in the queue.)",
+        "inconsistency",
+        {"choice": "wrong | split | other_person | not_person | stands | unsure", "statement": "id of the answer called wrong"},
+        ("different", "same", "split", "not_person"),
+        "An answer taken back is a reviewer's mistake: counted per kind of question; a 'different' that both models "
+        "called the same person and that was wrong supports the join rule's thresholds."),
+    TaskType(
         "reidentify", "Re-identification across a gap",
         "Which of these earlier tracks show the same person as reference A (seen again later)? More than one "
         "can be right when a person's track broke several times. Or 'none of these'.",
@@ -306,4 +315,4 @@ TASK_TYPES: dict[str, TaskType] = {task.name: task for task in [
         "Audit precision per stage is the publish gate and the regression metric for retrained models."),
 ]}
 
-UI_KINDS = ("decision", "strip", "reference_candidates", "frame_picker", "cvat", "cluster", "person_review")
+UI_KINDS = ("decision", "strip", "reference_candidates", "frame_picker", "cvat", "cluster", "person_review", "inconsistency")

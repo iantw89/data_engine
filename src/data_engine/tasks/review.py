@@ -58,6 +58,12 @@ def marks(workspace, index: ClusterIndex) -> tuple[list[tuple[int, int]], list[t
             if first and second:
                 together.append((first[0], second[0]))
         crops.update(key for item in info.get("crops") or [] for key in [item["key"]])
+    # verdicts on suspected inconsistencies that no round has applied yet (tasks/inconsistency.py): an answer
+    # "same" that was taken back keeps the two apart at once, a crop called someone else is not shown again
+    from . import inconsistency
+    more_apart, more_crops = inconsistency.pending_marks(workspace, index)
+    apart += more_apart
+    crops |= more_crops
     return apart, together, crops
 
 

@@ -51,6 +51,10 @@ const EN = {
       'On "People" you can open any person and see every track that was joined into it, in time order.',
       'If a whole track is not this person, press "Not this person" on it. If a single image is not this person, press the X on that image. Then press "Record". What you leave alone says nothing.',
     ]],
+    ['Suspected inconsistencies', 'inconsistency', [
+      'Under the task, and on "My work", there is a list of places where the answers given cannot all be right, or where something looks wrong to the computer: two answers that contradict each other, a join of two people who are tracked at the same time, a track that may hold two people, an image that looks like someone else.',
+      'They are suspicions, not facts. Open one, look at the images, and say what you see: "this answer was wrong", "nothing is wrong", or "not sure". Your verdict is a new answer; nobody\'s earlier answer is changed, and you can take your verdict back until the computer has used it.',
+    ]],
   ],
 };
 
@@ -96,6 +100,10 @@ const ES = {
     ['¿Una persona o dos?', 'pose_ownership', [
       'Hay dos esqueletos dibujados muy juntos en una imagen.',
       'Di si son la misma persona dibujada dos veces o dos personas distintas.',
+    ]],
+    ['Posibles incoherencias', 'inconsistency', [
+      'Debajo de la tarea, y en «Mi trabajo», hay una lista de sitios donde las respuestas dadas no pueden ser todas ciertas, o donde algo le parece mal al ordenador: dos respuestas que se contradicen, una unión de dos personas que se siguen al mismo tiempo, una pista que puede tener dos personas, una imagen que parece de otra persona.',
+      'Son sospechas, no hechos. Abre una, mira las imágenes y di lo que ves: «esta respuesta estaba mal», «no hay nada mal» o «no estoy seguro». Tu veredicto es una respuesta nueva; no se cambia la respuesta anterior de nadie, y puedes retirar tu veredicto hasta que el ordenador lo haya usado.',
     ]],
     ['La página de una persona', 'person_review', [
       'En «Personas» puedes abrir cualquier persona y ver todas las pistas que se le unieron, en orden de tiempo.',

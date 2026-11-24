@@ -295,6 +295,12 @@ function openTasks(s, id) {
     left || undecided ? h('a', { class: `btn small ${left ? 'primary' : ''}`, href: link('cluster') }, left ? 'Build people' : 'Go through again') : null));
   }
   for (const t of s.tasks.by_type) if (t.open && t.type !== 'cluster') rows.push(row(t.title, t.question, t.open, h('a', { class: 'btn small primary', href: link(t.type) }, 'Start')));
+  const suspected = s.inconsistencies || {};
+  if (suspected.count) {
+    const kinds = Object.entries(suspected.by_kind || {}).map(([kind, n]) => `${n} ${kind.replace(/_/g, ' ')}`).join(', ');
+    rows.push(row('Suspected inconsistencies', `Answers that cannot all be right, and things that look wrong (${kinds}). Suspicions, not facts: a verdict is a new answer.`,
+      suspected.count, h('a', { class: 'btn small', href: `/d/${encodeURIComponent(id)}/inconsistencies` }, 'Look')));
+  }
   const waiting = s.tasks.answered_pending;
   return h('div', {}, h('h2', {}, 'Open tasks'),
     rows.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'task-list' },

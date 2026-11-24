@@ -2,6 +2,7 @@
 import { h, setChildren, api, ApiError, panelUrl, panelOverlayUrl, panelTimelineUrl, toast, setCrumbs, reviewer, fmtDuration, me } from './util.js';
 import { t as tr, tOr as trOr, language } from './i18n.js';
 import './i18n_runner.js';  // the words of the task screens, English and Spanish
+import { inconsistencySection } from './inconsistencies.js';  // the section under the task: suspected inconsistencies
 
 // A count picks the form of a sentence: the key with ".1" for one, the key itself for any other number ({n}).
 const trn = (key, n, values) => tr(n === 1 ? `${key}.1` : key, { n, ...(values || {}) });
@@ -95,7 +96,10 @@ export async function renderRunner(root, id) {
     h('button', { type: 'button', class: 'btn small', onclick: () => toggleHelp(), 'aria-label': tr('runner.keys.aria'), title: tr('runner.keys.title') }, tr('runner.keys')));
   // Which questions this round asks first, and what waits (head or tail phase; stages/tasks.py).
   const phaseLine = h('div', { class: 'phase-line', role: 'status', hidden: true });
-  root.replaceChildren(h('div', { class: 'runner' }, bar, phaseLine, stage, keybar));
+  // Suspected inconsistencies (tasks/inconsistency.py): a section under the task, and its count among the chips.
+  const incSection = inconsistencySection(id);
+  incSection.onCount((n) => { if (n !== ctx.inconsistencies) { ctx.inconsistencies = n; renderChips(); } });
+  root.replaceChildren(h('div', { class: 'runner' }, bar, phaseLine, stage, keybar, incSection.node));
   document.body.classList.add('runner-page');
   // Buttons must not keep focus: Enter submits the task, it must not re-click the last option.
   root.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setTimeout(() => b.blur(), 0); });
@@ -126,7 +130,9 @@ export async function renderRunner(root, id) {
         type: 'button', class: `chip link ${ctx.type === t ? 'active' : ''}`, title: tr('runner.chip.only', { title: titleOf(t) }),
         onclick: () => { ctx.type = ctx.type === t ? '' : t; typeSelect.value = ctx.type; syncUrl(); ctx.prefetch = null; loadNext(null); },
       }, `${titleOf(t)} ${n}`)),
-      headPhase ? null : build);
+      headPhase ? null : build,
+      ctx.inconsistencies ? h('button', { type: 'button', class: 'chip link warn', title: tr('inc.chipTitle'), onclick: () => incSection.open() },
+        tr('inc.chip', { n: ctx.inconsistencies })) : null);
     const known = Object.keys(ctx.byType).filter((t) => ctx.byType[t] && t !== CLUSTER);
     if (ctx.cluster && ctx.cluster.available) { if (headPhase) known.unshift(CLUSTER); else known.push(CLUSTER); }
     if (ctx.type && !known.includes(ctx.type)) known.push(ctx.type);
@@ -150,6 +156,7 @@ export async function renderRunner(root, id) {
     if (result.remaining_by_type) ctx.byType = result.remaining_by_type;
     if (result.cluster !== undefined) ctx.cluster = result.cluster;
     if (result.phase !== undefined) { ctx.phase = result.phase; renderPhase(result.phase); }
+    incSection.refresh();  // an answer can make or remove a suspicion
     renderChips();
   }
 
@@ -373,6 +380,7 @@ export async function renderRunner(root, id) {
 
   // ---------------------------------------------------------------- keyboard
   document.addEventListener('keydown', (e) => {
+    if (document.querySelector('.inc-dialog')) return;  // an item of the inconsistency section is open: the keys are its own
     if (e.ctrlKey || e.metaKey || e.altKey) { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submit(); } return; }
     const tag = (e.target.tagName || '').toLowerCase();
     const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
@@ -512,7 +520,7 @@ function skeletonLayer(img) {
   return layer;
 }
 
-function panelFigure(ctx, panel, o = {}) {
+export function panelFigure(ctx, panel, o = {}) {
   const lo = o.lo || 480, hi = o.hi || 800;
   let full = ctx.context, token = 0;
   // ``shown`` is the panel as displayed: ``panel`` itself, or the same view moved in time by the slider.

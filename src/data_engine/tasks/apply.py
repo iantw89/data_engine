@@ -506,6 +506,9 @@ def apply_task_answer(workspace: Workspace, task: dict, round_number: int) -> di
     elif ui == "person_review":
         from . import review
         created, decided = review.apply(workspace, task, round_number, _add)
+    elif ui == "inconsistency":
+        from . import inconsistency
+        created, decided = inconsistency.apply(workspace, task, round_number, _add)
     else:
         created, decided = 0, bool((task["answer"] or {}).get("done"))
     # Unknowns that are not reported by a machine stage any more are closed there; policy
@@ -513,6 +516,11 @@ def apply_task_answer(workspace: Workspace, task: dict, round_number: int) -> di
     if decided and task["payload"].get("policy"):
         for unknown_id in workspace.db.task_unknown_ids(task["id"]):
             workspace.db.close_unknown(unknown_id, round_number, f"human:{task['id']}", status="undeterminable")
+    if created and ui != "inconsistency":
+        # an answer that a later verdict has taken back (tasks/inconsistency.py) is superseded as soon as it is
+        # recorded, whichever of the two this round applies first
+        from . import inconsistency
+        inconsistency.settle(workspace, task, round_number)
     workspace.db.log(f"task {task['id']} ({task['type']}): {created} constraints"
                      + ("" if decided else "; left open (unsure or no decision)"))
     return {"constraints": created, "decided": decided}

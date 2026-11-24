@@ -43,6 +43,10 @@ async function boot() {
       const { renderPerson } = await import('./review.js');
       document.body.dataset.page = 'person';
       await renderPerson(main, match[1], match[2]);
+    } else if ((match = path.match(/^\/d\/([^/]+)\/inconsistencies$/))) {
+      const { renderInconsistencies } = await import('./inconsistencies.js');
+      document.body.dataset.page = 'inconsistencies';
+      await renderInconsistencies(main, match[1]);
     } else if ((match = path.match(/^\/d\/([^/]+)\/people$/))) {
       const { renderPeople } = await import('./review.js');
       document.body.dataset.page = 'people';

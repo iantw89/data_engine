@@ -322,6 +322,22 @@ RECIPE: dict[str, Any] = {
         "enabled": True, "min_crops": 4, "max_crops": 24, "score": "mean", "candidates": 8, "decoys": 1,
         "anchor_crops": 6, "tile_crops": 2, "more_crops": 12,
     },
+    "inconsistency": {
+        # NEW 2026-11-23 (tasks/inconsistency.py, experiments/inconsistencies/RESULTS.md): "Suspected
+        # inconsistencies" on the task page. All of this chooses what a person is shown; no label depends on any
+        # of it - a resolution is a new explicit human answer on the crops shown.
+        # kinds: which suspicions are listed (measured hit rates in RESULTS.md).
+        # An answer "looks like the same person" at the join rule's thresholds (reid_join.recording_min /
+        # generic_min); it "looks like different people" with BOTH models at or below same_own_max /
+        # same_generic_max; either way only with min_crops or more clear crops on each side.
+        # split_max: a track may hold two people when the lowest cosine between the mean of its earlier and of its
+        # later crops (the recording's model) is at or below it, with split_min_crops or more crops.
+        # crop_max: a crop is unlike its track when its cosine to the mean of the track's other crops is at or
+        # below it (tracks of crop_min_crops or more). shown: crops per side on the screen (an answer binds them).
+        "enabled": True, "kinds": ["clash", "appearance", "same_time", "two_people", "odd_crop"],
+        "same_own_max": 0.3, "same_generic_max": 0.6, "min_crops": 6,
+        "split_max": 0.45, "split_min_crops": 8, "crop_max": 0.25, "crop_min_crops": 6, "shown": 6,
+    },
     "reid_join": {
         # NEW 2026-11-23, OFF (tasks/reid_join.py, experiments/reid_join/RESULTS.md, experiments/reid_tracking/
         # CHECK.md section 3). The owner lifted the rule that appearance never joins ("If we can safely use re-id

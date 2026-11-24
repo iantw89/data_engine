@@ -395,3 +395,24 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; white-space: nowrap
 .head-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; }
 .rule-box.suspended { border-color: var(--red); } .rule-box .state { font-weight: 600; }
 .rule-box.suspended .state { color: var(--red); } .rule-box.adopting .state { color: var(--green); }
+
+/* suspected inconsistencies (inconsistencies.js): the section of the task page, the list, and an item's compact view */
+.inc-section { margin: 14px 0 0; padding: 10px 14px; } .inc-section > summary { cursor: pointer; }
+.inc-section[open] > summary { margin-bottom: 6px; } .chip.warn { border-color: var(--amber); color: var(--amber); }
+.inc-list .inc-row { cursor: pointer; } .inc-list .inc-row:hover td { background: rgba(255,255,255,.04); }
+.inc-dialog { align-items: flex-start; overflow: auto; } .inc-card { width: min(1180px, 96vw); margin: 2vh auto; padding: 14px 18px; }
+.inc-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; } .inc-head h2 { margin: 0; }
+.inc-why { margin: 6px 0 10px; max-width: 90ch; }
+.inc-answer { border: 1px solid var(--line2); border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
+.inc-answer.suspect { border-color: var(--amber); }
+.inc-answer-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; margin-bottom: 6px; }
+.inc-answer-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-top: 6px; }
+.inc-sides { display: flex; align-items: center; gap: 10px; } .inc-sides > div:not(.inc-vs) { flex: 1 1 0; min-width: 0; }
+.inc-vs { flex: 0 0 auto; font-size: 26px; font-weight: 700; color: var(--muted); }
+.said-same .inc-vs { color: var(--same); } .said-different .inc-vs { color: var(--diff); }
+.inc-strip { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-end; }
+.inc-strip .pfig.inc-fig { margin: 0; flex: 0 1 150px; max-width: 170px; background: #000; border-radius: 6px; overflow: hidden; position: relative; }
+.inc-strip .pfig.inc-fig img { width: 100%; max-height: 30vh; object-fit: contain; display: block; }
+.inc-strip.side-1 .pfig.inc-fig { outline: 2px solid #d43fd4; outline-offset: -2px; } .inc-strip.side-2 .pfig.inc-fig { outline: 2px solid #2fc6d6; outline-offset: -2px; }
+.inc-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 10px; }
+a.tile.tile-link { text-decoration: none; color: inherit; } a.tile.tile-link:hover { border-color: var(--blue); }

@@ -285,6 +285,11 @@ def create_app(site: Site | None = None) -> FastAPI:
             result["build_people"] = cluster.overview(_cluster_workspace(dataset_id, workspace))
         except Exception as exc:  # the dashboard does not depend on it
             result["build_people"] = {**(result.get("build_people") or {}), "overview_error": f"{type(exc).__name__}: {exc}"}
+        try:  # suspected inconsistencies (tasks/inconsistency.py): a count by kind, for the open human work
+            from ..tasks import inconsistency
+            result["inconsistencies"] = inconsistency.summary(_cluster_workspace(dataset_id, workspace))
+        except Exception:
+            result["inconsistencies"] = {"available": False, "count": 0, "by_kind": {}}
         result["run"] = run_state(workspace)
         result["server_time"] = time.time()
         return result
@@ -457,12 +462,13 @@ def create_app(site: Site | None = None) -> FastAPI:
         user, assignment = scope.user, scope.assignment
         types = [{"type": name, "title": TASK_TYPES[name].title, "question": TASK_TYPES[name].question,
                   "open": int(people.get("to_build") or 0) if name == "cluster" else open_by.get(name, 0)}
-                 for name in scope.types if name != "person_review"  # marks on a person's page, never a queue
+                 for name in scope.types if name not in ("person_review", "inconsistency")  # marks on a page, never a queue
                  and (name != "cluster" or people.get("available"))]
         return {"dataset_id": dataset_id, "stage": assignment["stage"],
                 "as": "labeler" if assignment["labeler"] == user["id"] else "validator" if assignment["validator"] == user["id"] else "admin",
                 "in_hand": access.in_hand(assignment, user), "types": types, "people": people,
                 "undecided": int(people.get("undecided") or 0),
+                "inconsistencies": _inconsistency_count(dataset_id, workspace, scope),
                 "answers_waiting": int(workspace.db.query("SELECT COUNT(*) AS n FROM tasks WHERE status = 'answered'")[0]["n"]),
                 "engine_running": bool(run_state(workspace)["running"])}
 
@@ -519,7 +525,83 @@ def create_app(site: Site | None = None) -> FastAPI:
                 "set_aside": aside, "set_aside_mine": [item["id"] for item in aside if scope.offered(item["type"])],
                 "open": {name: count for name, count in open_by.items() if name != "cluster"},
                 "answers_waiting": int(workspace.db.query("SELECT COUNT(*) AS n FROM tasks WHERE status = 'answered'")[0]["n"]),
+                "inconsistencies": _inconsistency_count(dataset_id, workspace, scope),
                 "can_mark": scope.offered("person_review")}
+
+    # ------------------------------------------------------------------ suspected inconsistencies, for everybody
+    # who may see the dataset; a verdict needs the task type "inconsistency" among theirs (tasks/inconsistency.py)
+    ADMIN_FIELDS = ("own", "generic", "round", "score", "strength", "task_type", "raw")  # the engine's numbers
+
+    def _inconsistency_count(dataset_id: str, workspace: Workspace, scope: access.Scope) -> int:
+        from ..tasks import inconsistency
+
+        try:
+            return inconsistency.count(_cluster_workspace(dataset_id, workspace), scope.user["name"])
+        except Exception:  # a count on a summary page never breaks the page
+            return 0
+
+    def _for_reader(value, scope: access.Scope):
+        """What a labeler or validator gets: without the engine's numbers (an admin sees them)."""
+        if scope.admin:
+            return value
+        if isinstance(value, dict):
+            return {name: _for_reader(item, scope) for name, item in value.items() if name not in ADMIN_FIELDS}
+        if isinstance(value, list):
+            return [_for_reader(item, scope) for item in value]
+        return value
+
+    @app.get("/api/datasets/{dataset_id}/inconsistencies")
+    def inconsistencies(dataset_id: str, workspace: Workspace = WS, scope: access.Scope = SC) -> dict:
+        """The list: suspicions that what people said cannot all be right, strongest first."""
+        from ..tasks import inconsistency
+
+        ready = _cluster_workspace(dataset_id, workspace)
+        try:
+            items = inconsistency.listing(ready, scope.user["name"])
+        except Exception as exc:
+            raise HTTPException(500, f"the list could not be made: {type(exc).__name__}") from exc
+        by_kind: dict[str, int] = {}
+        for item in items:
+            by_kind[item["kind"]] = by_kind.get(item["kind"], 0) + 1
+        rows = [{name: item.get(name) for name in ("id", "kind", "tracks", "clashes", "looks", "track", "score", "overlap_s",
+                                                    "people", "strength") if item.get(name) is not None} for item in items]
+        return _for_reader({"dataset_id": dataset_id, "stage": scope.assignment["stage"], "count": len(items), "by_kind": by_kind,
+                            "items": rows, "pending": inconsistency.recent(ready, scope.user["name"], scope.admin),
+                            "can_resolve": scope.offered("inconsistency")}, scope)
+
+    @app.get("/api/datasets/{dataset_id}/inconsistencies/item")
+    def inconsistency_item(dataset_id: str, item: str, workspace: Workspace = WS, scope: access.Scope = SC) -> dict:
+        from ..tasks import inconsistency
+
+        found = inconsistency.view(_cluster_workspace(dataset_id, workspace), item, scope.user["name"], scope.admin)
+        if found is None:
+            raise HTTPException(404, "this item is no longer listed")
+        return _for_reader({**found, "dataset_id": dataset_id, "can_resolve": scope.offered("inconsistency")}, scope)
+
+    @app.post("/api/datasets/{dataset_id}/inconsistencies/resolve")
+    def inconsistency_resolve(dataset_id: str, body: dict = Body(...), workspace: Workspace = WS,
+                              scope: access.Scope = SC) -> dict:
+        """A person's verdict on an item: a new answer of its own, applied by the next round."""
+        from ..tasks import inconsistency
+
+        scope.need("inconsistency")
+        ready = _cluster_workspace(dataset_id, workspace)
+        try:
+            task = inconsistency.resolve(ready, scope.user["name"], str(body.get("item") or ""), str(body.get("choice") or ""),
+                                         statement=body.get("statement"), shown=body.get("shown") if isinstance(body.get("shown"), dict) else {})
+        except inconsistency.InconsistencyError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"task": task["id"], "count": inconsistency.count(ready, scope.user["name"])}
+
+    @app.post("/api/datasets/{dataset_id}/inconsistencies/{task_id}/undo")
+    def inconsistency_undo(dataset_id: str, task_id: int, workspace: Workspace = WS, scope: access.Scope = SC) -> dict:
+        from ..tasks import inconsistency
+
+        scope.need("inconsistency")
+        try:
+            return {"undone": inconsistency.undo(workspace, task_id, scope.user["name"], scope.admin)}
+        except inconsistency.InconsistencyError as exc:
+            raise HTTPException(403, str(exc)) from exc
 
     @app.get("/api/datasets/{dataset_id}/people/{track}")
     def person_page(dataset_id: str, track: int, workspace: Workspace = WS, scope: access.Scope = SC) -> dict:
@@ -745,6 +827,10 @@ def create_app(site: Site | None = None) -> FastAPI:
 
     @app.get("/d/{dataset_id}/people", include_in_schema=False)
     def people_page(dataset_id: str) -> FileResponse:
+        return page()
+
+    @app.get("/d/{dataset_id}/inconsistencies", include_in_schema=False)
+    def inconsistencies_page(dataset_id: str) -> FileResponse:
         return page()
 
     @app.get("/d/{dataset_id}/people/{track}", include_in_schema=False)
