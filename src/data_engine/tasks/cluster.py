@@ -2,8 +2,8 @@
 
 A screen shows an *anchor* - the largest group of tracks that is not finished - and the tracks most similar to it
 (the recording's own model, ``solve/cluster_index.py``) among those that can be the same person at all: never
-MEASURED APART from a track of the group at the same time, not called different from it by a reviewer, and not
-left undecided for it already. A track that is tracked at the same time as the group without being measured apart
+SEEN APART from a track of the group at the same time, not called different from it by a reviewer, and not
+left undecided for it already. A track that is tracked at the same time as the group without being seen apart
 from it is offered like any other, and says so on its tile: it may be this person tracked twice - by cameras
 whose views the association did not merge (owner, 2026-11-23; ``experiments/identity_rules/RESULTS.md``). The reviewer rules tracks in or out and leaves the rest; what was ruled in joins the
 anchor at once and the next screen is about the same person, until a screen adds nothing. Then the next person.
@@ -18,16 +18,18 @@ reviewer's answer on the crops that were shown, recorded and applied by the next
                  in (or skipped) finishes its anchor for this pass. A reviewer can ask for another pass
                  (``look_again``): what was ruled in or out stays, and what was left undecided - only that - is
                  offered again (a reviewer gets to know the people of a recording as the work goes on). A join
-                 between groups that are measured apart at the same time (``ClusterIndex.coexist`` - the solve's
-                 own test), or that a reviewer also called different, is not made here: the solver holds such an
-                 answer and asks about it. An index written before 2026-11-23 only knows "tracked at the same
-                 time" and holds every such join, as before (``data-engine cluster-index DATASET --retime``).
+                 between groups that are seen apart at the same time (``ClusterIndex.coexist``,
+                 ``solve/same_time.py``), or that a reviewer also called different, is not made here. The solver
+                 holds such an answer and asks about it where the two are measured apart in 3D (its own test);
+                 where they are only apart in a view it applies the answer and asks about the two poses in the
+                 one image. An index written before 2026-11-23 only knows "tracked at the same time" and holds
+                 every such join, as before (``data-engine cluster-index DATASET --retime``).
 ``next_screen``  the next screen as track positions and scores, or None when nobody is left to build. Pure and
                  deterministic: the same state gives the same screen.
 ``payload``      the task for that screen (crops as panels).
 ``open_or_next`` what the web server calls: the open cluster task, or the next one, created on demand.
 
-A *decoy* is one track per screen that is measured apart from the anchor at the same time - the most similar
+A *decoy* is one track per screen that is seen apart from the anchor at the same time - the most similar
 such track - shown like any candidate. Ruling it in is recorded with the answer; it is how a reviewer's care is
 measured where no other check exists. (With an index written before 2026-11-23 the decoy is any track tracked at
 the same time, and ruling it in is no proof of a mistake: one person is sometimes tracked twice.)
@@ -66,7 +68,7 @@ class State:
         self.apart: set[frozenset] = set()
         self.unsure: set[frozenset] = set()
         self.finished: set[int] = set()  # roots
-        self.held: list[tuple[int, int]] = []  # joins said but not made: the two groups are measured apart at one time
+        self.held: list[tuple[int, int]] = []  # joins said but not made: the two groups are seen apart at one time
         self.avoid: set[str] = set()  # crops flagged on a screen of this pass: not shown again (keys)
         self.asked: dict[int, int] = {}  # root -> screens answered about that group
         self.passes = 1  # 2 and more: a second look, at what was left undecided before (``revisit``) and nothing else
@@ -104,11 +106,11 @@ class State:
         return [i for i in range(len(self.parent)) if self.find(i) == root]
 
     def coexists(self, a: list[int], b: list[int]) -> bool:
-        """Certainly two people: a track of the one is measured apart from a track of the other at the same time."""
+        """Certainly two people: a track of the one is seen apart from a track of the other at the same time."""
         return bool(self.index.coexist[np.ix_(a, b)].any())
 
     def twice(self, a: list[int], b: list[int]) -> bool:
-        """Tracked at the same time without being measured apart: possibly one person tracked twice."""
+        """Tracked at the same time without being seen apart: possibly one person tracked twice."""
         return bool(self.index.twice()[np.ix_(a, b)].any()) and not self.coexists(a, b)
 
     def _between(self, pairs: set[frozenset], a: list[int], b: list[int]) -> bool:
@@ -118,7 +120,7 @@ class State:
         return any(frozenset((i, j)) in pairs for i in a for j in inside)
 
     def join(self, a: int, b: int) -> bool:
-        """One person, said by a reviewer. Not made (and noted) when the two groups are measured apart at the same
+        """One person, said by a reviewer. Not made (and noted) when the two groups are seen apart at the same
         time, or a reviewer also called them different: the solver holds such a join too, and asks."""
         ra, rb = self.find(a), self.find(b)
         if ra == rb:
@@ -200,7 +202,7 @@ class State:
         return int(self.index.head[members].sum()), int(self.index.detections[members].sum())
 
     def candidates(self, members: list[int], groups: dict[int, list[int]]) -> tuple[list[list[int]], list[list[int]]]:
-        """(groups that can be the same person and are still to be judged, groups measured apart from it at the
+        """(groups that can be the same person and are still to be judged, groups seen apart from it at the
         same time: certainly other people)."""
         free, rivals = [], []
         for other in groups.values():
@@ -219,7 +221,7 @@ class State:
 def next_screen(state: State, settings: dict | None = None) -> dict | None:
     """``{"anchor": [positions], "candidates": [{"tracks": [positions], "score", "decoy", "same_time"}],
     "cannot_both": [(i, j)], "screen": n}`` (``cannot_both``: positions in ``candidates`` of two that are measured
-    apart at the same time; ``same_time``: tracked at the time of the anchor without being measured apart from
+    apart at the same time; ``same_time``: tracked at the time of the anchor without being seen apart from
     it), or None."""
     settings = settings or recipe()
     index, how = state.index, str(settings["score"])
@@ -311,7 +313,7 @@ def payload(workspace, index: ClusterIndex, screen: dict, settings: dict | None 
         "evidence_values": {"tracked": text_key("cluster.fromTo", a=_clock(first), b=_clock(last)),
                             **({"pass": text_key("cluster.ev.pass.value", n=look)} if look > 1 else {})},
         "why": "one person's track breaks many times in an hour; these are the tracks that look most like this person "
-               "and are never measured somewhere else at the same time. Rule in the ones that show this person, rule "
+               "and are never seen somewhere else at the same time. Rule in the ones that show this person, rule "
                "out the ones that clearly do not, and leave the rest: they stay open",
         "evidence": {"tracks of this person so far": len(identities), "its detections": detections,
                      "of them clear views seen by 2+ cameras": head, "tracked": f"{_clock(first)} to {_clock(last)}",
@@ -351,14 +353,14 @@ def payload(workspace, index: ClusterIndex, screen: dict, settings: dict | None 
         if candidate.get("decoy"):
             entry["decoy"] = True
         if candidate.get("same_time"):
-            # tracked while this person is tracked, never measured apart from it: perhaps the same person seen by
+            # tracked while this person is tracked, never seen apart from it: perhaps the same person seen by
             # other cameras (the tile says so; the reviewer decides on the images like for any other tile)
             entry["same_time"] = True
-            entry["note"] = "tracked at the same time as this person, not measured apart: may be this person tracked twice"
+            entry["note"] = "tracked at the same time as this person, not seen apart: may be this person tracked twice"
             entry["note_key"] = text_key("cluster.sameTime")
         task["candidates"].append(entry)
     for i, j in screen["cannot_both"]:
-        task["cannot_both"].append({"ids": [str(i + 1), str(j + 1)], "why": "they are measured apart at the same time: two people"})
+        task["cannot_both"].append({"ids": [str(i + 1), str(j + 1)], "why": "they are seen apart at the same time: two people"})
         task.setdefault("cannot_both_keys", []).append(text_key("cluster.cannotBoth"))
     return task
 

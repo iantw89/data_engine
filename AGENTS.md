@@ -37,6 +37,14 @@ Read [README.md](README.md) and [docs/DESIGN.md](docs/DESIGN.md) first.
 - A workspace reads with the pose model its detections were made with (`pose_model.py`): a stage that runs
   the refiner asks `pose_model.resolve(workspace)`, never `site.model("vitpose_onnx")`, and fails rather than
   read with another model. A model's identity covers every weight file next to its `.onnx`.
+- A machine join is never feedback (owner, 2026-11-23): not training data of the recording's model
+  (`reid_finetune/sample.py` cuts an identity that a machine join holds together back into the parts
+  that people and geometry vouch for; those parts are unknown to each other - neither positives nor
+  negatives), and not evidence for a later rule or for a rule's own warm-up and audit. Only human
+  answers and measured geometry are.
+- Two tracks at the same time are two people only when they are SEEN APART (`solve/same_time.py`:
+  measured apart in 3D, or apart in a view). Being tracked at the same time alone proves nothing:
+  one person is sometimes tracked twice by cameras whose views were not merged (owner, 2026-11-23).
 - Labels are published only through the data_management label store
   (`stages/publish.py`), never by writing files into `data/labels`. Publication to the real
   store is an explicit operator action; machine provenance needs a commit of this repo.

@@ -55,7 +55,7 @@ class ClusterIndex:
     last: np.ndarray
     detections: np.ndarray  # (T,)
     head: np.ndarray  # (T,) head detections (clear views seen by 2+ cameras)
-    coexist: np.ndarray  # (T, T) bool: certainly two people (measured apart; an old index: tracked at the same time)
+    coexist: np.ndarray  # (T, T) bool: certainly two people (seen apart; an old index: tracked at the same time)
     crop_track: np.ndarray  # (N,) position in ``track``; sorted by (track, instant)
     crop_camera: np.ndarray  # (N,) camera index
     crop_row: np.ndarray  # (N,)
@@ -96,7 +96,7 @@ class ClusterIndex:
         return self.coexist if self.overlap is None else (self.overlap | self.coexist)
 
     def twice(self) -> np.ndarray:
-        """(T, T) bool: tracked at the same time and NOT measured apart - possibly one person tracked twice."""
+        """(T, T) bool: tracked at the same time and NOT seen apart - possibly one person tracked twice."""
         return np.zeros_like(self.coexist) if self.overlap is None else (self.overlap & ~self.coexist)
 
     def score(self, group, other, how: str = "mean") -> float:

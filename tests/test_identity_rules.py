@@ -199,7 +199,7 @@ def test_a_track_tracked_together_with_the_person_but_not_measured_apart_is_offe
     assert offered[11]["same_time"] and not offered[11]["decoy"], "tracked while 10 is, never measured apart: perhaps 10 tracked twice"
     assert not offered[12]["same_time"] and not offered[12]["decoy"]
     [decoy] = [c for c in screen["candidates"] if c["decoy"]]
-    assert int(index.track[decoy["tracks"][0]]) in (20, 30), "the check track is one that IS measured apart from the person"
+    assert int(index.track[decoy["tracks"][0]]) in (20, 30), "the check track is one that IS seen apart from the person"
 
 
 def test_a_reviewers_join_of_two_such_tracks_is_made_and_one_of_tracks_measured_apart_is_held():

@@ -250,7 +250,13 @@ from all three):
   recording), the audit sample and the suspension at the first rejected pair are the rule's substitute for it.
 * **Look-alikes.** One pair of people on golden (reference persons 14 and 16) defeats the recording's model. The
   generic model separated them (at most 0.68), and nothing says the next pair of look-alikes stays under 0.75.
-  Whether the two are look-alikes or one person labelled twice is still not established.
+  **Settled 2026-11-23: they are two different people** (the owner: "both wearing black and in a similar area,
+  but not the same"). The recording's model fails on person 14 where the engine had not tracked her: its track of
+  her ended when she walked to the brick wall, it had seen her in one situation only (63 crops), and her 77
+  observations at the wall come out at 0.96-0.98 to person 16 - also after retraining without every crop near the
+  hand-over, and also against a view with another background. The reference has a switch there too (it labels
+  person 14 as 16 from t 2821). So the second model is necessary, not a precaution; the account is
+  `experiments/identity_rules/RESULTS.md` section 2.
 * **The 21 joins between people the owner "called the same but could not join".** They agree with what the owner
   said; they are right only if those pairs of people really are one person tracked twice. The rule never puts two
   tracks that are tracked at the same time into one group, but it does decide which of the non-overlapping tracks

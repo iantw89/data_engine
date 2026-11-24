@@ -1075,7 +1075,53 @@ would close `pose_quality`.
   recorded). Not yet run: a whole new dataset through the detect stage with the release. *Not built*: re-reading an existing recording with H+ (a refine-only pass into a second
   generation of the detection store; everything after detect goes stale; human evidence stays attached to its
   detection keys) - written down in the report. The labelling recipe in cvat_labeling still names curated v6.
-* **2026-11-23 - a rule that joins tracks across a gap by appearance: built, measured, OFF.** After the owner
+* **2026-11-23 - tracked at the same time is not "two people"; a machine join is not feedback; the join rule
+  is on for new recordings.** The owner on the join-rule report: "overlapping tracks can be legitimate if the
+  cameras that saw the tracks aren't the same. That would mean a flaw in the tracklet merging logic, not an
+  impossibility of simultaneous tracks. 14 and 16 are different. [...] Let's not use a machine-joined track as
+  feedback. Yes let's switch it on for the next recording." Account and numbers:
+  `experiments/identity_rules/RESULTS.md`.
+  *Seen apart* (`solve/same_time.py`). The solve always held a reviewer's "same" only between tracks MEASURED
+  APART (3D positions at 5+ common instants, more than 0.5 m). Build people, its index, the training sample of
+  the recording's model and the join rule took "tracked at 5+ common instants" for two people instead - on felix
+  that held 69 of the owner's joins. golden (reference, 310 same-time pairs): where both tracks are measured,
+  one person tracked twice is within 0.35 m (3 pairs, tracked together for 6 to 348 s) and two people are 0.79 m
+  or more apart (256 pairs), nothing in between; of the pairs not measured together 18 are two people and 4 one
+  person. Neither "the cameras are disjoint" nor "one camera holds both" is a test by itself: the same-person
+  pairs share a camera at 1-3% of their instants (double detections), and a track seen by one camera coexists
+  camera-disjoint with other people for minutes. So a second way to see two tracks apart was added for pairs
+  that are not measured together: the gap between them in a view (the one's 3D position projected into the
+  other's camera, or two detections in one image), in body heights. Above 1.0
+  (`RECIPE["reid_finetune"]["apart_heights"]`, NEW): golden 11 pairs of two people and 2 of one person, felix 74
+  pairs the owner calls different and none he joined; 0.3 to 1.0 is mixed and stays unknown. Now: Build people
+  holds a join only between groups seen apart, offers a same-time track that is not seen apart with a note, and
+  takes its check track from those seen apart; only pairs seen apart are training negatives; the index keeps
+  `overlap`, `distance`, `heights` beside `coexist` (= seen apart), and one written before behaves as before
+  until `cluster-index --retime`. The join rule still leaves EVERY same-time pair to people (never measured).
+  felix scratch copy after `--retime`: 2,409 same-time pairs -> 2,331 seen apart, 78 unknown; the owner's held
+  joins 69 -> 15 (8 between groups measured 1.3 to 16 m apart - real contradictions; 7 held by the three
+  contradicting "different" answers); people 55 -> 44 groups; training negatives 2,869 -> 2,766. The solve is
+  unchanged. *Proposed, not adopted* (a `temporal` change): link components measured within 0.5 m at 5+ common
+  instants as "tracked twice" (golden 3 of 3 right, felix 5 of 5 joined by the owner; golden identities 27 ->
+  24, impurity unchanged), fold such components into one 3D position, and let the solve's hold use the view
+  test too.
+  *Not feedback.* `reid_finetune/sample.from_round` cuts an identity that a machine join holds together back
+  into the parts people and geometry vouch for (components connected by the solve's non-machine links,
+  `solve.json`); the parts are unknown to each other - not positives, not negatives. The rule's warm-up and audit
+  count reviewers' answers only. A rule in `AGENTS.md`.
+  *On for new recordings.* `RECIPE["reid_join"]`: `"enabled": True`, `"new_recordings_from": "2026-11-23"`;
+  the rule acts where the workspace's database was created from that date on (`workspace_created`, recorded
+  from now) or an operator ran `reid-join DATASET --enable`. Evidence at the switch: felix replay 91 joins, none
+  against the owner; golden none wrong; the both-models condition confirmed necessary. No stage hashes
+  `reid_join`, `reid_finetune` or `cluster`: nothing in felix or golden goes out of date.
+  *Persons 14 and 16 of golden's reference are two people* (owner). The recording's model alone rates them at
+  0.96-0.98 where the engine had not tracked person 14 (her track ended when she walked to the wall; it had 63
+  crops of her in one situation); retraining without every crop near the hand-over does not change it, and it
+  holds against a view with another background. The reference itself switches there (person 14 is labelled 16
+  from t 2821). The model knows a person only from where the engine tracked them; a reviewer's join of such a
+  tracklet is the feedback that repairs it.
+* **2026-11-23 - a rule that joins tracks across a gap by appearance: built, measured, OFF.** (Switched on for
+  new recordings the same day: the entry above.) After the owner
   lifted the prohibition (next entry) and the re-id check found a candidate (`experiments/reid_tracking/CHECK.md`
   section 3), the rule exists as `tasks/reid_join.py` with `RECIPE["reid_join"]["enabled"]` False. **The owner
   switches it on**; that is a recipe change of its own.

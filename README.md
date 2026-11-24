@@ -98,10 +98,13 @@ of its own (the track leaves the person at once, the others stay together), and 
 round has applied it. What is left alone says nothing. *How to* (`/help`) explains every kind of task in
 English and Spanish. Under *Engine details* the admin sees *Labelers*: how each person has been answering.
 
-**Tracks joined by appearance (off).** `RECIPE["reid_join"]` holds an audited machine rule that joins two groups
-of tracks across a gap when the recording's own model AND the generic model call every pair of their tracks alike
-(`tasks/reid_join.py`; measured in `experiments/reid_join/RESULTS.md`). It is switched off; the owner switches it
-on with `"enabled": True`. Then: it joins nothing on a recording before reviewers themselves have joined 20 pairs
+**Tracks joined by appearance (on for new recordings).** `RECIPE["reid_join"]` holds an audited machine rule
+that joins two groups of tracks across a gap when the recording's own model AND the generic model call every pair
+of their tracks alike (`tasks/reid_join.py`; measured in `experiments/reid_join/RESULTS.md`). The owner switched
+it on for recordings created from 2026-11-23 on; a workspace made before (felix, golden) stays off unless an
+operator runs `data-engine reid-join DATASET --enable`. It never joins two groups that are tracked at the same
+time, and what it joins is never training data for the recording's model. It joins nothing on a recording before
+reviewers themselves have joined 20 pairs
 it would have joined; its joins show at once in *People* and in the next Build-people screens, and the next round
 records them as `machine:reid_join:v1` and the solve applies them; a share of its joins is left to people as
 ordinary screens (its audit, asked first); a reviewer's "different" always wins, and one pair it would join that a
@@ -122,7 +125,10 @@ theirs, validator at the check, admin). Measured hit rates: `experiments/inconsi
 
 **Build people.** With the recording's own model in place, the task runner offers *Build people*
 (first in the head phase; also on the dashboard): the largest track not yet finished and the eight
-tracks that look most like it and are never tracked at the same time. Click a track (or press its
+tracks that look most like it and are never seen somewhere else at the same time. A track that is tracked
+while the person is - without being seen apart from them - carries a "same time" chip: it may be the same
+person tracked twice by other cameras, and ruling it in joins it (`experiments/identity_rules/RESULTS.md`;
+an index written before 2026-11-23 needs `data-engine cluster-index DATASET --retime` for that). Click a track (or press its
 number) to rule it in, Shift+number to rule it out, leave the rest - they stay open. Hover a track
 (or V) for more of its crops; any crop can be flagged, and one left unflagged there says nothing
 (only the crops always on screen are judged). After enlarging one of them the popup stays open
@@ -156,7 +162,8 @@ A pilot on a slice of a recording uses a tagged workspace:
 | `data-engine serve` | Web dashboard and task runner |
 | `data-engine reid-finetune DATASET [--round N]` | Fine-tune the re-identification model on this recording (GPU, a few minutes; explicit). It only orders candidates and offers guesses |
 | `data-engine cluster-index DATASET [--round N]` | Build the index of the *Build people* screens for a solved round (the solve stage does it after every solve; needs the recording's model) |
-| `data-engine reid-join DATASET [--resume \| --revoke]` | State and evidence of the rule that joins tracks across a gap by appearance (off unless `RECIPE["reid_join"]["enabled"]`); `--resume` after a suspension, `--revoke` withdraws every join it made |
+| `data-engine reid-join DATASET [--enable \| --disable \| --resume \| --revoke]` | State and evidence of the rule that joins tracks across a gap by appearance. It is on for recordings created from `RECIPE["reid_join"]["new_recordings_from"]` (2026-11-23) on; `--enable` / `--disable` switch it for this recording, `--resume` after a suspension, `--revoke` withdraws every join it made |
+| `data-engine cluster-index DATASET --retime` | Add what is known about two tracks at the same time (tracked together / seen apart) to a Build-people index written before 2026-11-23; nothing is embedded |
 | `data-engine triage-rule DATASET [--resume \| --revoke]` | State and evidence of the rule that closes single-camera triage questions as "a person seen by one camera"; `--resume` after a suspension, `--revoke` switches it off and re-opens what it closed |
 | `data-engine publish DATASET` | Build and validate label-set drafts at 10 Hz (every frame); publish only when enabled |
 

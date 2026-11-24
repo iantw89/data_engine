@@ -263,7 +263,7 @@ RECIPE: dict[str, Any] = {
         # a label: the model only orders candidates and offers guesses.
         # Training detections: tracked identities on every step_frames-th sync frame, clear enough to trust the
         # label (gate), at most max_crops. Two identities are TRACKED AT THE SAME TIME when they share
-        # coexist_frames instants; they are known to differ only when they are also MEASURED APART then
+        # coexist_frames instants; they are known to differ only when they are also SEEN APART then
         # (temporal: apart_min_common, apart_m - the solve's test) or a reviewer said so. 2026-11-23 (owner:
         # "overlapping tracks can be legitimate if the cameras that saw the tracks aren't the same"): before,
         # tracked at the same time was taken for "two people" - on felix that made training negatives of pairs
@@ -325,10 +325,10 @@ RECIPE: dict[str, Any] = {
         # NEW 2026-11-22 (solve/cluster_index.py, tasks/cluster.py, experiments/cluster_build/REPORT.md): "build a
         # person" screens. An anchor - the largest group of tracks not finished - and the `candidates` tracks most
         # similar to it by the recording's own model (`score`: how the crops of two groups are compared) among those
-        # never measured apart from it at the same time (2026-11-23; before: never tracked at the same time - a
-        # track tracked together with the person but not measured apart may be the person tracked twice, and is
+        # never seen apart from it at the same time (2026-11-23; before: never tracked at the same time - a
+        # track tracked together with the person but not seen apart may be the person tracked twice, and is
         # offered with a note). A track takes part with min_crops or more crops that pass the
-        # fine-tune's gate; max_crops of them are embedded. decoys: tracks per screen that ARE measured apart from
+        # fine-tune's gate; max_crops of them are embedded. decoys: tracks per screen that ARE seen apart from
         # the anchor at the same time, shown like a candidate (0: none). anchor_crops / tile_crops / more_crops: images of
         # the anchor, of a candidate, and in a candidate's popup.
         # All of this chooses and orders what a reviewer is shown. No label depends on any of it: a join and a
@@ -363,7 +363,7 @@ RECIPE: dict[str, Any] = {
         # Build-people index across a gap when BOTH models call every pair of their tracks alike: the recording's
         # own model at recording_min or more and the generic model at generic_min or more (cosine of the tracks'
         # mean vectors over their clear crops; a track takes part with min_crops or more of them). Never two groups
-        # tracked at the same time (measured apart or not: one person tracked twice is left to people), never
+        # tracked at the same time (seen apart or not: one person tracked twice is left to people), never
         # across a reviewer's "different" or a pair a reviewer left undecided.
         # Measured before any switch-on (RESULTS.md): no wrong join on golden nor on felix at 0.95 / 0.7; the
         # recording's model alone is NOT safe: on golden it rates reference persons 14 and 16 alike at 0.95 or

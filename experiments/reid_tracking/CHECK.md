@@ -308,8 +308,9 @@ flagged-crop score a good reason to show a crop first.
 Missing before it is switched on:
 * the two thresholds (0.95 and 0.7) were read off the same two recordings they are scored on: they need a
   recording that had no part in choosing them;
-* golden's persons 14 and 16: look at them (two look-alikes, or one person labelled twice?) - it decides
-  whether the engine-trained model made 5 wrong joins or none;
+* golden's persons 14 and 16: SETTLED 2026-11-23 - two different people (the owner), so the engine-trained model
+  made 5 wrong joins. Why it calls them alike (a person it had seen in one situation only, where her track ended;
+  and a switch in the reference at t 2821): `experiments/identity_rules/RESULTS.md` section 2;
 * the fine-tune could be given negatives between people who never coexist (the generic model's clearly unlike
   pairs, the reviewers' "different" answers) - not tried;
 * more people: 14 and 35 people, one site, two recordings. The error bound by people is about 4%, not 0.4%. A
