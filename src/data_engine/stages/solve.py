@@ -294,7 +294,12 @@ def load_constraints(context: Context, scene: Scene) -> tuple[Constraints, dict]
     for row in context.db.constraints():
         kind = row["kind"]
         a, b = rows(row["a"]) if kind in used else [], rows(row["b"]) if kind in used else []
-        if kind == "same" and a and b:
+        if kind == "same" and a and b and str(row.get("source", "")).startswith("machine:reid_join"):
+            # an audited machine rule's join of two tracks across a gap (tasks/reid_join.py): an identity link
+            # made after every human answer, and only where nothing stands against it
+            constraints.machine_across.append((a, b))
+            constraints.machine_ids.append(int(row["id"]))
+        elif kind == "same" and a and b:
             constraints.same.append((a, b))
             if row["detail"].get("task_type") in ("reidentify", "cluster", "person_review"):
                 # joins identities, not detections (a cluster answer rules whole tracks in: tasks/cluster.py)

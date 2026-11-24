@@ -97,13 +97,17 @@ class Links:
     # Also held, as {"from", "to", "kind": "different"}: a "same" between tracks of which a person said, about
     # other detections, that they are different people.
     conflicts: list[dict] = field(default_factory=list)
+    # Joins of an audited machine rule (``tasks/reid_join.py``) that were NOT made, for the reasons a human "same"
+    # is held: {"from", "to", "constraint", "kind": "different" | "apart", ...}. Never a question: the rule
+    # withdraws the join.
+    machine_held: list[dict] = field(default_factory=list)
 
 
 def link_components(summaries: list[ComponentSummary | None], recipe: dict, *, T: int, fps: float = 10.0,
                     edge_margin: int = 20, must_link: list[tuple[int, int]] = (),
                     cannot_link: list[tuple[int, int]] = (), min_measured: int = 5,
                     frames: PersonFrames | None = None, keep: list[dict] = (),
-                    together: list[tuple[int, int]] = ()) -> Links:
+                    together: list[tuple[int, int]] = (), machine_link: list[tuple[int, int, int]] = ()) -> Links:
     """``keep``: links accepted by an earlier call on less information (records with "from", "to"); they are
     applied first, with their original record, so that more information only adds links.
 
@@ -194,7 +198,7 @@ def link_components(summaries: list[ComponentSummary | None], recipe: dict, *, T
 
     # A person's answer joins whatever it names - also a track with too few 3D positions to be linked by motion.
     # Such a track takes no part in the machine's linking below, but it belongs to the identity.
-    for label in sorted({int(label) for pair in must_link for label in pair}):
+    for label in sorted({int(label) for pair in list(must_link) + [pair[:2] for pair in machine_link] for label in pair}):
         if label not in chains and 0 <= label < n and summaries[label] is not None and find(label) == label:
             chains[label] = [summaries[label]]
 
@@ -212,6 +216,20 @@ def link_components(summaries: list[ComponentSummary | None], recipe: dict, *, T
                 continue
             join(a, b)
             accepted.append({"from": int(a), "to": int(b), "source": "human"})
+    # A machine rule's joins (tasks/reid_join.py): after every human answer, and only where nothing stands against
+    # them. What a person's "different" or the measured positions contradict is not made, and not asked about.
+    machine_held = []
+    for a, b, constraint in machine_link:
+        if find(a) in chains and find(b) in chains and find(a) != find(b):
+            if said_different(a, b):
+                machine_held.append({"from": int(a), "to": int(b), "constraint": int(constraint), "kind": "different"})
+                continue
+            found = clash(a, b)
+            if found is not None:
+                machine_held.append({"from": int(a), "to": int(b), "constraint": int(constraint), "kind": "apart", **found})
+                continue
+            join(a, b)
+            accepted.append({"from": int(a), "to": int(b), "source": "machine:reid_join", "constraint": int(constraint)})
     for link in keep:
         a, b = int(link["from"]), int(link["to"])
         if a in eligible_labels and b in eligible_labels and find(a) != find(b):
@@ -342,7 +360,7 @@ def link_components(summaries: list[ComponentSummary | None], recipe: dict, *, T
     for summary in sorted((s for s in summaries if s is not None), key=lambda s: s.t_first):
         first_seen.setdefault(int(roots[summary.label]), len(first_seen))
     identity = np.array([first_seen.get(int(r), -1) for r in roots], dtype=np.int32)
-    return Links(identity, accepted, open_ends, conflicts)
+    return Links(identity, accepted, open_ends, conflicts, machine_held)
 
 
 def links_between_identities(identity: np.ndarray, t: np.ndarray, rows: np.ndarray, root: np.ndarray,

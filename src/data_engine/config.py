@@ -317,6 +317,27 @@ RECIPE: dict[str, Any] = {
         "enabled": True, "min_crops": 4, "max_crops": 24, "score": "mean", "candidates": 8, "decoys": 1,
         "anchor_crops": 6, "tile_crops": 2, "more_crops": 12,
     },
+    "reid_join": {
+        # NEW 2026-11-23, OFF (tasks/reid_join.py, experiments/reid_join/RESULTS.md, experiments/reid_tracking/
+        # CHECK.md section 3). The owner lifted the rule that appearance never joins ("If we can safely use re-id
+        # to join or cut, then we should do it"). An audited machine rule that joins two groups of tracks of the
+        # Build-people index across a gap when BOTH models call every pair of their tracks alike: the recording's
+        # own model at recording_min or more and the generic model at generic_min or more (cosine of the tracks'
+        # mean vectors over their clear crops; a track takes part with min_crops or more of them). Never two groups
+        # tracked at the same time, never across a reviewer's "different" or a pair a reviewer left undecided.
+        # Measured before any switch-on: no wrong join on golden nor on felix at 0.95 / 0.7; the recording's model
+        # alone is NOT safe (golden: one pair of people at 0.95 or more).
+        # warmup: reviewers' own joins of pairs the rule would have made, in a row and without one ruled out, on
+        # THIS recording before it joins anything. audit_share of its joins - audit_share_near of those within
+        # near_recording / near_generic of a threshold - are not made but stay ordinary Build-people questions,
+        # asked first; the reviewer is not told. Any pair it would join (or has joined) that a reviewer rules out
+        # counts as rejected; more than max_rejected SUSPENDS the rule on the recording and withdraws its joins
+        # since the last passed audit. evidence_crops: detection keys per track a recorded join names.
+        # The owner switches it on ("enabled": True) - a recipe change with its own decision-log entry.
+        "enabled": False, "version": 1, "recording_min": 0.95, "generic_min": 0.7, "min_crops": 4,
+        "warmup": 20, "audit_share": 0.1, "audit_share_near": 0.5, "near_recording": 0.01, "near_generic": 0.05,
+        "max_rejected": 0, "evidence_crops": 6,
+    },
     "preselect": {
         # NEW 2026-11-22 (stages/tasks.py: preselected, experiments/answer_generalisation/REPORT.md 3b): a
         # cross-camera match whose only candidate was found by projecting a tracked person's 3D pose, compared on

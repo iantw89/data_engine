@@ -226,8 +226,12 @@ class Engine:
             self.db.log(f"round {round_number}: applied {applied} human answers")
         # Machine rules that rest on reviewers' answers read the new ones before any stage runs: an audit that
         # failed suspends the rule and re-opens what it had closed (tasks/triage_rule.py).
-        from .tasks import triage_rule
+        from .tasks import reid_join, triage_rule
         triage_rule.review(self.workspace, round_number)
+        # The join rule (off unless RECIPE["reid_join"]["enabled"]): a join a reviewer or the last solve
+        # contradicted is withdrawn, then its joins on what reviewers have said are recorded for this round's solve.
+        reid_join.review(self.workspace, round_number)
+        reid_join.adopt(self.workspace, round_number)
         ran, stopped, laps = [], None, 0
         forced, every_round = set(force), bool(applied)
         held = [name for name in (self.workspace.site.values.get("hold_stages") or []) if name in STAGE]
@@ -487,13 +491,13 @@ class Engine:
         solve = self.db.latest_stage_run("solve", "done")
         events = [dict(row) for row in self.db.query("SELECT * FROM events ORDER BY id DESC LIMIT 60")]
         from .stages.tasks import phase_status
-        from .tasks import cluster, triage_rule
+        from .tasks import cluster, reid_join, triage_rule
         return {
             "build_people": cluster.available(self.workspace),  # "build a person" screens (tasks/cluster.py)
             # head first: how far the clear, multi-view detections are settled, the phase of task creation
             # and the machine rules that close questions (solve/head.py, stages/tasks.py, tasks/triage_rule.py)
             "head": (solve or {}).get("metrics", {}).get("head"), "task_phase": phase_status(self.db),
-            "rules": [triage_rule.summary(self.db)],
+            "rules": [triage_rule.summary(self.db), reid_join.summary(self.db, self.workspace)],
             "dataset_id": self.workspace.dataset_id, "phase": phase, "phase_detail": detail,
             "round": self.db.current_round(),
             "cameras": [{"camera_id": c.camera_id, "frames": c.frame_count, "fps": round(c.fps, 4),

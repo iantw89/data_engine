@@ -30,6 +30,13 @@ class Constraints:
     # knows where each track is and can hold a join that would put one person in two places. Forced into the
     # grouping, two such answers that contradict each other merge two people into one track.
     across_time: list[tuple[list[tuple[int, int]], list[tuple[int, int]]]] = field(default_factory=list)
+    # Joins of two tracks across time made by an audited machine rule (``tasks/reid_join.py``), with the id of
+    # the constraint each comes from. NOT in ``same``: they are applied after every human answer, where identities
+    # are linked, and only where nothing stands against them - a join that a person's "different" or the measured
+    # positions contradict is not made and not asked about; it is reported (``Links.machine_held``) and the rule
+    # withdraws it.
+    machine_across: list[tuple[list[tuple[int, int]], list[tuple[int, int]]]] = field(default_factory=list)
+    machine_ids: list[int] = field(default_factory=list)
     # 'same' pairs a person confirmed on images of one moment although the two tracks are measured apart there
     # (one person tracked twice with positions that disagree). They are in ``same`` too.
     together: list[tuple[list[tuple[int, int]], list[tuple[int, int]]]] = field(default_factory=list)
@@ -371,10 +378,17 @@ def identify(scene: Scene, associated: Associated, recipe: dict, constraints: Co
 
     must, cannot = label_pairs(constraints.same), label_pairs(constraints.different)
     together = label_pairs(constraints.together)
+    machine = sorted({(a, b, int(constraint)) for pair, constraint in zip(constraints.machine_across, constraints.machine_ids)
+                      for a, b in label_pairs([pair])})
     links = link_components(summaries, recipe, T=scene.T, must_link=must, cannot_link=cannot, frames=frames,
-                            together=together)
+                            together=together, machine_link=machine)
     event = {"step": "identity", "links": len(links.accepted), "open_ends": len(links.open_ends),
              "human_links_held": links.conflicts}
+    if machine:
+        event["machine_links"] = sum(1 for link in links.accepted if str(link.get("source", "")).startswith("machine:reid_join"))
+        event["machine_links_held"] = links.machine_held
+        if links.machine_held:
+            log(f"{len(links.machine_held)} machine joins not made: a person's 'different' or the measured positions stand against them")
     if links.conflicts:
         log(f"{len(links.conflicts)} human 'same' answers held: they would join tracks measured apart at the same time")
     if recovered is not None and len(recovered["t"]):
@@ -384,7 +398,9 @@ def identify(scene: Scene, associated: Associated, recipe: dict, constraints: Co
         apply = bool(recipe.get("relink", {}).get("apply", False))
         with_recovered = link_components(
             extended, recipe, T=scene.T, must_link=must, cannot_link=cannot, frames=known, together=together,
-            keep=[link for link in measured_links.accepted if link.get("source") != "human"])
+            machine_link=machine,
+            keep=[link for link in measured_links.accepted
+                  if link.get("source") != "human" and not str(link.get("source", "")).startswith("machine:reid_join")])
         if apply:
             links = with_recovered
         before = {(link["from"], link["to"]) for link in measured_links.accepted}

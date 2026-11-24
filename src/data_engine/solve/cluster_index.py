@@ -49,6 +49,10 @@ class ClusterIndex:
     crop_key: list[str]  # (N,) detection keys
     vectors: np.ndarray  # (N, D) unit vectors, float32
     directory: Path | None = None
+    # (N, D) unit vectors of the same crops by the generic model (fast-reid as it comes), or None in an index
+    # written before 2026-11-23. Only the machine join rule reads them (``tasks/reid_join.py``): the recording's
+    # model is taught to separate people who are tracked together, a join across a gap asks a second opinion.
+    generic: np.ndarray | None = None
     _starts: np.ndarray | None = field(default=None, repr=False)
     _identity: dict | None = field(default=None, repr=False)
     _key_track: dict = field(default_factory=dict, repr=False)
@@ -119,7 +123,8 @@ class ClusterIndex:
             temporary, cameras=np.array(self.cameras), track=self.track, first=self.first, last=self.last,
             detections=self.detections, head=self.head, coexist=self.coexist, crop_track=self.crop_track,
             crop_camera=self.crop_camera, crop_row=self.crop_row, crop_t=self.crop_t, crop_key=np.array(self.crop_key),
-            vectors=self.vectors.astype(np.float16))
+            vectors=self.vectors.astype(np.float16),
+            **({"generic": self.generic.astype(np.float16)} if self.generic is not None else {}))
         temporary.replace(directory / FILE)
         (directory / META).write_text(json.dumps({"round": self.round, "weights_sha256": self.weights_sha256, **meta},
                                                  indent=1, default=int), encoding="utf-8")
@@ -134,12 +139,16 @@ class ClusterIndex:
         with np.load(directory / FILE) as data:
             vectors = data["vectors"].astype(np.float32)
             vectors /= np.maximum(np.linalg.norm(vectors, axis=1, keepdims=True), 1e-12)
+            generic = None
+            if "generic" in data.files and len(data["generic"]) == len(vectors):
+                generic = data["generic"].astype(np.float32)
+                generic /= np.maximum(np.linalg.norm(generic, axis=1, keepdims=True), 1e-12)
             return cls(int(meta["round"]), str(meta["weights_sha256"]), [str(c) for c in data["cameras"]],
                        data["track"].astype(np.int64), data["first"].astype(np.int64), data["last"].astype(np.int64),
                        data["detections"].astype(np.int64), data["head"].astype(np.int64), data["coexist"].astype(bool),
                        data["crop_track"].astype(np.int64), data["crop_camera"].astype(np.int64),
                        data["crop_row"].astype(np.int64), data["crop_t"].astype(np.int64),
-                       [str(key) for key in data["crop_key"]], vectors, directory)
+                       [str(key) for key in data["crop_key"]], vectors, directory, generic)
 
 
 def _unit(vector: np.ndarray) -> np.ndarray:
@@ -226,6 +235,7 @@ def build(workspace, scene, round_dir: Path, *, recipe: dict | None = None, excl
     ids = ids[counts >= int(recipe["min_crops"])]
     mine = np.isin(picked[:, 2], ids)
     picked, vectors = picked[mine], vectors[mine]
+    generic = generic_vectors(workspace, scene, picked, log)
     view = head_module.View.from_round(scene, round_dir)
     measured = head_module.Index(view, head_module.table(view, RECIPE["link_ranking"]))
     place = [measured.position[int(identity)] for identity in ids]
@@ -237,17 +247,48 @@ def build(workspace, scene, round_dir: Path, *, recipe: dict | None = None, excl
         detections=measured.size[place].astype(np.int64), head=measured.n_head[place].astype(np.int64),
         coexist=chosen.different[np.ix_(where, where)].copy(), crop_track=np.searchsorted(ids, picked[:, 2]),
         crop_camera=picked[:, 0].copy(), crop_row=picked[:, 1].copy(), crop_t=picked[:, 3].copy(),
-        crop_key=[scene.cameras[int(c)].detections.key(int(r)) for c, r in picked[:, :2]], vectors=vectors)
+        crop_key=[scene.cameras[int(c)].detections.key(int(r)) for c, r in picked[:, :2]], vectors=vectors,
+        generic=generic)
     index.save(round_dir, {"dataset": getattr(workspace, "dataset_id", ""), "tracks": int(len(ids)), "crops": int(len(picked)),
                            "identities_in_solution": int(len(measured.ids)),
                            "head_detections": int(measured.n_head.sum()), "head_detections_in_index": int(index.head.sum()),
                            "pairs_coexisting": int(index.coexist.sum() // 2), "recipe": dict(recipe),
+                           "generic_vectors": generic is not None,
                            "model_labels_from": manifest.get("labels_from"), "seconds": round(time.time() - started, 1),
                            "built_at": time.strftime("%Y-%m-%dT%H:%M:%S")})
     log(f"cluster index: {len(ids)} of {len(measured.ids)} tracks have {recipe['min_crops']} or more clear crops "
         f"({int(index.head.sum())} of {int(measured.n_head.sum())} head detections); {len(picked)} crops; "
         f"{int(index.coexist.sum() // 2)} pairs of tracks coexist ({time.time() - started:.0f} s)")
     return index
+
+
+def generic_vectors(workspace, scene, picked: np.ndarray, log: Callable[[str], None] = print) -> np.ndarray | None:
+    """The same crops (``picked``: camera index, row, ...) by the generic model - fast-reid as it comes, on the
+    stored crops with the other people blanked, exactly what the recording's model starts from. None, with the
+    reason logged, when it cannot be run or a crop is missing; the index is then written without them and the
+    machine join rule does nothing. Never fails the build."""
+    from ..reid_finetune import model as recording
+    from ..reid_finetune import train
+
+    try:
+        where = recording.device()
+        store = recording.CropStore(workspace.path("evidence", "reid_crops"))
+        out = np.zeros((len(picked), recording.DIM), np.float32)
+        generic = train.base_model(workspace, where).eval()
+        for camera in scene.cameras:
+            mine = np.flatnonzero(picked[:, 0] == camera.index)
+            if not len(mine):
+                continue
+            images, others, valid = store.get(camera.camera, picked[mine, 1])
+            if not bool(np.all(valid)):
+                log("cluster index: a crop is missing from the crop store; no generic vectors (the join rule stays idle)")
+                return None
+            out[mine] = recording.embed_crops(generic, images, others, batch=256 if where == "cuda" else 32,
+                                              half=False, where=where).astype(np.float32)
+        return out / np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-12)
+    except Exception as exc:  # optional: the screens do not need it
+        log(f"cluster index: generic vectors not made ({type(exc).__name__}: {exc}); the join rule stays idle")
+        return None
 
 
 def _round_number(round_dir: Path) -> int:

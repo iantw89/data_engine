@@ -49,10 +49,13 @@ def recipe() -> dict:
 
 class State:
     def __init__(self, index: ClusterIndex, same: Iterable[tuple[int, int]] = (), different: Iterable[tuple[int, int]] = (),
-                 screens: Iterable[dict] = ()):
+                 screens: Iterable[dict] = (), machine: Iterable[tuple[int, int]] = (), audits: Iterable[int] = ()):
         """``same`` / ``different``: pairs of track positions a reviewer's applied answers call one person / two.
         ``screens``: the cluster screens answered since, in order: ``{"anchor": [positions], "in": [[positions]],
-        "out": [[positions]], "unsure": [[positions]], "skipped": bool}`` (one list of positions per candidate)."""
+        "out": [[positions]], "unsure": [[positions]], "skipped": bool}`` (one list of positions per candidate).
+        ``machine``: pairs joined by the audited machine rule (``tasks/reid_join.py``), worked out on everything
+        the reviewers said - they never contradict it. ``audits``: tracks of joins the rule left to people (its
+        audit sample): their groups are asked about first."""
         self.index = index
         self.parent = list(range(len(index)))
         self.apart: set[frozenset] = set()
@@ -67,6 +70,13 @@ class State:
             self.apart.add(frozenset((int(a), int(b))))
         for a, b in same:
             self.join(int(a), int(b))
+        self.machine: list[tuple[int, int]] = []  # joins of the machine rule that were made
+        self.audits: set[int] = {int(k) for k in audits}
+        for a, b in machine:
+            before = len(self.held)
+            if self.join(int(a), int(b)):
+                self.machine.append((int(a), int(b)))
+            del self.held[before:]  # not a reviewer's join: nothing is held, it is simply not made
         self.finished.clear()
         for screen in screens:
             self.apply(screen)
@@ -164,8 +174,15 @@ class State:
         self.asked[root] = self.asked.get(root, 0) + 1
         if joined and not screen.get("skipped"):
             self.finished.discard(root)
-        else:
+        elif not self.machine or self._main(anchor, root):
+            # (where the machine rule has since joined this screen's small person into a larger one, the screen
+            # was not about that larger person: it does not finish it)
             self.finished.add(root)
+
+    def _main(self, anchor: list[int], root: int) -> bool:
+        members = self.members(root)
+        inside = [k for k in anchor if self.find(k) == root]
+        return 2 * self.weight(inside)[1] >= self.weight(members)[1]
 
     # ---- what can be offered
     def weight(self, members: list[int]) -> tuple[int, int]:
@@ -193,8 +210,10 @@ def next_screen(state: State, settings: dict | None = None) -> dict | None:
     settings = settings or recipe()
     index, how = state.index, str(settings["score"])
     groups = state.groups()
+    # the largest first - and before them the groups of a join the machine rule left to people (its audit sample)
     order = sorted((members for root, members in groups.items() if root not in state.finished),
-                   key=lambda members: (-state.weight(members)[0], -state.weight(members)[1], int(index.track[members[0]])))
+                   key=lambda members: (not (state.audits and state.audits.intersection(members)),
+                                        -state.weight(members)[0], -state.weight(members)[1], int(index.track[members[0]])))
     for members in order:
         free, rivals = state.candidates(members, groups)
         if not free:
@@ -353,10 +372,12 @@ def screen_of(workspace, index: ClusterIndex, task: dict) -> dict | None:
     return screen
 
 
-def state_of(workspace, index: ClusterIndex, extra_different=(), extra_same=()) -> State:
+def state_of(workspace, index: ClusterIndex, extra_different=(), extra_same=(), machine: bool = True) -> State:
     """The state of a workspace: applied answers, the screens answered since, and the person reviews no round has
-    applied yet (``tasks/review.py``). ``extra_*``: further pairs of track positions, to try a change out."""
-    from . import review
+    applied yet (``tasks/review.py``). ``extra_*``: further pairs of track positions, to try a change out.
+    ``machine``: with the joins of the audited machine rule on top (``tasks/reid_join.py``: worked out on all of
+    the above, so a reviewer's answer always wins); False: what reviewers said, alone."""
+    from . import reid_join, review
 
     db = workspace.db
     same, different = [], []
@@ -388,6 +409,15 @@ def state_of(workspace, index: ClusterIndex, extra_different=(), extra_same=()) 
     apart, together, marked = review.marks(workspace, index)
     state = State(index, same + together + list(extra_same), different + apart + list(extra_different), screens)
     state.avoid = flagged | marked
+    if machine and reid_join.recipe().get("enabled"):
+        proposal = reid_join.live(workspace, index, state)
+        pairs = [(a, b) for a, b, _constraint in reid_join.pending_edges(workspace, index)] if not proposal.why else []
+        pairs += [(join.a[0], join.b[0]) for join in proposal.made]
+        asked = [k for join in proposal.audits for k in join.a + join.b]
+        if pairs or asked:
+            state = State(index, same + together + list(extra_same), different + apart + list(extra_different), screens,
+                          machine=pairs, audits=asked)
+            state.avoid = flagged | marked
     return state
 
 
@@ -427,7 +457,11 @@ def overview(workspace, min_seconds: float = 300.0) -> dict:
     if index is None:
         return info
     db = workspace.db
-    signature = (index.round, index.weights_sha256, float(min_seconds),
+    from . import reid_join
+
+    adoption = db.adoption(reid_join.RULE) if reid_join.recipe().get("enabled") else None
+    signature = (index.round, index.weights_sha256, float(min_seconds), bool(reid_join.recipe().get("enabled")),
+                 (adoption or {}).get("updated"), (adoption or {}).get("state"),
                  tuple(db.query("SELECT COUNT(*) AS n, COALESCE(MAX(id), 0) AS m, COALESCE(SUM(active), 0) AS a FROM constraints")[0]),
                  tuple(tuple(row) for row in db.query("SELECT type, status, COUNT(*) AS n, COALESCE(MAX(answered), 0) AS m FROM tasks "
                                                       "WHERE type IN (?, 'person_review') GROUP BY type, status ORDER BY type, status", (TASK_TYPE,))),
@@ -475,6 +509,8 @@ def overview(workspace, min_seconds: float = 300.0) -> dict:
                    "without_clear_views": not_indexed, "head_without_clear_views": total_head - indexed_head},
         "coverage": {"head": total_head, "built": built, "main_not_built": main, "pieces": total_head - built - main},
     }
+    if state.machine or state.audits:  # joins of the audited machine rule (tasks/reid_join.py), counted, not named
+        result["machine"] = {"joins": len(state.machine)}
     _OVERVIEW[str(index.directory)] = (signature, result)
     return result
 

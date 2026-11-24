@@ -306,6 +306,37 @@ def cmd_store_calibration(args) -> int:
     return OK
 
 
+def cmd_reid_join(args) -> int:
+    """Show the re-id join rule's state and evidence; --resume / --revoke are operator decisions."""
+    from . import runlock
+    from .tasks import reid_join
+    workspace = _existing(args.dataset_id)
+    if workspace is None:
+        return REFUSED
+    if args.resume or args.revoke:
+        if not runlock.acquire(workspace, "data-engine " + args.command_line):
+            print("refused: a run is already in progress", file=sys.stderr)
+            return REFUSED
+        try:
+            print((reid_join.resume if args.resume else reid_join.revoke)(workspace, by="operator (command line)"))
+        finally:
+            runlock.release(workspace)
+    info = reid_join.summary(workspace.db, workspace)
+    print(f"re-id join rule v{info['version']} ({info['source']}): {info['state']}"
+          + (f" - idle: {info['idle']}" if info.get("idle") and info["state"] != "off" else ""))
+    print(f"  joins when: the recording's model >= {info['recording_min']} and the generic model >= {info['generic_min']} "
+          "for every pair of tracks of the two groups")
+    print(f"  rests on:  {info['agreeing_in_a_row']} pairs it would have joined that reviewers joined, in a row "
+          f"(warm-up {info['warmup']}); {info['confirmed']} confirmed in all, ruled out: {len(info['rejected'])}"
+          + (f"; share of wrong joins below {info['error_bound_95']:.1%} at 95%" if info["error_bound_95"] else ""))
+    print(f"  joined:    {info['joined']} (withdrawn: {info['withdrawn']})")
+    print(f"  audit:     {info['audit_share']:.0%} of its joins ({info['audit_share_near']:.0%} of those near a threshold) "
+          f"stay questions - {info['audits']['passed']} confirmed, {info['audits']['failed']} ruled out")
+    if info.get("suspended_by"):
+        print(f"  suspended: round {info['suspended_by']['round']}: {info['suspended_by']['what']}")
+    return OK
+
+
 def cmd_triage_rule(args) -> int:
     """Show the single-camera triage rule's state and evidence; --resume / --revoke are operator decisions."""
     from . import runlock
@@ -487,6 +518,14 @@ def build_parser() -> argparse.ArgumentParser:
     group.add_argument("--resume", action="store_true", help="a suspended or revoked rule may start again (operator decision)")
     group.add_argument("--revoke", action="store_true", help="switch the rule off for this recording and re-open everything it closed")
     p.set_defaults(func=cmd_triage_rule)
+
+    p = sub.add_parser("reid-join", help="the rule that joins tracks across a gap by appearance: state, evidence; "
+                                         "--resume after a suspension, --revoke to withdraw what it joined")
+    p.add_argument("dataset_id")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--resume", action="store_true", help="a suspended or revoked rule may start again (operator decision)")
+    group.add_argument("--revoke", action="store_true", help="switch the rule off for this recording and withdraw every join it made")
+    p.set_defaults(func=cmd_reid_join)
 
     p = sub.add_parser("user", help="accounts of the web application: add, list, passwd, set, disable, enable")
     p.add_argument("action", choices=("add", "list", "passwd", "set", "disable", "enable"))

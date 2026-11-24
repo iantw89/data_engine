@@ -227,6 +227,19 @@ function statTiles(s) {
 
 function ruleBox(r, id) {
   const stateText = { collecting: 'collecting answers (not deciding)', adopting: 'deciding', suspended: 'SUSPENDED', revoked: 'revoked by an operator', off: 'switched off' }[r.state] || r.state;
+  if (r.rule === 'reid_join') {
+    // tracks joined across a gap by appearance (tasks/reid_join.py): what it rests on, what it did, its audit
+    const limit = r.error_bound_95 !== null && r.error_bound_95 !== undefined ? `; share of wrong joins below ${pct(r.error_bound_95)} at 95%` : '';
+    return h('div', { class: `panel rule-box ${r.state}`, role: r.state === 'suspended' ? 'alert' : null },
+      h('h3', { style: { margin: '0 0 6px', fontSize: '14px' } }, 'Rule: tracks that both appearance models call the same person are joined ', h('span', { class: 'state' }, `- ${stateText}`)),
+      r.state === 'suspended' && r.suspended_by ? h('p', { class: 'state' }, `Suspended in round ${r.suspended_by.round}: ${r.suspended_by.what}. ${r.suspended_by.withdrawn} join(s) it had made are withdrawn and are questions again. ` +
+        `It joins nothing until an operator resumes it (data-engine reid-join ${id} --resume).`) : null,
+      r.idle ? h('p', { class: 'state' }, `Idle: ${r.idle}.`) : null,
+      h('p', { class: 'muted small' }, `Joins two groups of tracks when the recording's model says ${r.recording_min} or more and the generic model ${r.generic_min} or more for every pair of their tracks, never across a reviewer's "different". ` +
+        `Rests on ${r.agreeing_in_a_row} such pairs that reviewers joined themselves, in a row (starts at ${r.warmup}); ${r.confirmed} confirmed in all, ruled out: ${r.rejected.length ? r.rejected.map((x) => (x.task ? `#${x.task}` : 'a join it made')).join(', ') : 'none'}${limit}. ` +
+        `Joined by the rule: ${r.joined}${r.withdrawn ? ` (${r.withdrawn} withdrawn)` : ''}, recorded as ${r.source}, never as a human answer. ` +
+        `Audit: ${Math.round(100 * r.audit_share)}% of its joins (${Math.round(100 * r.audit_share_near)}% of those near a threshold) stay Build-people questions, asked first - ${r.audits.passed} confirmed, ${r.audits.failed} ruled out.`));
+  }
   const audits = r.audits || { passed: [], failed: [], open: 0 };
   const bound = r.error_bound_95 !== null && r.error_bound_95 !== undefined ? `; error rate below ${pct(r.error_bound_95)} at 95%` : '';
   return h('div', { class: `panel rule-box ${r.state}`, role: r.state === 'suspended' ? 'alert' : null },
