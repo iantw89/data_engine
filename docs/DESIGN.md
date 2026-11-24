@@ -1013,6 +1013,31 @@ would close `pose_quality`.
   it, and the round summary names what was held. What the stage produced before is kept: with `recover`
   held, the solve keeps using the positions recovered earlier where they still belong to today's tracks,
   and nothing new is recovered until the entry is removed.
+* **2026-11-23 - frames can be decoded on the GPU, and they are the CPU reader's frames.** The owner, on the
+  entry below: "Please do the GPU decoding work." `video_gpu.py` (`experiments/throughput/RESULTS.md`, section
+  11). Two facts carry it. *Decoding H.264 is specified bit-exactly*: NVDEC's Y and UV planes equal
+  libavcodec's (golden, felix, a clip with reordered frames). *The CPU readers' colour conversion is a table*:
+  for yuv420p -> bgr24 at the same size libswscale computes a pixel from its own Y and its chroma sample alone
+  (nearest chroma, limited-range BT.601 whatever the stream says, its own rounding), so the conversion is
+  16.7 million (Y, U, V) -> BGR entries, and the table is made by asking libswscale itself; OpenCV's reader
+  gives exactly that table too (checked for every value on a lossless clip). `Nv12ToBgr` looks it up on the
+  GPU. `GpuDecoder` demuxes and seeks with PyAV as `ExactDecoder` does, identifies frames by presentation time,
+  feeds NVDEC (PyNvVideoCodec 2.2.4, added to data_management's interpreter and its `live` extra - nothing
+  else there changed). Frames compared with `ExactFrameReader`, value for value: golden's seven cameras, eight
+  files of six recordings in three sizes, a clip with reordered frames including its last frames and seeks.
+  **One exception, and what is done about it.** A picture whose bitstream is damaged is shown differently by
+  the two decoders (what to show then is not specified): found on the first picture of one segment file whose
+  first key frame is stored twice. NVDEC knows which pictures those are; the package only prints it.
+  `ErrorWatch` counts those lines, and the workers act on them: the detect worker writes shards only while no
+  damaged picture has been reported and otherwise stops (exit 3) so that the stage reads the rest with the CPU
+  reader; the recovery worker reads a request again on the CPU. Only package versions whose report was seen
+  (`video_gpu.VERIFIED`) are used. So a GPU-decoded store holds what a CPU-decoded one holds; how each detect
+  run decoded is recorded all the same (`detections/decoder.json`, next to the pose model's pin).
+  *Setting*: `throughput.decode` `"cpu"` (default) or `"gpu"`, `gpu_decoders`; an interpreter without the
+  package, or without a GPU, decodes on the CPU and says so. The default stays `"cpu"` until the detect and
+  recovery stages have been timed end to end with it (the machine's memory did not allow it on the day).
+  *Not done*: the pass that embeds every detection still decodes on the CPU - its crops are cut on the CPU in
+  processes, so frames decoded on the GPU would have to be downloaded again.
 * **2026-11-23 - recovery and the re-id passes decode what they need, side by side; nothing they produce
   changes.** The owner: "can we parallelize the process that decodes and cuts. Or better yet, can we move that
   to GPU too? Let's also optimize the recovery implementation through parallelization, GPU usage, and anything

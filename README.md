@@ -224,7 +224,9 @@ interpreters are in `config.py` and can be overridden with `engine.local.json`. 
 set how much of the machine the heavy passes take (`"throughput": {"decoders": 12, "accept_processes": 6,
 "recover_frames": 32, "cut_processes": 8}` - decoding threads, processes that judge the recovery's cases,
 frames per call of the pose model in the recovery, processes that cut re-id crops; none of them changes a
-result) and
+result; `"decode": "gpu"` makes the detect and recover workers decode video with NVDEC into GPU memory -
+`video_gpu.py`: the same frames value for value, a recording with a damaged picture is read on the CPU from
+there on, and without PyNvVideoCodec in data_management's interpreter they decode on the CPU) and
 hold stages back on this machine: `{"hold_stages": ["recover"]}` makes every round skip coverage
 recovery (the pose detector on the GPU) until the entry is removed; the positions recovered before
 stay as they are, the round goes on, and `--force` does not override it. The solve still uses the GPU

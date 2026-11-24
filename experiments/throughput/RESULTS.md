@@ -205,3 +205,123 @@ crops and accepted 12,400 positions).
     <data_management python> experiments/throughput/verify_frames.py DATASET_JSON [frames per camera]
     <any python with av, cv2> experiments/throughput/decode_bench.py VIDEO
     python experiments/throughput/embed_bench.py embed 300 [--half] [--batch N] [--processes N] | check
+
+## 11. GPU decoding (added 2026-11-23, evening): "Please do the GPU decoding work."
+
+**Result: frames decoded by the GPU are the CPU reader's frames, value for value - with one exception that is
+detected and handled (a damaged picture).** `src/data_engine/video_gpu.py`; switched on with the site setting
+`"throughput": {"decode": "gpu"}` (default `"cpu"`). The detect and recovery stages could **not** be timed end
+to end with it: see "not done" below.
+
+### What the CPU path does, exactly
+
+`ExactFrameReader` (OpenCV's FFmpeg reader) and `video.ExactDecoder` (PyAV) both give libswscale a yuv420p frame
+and ask for bgr24 at the same size. `swscale_table.py` established, in data_management's interpreter (PyAV
+19.0.2 with libswscale 10.1.102; OpenCV 4.13):
+
+1. Pushing one 4096 x 4096 frame that holds **every one of the 16,777,216 (Y, U, V) values** through libswscale
+   gives a table (Y, U, V) -> BGR.
+2. On random frames of four sizes (2048x1536, 2560x1920, 1280x960, 96x64) libswscale's output equals the table
+   applied to each pixel's own Y and its chroma sample - **nearest chroma** (one sample per 2x2 block, no
+   interpolation), **no dependence on position or neighbours**: largest difference 0.
+3. The table is not a sum of per-channel offsets (libswscale rounds per term), so no formula is assumed; but blue
+   depends on (Y, U) only and red on (Y, V) only: three tables of 64 kB, 16 MB and 64 kB.
+4. **OpenCV's reader gives the same table for every value**: the all-values frame encoded losslessly (H.264,
+   qp 0), decoded with `cv2.VideoCapture`: 0 of 16,777,216 values differ.
+
+The matrix is limited-range BT.601 to full-range RGB whatever the stream is tagged with (neither reader passes
+the stream's colour tags to libswscale; these recordings are untagged anyway). `video_gpu.conversion_tables()`
+builds the tables from the libswscale of the running interpreter (about a second), so the GPU reproduces
+whatever the CPU path does on this machine; `Nv12ToBgr` is a CUDA kernel that looks them up.
+
+### The decoder's planes
+
+`verify_gpu.py planes` / `nvdec_probe.py`: NVDEC's Y and UV planes against libavcodec's - golden 120 frames,
+felix 200 frames, a clip with reordered (B) frames 45 frames: largest difference 0 in both planes.
+
+### Frames against `ExactFrameReader` (`verify_gpu.py`, `verify_frames.py --gpu`)
+
+| what | frames compared | differing |
+|---|---:|---:|
+| golden, seven cameras (scattered, a run, first and last frame of each) | 245 | 0 |
+| felix 2025-12-23, camera 0, both segment files | 94 | 0 |
+| felix 2025-12-10 (a 118-frame segment) | 42 | 0 |
+| felix 2026-04-29 (2048x1536, 25 fps) | 47 | 0 |
+| 2024-03-22 (896x672, 30 fps) | 47 | 0 |
+| 2024-04-04 import (2304x1296, 30 fps) | 47 | 0 |
+| golden camera 5 | 47 | 0 |
+| a clip encoded with reordered frames (19 of 45 packets out of display order): every frame, the last three, scattered, one mid-group after a seek | 57 | 0 |
+| felix 2025-12-12, one segment file | 47 | **1** |
+
+**The one differing frame is a damaged picture.** That segment file begins with its first key frame stored
+twice (two identical packets of 581,916 bytes) followed by frames that refer to an earlier group; libavcodec logs
+errors there ("Frame num change", "error while decoding MB") and NVDEC reports "Decode Error occurred for
+picture 0". What a decoder shows for a picture it cannot decode is not specified: frame 0 differs in 92% of its
+values; frames 1 to 29 of the same file are equal again. (The two CPU decoders agree with each other there -
+they are the same library.) Such segment starts are what the ingest stage trims (felix: 12 to 18 frames of
+most second segments), but nothing guarantees that damage only occurs there.
+
+**What is done about it.** NVDEC knows which pictures are damaged; PyNvVideoCodec only prints it. `ErrorWatch`
+routes the worker's standard output through a pipe and counts those lines (2 on that file's first 40 frames, 0
+further in). The detect worker writes a shard only while no damaged picture has been reported; at the first
+report it stops with exit code 3 and the stage reads the remaining frames with the CPU reader. The recovery
+worker reads a request again on the CPU. Only package versions whose report line was seen are used
+(`video_gpu.VERIFIED`, 2.2.4). Golden's whole recording (42,700 frames): 0 damaged pictures reported. How each
+detect run decoded is recorded in `detections/decoder.json`. This handling is covered by a unit test of the
+watch and by the runs on the damaged file; the two stage paths (the rerun on exit 3, the request read again)
+have not been exercised on a damaged recording.
+
+### Speed of decoding (GPU otherwise idle, CPU 70% busy with other jobs)
+
+| | frames/s |
+|---|---:|
+| NVDEC + table conversion, frames stay on the GPU, 1 stream | 289 |
+| the same, 3 streams | 619 (206 each) |
+| the same, 7 streams (golden, all 42,700 frames) | 639 (91 each) |
+| NVDEC alone fed by PyAV's demuxer, 1 stream | 358 (ffmpeg's own: 536) |
+| CPU `FrameFeed`, every frame of 7 cameras, 12 / 24 threads (machine 90% busy) | 221 / 283 |
+| OpenCV reader, one stream per camera (what the detect worker uses) | 54-65 per stream, 104 for seven (earlier profile) |
+
+The card has one NVDEC engine: seven sessions share it, so the total stops at about 640 frames/s. GPU memory:
+0.5 GB for the first stream (context, tables), about 0.17 GB for each further one (1.5 GB for seven). Almost no
+CPU. Scattered frames: 47 frames of a felix file (235 decoded) in 1.2 s, against 21.8 s with OpenCV.
+
+### What changed where
+
+* engine, branch `throughput`: `video_gpu.py` (tables, kernel, `GpuDecoder`, `GpuFrameFeed`, `ErrorWatch`,
+  `available()`); `workers/detect_trt.py --decode gpu` (the frame is decoded straight into the detector's staged
+  image: no CPU decode, no upload; `--record`); `workers/recover_trt.py --decode gpu --gpu-decoders N`;
+  `stages/detect.py` (the rerun on exit 3, `detections/decoder.json`), `stages/recover.py` (records how it
+  decoded); `SITE_DEFAULTS["throughput"]`: `decode`, `gpu_decoders`; tests (the table against libswscale, decoded
+  planes through the table against the reader, the damage watch, availability).
+* data_management, `main`, commit e6bbaba: `PyNvVideoCodec==2.2.4` in the `live` extra of `pyproject.toml` -
+  one line and its comment, nothing else; the owner's uncommitted work in that checkout is untouched. The
+  package is installed in its venv (`pip install --dry-run` showed that it adds that one package and changes
+  none). No code of data_management changed: `GpuViTPose` and the detector already take frames that are on the
+  GPU, and the worker builds the detector's staged image from the detector's own geometry.
+
+### Not done
+
+* **The detect and recovery stages timed end to end with GPU decoding, and their outputs compared** (detect
+  shards on a slice with ViTPose-B and -H; recovery on the golden copy). The machine's commit limit was 104 GB
+  that evening with 11 to 16 GB free; the detect worker takes 13.6 GB and the recovery worker 9 to 12 GB, and
+  the rule was to leave 8 GB free. One attempt was stopped when free memory fell to 2.6 GB. The commands:
+
+      bash experiments/throughput/bench_detect.sh b_felix <felix dataset.json> <vitpose-curated-v6.onnx> 600
+      bash experiments/throughput/bench_detect.sh h_felix <felix dataset.json> <the released H model.onnx> 600
+      set DATA_ENGINE_CONFIG=C:\data_engine_data\_scratch\throughput\site_gpu.json
+      python experiments/throughput/bench_recover.py stage gpu
+      python experiments/throughput/bench_recover.py compare new2 gpu
+
+  What can be said without them: the frames are the same bytes, so the outputs should be the same - but the
+  two workers' GPU paths have not run once, so that is untested code until those commands pass. Decoding moves
+  from 104 frames/s over seven CPU threads (detect) to a ceiling of 640 on the GPU with no upload left, while
+  the detect stage as a whole was bound by YOLO at 89 frames/s with ViTPose-B and by the GPU at 49 with
+  ViTPose-H (earlier profile) - so for detect the gain to expect is freed CPU rather than a faster stage, and
+  with H the decoder competes with the models for the card. For the recovery with ViTPose-B, which decoding
+  bounded at 300 to 400 frames/s, the GPU decoder's 640 is the gain; with H the model is the limit.
+* **The pass that embeds every detection** (`reid_finetune/dense.py`) decodes on the CPU: its crops are cut on
+  the CPU in processes (cutting on the GPU would not give the same crops), so frames decoded on the GPU would
+  have to be downloaded again (384 frames/s with download, from one process) - no gain over eight processes
+  that decode and cut side by side, and it would compete with the re-id model. Not built.
+* The default stays `"cpu"` until the two stages have been timed and compared.
