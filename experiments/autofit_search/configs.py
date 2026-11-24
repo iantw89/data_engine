@@ -195,3 +195,46 @@ def rebirth2() -> dict:
     found["g0 weight 0.2 only"] = py("g0_blank", {**own, **w})
     found["g0 weight 0.4 only"] = py("g0_blank", {**own, "weight": 0.4, "scale": 1.0})
     return found
+
+
+def joint() -> dict:
+    """The settings that moved anything in the one-at-a-time sweep, together (native tracker)."""
+    found = {"default": {}}
+    for match in (25, 30, 35):
+        for buffer in (60, 300):
+            for cluster in (3.0, 4.0):
+                if (match, buffer, cluster) == (25, 60, 4.0):
+                    continue
+                config = {k: v for k, v in (("match_thresh", match), ("track_buffer", buffer)) if v != NATIVE_DEFAULTS[k]}
+                found[f"match {match}, buffer {buffer}, cluster {cluster:g}"] = {
+                    "config": config, **({"constants": {"cluster_distance_threshold": cluster}} if cluster != 4.0 else {})}
+    return found
+
+
+# ---------------------------------------------------------------- finalists (chosen on the tuning half, 2026-11-23)
+BEST_NATIVE = {"config": {"match_thresh": 30}, "constants": {"cluster_distance_threshold": 3.0}}
+
+
+def _rebirth(vectors, max_dist, margin, reach, base=None):
+    base = base or {}
+    return py(vectors, {"feature": "same_camera", "lost_after": 20,
+                        "rebirth": {"max_dist": max_dist, "margin": margin, "reach": reach, "speed": 6}},
+              config={**base.get("config", {}), "track_buffer": 9000}, constants=base.get("constants"))
+
+
+def finalists() -> dict:
+    return {
+        "default": {},
+        "match 30, cluster 3": dict(BEST_NATIVE),
+        "cluster 3": {"constants": {"cluster_distance_threshold": 3.0}},
+        "default + rebirth, fine-tuned vectors": _rebirth("g0_blank", 0.3, 0.05, 40),
+        "default + rebirth, generic vectors": _rebirth("general_blank", 0.4, 0.1, 2000),
+        "match 30, cluster 3 + rebirth, fine-tuned vectors": _rebirth("g0_blank", 0.3, 0.05, 40, BEST_NATIVE),
+        "match 30, cluster 3 + rebirth, generic vectors": _rebirth("general_blank", 0.4, 0.1, 2000, BEST_NATIVE),
+    }
+
+
+def finalists_all() -> dict:
+    f = finalists()
+    return {name: f[name] for name in ("default", "match 30, cluster 3", "match 30, cluster 3 + rebirth, fine-tuned vectors",
+                                       "match 30, cluster 3 + rebirth, generic vectors")}

@@ -4,7 +4,7 @@
     set DATA_ENGINE_CONFIG=C:\\data_engine_data\\_scratch\\reid_check\\felix_site.json
     python experiments/autofit_search/felix.py score NAME...
 
-``run`` tracks felix with the configuration (the workers only READ the live workspace: detections, tracklets, sync
+``run`` tracks felix with the configuration (the workers only read the scratch copy of felix: detections, tracklets, sync
 table, calibration; everything is written under ``C:\\data_engine_data\\_scratch\\autofit_search\\felix``).
 ``score`` needs the scratch copy of felix that the "reid-check" fork made (round 22's files and a read-only backup of
 the database): the tracks of the Build-people index of round 22 (196 tracks) and the people the owner built from
@@ -34,7 +34,7 @@ sys.path.insert(0, str(HERE.parents[1] / "src"))
 import sweep  # noqa: E402
 
 FELIX = "felix_20251223173052_20251223183103"
-LIVE = f"C:/data_engine_data/{FELIX}"
+LIVE = f"C:/data_engine_data/_scratch/reid_check/felix_root/{FELIX}"  # the scratch copy the reid-check fork made (only read)
 OUT = sweep.OUT / "felix"
 MIN = 5
 

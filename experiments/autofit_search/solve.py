@@ -38,6 +38,9 @@ solve_check.ROOT, solve_check.SITE = ROOT, ROOT / "site.json"
 
 def copy() -> None:
     solve_check.copy()
+    site = json.loads((ROOT / "site.json").read_text(encoding="utf-8"))
+    site["models"]["autofit_raynet_native"] = r"C:\data_engine_data\_models\autofit\camera_ray_net.afw"  # the stage's native tracker
+    (ROOT / "site.json").write_text(json.dumps(site, indent=1), encoding="utf-8")
     extra = ROOT / "data_root" / common.GOLDEN / "evidence" / "autofit" / "extra.npz"
     extra.unlink(missing_ok=True)
 
@@ -104,7 +107,10 @@ def run(batch: str, names: list[str]) -> None:
                 shutil.copy2(source / which / file, where / file)
         shutil.rmtree(workspace / "solve_state", ignore_errors=True)
         started = time.time()
-        result(name, engine("solve"), started)
+        code = engine("solve")
+        for which, where in (("all_f", target), ("all_b", target / "reverse")):  # the stage must not have run again
+            assert (where / "labels.npz").read_bytes() == (source / which / "labels.npz").read_bytes(), "the Autofit stage ran again"
+        result(name, code, started)
 
 
 def table() -> None:
