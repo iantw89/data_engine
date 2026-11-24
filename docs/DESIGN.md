@@ -1281,9 +1281,9 @@ would close `pose_quality`.
   answers waiting with nothing left to ask. The server starts a round for a dataset whose labeler finished a
   step only on the signal or when nothing is left for the labeler; otherwise the dataset goes back to them.
   The admin's button is unchanged; the dashboard makes it the main button when a round is suggested.
-  *Measured on felix* (copy of its database, before the live run): 70 of the 83 open re-identification
-  questions closed (69: the person as built already has a track before that moment; 1: every candidate ruled
-  out), and the open Build-people screen (a candidate ruled out, another now overlapping the person); 10
+  *Measured on felix* (run on the live workspace on 2026-11-24, database backed up beside it first): 70 of the
+  83 open re-identification questions closed (67: the person as built already has a track before that moment;
+  3: every candidate ruled out), and the open Build-people screen (a candidate ruled out, another now overlapping the person); 10
   continuity questions opened in their place. Signal: suggest - 28 people the solve has in pieces, 500,331
   head detections (57.8%) it would label differently, 4 answers taken back that it still follows (constraints
   27, 210, 765, 766), 36 of 64 open questions about people that changed. A refresh takes 0.5 s (state 1.8 s
