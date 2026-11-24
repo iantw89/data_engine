@@ -674,3 +674,46 @@ def test_cli_serve_imports_web_lazily(monkeypatch):
     monkeypatch.setitem(sys.modules, "data_engine.web.app", module)
     assert cli.main(["serve"]) == 0 and cli.main(["serve", "--host", "0.0.0.0", "--port", "9000"]) == 0
     assert calls == [("127.0.0.1", 8600), ("0.0.0.0", 9000)]
+
+
+def test_detect_reads_the_rest_on_the_cpu_when_the_gpu_decoder_reports_a_damaged_picture(env):
+    """With GPU decoding the worker stops (exit 3) at a damaged picture - the one case where its frames may differ
+    from the CPU reader's; the stage then runs it again decoding on the CPU, and the record says how each run decoded."""
+    import json
+
+    install_dataset(env, make_dataset(("c0", "c1"), frames=6))
+    env.site.values["throughput"] = {"decode": "gpu"}
+    asked = []
+
+    def worker(args, stdout):
+        asked.append(args["--decode"])
+        record = Path(args["--record"])
+        held = json.loads(record.read_text(encoding="utf-8")) if record.is_file() else {"runs": []}
+        if args["--decode"] == "gpu":  # one camera written, then a damaged picture
+            write_shard(Path(args["--out"]), "c0", 0, range(6))
+            held["runs"].append({"decode": "gpu", "frames": 6, "damaged_pictures_reported": 1})
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(json.dumps(held), encoding="utf-8")
+            return 3
+        write_shard(Path(args["--out"]), "c1", 0, range(6))
+        held["runs"].append({"decode": "cpu", "frames": 6, "damaged_pictures_reported": 0})
+        record.write_text(json.dumps(held), encoding="utf-8")
+        return 0
+    env.fake.handlers["detect_trt.py"] = worker
+    result = detect.run(context(env, "detect"))
+    assert result.status == "done", result.message
+    assert asked == ["gpu", "cpu"]
+    assert [run["decode"] for run in result.inputs["decode_runs"]] == ["gpu", "cpu"]
+    assert detect.decoder_runs(env.workspace) == result.inputs["decode_runs"]
+
+
+def test_detect_decodes_on_the_cpu_unless_the_site_says_otherwise(env):
+    install_dataset(env, make_dataset(("c0",), frames=6))
+
+    def worker(args, stdout):
+        assert args["--decode"] == "cpu"
+        write_shard(Path(args["--out"]), "c0", 0, range(6))
+        return 0
+    env.fake.handlers["detect_trt.py"] = worker
+    result = detect.run(context(env, "detect"))
+    assert result.status == "done" and result.inputs["decode_runs"] == []  # the fake worker wrote no record: CPU, as before

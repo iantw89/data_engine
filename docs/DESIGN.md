@@ -1034,8 +1034,11 @@ would close `pose_quality`.
   (`video_gpu.VERIFIED`) are used. So a GPU-decoded store holds what a CPU-decoded one holds; how each detect
   run decoded is recorded all the same (`detections/decoder.json`, next to the pose model's pin).
   *Setting*: `throughput.decode` `"cpu"` (default) or `"gpu"`, `gpu_decoders`; an interpreter without the
-  package, or without a GPU, decodes on the CPU and says so. The default stays `"cpu"` until the detect and
-  recovery stages have been timed end to end with it (the machine's memory did not allow it on the day).
+  package, or without a GPU, decodes on the CPU and says so. Measured: dense decoding 639 frames/s for seven
+  streams with the frames left on the GPU (one NVDEC engine; CPU `FrameFeed` 221-283) - but **for the
+  recovery's scattered frames it is no faster** than twelve CPU threads (a request of 1,393 frames: 15.1 s
+  against 14.8 s; outputs identical), and the detect stage could not be timed end to end on the day (memory),
+  where the detector, not decoding, was the limit. So the default stays `"cpu"`.
   *Not done*: the pass that embeds every detection still decodes on the CPU - its crops are cut on the CPU in
   processes, so frames decoded on the GPU would have to be downloaded again.
 * **2026-11-23 - recovery and the re-id passes decode what they need, side by side; nothing they produce

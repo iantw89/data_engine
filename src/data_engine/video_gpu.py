@@ -354,6 +354,7 @@ class ErrorWatch:
         self._saved = self._thread = None
 
     def __enter__(self):
+        import atexit
         import os
         import sys
 
@@ -365,6 +366,7 @@ class ErrorWatch:
         os.close(write)
         self._thread = threading.Thread(target=self._pump, args=(read,), daemon=True)
         self._thread.start()
+        atexit.register(self.__exit__)  # a worker that ends inside the block still gets its last lines out
         return self
 
     @staticmethod
@@ -406,8 +408,11 @@ class ErrorWatch:
         import os
         import sys
 
+        if self._saved is None:
+            return
         sys.stdout.flush()
         self._flush_c()
         os.dup2(self._saved, 1)  # closes the pipe's last writing end: the pump sees the end and stops
         self._thread.join(timeout=5)
         os.close(self._saved)
+        self._saved = None

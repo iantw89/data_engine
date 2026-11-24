@@ -210,8 +210,9 @@ crops and accepted 12,400 positions).
 
 **Result: frames decoded by the GPU are the CPU reader's frames, value for value - with one exception that is
 detected and handled (a damaged picture).** `src/data_engine/video_gpu.py`; switched on with the site setting
-`"throughput": {"decode": "gpu"}` (default `"cpu"`). The detect and recovery stages could **not** be timed end
-to end with it: see "not done" below.
+`"throughput": {"decode": "gpu"}` (default `"cpu"`). **It is not a speed-up for the recovery** (scattered
+frames: on a par with twelve CPU threads), and for the detect stage the end-to-end time could not be measured
+(memory): see below.
 
 ### What the CPU path does, exactly
 
@@ -300,12 +301,26 @@ CPU. Scattered frames: 47 frames of a felix file (235 decoded) in 1.2 s, against
   none). No code of data_management changed: `GpuViTPose` and the detector already take frames that are on the
   GPU, and the worker builds the detector's staged image from the detector's own geometry.
 
+### The workers with GPU decoding: what ran
+
+* **Recovery worker, a request of 1,458 crops on 1,393 scattered golden frames** (`smoke_recover.sh`; one
+  worker at a time, GPU otherwise idle): keypoints and boxes **identical** between CPU and GPU decoding. Time:
+  14.3 s with CPU decoding (9.6 s waiting for frames, 4.7 s the model's side), 17.2 s with GPU decoding (13.3 s
+  waiting for frames, including 2 s for the tables and the kernel once; 2.8 s the model's side - no upload).
+  The feeds alone on the same frames (6,317 decoded for 1,393 wanted), machine 91% busy: GPU 15.1-15.5 s with 4
+  sessions, 13.4 s with 7, 20.1 s with 2; CPU 14.8 s with 12 threads. **For the recovery's scattered frames GPU
+  decoding is no faster**: every stretch costs a seek, a drain of the decoder and its latency, and the card has
+  one decoding engine.
+* **Detect worker, its decoding path without the models** (`smoke_detect_decode.py`: the worker's own
+  `decode_camera_gpu` threads and its staged images, against `decode_camera` + the detector's `stage`): 2,100
+  staged frames of golden's seven cameras, pixels and letterbox geometry: 0 differ.
+
 ### Not done
 
-* **The detect and recovery stages timed end to end with GPU decoding, and their outputs compared** (detect
-  shards on a slice with ViTPose-B and -H; recovery on the golden copy). The machine's commit limit was 104 GB
-  that evening with 11 to 16 GB free; the detect worker takes 13.6 GB and the recovery worker 9 to 12 GB, and
-  the rule was to leave 8 GB free. One attempt was stopped when free memory fell to 2.6 GB. The commands:
+* **The detect stage timed end to end with GPU decoding, and its shards compared** (ViTPose-B and -H), and the
+  recovery stage on the golden copy. The machine's commit limit was 104 GB that evening with 4 to 19 GB free;
+  the detect worker takes 13.6 GB and the rule was to leave 8 GB free (one attempt was stopped when free memory
+  fell to 2.6 GB; the recovery smoke above ran in a moment with 19 GB free). The commands:
 
       bash experiments/throughput/bench_detect.sh b_felix <felix dataset.json> <vitpose-curated-v6.onnx> 600
       bash experiments/throughput/bench_detect.sh h_felix <felix dataset.json> <the released H model.onnx> 600
@@ -313,15 +328,14 @@ CPU. Scattered frames: 47 frames of a felix file (235 decoded) in 1.2 s, against
       python experiments/throughput/bench_recover.py stage gpu
       python experiments/throughput/bench_recover.py compare new2 gpu
 
-  What can be said without them: the frames are the same bytes, so the outputs should be the same - but the
-  two workers' GPU paths have not run once, so that is untested code until those commands pass. Decoding moves
-  from 104 frames/s over seven CPU threads (detect) to a ceiling of 640 on the GPU with no upload left, while
-  the detect stage as a whole was bound by YOLO at 89 frames/s with ViTPose-B and by the GPU at 49 with
-  ViTPose-H (earlier profile) - so for detect the gain to expect is freed CPU rather than a faster stage, and
-  with H the decoder competes with the models for the card. For the recovery with ViTPose-B, which decoding
-  bounded at 300 to 400 frames/s, the GPU decoder's 640 is the gain; with H the model is the limit.
+  So the detect worker's loop with GPU decoding (the model loop, the gate on damaged pictures, exit 3, the
+  record) has not run with real models; the stage's side of it is tested with a faked worker. What to expect:
+  decoding for detect moves from 104 frames/s over seven CPU threads to a ceiling of 640 on the GPU with no
+  upload left, but the stage was bound by YOLO at 89 frames/s with ViTPose-B and by the GPU at 49 with
+  ViTPose-H (earlier profile) - so the gain is freed CPU rather than a faster stage, and with H the decoder
+  competes with the models for the card. Whether it is faster end to end is not measured.
 * **The pass that embeds every detection** (`reid_finetune/dense.py`) decodes on the CPU: its crops are cut on
   the CPU in processes (cutting on the GPU would not give the same crops), so frames decoded on the GPU would
   have to be downloaded again (384 frames/s with download, from one process) - no gain over eight processes
   that decode and cut side by side, and it would compete with the re-id model. Not built.
-* The default stays `"cpu"` until the two stages have been timed and compared.
+* The default stays `"cpu"`: for the recovery GPU decoding gains nothing, for detect the gain is unmeasured.
