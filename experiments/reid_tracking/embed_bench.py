@@ -38,6 +38,15 @@ def free_gb() -> float:
     return free / 2 ** 30
 
 
+def polite() -> None:
+    """The GPU is shared: no exhaustive cudnn search (on 2026-11-23 it took 18 GB of workspace and pushed everybody
+    into shared memory), and never more than a third of the card."""
+    import torch
+
+    torch.backends.cudnn.benchmark = False
+    torch.cuda.set_per_process_memory_fraction(0.33)
+
+
 def timed(model, x, batch: int, half: bool, rounds: int = 3) -> float:
     import torch
 
@@ -64,7 +73,7 @@ def model_alone() -> None:
     images, _ = crops(int(sys.argv[2]) if len(sys.argv) > 2 else 4096)
     x = torch.from_numpy(images).cuda().flip(3).permute(0, 3, 1, 2).float().contiguous()
     rows = []
-    torch.backends.cudnn.benchmark = True
+    polite()
     for channels_last in (False, True):
         m = model.to(memory_format=torch.channels_last) if channels_last else model.to(memory_format=torch.contiguous_format)
         xx = x.contiguous(memory_format=torch.channels_last) if channels_last else x
@@ -95,7 +104,8 @@ def paths() -> None:
 
     ws, _ = common.open_golden()
     model = train.base_model(ws, "cuda").eval()
-    n = 16384
+    polite()
+    n = int(sys.argv[2]) if len(sys.argv) > 2 else 16384
     images, others = crops(n)
     result = {"crops": n}
 

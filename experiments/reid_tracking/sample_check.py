@@ -106,7 +106,9 @@ def gaps() -> None:
     rng = np.random.default_rng(0)
     for scope, lowest in (("whole recording", 0), ("second half only", common.HALF)):
         chunks, table = {}, {}
-        for name in ("general_blank", "g0_blank", "general_plain"):
+        for name in ("general_blank", "g0_blank", "general_plain", "own_blank"):
+            if not (common.SCRATCH / "emb" / f"{name}.npy").is_file():  # own_blank: golden_own.py
+                continue
             vectors = common.embeddings(name)
             slots = np.flatnonzero((person >= 0) & valid & (t_of >= lowest))
             slots = slots[np.abs(np.asarray(vectors[slots, :8], np.float32)).sum(axis=1) > 0]  # the plain set is partial
@@ -145,14 +147,17 @@ def gaps() -> None:
                 section.setdefault(label, {})[name] = [round(mean_of(range(len(people))), 4)] + [round(float(x), 4) for x in np.percentile(boot, [2.5, 97.5])] \
                     + [f"{len(people)} people, {sum(len(v) for v in per_person.values())} queries"]
             # paired: the same people drawn for both models
-            a, b = table["g0_blank"], table["general_blank"]
-            people = sorted(set(a) & set(b))
-            draws = rng.integers(0, len(people), (2000, len(people)))
-            diff = np.array([np.mean([v[column] for p in draw for v in a[people[p]]]) - np.mean([v[column] for p in draw for v in b[people[p]]])
-                             for draw in draws])
-            point = np.mean([v[column] for p in people for v in a[p]]) - np.mean([v[column] for p in people for v in b[p]])
-            section[label]["g0_blank minus general_blank"] = [round(float(point), 4)] + [round(float(x), 4) for x in np.percentile(diff, [2.5, 97.5])] \
-                + [f"fine-tuned better in {float((diff > 0).mean()):.3f} of draws"]
+            for first, second in (("g0_blank", "general_blank"), ("own_blank", "general_blank"), ("g0_blank", "own_blank")):
+                if first not in table or second not in table:
+                    continue
+                a, b = table[first], table[second]
+                people = sorted(set(a) & set(b))
+                draws = rng.integers(0, len(people), (2000, len(people)))
+                diff = np.array([np.mean([v[column] for p in draw for v in a[people[p]]]) - np.mean([v[column] for p in draw for v in b[people[p]]])
+                                 for draw in draws])
+                point = np.mean([v[column] for p in people for v in a[p]]) - np.mean([v[column] for p in people for v in b[p]])
+                section[label][f"{first} minus {second}"] = [round(float(point), 4)] + [round(float(x), 4) for x in np.percentile(diff, [2.5, 97.5])] \
+                    + [f"the first better in {float((diff > 0).mean()):.3f} of draws"]
         report[scope] = section
         print(scope, json.dumps(section, indent=1), flush=True)
     (OUT / "sample_gaps.json").write_text(json.dumps(report, indent=1), encoding="utf-8")

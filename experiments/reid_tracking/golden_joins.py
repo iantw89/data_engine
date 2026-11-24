@@ -31,7 +31,8 @@ import tracklets as tr
 from data_engine.reid import roc_auc
 
 OUT = common.SCRATCH.parent / "reid_check"
-SETS = ("general_blank", "g0_blank")
+SETS = tuple(name for name in ("general_blank", "g0_blank", "own_blank")  # own_blank: golden_own.py (labelled detections only)
+             if (common.SCRATCH / "emb" / f"{name}.npy").is_file())
 
 
 def load():
@@ -103,7 +104,11 @@ def joins() -> None:
     same = who[:, None] == who[None, :]
     for name in SETS:
         vectors = common.embeddings(name)
-        means = np.stack([unit_mean(vectors, u[1][np.linspace(0, len(u[1]) - 1, min(len(u[1]), 40)).astype(int)]) for u in units])
+        if name == "own_blank":  # vectors for the reference-labelled detections only
+            held = [u[1][person[u[1]] >= 0] for u in units]
+        else:
+            held = [u[1] for u in units]
+        means = np.stack([unit_mean(vectors, s[np.linspace(0, len(s) - 1, min(len(s), 40)).astype(int)]) for s in held])
         sim = means @ means.T
         for scope, inside in (("whole recording", np.ones(len(units), bool)), ("second half", first >= common.HALF)):
             usable = upper & apart & inside[:, None] & inside[None, :]
@@ -137,6 +142,7 @@ def cuts() -> None:
     scene, picked, slot_of, person, valid = load()
     reference = load_reference(scene, common.LABELS, common.GOLDEN.split("@")[0])
     report = {}
+    sets = [name for name in SETS if name != "own_blank"]  # needs a vector for every detection of a unit
     for level in ("tracker", "tracklet"):
         units = []  # (slots in time order, mixed, first t)
         for camera in scene.cameras:
@@ -154,7 +160,7 @@ def cuts() -> None:
                 units.append((slot_of[camera.index][block], bool((counts >= 3).any()), int(camera.t[block].min())))
         mixed = np.array([u[1] for u in units])
         first = np.array([u[2] for u in units])
-        for name in SETS:
+        for name in sets:
             vectors = common.embeddings(name)
             lowest = np.zeros(len(units))
             for k, (slots, _, _) in enumerate(units):

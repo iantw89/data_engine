@@ -138,7 +138,7 @@ def main() -> None:
             "never-judged pairs it would also join": int((s[unknown] > top).sum()),
             "95% upper bound on the share of wrong joins (0 wrong of n: 3/n)": round(3 / max(made, 1), 4),
             "95% upper bound on the share of known-other pairs accepted (3/N)": round(3 / len(neg), 5)}
-        grid = np.array([0.9, 0.8, 0.7, 0.6, 0.5]) if "similarity" in name else np.quantile(pos, [0.9, 0.75, 0.5, 0.25, 0.1])
+        grid = np.array([0.97, 0.95, 0.9, 0.8, 0.7, 0.6, 0.5]) if "similarity" in name else np.quantile(pos, [0.9, 0.75, 0.5, 0.25, 0.1])
         entry["by threshold"] = [
             {"threshold": round(float(threshold), 3), "right": int((pos >= threshold).sum()), "wrong": int((neg >= threshold).sum()),
              "precision": round(float((pos >= threshold).sum() / max((pos >= threshold).sum() + (neg >= threshold).sum(), 1)), 4),
