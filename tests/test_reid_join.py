@@ -24,7 +24,8 @@ from data_engine.tasks import cluster, reid_join
 from data_engine.workspace import Workspace
 
 quiet = dict(log=lambda *args: None)
-ON = {**RECIPE["reid_join"], "enabled": True, "warmup": 2, "audit_share": 0.0, "audit_share_near": 0.0}
+ON = {**RECIPE["reid_join"], "enabled": True, "warmup": 2, "audit_share": 0.0, "audit_share_near": 0.0, "min_crops": 4,
+      "generic_min": 0.7}
 P, Q = [0, 1, 2, 3], [4, 5, 6]  # positions of the tracks of persons P and Q in TRACKS; 7 is R
 
 
@@ -48,7 +49,7 @@ def run(index, state=None, **settings):
 # --------------------------------------------------------------------------- what it joins
 def test_it_is_off_until_the_owner_switches_it_on():
     assert RECIPE["reid_join"]["enabled"] is False
-    assert RECIPE["reid_join"]["recording_min"] == 0.95 and RECIPE["reid_join"]["generic_min"] == 0.7, "the measured rule"
+    assert RECIPE["reid_join"]["recording_min"] >= 0.95 and RECIPE["reid_join"]["generic_min"] >= 0.7, "never below the measured rule"
     assert RECIPE["reid_join"]["max_rejected"] == 0 and RECIPE["reid_join"]["warmup"] >= 20
 
 
@@ -223,6 +224,11 @@ def test_it_joins_nothing_before_reviewers_have_confirmed_the_warm_up(workspace)
     assert not cluster.state_of(workspace, index).machine, "but the state changes with a round"
     assert reid_join.review(workspace, 2)["state"] == "adopting"
     assert reid_join.review(workspace, 3)["confirmed"] == 3, "an answer is counted once"
+
+
+def test_without_a_warm_up_it_adopts_at_once(workspace, monkeypatch):
+    monkeypatch.setitem(RECIPE["reid_join"], "warmup", 0)
+    assert reid_join.review(workspace, 1)["state"] == "adopting" and reid_join.adopt(workspace, 1)["joined"] == 5
 
 
 def test_its_joins_are_machine_decisions_about_the_crops_compared(workspace):

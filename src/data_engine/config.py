@@ -325,8 +325,10 @@ RECIPE: dict[str, Any] = {
         # own model at recording_min or more and the generic model at generic_min or more (cosine of the tracks'
         # mean vectors over their clear crops; a track takes part with min_crops or more of them). Never two groups
         # tracked at the same time, never across a reviewer's "different" or a pair a reviewer left undecided.
-        # Measured before any switch-on: no wrong join on golden nor on felix at 0.95 / 0.7; the recording's model
-        # alone is NOT safe (golden: one pair of people at 0.95 or more).
+        # Measured before any switch-on (RESULTS.md): no wrong join on golden nor on felix at 0.95 / 0.7; the
+        # recording's model alone is NOT safe (golden: one pair of look-alikes at 0.95 or more, whom the generic
+        # model puts at up to 0.68). generic_min 0.75 and min_crops 6 are the measured rule moved away from that
+        # edge: on felix they cost no join, on golden's finer units 7% of them.
         # warmup: reviewers' own joins of pairs the rule would have made, in a row and without one ruled out, on
         # THIS recording before it joins anything. audit_share of its joins - audit_share_near of those within
         # near_recording / near_generic of a threshold - are not made but stay ordinary Build-people questions,
@@ -334,7 +336,7 @@ RECIPE: dict[str, Any] = {
         # counts as rejected; more than max_rejected SUSPENDS the rule on the recording and withdraws its joins
         # since the last passed audit. evidence_crops: detection keys per track a recorded join names.
         # The owner switches it on ("enabled": True) - a recipe change with its own decision-log entry.
-        "enabled": False, "version": 1, "recording_min": 0.95, "generic_min": 0.7, "min_crops": 4,
+        "enabled": False, "version": 1, "recording_min": 0.95, "generic_min": 0.75, "min_crops": 6,
         "warmup": 20, "audit_share": 0.1, "audit_share_near": 0.5, "near_recording": 0.01, "near_generic": 0.05,
         "max_rejected": 0, "evidence_crops": 6,
     },

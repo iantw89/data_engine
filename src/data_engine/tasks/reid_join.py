@@ -5,7 +5,8 @@ then we should do it. It's not a universal rule."). What was measured (``experim
 section 3, ``experiments/reid_join/RESULTS.md``): two tracks that the recording's own model calls alike at 0.95 or
 more AND the generic model at 0.7 or more were one person in every case on golden and on felix; the recording's
 model alone was not safe (it is only taught to separate people who are tracked together). This rule makes that
-join itself, and keeps checking it:
+join itself - with the thresholds of ``RECIPE["reid_join"]``, a step more careful than the measured ones - and
+keeps checking it:
 
 * **What it joins.** Two groups of tracks of the Build-people index (``solve/cluster_index.py``; a group is what
   reviewers have joined so far) when EVERY pair of their tracks passes both thresholds (complete linkage on the
@@ -470,7 +471,7 @@ def review(workspace, round_number: int) -> dict:
                f"nothing until an operator resumes it (data-engine reid-join {dataset_id} --resume)", level="error", stage="tasks")
     elif state == "collecting" and int(stored.get("agreeing_in_a_row", 0)) >= int(settings["warmup"]):
         state = "adopting"
-        db.log(f"re-id join rule: adopting - reviewers joined {stored['agreeing_in_a_row']} pairs in a row that the rule "
+        db.log(f"re-id join rule: adopting - reviewers joined {int(stored.get('agreeing_in_a_row', 0))} pairs in a row that the rule "
                f"would have joined (warm-up {settings['warmup']}); a sample of its joins stays asked as an audit", stage="tasks")
     reason = (stored.get("suspended_by") or {}).get("what", "") if state == "suspended" else \
         f"{int(stored.get('agreeing_in_a_row', 0))} confirmed in a row (warm-up {settings['warmup']})"
