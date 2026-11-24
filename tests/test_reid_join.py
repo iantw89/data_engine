@@ -268,6 +268,23 @@ def test_the_person_is_not_asked_about_what_the_rule_joined(workspace, monkeypat
     assert sorted(lane["tracks"] for lane in lanes) == [1, 3, 4], "and the lane chart shows Q as one person of three tracks"
 
 
+def test_a_screen_finishes_its_person_also_when_its_crops_show_only_some_of_the_tracks(workspace, monkeypatch):
+    """With joins of the rule in the state, a screen finishes the person it was about - the whole person, whatever
+    tracks its few anchor crops happened to come from - and is not asked again."""
+    monkeypatch.setitem(RECIPE["cluster"], "anchor_crops", 1)  # one crop: of one of the person's four tracks
+    index = cluster.load_index(workspace)
+    warm_up(workspace)
+    reid_join.review(workspace, 1)
+    state = cluster.state_of(workspace, index)
+    assert state.machine and cluster.next_screen(state) is None
+    task_payload = cluster.payload(workspace, index, {"anchor": P, "candidates": [], "cannot_both": [], "screen": 2, "pass": 1})
+    assert len(task_payload["reference_keys"]) == 1 and task_payload["cluster"]["anchor_tracks"] == [10, 11, 12, 13]
+    task_id = workspace.db.add_task("cluster", "cluster:again:2", task_payload, priority=1.0, round_number=0)
+    workspace.db.answer_task(task_id, {"candidates": {}, "images": {}}, "ian")
+    state = cluster.state_of(workspace, index)
+    assert state.find(0) in state.finished, "nothing was added on a screen about all four tracks: the person is finished"
+
+
 def test_a_reviewers_answer_wins_at_once_and_suspends_the_rule_at_the_next_round(workspace):
     index = cluster.load_index(workspace)
     warm_up(workspace)

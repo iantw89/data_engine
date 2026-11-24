@@ -98,6 +98,16 @@ of its own (the track leaves the person at once, the others stay together), and 
 round has applied it. What is left alone says nothing. *How to* (`/help`) explains every kind of task in
 English and Spanish. Under *Engine details* the admin sees *Labelers*: how each person has been answering.
 
+**Tracks joined by appearance (off).** `RECIPE["reid_join"]` holds an audited machine rule that joins two groups
+of tracks across a gap when the recording's own model AND the generic model call every pair of their tracks alike
+(`tasks/reid_join.py`; measured in `experiments/reid_join/RESULTS.md`). It is switched off; the owner switches it
+on with `"enabled": True`. Then: it joins nothing on a recording before reviewers themselves have joined 20 pairs
+it would have joined; its joins show at once in *People* and in the next Build-people screens, and the next round
+records them as `machine:reid_join:v1` and the solve applies them; a share of its joins is left to people as
+ordinary screens (its audit, asked first); a reviewer's "different" always wins, and one pair it would join that a
+reviewer rules out suspends it. `data-engine reid-join DATASET` shows its state. It needs an index with the
+generic model's vectors: `data-engine cluster-index DATASET` rebuilds one written before 2026-11-23.
+
 **Build people.** With the recording's own model in place, the task runner offers *Build people*
 (first in the head phase; also on the dashboard): the largest track not yet finished and the eight
 tracks that look most like it and are never tracked at the same time. Click a track (or press its
@@ -134,6 +144,7 @@ A pilot on a slice of a recording uses a tagged workspace:
 | `data-engine serve` | Web dashboard and task runner |
 | `data-engine reid-finetune DATASET [--round N]` | Fine-tune the re-identification model on this recording (GPU, a few minutes; explicit). It only orders candidates and offers guesses |
 | `data-engine cluster-index DATASET [--round N]` | Build the index of the *Build people* screens for a solved round (the solve stage does it after every solve; needs the recording's model) |
+| `data-engine reid-join DATASET [--resume \| --revoke]` | State and evidence of the rule that joins tracks across a gap by appearance (off unless `RECIPE["reid_join"]["enabled"]`); `--resume` after a suspension, `--revoke` withdraws every join it made |
 | `data-engine triage-rule DATASET [--resume \| --revoke]` | State and evidence of the rule that closes single-camera triage questions as "a person seen by one camera"; `--resume` after a suspension, `--revoke` switches it off and re-opens what it closed |
 | `data-engine publish DATASET` | Build and validate label-set drafts at 10 Hz (every frame); publish only when enabled |
 

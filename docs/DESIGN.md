@@ -1013,6 +1013,43 @@ would close `pose_quality`.
   it, and the round summary names what was held. What the stage produced before is kept: with `recover`
   held, the solve keeps using the positions recovered earlier where they still belong to today's tracks,
   and nothing new is recovered until the entry is removed.
+* **2026-11-23 - a rule that joins tracks across a gap by appearance: built, measured, OFF.** After the owner
+  lifted the prohibition (next entry) and the re-id check found a candidate (`experiments/reid_tracking/CHECK.md`
+  section 3), the rule exists as `tasks/reid_join.py` with `RECIPE["reid_join"]["enabled"]` False. **The owner
+  switches it on**; that is a recipe change of its own.
+  *What it does.* On the Build-people index it joins two groups of tracks when EVERY pair of their tracks is
+  alike by the recording's own model (cosine of the tracks' mean vectors >= `recording_min` 0.95) AND by the
+  generic model (>= `generic_min` 0.75), every track has `min_crops` 6 clear crops, the groups are never tracked
+  at the same time, no reviewer's "different" stands between them (also not through other joins), and no
+  reviewer was shown the pair and left it undecided. The most alike pair of groups first, until none passes.
+  The index now also holds the generic model's vectors of its crops (`solve/cluster_index.generic_vectors`).
+  *A machine decision.* Recorded as `same(crops of the one, crops of the other)` with source
+  `machine:reid_join:v1`, keyed by detection keys; the solve takes it as an identity link of its own kind
+  (`Constraints.machine_across`), made after every human answer and only where nothing stands against it - what
+  a "different" or the measured positions contradict is not made, not asked about, reported
+  (`Links.machine_held`) and withdrawn by the rule at the next round. `cluster.state_of` works the joins out on
+  top of everything reviewers said, so a reviewer's answer wins at once, without superseding anything.
+  *Warm-up, audit, suspension* (the pattern of the triage rule). Nothing is joined on a recording before its
+  reviewers have joined `warmup` 20 pairs the rule would have joined, in a row. `audit_share` 10% of its joins
+  (50% of those within 0.01 / 0.05 of a threshold), by a hash of dataset and pair, are not made: they stay
+  ordinary Build-people questions, asked first, and nobody is told. Every pair the rule would join that a
+  reviewer judges counts; one ruled out (`max_rejected` 0) suspends the rule and withdraws its joins since the
+  last passed audit, until an operator resumes it (`data-engine reid-join DATASET --resume`).
+  *Evidence* (`experiments/reid_join/RESULTS.md`; scratch copies only). felix, from the state before the owner's
+  87 screens: 91 joins, none against anything the owner said (70 inside the owner's people, 21 between people the
+  owner called the same on a screen but could not join because other tracks of theirs overlap in time); 76 of
+  the owner's 141 joins; a reviewer answering as the owner did needs 85 screens instead of 102 and rules in 95
+  tiles instead of 212. golden, the engine-trained model: 3 joins of its 27 tracks, all right; the rule's own
+  procedure on finer units cut with the reference: 115 joins of a person's minutes and 243 of tracklets, none
+  wrong, no group mixing two people. The recording's model alone joins golden's persons 14 and 16 (tracklets);
+  the generic model puts that pair at up to 0.68 - hence 0.75, not the 0.7 the check read off: on felix it costs
+  no join, on golden's units 7%.
+  *Not proven.* The thresholds were read off the two recordings they are scored on; 17 and about 35 people, one
+  site. By people the bound on wrong joins is a few percent, not a fraction of one. The warm-up, the audit and
+  the suspension are what stands in for a third recording. On felix as it stands the rule would have nothing
+  left to join (the owner did it); its use is the next recording, and felix after the next solve.
+  *Cuts* are not a rule: a low before/after similarity inside a track is a reason to ask (RESULTS.md, last
+  section).
 * **2026-11-23 - appearance may join or cut where it is shown to be safe.** The rule of 2026-11-22 (the
   recording's re-id model "only orders candidates and offers guesses - it never joins, cuts or closes
   anything") was made with what was known then. The owner: "If we can safely use re-id to join or cut, then

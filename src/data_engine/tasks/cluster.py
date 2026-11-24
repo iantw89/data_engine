@@ -174,9 +174,10 @@ class State:
         self.asked[root] = self.asked.get(root, 0) + 1
         if joined and not screen.get("skipped"):
             self.finished.discard(root)
-        elif not self.machine or self._main(anchor, root):
+        elif not self.machine or self._main(screen.get("whole") or anchor, root):
             # (where the machine rule has since joined this screen's small person into a larger one, the screen
-            # was not about that larger person: it does not finish it)
+            # was not about that larger person: it does not finish it. "whole": every track of the screen's
+            # person as it stood - the anchor's crops need not come from all of them)
             self.finished.add(root)
 
     def _main(self, anchor: list[int], root: int) -> bool:
@@ -361,7 +362,9 @@ def screen_of(workspace, index: ClusterIndex, task: dict) -> dict | None:
     anchor = index.tracks_of_keys(workspace, info.get("reference_keys") or [])
     if not anchor:
         return None
-    screen = {"anchor": anchor, "in": [], "out": [], "unsure": [], "skipped": task["status"] == "skipped"}
+    position = index.position()
+    whole = [position[int(t)] for t in (info.get("cluster") or {}).get("anchor_tracks") or [] if int(t) in position]
+    screen = {"anchor": anchor, "whole": whole or anchor, "in": [], "out": [], "unsure": [], "skipped": task["status"] == "skipped"}
     values = answer.get("candidates") or {}
     for candidate in info.get("candidates") or []:
         tracks = index.tracks_of_keys(workspace, candidate.get("keys") or [])
