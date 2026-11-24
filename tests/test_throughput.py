@@ -221,7 +221,7 @@ def test_the_dense_pass_embeds_every_kept_detection_once_and_can_be_continued(tm
     dataset = Dataset("unit_20250101000000_20250101010000", "unit", "20250101000000", "20250101010000")
     dataset.cameras["a"] = Camera(camera_id="a", calibration_id="0", width=96, height=64, fps=10.0, parts=[Part(str(clip), 0, 30)])
     workspace = SimpleNamespace(dataset=dataset, path=lambda *parts: tmp_path.joinpath(*parts),
-                                site=SimpleNamespace(values={"throughput": {"decoders": 2}}))
+                                site=SimpleNamespace(values={"throughput": {"cut_processes": 2}}))
     # two detections on every third frame; the second of each frame is not kept, one kept box is too small to cut
     frames = np.arange(0, 30, 3)
     frame_of_row = np.repeat(frames, 2)

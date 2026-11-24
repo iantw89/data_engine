@@ -107,7 +107,8 @@ class CropReader:
             command = [workspace.site.interpreter("data_management"), WORKERS / "recover_trt.py", "--serve",
                        "--dataset-json", workspace.dataset_json, "--vitpose", self.vitpose,
                        "--margins", ",".join(str(self.margin[side]) for side in ("left", "right", "top", "bottom")),
-                       "--decoders", str(int(workspace.site.values.get("throughput", {}).get("decoders", 12)))]
+                       "--decoders", str(int(workspace.site.values.get("throughput", {}).get("decoders", 12))),
+                       "--frames", str(int(workspace.site.values.get("throughput", {}).get("recover_frames", 32)))]
             try:
                 self.session = WorkerSession(self.context, command)
             except RuntimeError as exc:

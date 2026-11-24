@@ -2,7 +2,7 @@
 
     set DATA_ENGINE_CONFIG=C:\\data_engine_data\\_scratch\\throughput\\site.json
     python experiments/throughput/embed_bench.py cut [FRAMES] [--decoders N]        decode and cut only (no GPU)
-    python experiments/throughput/embed_bench.py embed [FRAMES] [--half] [--batch N] [--decoders N]
+    python experiments/throughput/embed_bench.py embed [FRAMES] [--half] [--batch N] [--processes N] [--cpu]
     python experiments/throughput/embed_bench.py check                               against experiments/reid_tracking
 
 ``FRAMES``: wanted frames per camera (default 300; 0 = the whole recording). Golden's scratch copy. ``embed`` uses
@@ -41,7 +41,8 @@ def open_scene():
 
 def main() -> None:
     command = sys.argv[1]
-    numbers = [value for value in sys.argv[2:] if value.isdigit() and sys.argv[sys.argv.index(value) - 1] not in ("--batch", "--decoders")]
+    numbers = [value for value in sys.argv[2:] if value.isdigit()
+               and sys.argv[sys.argv.index(value) - 1] not in ("--batch", "--decoders", "--processes")]
     frames = int(numbers[0]) if numbers else 300
     decoders = int(option("--decoders", 12))
     workspace, scene = open_scene()
@@ -80,9 +81,23 @@ def main() -> None:
 
         half, batch = "--half" in sys.argv, int(option("--batch", 256))
         name = f"general_blank_{'half' if half else 'full'}"
-        model = train.base_model(workspace, "cuda").eval()
+        if "--cpu" in sys.argv:  # no model at all: how fast do crops arrive? (a stand-in that only averages)
+            import torch
+
+            class Mean(torch.nn.Module):
+                def __init__(self):
+                    super().__init__()
+                    self.one = torch.nn.Parameter(torch.ones(1))
+
+                def forward(self, x):
+                    return x[:, :, ::8, ::8].mean(dim=(1, 2, 3))[:, None].repeat(1, dense.DIM) * self.one
+            model, name = Mean().eval(), "no_model"
+            if "--on-gpu" in sys.argv:  # the stand-in on the GPU: uploads and blanking as in the real pass
+                model = model.cuda()
+        else:
+            model = train.base_model(workspace, "cuda").eval()
         result = dense.embed_all(workspace, scene, model, SCRATCH / "embed" / name, blank=True, tracks3d=None, batch=batch,
-                                 half=half, workers=decoders, frame_limit=frames or None)
+                                 half=half, processes=int(option("--processes", 8)), frame_limit=frames or None)
         print(json.dumps({"set": name, **result}))
     elif command == "check":
         from data_engine.reid_finetune import dense

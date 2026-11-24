@@ -221,6 +221,10 @@ docs/DESIGN.md     design, taxonomy, algorithms, decision log
 Workspaces live under `C:\data_engine_data\<dataset>[@tag]\` (state database, immutable
 detection shards, per-round artifacts, one run manifest per stage run). Site paths and
 interpreters are in `config.py` and can be overridden with `engine.local.json`. The same file can
+set how much of the machine the heavy passes take (`"throughput": {"decoders": 12, "accept_processes": 6,
+"recover_frames": 32, "cut_processes": 8}` - decoding threads, processes that judge the recovery's cases,
+frames per call of the pose model in the recovery, processes that cut re-id crops; none of them changes a
+result) and
 hold stages back on this machine: `{"hold_stages": ["recover"]}` makes every round skip coverage
 recovery (the pose detector on the GPU) until the entry is removed; the positions recovered before
 stay as they are, the round goes on, and `--force` does not override it. The solve still uses the GPU

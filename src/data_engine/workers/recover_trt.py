@@ -38,7 +38,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from data_engine.dataset import Dataset  # noqa: E402
 from data_engine.video import FrameFeed  # noqa: E402
 
-BATCH = 8  # frames per upload (the limit of GpuViTPose.upload); crops go to the model in its own batches
+BATCH = 8  # frames per upload for the legacy reader (the limit of GpuViTPose.upload)
+FRAMES = 32  # frames gathered before the model runs: a recovery frame holds one or two wanted people, and a call
+#              to the model costs the same for nine crops as for sixty-four (0.3 GB of frames on the GPU)
 
 
 def second_box(keypoints: np.ndarray, box: np.ndarray, margins: tuple[float, float, float, float],
@@ -58,11 +60,12 @@ class Reader:
     """The model and everything that stays between requests."""
 
     def __init__(self, dataset: Dataset, vitpose: Path, margins: tuple[float, float, float, float], decoders: int,
-                 legacy_decode: bool = False):
+                 legacy_decode: bool = False, frames: int = FRAMES):
         from data_management.frame_index import frame_times
         from data_management.live_vitpose import GpuViTPose, decode_peaks
 
         self.dataset, self.margins, self.decoders, self.legacy_decode = dataset, margins, decoders, legacy_decode
+        self.frames = max(1, int(frames))
         self.decode_peaks = decode_peaks
         started = time.perf_counter()
         self.model = GpuViTPose(vitpose)
@@ -92,8 +95,19 @@ class Reader:
             self._times[path] = self._frame_times(path)
         return self._times[path]
 
+    def peaks(self, sources, rows: list[np.ndarray]) -> np.ndarray:
+        """``GpuViTPose.peaks_from_sources`` without its limit of eight source images: the crops of all the
+        sources go to the model in its own batches (the same two calls it makes itself)."""
+        if len(sources) <= BATCH:
+            return self.model.peaks_from_sources(sources, rows)
+        total, size = sum(map(len, rows)), self.model.batch_size
+        chunks = [self.model.execute_peaks(self.model.prepare(sources, rows, start, min(start + size, total)))
+                  for start in range(0, total, size)]
+        self.model.metrics["people"] += total
+        return np.concatenate(chunks)
+
     def read(self, sources, rows: list[np.ndarray], shapes: list[tuple[int, int]]) -> list[np.ndarray]:
-        peaks = self.model.peaks_from_sources(sources, rows)
+        peaks = self.peaks(sources, rows)
         decoded = self.decode_peaks(peaks, np.concatenate(rows))
         out, offset = [], 0
         for part, (width, height) in zip(rows, shapes):
@@ -144,18 +158,19 @@ class Reader:
         decoded = 0
         if count:
             feed = self.legacy_feed(wanted) if self.legacy_decode else \
-                FrameFeed(self.dataset, self.times_of, wanted, workers=self.decoders, queue_items=2 * BATCH,
+                FrameFeed(self.dataset, self.times_of, wanted, workers=self.decoders, queue_items=self.frames,
                           transform=self.stage)
+            size = BATCH if self.legacy_decode else self.frames
             try:
                 batch, done, tick = [], 0, time.perf_counter()
                 for item in feed:
                     self.seconds["wait_for_frames"] += time.perf_counter() - tick
                     batch.append(item)
-                    if len(batch) == BATCH:
+                    if len(batch) == size:
                         flush(batch)
                         done += len(batch)
                         batch = []
-                        if done % (BATCH * 250) == 0:
+                        if done % (size * 64) == 0:
                             print(f"{done}/{len(groups)} frames, {time.perf_counter() - started:.0f} s", flush=True)
                     tick = time.perf_counter()
                 if batch:
@@ -223,13 +238,14 @@ def main() -> int:
     parser.add_argument("--margins", default="0.10,0.10,0.13,0.14")
     parser.add_argument("--serve", action="store_true", help="answer request files named on stdin until it closes")
     parser.add_argument("--decoders", type=int, default=12, help="decoding threads")
+    parser.add_argument("--frames", type=int, default=FRAMES, help="frames gathered before the model runs")
     parser.add_argument("--legacy-decode", action="store_true", help="decode as before 2026-11-23 (to compare)")
     args = parser.parse_args()
     if not args.serve and not (args.requests and args.out):
         parser.error("--requests and --out, or --serve")
 
     reader = Reader(Dataset.load(Path(args.dataset_json)), Path(args.vitpose),
-                    tuple(float(v) for v in args.margins.split(",")), args.decoders, args.legacy_decode)
+                    tuple(float(v) for v in args.margins.split(",")), args.decoders, args.legacy_decode, args.frames)
     if not args.serve:
         try:
             reader.process(Path(args.requests), Path(args.out))

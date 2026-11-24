@@ -1013,6 +1013,38 @@ would close `pose_quality`.
   it, and the round summary names what was held. What the stage produced before is kept: with `recover`
   held, the solve keeps using the positions recovered earlier where they still belong to today's tracks,
   and nothing new is recovered until the entry is removed.
+* **2026-11-23 - recovery and the re-id passes decode what they need, side by side; nothing they produce
+  changes.** The owner: "can we parallelize the process that decodes and cuts. Or better yet, can we move that
+  to GPU too? Let's also optimize the recovery implementation through parallelization, GPU usage, and anything
+  else we can do." Profiles first (`experiments/throughput/RESULTS.md`): felix's big recovery round read 62
+  crops a second because OpenCV's reader walks a file at 15 to 60 frames a second and pays a seek plus forty
+  frames for a frame out of reach, because the worker (Python, TensorRT engine) was started again for each of
+  40 passes, and because the pose model was fed nine crops a call; a further 15 minutes went to planning and
+  judging the cases, one after the other in Python. What was built - **none of it changes a result** (golden,
+  recovery from nothing: `tracks3d_recovered.npz`, `recover_rejected.npz` and the pose cache identical array
+  for array; decoded frames identical byte for byte on 398 golden and 273 felix frames):
+  *Frames* (`video.py`): `ExactDecoder` decodes with libav (PyAV, the library behind OpenCV's reader, the same
+  libswscale conversion), seeks to the key frame before a wanted frame and identifies frames by presentation
+  time as before; `FrameFeed` runs many of them over stretches of the wanted frames in threads, with a bounded
+  queue (frames are 9.4 MB: a design that keeps frames needs a budget, so nothing keeps them).
+  *Recovery*: the worker stays up for all passes (`--serve`, `stages/ingest.WorkerSession`; it ends when the
+  engine's pipe closes), uploads each frame in the thread that decoded it and gathers 32 frames per call of
+  the model; the pose cache is looked up by row bytes; a case is judged from its own inputs
+  (`coverage.accept_case`), so `AcceptPool` judges the cases of a pass and projects the hints of a plan in
+  processes (same outcome, same order); tables that walked every measured row each pass no longer do.
+  *Re-id*: `reid.extract_embeddings` and `reid_finetune.crops.cut` read through `FrameFeed`;
+  `reid_finetune/dense.py` is the pass that embeds every kept detection (processes decode and cut, crops come
+  back through shared memory, fixed batches on the GPU, only vectors kept, resumable).
+  *Settings* (`SITE_DEFAULTS["throughput"]`, not the recipe - they change no label): `decoders`,
+  `accept_processes`, `recover_frames`, `cut_processes`.
+  *Not built*: decoding on the GPU. NVDEC alone decodes this video at 536 frames a second per stream, against
+  about 300 to 400 over 12 to 24 CPU threads; but the worker runs in data_management's interpreter (a new
+  package there), and the frames would have to be converted to BGR exactly as libswscale does for results to
+  stay what they are (PyAV's own hardware path differs in a quarter of the values). And: cutting re-id crops
+  in the detect worker, where the frame is on the GPU anyway - specified in RESULTS.md, not contained (the
+  re-id model in data_management's runtime, masks from detections that are not yet post-filtered).
+  Ideas that would change WHAT is recovered (fewer passes, not re-reading a crop whose hint moved by a pixel)
+  are listed there and are recipe changes.
 * **2026-11-23 - "Suspected inconsistencies" on the task page.** Three "different" answers on felix that both
   models called the same person and that the owner had since contradicted on a Build-people screen were real
   mistakes; the owner asked for a section that surfaces such suspicions. `tasks/inconsistency.py` lists, from the

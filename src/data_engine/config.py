@@ -40,7 +40,10 @@ SITE_DEFAULTS: dict[str, Any] = {
     #   decoders          threads that decode video side by side (recovery, re-id crops); each holds one 9.4 MB
     #                     frame of a 2048x1536 recording, plus 16 to 64 queued items
     #   accept_processes  processes that judge the recovery's cases side by side (about 0.2 GB each); 1 = none
-    "throughput": {"decoders": 12, "accept_processes": 6},
+    #   recover_frames    frames the recovery's worker gathers on the GPU before the pose model runs (9.4 MB each)
+    #   cut_processes     processes that decode and cut crops for the pass that embeds every detection
+    #                     (reid_finetune/dense.py; about 0.2 GB each)
+    "throughput": {"decoders": 12, "accept_processes": 6, "recover_frames": 32, "cut_processes": 8},
     # Where per-dataset workspaces live (state database, detections, manifests, task media).
     "data_root": r"C:\data_engine_data",
     "repos": {
