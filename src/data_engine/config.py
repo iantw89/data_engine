@@ -270,7 +270,13 @@ RECIPE: dict[str, Any] = {
         # that are one person tracked twice (experiments/identity_rules/RESULTS.md).
         # A track that a machine join (reid_join) holds together is never training data as one person: it is cut
         # back into the parts that people and geometry vouch for (reid_finetune/sample.py; owner, 2026-11-23).
-        "step_frames": 30, "max_crops": 14000, "coexist_frames": 5,
+        # apart_heights (solve/same_time.py): where only one of two such tracks has a 3D position, or one camera
+        # holds a detection of each, they are also seen apart when the gap between them in the image exceeds
+        # this many body heights (box heights; median over the views, at apart_min_common instants or more).
+        # Above 1.0: golden 11 pairs of two people and 2 of one person (one the end of a broken track, one two
+        # boxes of one person for 12 s), felix 74 pairs the owner calls two people and none he joined; between
+        # 0.3 and 1.0 it is mixed (felix: 18 two people, 2 one person) and stays unknown.
+        "step_frames": 30, "max_crops": 14000, "coexist_frames": 5, "apart_heights": 1.0,
         "gate": {"min_joints": 9, "max_overlap": 0.2, "min_height_px": 64},
         # Fine-tuning: steps of batch crops (crops_per_identity of each identity, identities alive within
         # near_frames of each other); blank_share of the crops are shown with the other people blanked.

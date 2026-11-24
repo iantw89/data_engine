@@ -15,8 +15,10 @@ known about two tracks at the same time:
                people whose join was held for it (``experiments/identity_rules/RESULTS.md``).
     distance   the median distance between their 3D positions over the common measured instants (NaN: fewer than
                ``apart_min_common`` of them).
-    coexist    MEASURED APART: ``distance`` above ``apart_m`` - certainly two people. This is the solve's own test
-               (``solve.identity.measured_apart``), so Build people holds a join exactly where the solve would.
+    heights    the gap between them in a view, in body heights, where only one of them has a 3D position or one
+               camera holds a detection of each (``solve/same_time.py``; NaN: no such view).
+    coexist    SEEN APART: ``distance`` above ``apart_m`` (the solve's own test, ``solve.identity.measured_apart``)
+               or ``heights`` above ``apart_heights`` - certainly two people.
 
 An index written before 2026-11-23 has no ``overlap``: its ``coexist`` is the time overlap, and everything behaves
 as it did (``data-engine cluster-index DATASET --retime`` adds the three tables without embedding anything).
@@ -67,6 +69,7 @@ class ClusterIndex:
     generic: np.ndarray | None = None
     overlap: np.ndarray | None = None  # (T, T) bool: tracked at the same time, whoever they are (None: an old index)
     distance: np.ndarray | None = None  # (T, T) float32 metres between them at the common measured instants, or NaN
+    heights: np.ndarray | None = None  # (T, T) float32 body heights between them in a view, or NaN
     _starts: np.ndarray | None = field(default=None, repr=False)
     _identity: dict | None = field(default=None, repr=False)
     _key_track: dict = field(default_factory=dict, repr=False)
@@ -148,7 +151,8 @@ class ClusterIndex:
             vectors=self.vectors.astype(np.float16),
             **({"generic": self.generic.astype(np.float16)} if self.generic is not None else {}),
             **({"overlap": self.overlap, "distance": self.distance.astype(np.float32)}
-               if self.overlap is not None and self.distance is not None else {}))
+               if self.overlap is not None and self.distance is not None else {}),
+            **({"heights": self.heights.astype(np.float32)} if self.heights is not None else {}))
         temporary.replace(directory / FILE)
         (directory / META).write_text(json.dumps({"round": self.round, "weights_sha256": self.weights_sha256, **meta},
                                                  indent=1, default=int), encoding="utf-8")
@@ -170,12 +174,13 @@ class ClusterIndex:
             timed = "overlap" in data.files and "distance" in data.files
             overlap = data["overlap"].astype(bool) if timed else None
             distance = data["distance"].astype(np.float32) if timed else None
+            heights = data["heights"].astype(np.float32) if timed and "heights" in data.files else None
             return cls(int(meta["round"]), str(meta["weights_sha256"]), [str(c) for c in data["cameras"]],
                        data["track"].astype(np.int64), data["first"].astype(np.int64), data["last"].astype(np.int64),
                        data["detections"].astype(np.int64), data["head"].astype(np.int64), data["coexist"].astype(bool),
                        data["crop_track"].astype(np.int64), data["crop_camera"].astype(np.int64),
                        data["crop_row"].astype(np.int64), data["crop_t"].astype(np.int64),
-                       [str(key) for key in data["crop_key"]], vectors, directory, generic, overlap, distance)
+                       [str(key) for key in data["crop_key"]], vectors, directory, generic, overlap, distance, heights)
 
 
 def _unit(vector: np.ndarray) -> np.ndarray:
@@ -227,9 +232,9 @@ def build(workspace, scene, round_dir: Path, *, recipe: dict | None = None, excl
         identity_of = [solution[f"identity_{camera.camera}"].astype(np.int64) for camera in scene.cameras]
     with np.load(round_dir / "tracks3d.npz") as tracks:
         track_identity, track_t = tracks["identity"].astype(np.int64), tracks["t"].astype(np.int64)
-        track_root = tracks["root"]
+        track_root, track_rows = tracks["root"], tracks["rows"]
     chosen = sample.choose(scene, identity_of, track_identity, track_t, {**RECIPE["reid_finetune"], "max_crops": 10 ** 9},
-                           exclude=exclude, track_root=track_root)
+                           exclude=exclude, track_root=track_root, track_rows=track_rows)
     picked = chosen.picked
     picked = picked[np.lexsort((picked[:, 0], picked[:, 3], picked[:, 2]))]  # by identity, instant, camera
     store = recording.CropStore(workspace.path("evidence", "reid_crops"))
@@ -274,7 +279,9 @@ def build(workspace, scene, round_dir: Path, *, recipe: dict | None = None, excl
         first=measured.first[place].astype(np.int64), last=measured.last[place].astype(np.int64),
         detections=measured.size[place].astype(np.int64), head=measured.n_head[place].astype(np.int64),
         coexist=chosen.different[np.ix_(where, where)].copy(), overlap=chosen.overlap[np.ix_(where, where)].copy(),
-        distance=chosen.distance[np.ix_(where, where)].copy(), crop_track=np.searchsorted(ids, picked[:, 2]),
+        distance=chosen.distance[np.ix_(where, where)].copy(),
+        heights=None if chosen.heights is None else chosen.heights[np.ix_(where, where)].copy(),
+        crop_track=np.searchsorted(ids, picked[:, 2]),
         crop_camera=picked[:, 0].copy(), crop_row=picked[:, 1].copy(), crop_t=picked[:, 3].copy(),
         crop_key=[scene.cameras[int(c)].detections.key(int(r)) for c, r in picked[:, :2]], vectors=vectors,
         generic=generic)
@@ -290,15 +297,16 @@ def build(workspace, scene, round_dir: Path, *, recipe: dict | None = None, excl
     log(f"cluster index: {len(ids)} of {len(measured.ids)} tracks have {recipe['min_crops']} or more clear crops "
         f"({int(index.head.sum())} of {int(measured.n_head.sum())} head detections); {len(picked)} crops; "
         f"{int(index.same_time().sum() // 2)} pairs of tracks are tracked at the same time, {int(index.coexist.sum() // 2)} "
-        f"of them measured apart ({time.time() - started:.0f} s)")
+        f"of them seen apart ({time.time() - started:.0f} s)")
     return index
 
 
 def retime(workspace, scene, round_dir: Path, log: Callable[[str], None] = print) -> ClusterIndex | None:
     """Give an existing index the tables of what is known about two tracks at the same time (``overlap``,
-    ``distance``, ``coexist`` as "measured apart") from the round's 3D tracks. Nothing is embedded and no crop
-    changes; the tracks and their order stay as they are. For an index written before 2026-11-23."""
-    from ..reid_finetune.sample import measured_distance
+    ``distance``, ``heights``, ``coexist`` as "seen apart") from the round's 3D tracks. Nothing is embedded and no
+    crop changes; the tracks and their order stay as they are. For an index written before 2026-11-23.
+    (``scene`` None: the 3D test alone.)"""
+    from . import same_time
 
     round_dir = Path(round_dir)
     index = ClusterIndex.load(round_dir)
@@ -308,17 +316,13 @@ def retime(workspace, scene, round_dir: Path, log: Callable[[str], None] = print
     meta = json.loads((round_dir / META).read_text(encoding="utf-8"))
     with np.load(round_dir / "tracks3d.npz") as tracks:
         identity, t, root = tracks["identity"].astype(np.int64), tracks["t"].astype(np.int64), tracks["root"]
-    known = np.isin(identity, index.track) & (t >= 0)
-    identity, t, root = identity[known], t[known], root[known]
-    presence = np.zeros((len(index), int(t.max()) + 1 if len(t) else 1), np.float32)
-    presence[np.searchsorted(index.track, identity), t] = 1.0
-    overlap = (presence @ presence.T) >= int(RECIPE["reid_finetune"]["coexist_frames"])
-    np.fill_diagonal(overlap, False)
-    temporal = RECIPE["temporal"]
-    distance = measured_distance(identity, t, root, index.track, overlap, int(temporal["apart_min_common"]))
+        rows = tracks["rows"] if scene is not None and "rows" in tracks.files else None
+    temporal, settings = RECIPE["temporal"], RECIPE["reid_finetune"]
+    found = same_time.measure(scene, identity, t, rows, root, index.track, coexist_frames=int(settings["coexist_frames"]),
+                              min_common=int(temporal["apart_min_common"]), apart_m=float(temporal["apart_m"]),
+                              apart_heights=settings.get("apart_heights"))
     before = int(index.same_time().sum() // 2)
-    index.overlap, index.distance = overlap, distance
-    index.coexist = np.nan_to_num(distance, nan=0.0) > float(temporal["apart_m"])
+    index.overlap, index.distance, index.heights, index.coexist = found.overlap, found.distance, found.heights, found.apart
     for key in ("round", "weights_sha256"):
         meta.pop(key, None)
     index.save(round_dir, {**meta, "pairs_coexisting": int(index.coexist.sum() // 2),
@@ -326,7 +330,7 @@ def retime(workspace, scene, round_dir: Path, log: Callable[[str], None] = print
                            "pairs_possibly_one_person_tracked_twice": int(index.twice().sum() // 2),
                            "retimed_at": time.strftime("%Y-%m-%dT%H:%M:%S")})
     log(f"cluster index retimed: {before} pairs of tracks were held apart for being tracked at the same time; "
-        f"{int(index.coexist.sum() // 2)} are measured apart, {int(index.twice().sum() // 2)} may be one person tracked twice")
+        f"{int(index.coexist.sum() // 2)} are seen apart, {int(index.twice().sum() // 2)} may be one person tracked twice")
     return index
 
 

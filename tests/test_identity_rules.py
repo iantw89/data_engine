@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 
 from test_cluster import SETTINGS, make_index
-from test_reid_finetune import FINETUNE, recording
+from test_reid_finetune import FINETUNE, camera_of, recording, scene_of, standing
 
 from data_engine.config import RECIPE
 from data_engine.db import Database
@@ -76,6 +76,40 @@ def test_a_reviewers_different_still_counts_between_tracks_that_are_not_measured
     human = [([(0, 0)], [(0, 7)])]  # a detection of identity 0 and one of identity 2
     chosen = sample.choose(scene, identity_of, identity, t, FINETUNE, track_root=root, human_different=human)
     assert chosen.different[0, 2] and chosen.different[2, 0]
+
+
+def side_by_side(x_other: float):
+    """One camera, six instants, two detections in each: one at x = 400, one at ``x_other`` (boxes 300 px tall).
+    Track 0 holds the first of each instant, track 1 the second; neither has a 3D position."""
+    entries = []
+    for t in range(6):
+        entries += [(t, *standing(x=400)), (t, *standing(x=x_other))]
+    scene = scene_of([camera_of(entries)])
+    identity = np.array([0, 1] * 6)
+    t = np.repeat(np.arange(6), 2)
+    rows = np.arange(12).reshape(-1, 1)
+    return scene, [identity], identity, t, rows, np.full((12, 3), np.nan)
+
+
+def test_two_people_side_by_side_in_one_image_are_seen_apart_without_any_3d_position():
+    scene, identity_of, identity, t, rows, root = side_by_side(1200.0)
+    recipe = {**FINETUNE, "step_frames": 1}
+    chosen = sample.choose(scene, identity_of, identity, t, recipe, track_root=root, track_rows=rows)
+    assert chosen.overlap[0, 1] and np.isnan(chosen.distance[0, 1]), "tracked together, never measured in 3D"
+    assert chosen.heights[0, 1] == pytest.approx(800 / 300, rel=0.05) and chosen.different[0, 1], "2.7 body heights apart in the image"
+    without = sample.choose(scene, identity_of, identity, t, recipe, track_root=root)
+    assert not without.different.any(), "without the detections' rows only the 3D test is made"
+
+
+def test_one_person_detected_twice_in_one_image_is_not_seen_apart():
+    from data_engine.solve import same_time
+
+    scene, _identity_of, identity, t, rows, root = side_by_side(430.0)  # the second box sits on the first
+    found = same_time.measure(scene, identity, t, rows, root, np.array([0, 1]), coexist_frames=5, min_common=5,
+                              apart_m=0.5, apart_heights=FINETUNE["apart_heights"])
+    assert found.overlap[0, 1] and found.heights[0, 1] < 0.2 and not found.apart.any(), "perhaps one person tracked twice"
+    assert found.twice()[0, 1]
+    assert FINETUNE["apart_heights"] >= 1.0, "between 0.3 and 1 body heights the labelled pairs are mixed: that stays unknown"
 
 
 # --------------------------------------------------------------------------- a machine join is not feedback

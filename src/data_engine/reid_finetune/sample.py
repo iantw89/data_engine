@@ -2,12 +2,12 @@
 
     same        detections of one identity of the solution - only detections clear enough to trust that the box
                 shows this person (``RECIPE["reid_finetune"]["gate"]``: joints found, little overlap, tall enough);
-    different   two identities MEASURED APART at the same time - both have a 3D position at ``apart_min_common``
-                common instants or more and the median distance between them exceeds ``apart_m``
-                (``RECIPE["temporal"]``, the solve's own test: ``solve.identity.measured_apart``) - and identities
-                a reviewer called different;
+    different   two identities SEEN APART at the same time (``solve/same_time.py``): measured apart - both have a
+                3D position at ``apart_min_common`` common instants or more and the median distance between them
+                exceeds ``apart_m`` (``RECIPE["temporal"]``, the solve's own test) - or apart in a view by more
+                than ``apart_heights`` body heights; and identities a reviewer called different;
     unknown     the rest. Two identities that never coexist may be one person whose track broke. Two identities
-                tracked at the same time (``Sample.overlap``) that are not measured apart may be one person
+                tracked at the same time (``Sample.overlap``) that are not seen apart may be one person
                 tracked twice - by cameras whose views the association did not merge (owner, 2026-11-23:
                 "overlapping tracks can be legitimate if the cameras that saw the tracks aren't the same"; the
                 numbers: ``experiments/identity_rules/RESULTS.md``). Never a negative.
@@ -45,6 +45,7 @@ class Sample:
     # (classes, classes) float32: median distance in metres over the common measured instants, NaN where there
     # are fewer than ``apart_min_common`` of them (or no positions were given)
     distance: np.ndarray | None = None
+    heights: np.ndarray | None = None  # (classes, classes) float32: the gap in a view, in body heights, or NaN
 
     @property
     def label(self) -> np.ndarray:
@@ -97,30 +98,6 @@ def merge_rows(*parts: dict[int, np.ndarray]) -> dict[int, np.ndarray]:
 def image_sizes(scene) -> list[tuple[int, int]]:
     cameras = scene.workspace.dataset.cameras
     return [(int(cameras[c.camera].width), int(cameras[c.camera].height)) for c in scene.cameras]
-
-
-def measured_distance(track_identity: np.ndarray, track_t: np.ndarray, track_root: np.ndarray, ids: np.ndarray,
-                      pairs: np.ndarray, min_common: int) -> np.ndarray:
-    """(classes, classes) float32: the median distance in metres between two tracks over the instants at which both
-    have a 3D position (``track_root``, inches; NaN = none), for the ``pairs`` (bool) asked about; NaN where they
-    share fewer than ``min_common`` such instants. The solve's test of "measured apart" (``solve.identity``)."""
-    from ..solve.identity import INCH
-
-    distance = np.full((len(ids), len(ids)), np.nan, np.float32)
-    root = np.asarray(track_root, np.float64)
-    measured = np.isfinite(root[:, 0])
-    identity, t, root = np.asarray(track_identity)[measured], np.asarray(track_t)[measured], root[measured]
-    order = np.lexsort((t, identity))
-    identity, t, root = identity[order], t[order], root[order]
-    start, stop = np.searchsorted(identity, ids, side="left"), np.searchsorted(identity, ids, side="right")
-    for i, j in zip(*np.nonzero(np.triu(pairs, 1))):
-        times_a, first_a = np.unique(t[start[i]:stop[i]], return_index=True)
-        times_b, first_b = np.unique(t[start[j]:stop[j]], return_index=True)
-        common, ia, ib = np.intersect1d(times_a, times_b, return_indices=True)
-        if len(common) >= int(min_common):
-            apart = np.linalg.norm(root[start[i]:stop[i]][first_a[ia]] - root[start[j]:stop[j]][first_b[ib]], axis=1)
-            distance[i, j] = distance[j, i] = float(np.median(apart)) * INCH
-    return distance
 
 
 def without_machine_joins(identity_of: list[np.ndarray], component_of: list[np.ndarray], track_identity: np.ndarray,
@@ -193,14 +170,16 @@ def without_machine_joins(identity_of: list[np.ndarray], component_of: list[np.n
 
 def choose(scene, identity_of: list[np.ndarray], track_identity: np.ndarray, track_t: np.ndarray, recipe: dict, *,
            seed: int = 0, exclude: dict[int, np.ndarray] | None = None, human_different=(),
-           t_range: tuple[int, int] | None = None, sizes=None, track_root: np.ndarray | None = None) -> Sample:
+           t_range: tuple[int, int] | None = None, sizes=None, track_root: np.ndarray | None = None,
+           track_rows: np.ndarray | None = None) -> Sample:
     """``identity_of[camera index]``: identity per detection row (-1 = none). ``track_identity`` / ``track_t``: the
     3D tracks (identity and sync index per measured position). ``exclude[camera index]``: rows never trained on.
     ``human_different``: pairs (a, b) of lists of (camera index, row) a reviewer called different people
     (``Constraints.different``). ``t_range``: only sync indices lo <= t < hi are used (experiments that hold out
-    a part of the recording). ``track_root``: the 3D position of every row of the tracks (inches, NaN = none):
-    two identities are then different when they are MEASURED APART, not merely tracked at the same time; without
-    it (experiments written before 2026-11-23) every pair with ``coexist_frames`` common instants is different."""
+    a part of the recording). ``track_root``: the 3D position of every row of the tracks (inches, NaN = none),
+    ``track_rows``: its detection row per camera (-1 = none): two identities are then different when they are SEEN
+    APART (``solve/same_time.py``), not merely tracked at the same time; without ``track_root`` (experiments
+    written before 2026-11-23) every pair with ``coexist_frames`` common instants is different."""
     sizes = sizes or image_sizes(scene)
     gate = dict(recipe["gate"])
     step = int(recipe["step_frames"])
@@ -227,22 +206,25 @@ def choose(scene, identity_of: list[np.ndarray], track_identity: np.ndarray, tra
     known = np.isin(track_identity, ids) & (track_t >= 0)
     if t_range is not None:
         known &= (track_t >= t_range[0]) & (track_t < t_range[1])
-    if track_root is not None:
-        track_root = np.asarray(track_root)[known]
-    track_identity, track_t = track_identity[known], track_t[known]
-    presence = np.zeros((len(ids), int(track_t.max()) + 1 if len(track_t) else 1), np.float32)
-    presence[np.searchsorted(ids, track_identity), track_t] = 1.0
-    overlap = (presence @ presence.T) >= int(recipe["coexist_frames"])
-    np.fill_diagonal(overlap, False)
-    distance = None
+    distance = heights = None
     if track_root is None:
+        track_identity, track_t = track_identity[known], track_t[known]
+        presence = np.zeros((len(ids), int(track_t.max()) + 1 if len(track_t) else 1), np.float32)
+        presence[np.searchsorted(ids, track_identity), track_t] = 1.0
+        overlap = (presence @ presence.T) >= int(recipe["coexist_frames"])
+        np.fill_diagonal(overlap, False)
         different = overlap.copy()
     else:
         from ..config import RECIPE
+        from ..solve import same_time
 
         temporal = RECIPE["temporal"]
-        distance = measured_distance(track_identity, track_t, track_root, ids, overlap, int(temporal["apart_min_common"]))
-        different = np.nan_to_num(distance, nan=0.0) > float(temporal["apart_m"])
+        found = same_time.measure(scene, track_identity[known], track_t[known],
+                                  None if track_rows is None else np.asarray(track_rows)[known],
+                                  np.asarray(track_root)[known], ids, coexist_frames=int(recipe["coexist_frames"]),
+                                  min_common=int(temporal["apart_min_common"]), apart_m=float(temporal["apart_m"]),
+                                  apart_heights=recipe.get("apart_heights"))
+        overlap, distance, heights, different = found.overlap, found.distance, found.heights, found.apart.copy()
     position = {int(identity): k for k, identity in enumerate(ids)}
     for group_a, group_b in human_different:
         first = {position.get(int(identity_of[camera][row])) for camera, row in group_a} - {None}
@@ -251,7 +233,7 @@ def choose(scene, identity_of: list[np.ndarray], track_identity: np.ndarray, tra
             for j in second - {i}:
                 different[i, j] = different[j, i] = True
     np.fill_diagonal(different, False)
-    return Sample(picked, ids, different, overlap, distance)
+    return Sample(picked, ids, different, overlap, distance, heights)
 
 
 def from_round(scene, round_dir: Path, recipe: dict, **options) -> Sample:
@@ -263,8 +245,9 @@ def from_round(scene, round_dir: Path, recipe: dict, **options) -> Sample:
         component_of = [solution[f"component_{camera.camera}"] for camera in scene.cameras]
     with np.load(round_dir / "tracks3d.npz") as tracks:
         identity, t, root, component = tracks["identity"], tracks["t"], tracks["root"], tracks["component"]
+        rows = tracks["rows"] if "rows" in tracks.files else None
     links = []
     if (round_dir / "solve.json").is_file():
         links = json.loads((round_dir / "solve.json").read_text(encoding="utf-8")).get("links") or []
     identity_of, identity, _cut = without_machine_joins(identity_of, component_of, identity, component, links)
-    return choose(scene, identity_of, identity, t, recipe, track_root=root, **options)
+    return choose(scene, identity_of, identity, t, recipe, track_root=root, track_rows=rows, **options)
