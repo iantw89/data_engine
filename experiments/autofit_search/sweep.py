@@ -45,7 +45,7 @@ PASSES = {"dev_f": ["--t-end", str(HALF)], "dev_b": ["--t-end", str(HALF), "--re
 FLOOR_GB = 8.0
 ROOMY_GB = 40.0
 TIGHT = {"native": 4, "python": 3}
-FOOTPRINT_GB = {"native": 0.6, "python": 1.3}  # commit of one worker; measured, see RESULTS.md (footprint command)
+FOOTPRINT_GB = {"native": 0.2, "python": 1.3}  # commit of one worker; measured, see RESULTS.md (footprint command)
 
 
 def free_commit_gb() -> float:

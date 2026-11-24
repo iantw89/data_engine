@@ -171,3 +171,27 @@ def rebirth(vectors: str = "general_blank") -> dict:
     found["rebirth <= 0.3, + back by appearance <= 0.3"] = spec(0.3, more={**{k: v for k, v in BACK.items() if k != "feature"},
                                                                           "lost_max_dist": 0.3})
     return found
+
+
+def rebirth2() -> dict:
+    """Rebirth, second round: how alike, how far, both vector sets; with the weighted sum at matching time."""
+    own = {"feature": "same_camera"}
+
+    def spec(v, max_dist, margin=0.05, reach=40, speed=6, more=None, buffer=9000):
+        return py(v, {**own, "lost_after": 20, "rebirth": {"max_dist": max_dist, "margin": margin, "reach": reach, "speed": speed},
+                      **(more or {})}, config={"track_buffer": buffer})
+
+    w = {"weight": 0.2, "scale": 1.0}
+    found = {"no vectors": py()}
+    for max_dist in (0.4, 0.5, 0.6):
+        found[f"g0 <= {max_dist}"] = spec("g0_blank", max_dist)
+    found["g0 <= 0.4, room"] = spec("g0_blank", 0.4, reach=2000)
+    found["g0 <= 0.4, room, margin 0.2"] = spec("g0_blank", 0.4, reach=2000, margin=0.2)
+    found["g0 <= 0.4, room, margin 0.2, + weight 0.2"] = spec("g0_blank", 0.4, reach=2000, margin=0.2, more=w)
+    for max_dist in (0.4, 0.5):
+        found[f"generic <= {max_dist}, room, margin 0.1"] = spec("general_blank", max_dist, reach=2000, margin=0.1)
+    found["generic <= 0.4, room, margin 0.1, + weight 0.2"] = spec("general_blank", 0.4, reach=2000, margin=0.1, more=w)
+    found["generic <= 0.5, margin 0.1"] = spec("general_blank", 0.5, margin=0.1)
+    found["g0 weight 0.2 only"] = py("g0_blank", {**own, **w})
+    found["g0 weight 0.4 only"] = py("g0_blank", {**own, "weight": 0.4, "scale": 1.0})
+    return found
