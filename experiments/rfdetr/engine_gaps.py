@@ -11,7 +11,7 @@ felix (no reference). For every window frame, the people the engine's solution h
              view test, ``coverage.view_of``) and has no detection of them: the projected box. Many of these are people
              hidden behind equipment or other people, whom no detector can find - read the differences, not the level.
 A detector's box (score >= its threshold) takes the expected box it overlaps most, IoU >= 0.3 (projected boxes are
-approximate), best score first. What is left over is an EXTRA box: on a stored kept detection that no track holds, on
+approximate), best score first. ``--pair A B`` compares two variants frame by frame. What is left over is an EXTRA box: on a stored kept detection that no track holds, on
 a stored detection the post-filter dropped, or on nothing the store has.
 golden: the reference's boxes on its labelled frames, split by whether the stored kept detections have the person
 (IoU >= 0.5); found at IoU >= 0.5 and >= 0.3; extra boxes are those on no reference person.
@@ -56,6 +56,7 @@ def main() -> None:
     parser.add_argument("recording", choices=tuple(WORKSPACES))
     parser.add_argument("variants", nargs="+", help="NAME:THRESHOLD")
     parser.add_argument("--montage", action="store_true")
+    parser.add_argument("--pair", nargs=2, metavar=("A", "B"), help="A minus B per category, interval by bootstrap over frames")
     args = parser.parse_args()
     dataset, round_name = WORKSPACES[args.recording]
     ws = Workspace(dataset)
@@ -115,6 +116,7 @@ def main() -> None:
     print(f"{args.recording}: {len(index)} frames; expected people: " + ", ".join(f"{c} {n}" for c, n in totals.items()))
     report = {"frames": len(index), "expected": totals, "variants": {}}
     extras_for_montage = {}
+    per_frame = {}  # variant -> category -> (frames,) found at IoU 0.3; "extra" -> new boxes
     for spec in args.variants:
         name, threshold = spec.rsplit(":", 1)
         threshold = float(threshold)
@@ -126,6 +128,7 @@ def main() -> None:
         entry_of, boxes, scores = entry_of[order], boxes[order], scores[order]
         starts = np.searchsorted(entry_of, np.arange(len(index) + 1))
         found = {iou: defaultdict(int) for iou in (0.3, 0.5)}
+        frames_found = {c: np.zeros(len(index)) for c in categories + ["extra"]}
         extra = defaultdict(int)
         samples = []
         for k, entry in enumerate(index):
@@ -136,6 +139,8 @@ def main() -> None:
                 target, hit = take(want, boxes[mine], scores[mine], iou)
                 for (category, _), h in zip(group, hit):
                     found[iou][category] += int(h)
+                    if iou == 0.3:
+                        frames_found[category][k] += int(h)
                 if iou == 0.3:
                     left = np.flatnonzero(target < 0)
             if len(left):
@@ -152,15 +157,35 @@ def main() -> None:
                     extra[kind] += 1
                     if kind == "on nothing the store has":
                         samples.append((k, boxes[mine][p], float(scores[mine][p])))
+                        frames_found["extra"][k] += 1
         report["variants"][name] = {"threshold": threshold, "boxes": int(len(boxes)),
                                     "found_iou_0.3": dict(found[0.3]), "found_iou_0.5": dict(found[0.5]), "extra": dict(extra)}
         extras_for_montage[name] = samples
+        per_frame[name] = frames_found
         print(f"\n{name} at score >= {threshold:.3f}: {len(boxes)} boxes ({len(boxes) / len(index):.2f} a frame)")
         for category in categories:
             n = totals[category]
             print(f"   {category}: {found[0.3][category]} of {n} ({found[0.3][category] / max(n, 1):.3f}) at IoU 0.3; "
                   f"{found[0.5][category]} ({found[0.5][category] / max(n, 1):.3f}) at IoU 0.5")
         print("   extra boxes: " + ", ".join(f"{kind} {count} ({count / len(index):.2f} a frame)" for kind, count in sorted(extra.items())))
+    if args.pair:
+        a, b = (per_frame[name.rsplit(":", 1)[0]] for name in args.pair)
+        rng = np.random.default_rng(0)
+        pick = rng.integers(0, len(index), (2000, len(index)))
+        expected_per_frame = {c: np.array([sum(1 for name, _ in group if name == c) for group in expected], float) for c in categories}
+        print()
+        print(f"{args.pair[0]} minus {args.pair[1]}, found at IoU 0.3, 95% interval by bootstrap over frames:")
+        report["pair"] = {"a": args.pair[0], "b": args.pair[1]}
+        for category in categories + ["extra"]:
+            diff = a[category] - b[category]
+            weight = expected_per_frame[category] if category != "extra" else np.ones(len(index))
+            stat = diff[pick].sum(axis=1) / np.maximum(weight[pick].sum(axis=1), 1e-9)
+            value = diff.sum() / weight.sum()
+            low, high = np.percentile(stat, [2.5, 97.5])
+            unit = "points" if category != "extra" else "boxes a frame"
+            scale = 100 if category != "extra" else 1
+            print(f"   {category}: {value * scale:+.2f} [{low * scale:+.2f}, {high * scale:+.2f}] {unit}")
+            report["pair"][category] = [float(value), float(low), float(high)]
     out = common.SCRATCH / "engine" / args.recording / "gaps.json"
     out.write_text(json.dumps(report, indent=1), encoding="utf-8")
 

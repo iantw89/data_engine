@@ -73,7 +73,7 @@ def run_rfdetr(args) -> dict:
     out, files = {}, images()
     started = time.time()
     for path in files:
-        detections = model.predict(Image.open(path).convert("RGB"), threshold=FLOOR)
+        detections = model.predict(Image.open(path).convert("RGB"), threshold=FLOOR, shape=tuple(args.shape) if args.shape else None)
         keep = np.ones(len(detections), bool) if wanted < 0 else detections.class_id == wanted
         out[Path(path).name] = {"boxes": np.asarray(detections.xyxy)[keep].round(2).tolist(),
                                 "scores": np.asarray(detections.confidence)[keep].round(5).tolist()}
@@ -88,6 +88,7 @@ if __name__ == "__main__":
     parser.add_argument("--imgsz", type=int, default=1280)
     parser.add_argument("--size", default="large")
     parser.add_argument("--resolution", type=int)
+    parser.add_argument("--shape", type=int, nargs=2, help="RF-DETR: height width of the network input (default: square at its resolution)")
     args = parser.parse_args()
     result = run_yolo(args) if args.kind == "yolo" else run_rfdetr(args)
     result["meta"] = {k: (str(v) if v is not None else None) for k, v in vars(args).items()}

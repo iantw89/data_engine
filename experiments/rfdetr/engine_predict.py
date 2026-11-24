@@ -29,6 +29,7 @@ if __name__ == "__main__":
     parser.add_argument("--imgsz", type=int, default=1280)
     parser.add_argument("--size", default="large")
     parser.add_argument("--resolution", type=int)
+    parser.add_argument("--shape", type=int, nargs=2)
     args = parser.parse_args()
     frames = json.loads((common.SCRATCH / "frames" / args.recording / "index.json").read_text())["frames"]
     entry, box, score = [], [], []
@@ -50,7 +51,7 @@ if __name__ == "__main__":
         model = predict.load_rfdetr(args.size, args.weights, args.resolution)
         wanted = predict.person_class(model, bool(args.weights))
         for k, f in enumerate(frames):
-            detections = model.predict(Image.open(f["file"]).convert("RGB"), threshold=FLOOR)
+            detections = model.predict(Image.open(f["file"]).convert("RGB"), threshold=FLOOR, shape=tuple(args.shape) if args.shape else None)
             keep = np.ones(len(detections), bool) if wanted < 0 else detections.class_id == wanted
             entry.append(np.full(int(keep.sum()), k)), box.append(np.asarray(detections.xyxy)[keep]), score.append(np.asarray(detections.confidence)[keep])
     seconds = time.time() - started

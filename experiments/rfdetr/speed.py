@@ -42,15 +42,23 @@ if __name__ == "__main__":
     sessions = {}
     for spec in args.models:
         name, path = spec.split("=", 1)
+        fixed = None
+        if "@" in path:  # a model with dynamic input sizes: NAME=path.onnx@8x3x1280x1280
+            path, fixed = path.rsplit("@", 1)
         cache = SCRATCH / "trt_cache" / name
         cache.mkdir(parents=True, exist_ok=True)
         before = gpu_used_mb()
         started = time.time()
-        session = ort.InferenceSession(path, providers=[("TensorrtExecutionProvider", {
-            "trt_fp16_enable": True, "trt_engine_cache_enable": True, "trt_engine_cache_path": str(cache),
-            "trt_max_workspace_size": 8 << 30}), "CUDAExecutionProvider"])
+        options = {"trt_fp16_enable": True, "trt_engine_cache_enable": True, "trt_engine_cache_path": str(cache),
+                   "trt_max_workspace_size": 8 << 30}
+        if fixed:
+            import onnx
+
+            input_name = onnx.load(path, load_external_data=False).graph.input[0].name
+            options.update({f"trt_profile_{kind}_shapes": f"{input_name}:{fixed}" for kind in ("min", "opt", "max")})
+        session = ort.InferenceSession(path, providers=[("TensorrtExecutionProvider", options), "CUDAExecutionProvider"])
         feed = session.get_inputs()[0]
-        shape = [int(d) for d in feed.shape]
+        shape = [int(d) for d in fixed.split("x")] if fixed else [int(d) for d in feed.shape]
         value = ort.OrtValue.ortvalue_from_numpy(np.random.default_rng(0).random(shape, np.float32), "cuda", 0)
         binding = session.io_binding()
         binding.bind_ortvalue_input(feed.name, value)

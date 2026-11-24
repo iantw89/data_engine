@@ -101,10 +101,12 @@ def main() -> None:
     parser.add_argument("--baseline", default="yolo_v6_1280")
     parser.add_argument("--montage", action="store_true")
     parser.add_argument("--out", default="evaluation.json")
+    parser.add_argument("--floor", type=float, default=0.2, help="the baseline's score threshold (0.2: the engine's)")
     parser.add_argument("--iou", type=float, default=0.5, help="overlap with the reviewed box that counts as found")
     args = parser.parse_args()
     global IOU
     IOU = args.iou
+    globals()["FLOOR"] = args.floor
     parts = common.parts()
     valid = parts["val_gym"] + parts["val_felix"]
     test = parts["test_old"] + parts["test_new"]
