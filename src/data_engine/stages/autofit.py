@@ -65,6 +65,19 @@ def input_signature(context: Context) -> dict:
 
 
 PARITY_FRAMES = 300  # sync frames both trackers run before the native one is trusted with the recording
+# Settings of Autofit's tracker the recipe may replace (RECIPE["autofit_tracker"]): the ones both trackers read from
+# configs/trackers/botsort_3d.yaml. Anything else (appearance, the clustering distance of new tracks) is a change
+# inside the Autofit repository.
+TRACKER_SETTINGS = ("track_high_thresh", "track_low_thresh", "new_track_thresh", "track_buffer", "match_thresh")
+
+
+def tracker_settings() -> dict:
+    """The recipe's tracker settings, checked. Empty: Autofit's own configuration."""
+    settings = dict(RECIPE.get("autofit_tracker") or {})
+    unknown = sorted(set(settings) - set(TRACKER_SETTINGS))
+    if unknown:
+        raise ValueError(f"RECIPE['autofit_tracker'] has settings the trackers do not take from outside: {unknown}")
+    return {name: float(value) for name, value in settings.items()}
 
 
 def native_worker(site) -> tuple[Path, Path] | None:
@@ -127,6 +140,14 @@ def run(context: Context) -> StageResult:
                         f"{summary['different_pairs']} pairs of groups that are different people")
     if hints_summary is None:
         hints_path.unlink(missing_ok=True)
+    # Tracker settings of the recipe (none: Autofit's own). They are an input: other settings, other tracks.
+    settings = tracker_settings()
+    settings_path = out / "tracker_config.json"
+    if settings:
+        signature["tracker"] = settings
+        settings_path.write_text(json.dumps(settings, indent=1, sort_keys=True), encoding="utf-8")
+    else:
+        settings_path.unlink(missing_ok=True)
     passes = [("forward", out, [])]
     if replay.get("backward"):
         signature["backward"] = True
@@ -146,6 +167,8 @@ def run(context: Context) -> StageResult:
             context.log("giving Autofit the recovered poses as additional detections")
         if hints_summary is not None:
             inputs += ["--hints", str(hints_path)]
+        if settings:
+            inputs += ["--tracker-config", str(settings_path)]  # both workers take the same file
         # Autofit's global track merger is not run: its ids are not used (experiments/autofit/REPLAY.md).
         python_worker = [str(interpreter), str(WORKERS / "autofit_tracks.py"), *inputs, "--no-merger"]
         log_path = workspace.path("logs", "autofit.log")

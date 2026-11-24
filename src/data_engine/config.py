@@ -224,6 +224,12 @@ RECIPE: dict[str, Any] = {
         # joined (the machinery is tested); that needs an independent check of each link first.
         "enabled": True, "apply": False, "max_laps_per_round": 6,
     },
+    # Settings of Autofit's tracker that replace the values of its configs/trackers/botsort_3d.yaml (stages/
+    # autofit.py: TRACKER_SETTINGS; both the native and the Python tracker get them). EMPTY = Autofit's own
+    # configuration, which is what is adopted. Searched on golden 2026-11-23 (experiments/autofit_search/
+    # RESULTS.md): Autofit's values sit on a flat optimum; the one candidate is {"match_thresh": 30} (25 in
+    # Autofit) - proposed there, not adopted.
+    "autofit_tracker": {},
     "autofit_replay": {
         # NEW 2026-11-21 (autofit_hints.py, stages/autofit.py, experiments/autofit/REPLAY.md): Autofit is
         # replayed whenever reviewer answers change instead of being run once.

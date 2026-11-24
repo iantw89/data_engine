@@ -91,7 +91,7 @@ STAGES: list[Stage] = [
           "tracklets", requires=("detect",), recipe=("postfilter", "tracklets"), constraints=("split", "not_person")),
     Stage("autofit", "Autofit 3D tracking",
           "Independent detection-level 3D tracking (Autofit, CPU): evidence that cuts and links 2D tracklets.",
-          "autofit", requires=("tracklets", "align", "calibration"), recipe=("autofit_replay",),
+          "autofit", requires=("tracklets", "align", "calibration"), recipe=("autofit_replay", "autofit_tracker"),
           # Reviewer answers are hints for the tracker: new answers make its tracks out of date.
           constraints=("same", "different", "split", "not_person", "duplicate", "bad_pose")),
     Stage("solve", "3D association and identity",
@@ -120,6 +120,9 @@ MAX_LAPS = 10  # hard bound on laps per round, whatever the stages ask for
 RERUN_KEY = "rerun_requested"  # stages asked to run again; persisted so an interrupted round resumes the lap
 
 
+EMPTY_MEANS_ABSENT = ("autofit_tracker",)  # recipe sections that do not enter a stage's input hash while empty
+
+
 class Engine:
     def __init__(self, workspace: Workspace):
         self.workspace = workspace
@@ -145,7 +148,10 @@ class Engine:
             upstream.append((name, identity))
         dataset = self.workspace.dataset_json
         return stable_hash({
-            "recipe": {section: RECIPE[section] for section in (stage.recipe if sections is None else sections)},
+            # A section of EMPTY_MEANS_ABSENT is left out while it is empty, so that adding it to a stage did not
+            # make the stage's earlier runs out of date in every workspace.
+            "recipe": {section: RECIPE[section] for section in (stage.recipe if sections is None else sections)
+                       if RECIPE[section] or section not in EMPTY_MEANS_ABSENT},
             "upstream": upstream,
             # The resolved stream layout is an input of everything indexed by native frame.
             "dataset": file_sha256(dataset) if stage.requires and dataset.is_file() else None,

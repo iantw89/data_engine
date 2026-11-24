@@ -173,6 +173,9 @@ def main() -> int:
     parser.add_argument("--reverse", action="store_true", help="track from the last sync frame to the first")
     parser.add_argument("--no-merger", action="store_true",
                         help="do not run Autofit's global track merger (global_<cam> are written as unmerged ids)")
+    parser.add_argument("--tracker-config", type=Path,
+                        help="JSON of tracker settings that replace Autofit's configs/trackers/botsort_3d.yaml values "
+                             "(the native tool takes the same file)")
     parser.add_argument("--dump-tracks", type=Path,
                         help="also write the tracker's tracks (what the global merger reads) to this pickle")
     args = parser.parse_args()
@@ -250,6 +253,8 @@ def main() -> int:
 
     camera_meta = [CameraMeta(cid, f"camera_{cid}", 0, (1280, 960)) for cid in cal_ids]
     config = dict(yaml_load(TRACKER_CFG))
+    if args.tracker_config:
+        config.update(json.loads(args.tracker_config.read_text(encoding="utf-8")))
     config["with_reid"] = False  # no appearance embeddings in the cache; never treat missing ReID as a match
     tracker = HumanBotSort(IterableSimpleNamespace(**config), cameras=camera_meta, frame_rate=10.0)
 

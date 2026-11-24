@@ -114,3 +114,31 @@ def test_a_failed_pass_fails_the_stage_and_nothing_is_reused(stage):
     stage.workers.fail = None
     stage.workers.commands.clear()
     assert not stage.run().metrics["reused"] and len(stage.workers.full()) == 2
+
+
+def test_tracker_settings_of_the_recipe_reach_both_trackers_and_are_an_input(stage, tmp_path, monkeypatch):
+    """RECIPE["autofit_tracker"]: empty means Autofit's own configuration (no argument, nothing in the signature);
+    a setting is written to a file both workers get, and other settings mean other tracks."""
+    import json
+
+    stage.native = (tmp_path / "run_native_worker.py", tmp_path / "weights.afw")
+    stage.run()
+    assert not any("--tracker-config" in command for command in stage.workers.commands)
+    assert "tracker" not in json.loads((stage.out / "inputs.json").read_text())
+
+    monkeypatch.setitem(autofit.RECIPE, "autofit_tracker", {"match_thresh": 30})
+    stage.workers.commands.clear()
+    stage.run()
+    commands = stage.workers.commands
+    assert commands and all("--tracker-config" in command for command in commands)  # parity runs and full passes alike
+    assert {Path(command[1]).name for command in commands} == {"autofit_tracks.py", "run_native_worker.py"}
+    assert json.loads(Path(commands[0][commands[0].index("--tracker-config") + 1]).read_text()) == {"match_thresh": 30.0}
+    assert json.loads((stage.out / "inputs.json").read_text())["tracker"] == {"match_thresh": 30.0}
+
+    stage.workers.commands.clear()
+    stage.run()
+    assert not stage.workers.commands  # same settings: reused
+
+    monkeypatch.setitem(autofit.RECIPE, "autofit_tracker", {"proximity_thresh": 12})
+    with pytest.raises(ValueError, match="proximity_thresh"):
+        stage.run()
