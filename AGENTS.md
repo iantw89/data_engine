@@ -28,8 +28,12 @@ Read [README.md](README.md) and [docs/DESIGN.md](docs/DESIGN.md) first.
   `data_management.alignment_generator`; fine-tuning of the detector and pose
   models belongs to `cvat_labeling/finetuning`. The one model trained here is the recording's own
   re-identification model (`src/data_engine/reid_finetune/`, owner's decision 2026-11-22): it is
-  trained only on what the engine knows about that recording, and it only orders candidates and
-  offers guesses - it never joins, cuts or closes anything.
+  trained only on what the engine knows about that recording. As adopted today it only orders
+  candidates and offers guesses. That is the state of the evidence, not a principle (owner,
+  2026-11-23: "If we can safely use re-id to join or cut, then we should do it. It's not a universal
+  rule."): appearance may join or cut where a measurement against golden's reference and against
+  human answers shows it is safe - as a recipe change with a decision-log entry, recorded with a
+  machine source (never as `human`), and always giving way to a human answer.
 - Labels are published only through the data_management label store
   (`stages/publish.py`), never by writing files into `data/labels`. Publication to the real
   store is an explicit operator action; machine provenance needs a commit of this repo.

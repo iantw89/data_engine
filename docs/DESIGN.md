@@ -1013,6 +1013,15 @@ would close `pose_quality`.
   it, and the round summary names what was held. What the stage produced before is kept: with `recover`
   held, the solve keeps using the positions recovered earlier where they still belong to today's tracks,
   and nothing new is recovered until the entry is removed.
+* **2026-11-23 - appearance may join or cut where it is shown to be safe.** The rule of 2026-11-22 (the
+  recording's re-id model "only orders candidates and offers guesses - it never joins, cuts or closes
+  anything") was made with what was known then. The owner: "If we can safely use re-id to join or cut, then
+  we should do it. It's not a universal rule." Nothing changes in the recipe with this entry: it removes the
+  prohibition, not the need for evidence. A rule that lets appearance decide needs its precision measured on
+  golden's reference and on the human answers of a recording it was not tuned on, a decision-log entry of
+  its own, a machine source on what it records, and it gives way to any human answer (`AGENTS.md`).
+  Being measured: re-id inside Autofit with its tracker parameters searched, re-id in the tracklet stage,
+  and operating points for joining tracks across gaps.
 * **2026-11-23 - the detect worker uploads a frame once; the pose refiner stays ViTPose-B for now.** The owner
   asked for a comparison of the refiner (ViTPose-Base, fine-tuned "curated v6") with ViT-H, a switch "if the
   improvement is compelling", and the best throughput. Measured (`experiments/vitpose_h/REPORT.md`):
