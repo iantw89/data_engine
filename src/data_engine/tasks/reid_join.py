@@ -167,7 +167,7 @@ def propose(index, state, settings: dict | None = None, *, dataset_id: str = "",
     for i, j in state.held:
         bad[i, j] = bad[j, i] = True
     if contested:
-        out = np.array([_key(index, k) in contested for k in range(T)])
+        out = np.array([any(index.crop_key[int(c)] in contested for c in index.crops_of(k)) for k in range(T)])
         bad |= out[:, None] | out[None, :]
     low_own, low_generic = found.own.copy(), found.generic.copy()
     members: dict[int, list[int]] = {k: [k] for k in range(T)}
@@ -348,6 +348,20 @@ def pending_edges(workspace, index) -> list[tuple[int, int, dict]]:
     return edges
 
 
+def _index_of_round(workspace, number: int, current):
+    """The Build-people index a join was made on: the current one, or the one kept next to that round's solution."""
+    if int(number) == int(current.round):
+        return current
+    from ..solve.cluster_index import ClusterIndex
+
+    directory = workspace.path("rounds", f"r{int(number):03d}")
+    return ClusterIndex.load(directory) if directory.is_dir() else None
+
+
+def _crop_keys(index, tracks) -> list[str]:
+    return [index.crop_key[int(c)] for k in tracks for c in index.crops_of(int(k))]
+
+
 def withdraw(db, constraints: list[dict], reason: str, by: int | None = None) -> int:
     return sum(1 for constraint in constraints if db.revoke_machine_constraint(constraint["id"], reason, by))
 
@@ -394,19 +408,31 @@ def review(workspace, round_number: int) -> dict:
     # 1. A human answer always wins; so does the geometry. Joins the last solve could not apply, and joins that
     #    now connect tracks a reviewer separated (or that are tracked at the same time), are withdrawn - every join
     #    of such a group, since nothing says which of them was wrong.
+    #    Each join is looked at on the index it was made on: once a solve has applied a join its tracks are one
+    #    track of every later index, and a reviewer's "different" between them lies inside that track.
     contested = set(stored.get("contested") or [])
-    withdrawn = []
+    withdrawn, contradicted = [], []
     held_by_solve = _solve_held(workspace)
+    by_round: dict[int, list[dict]] = {}
     for constraint in joins(db):
-        if constraint["id"] in held_by_solve:
-            withdraw(db, [constraint], f"the solve did not apply it: {held_by_solve[constraint['id']]}")
-            withdrawn.append({"constraint": constraint["id"], "why": held_by_solve[constraint["id"]], "round": round_number})
-            a, b = _tracks_of(workspace, index, constraint)
-            contested.update(_key(index, k) for k in a + b)
-    edges = pending_edges(workspace, index)
-    contradicted = []
-    if edges:
-        parent = list(range(len(index)))
+        by_round.setdefault(int(constraint["detail"].get("index_round", index.round)), []).append(constraint)
+    for number, made in sorted(by_round.items()):
+        then = _index_of_round(workspace, number, index)
+        if then is None:
+            continue
+        said = human if then is index else cluster.state_of(workspace, then, machine=False)
+        edges = []
+        for constraint in made:
+            a, b = _tracks_of(workspace, then, constraint)
+            if constraint["id"] in held_by_solve:
+                withdraw(db, [constraint], f"the solve did not apply it: {held_by_solve[constraint['id']]}")
+                withdrawn.append({"constraint": constraint["id"], "why": held_by_solve[constraint["id"]], "round": round_number})
+                contested.update(_crop_keys(then, a + b))
+            elif a and b and not set(a) & set(b):
+                edges.append((a[0], b[0], constraint))
+        if not edges:
+            continue
+        parent = list(range(len(then)))
 
         def find(k: int) -> int:
             while parent[k] != k:
@@ -414,32 +440,34 @@ def review(workspace, round_number: int) -> dict:
                 k = parent[k]
             return k
 
-        for group in human.groups().values():
+        for group in said.groups().values():
             for k in group[1:]:
                 parent[find(k)] = find(group[0])
         for a, b, _constraint in edges:
             parent[find(a)] = find(b)
         components: dict[int, list[int]] = {}
-        for k in range(len(index)):
+        for k in range(len(then)):
             components.setdefault(find(k), []).append(k)
+        similar = sims(then)
         for root, tracks in components.items():
             mine = [edge for edge in edges if find(edge[0]) == root]
             if not mine:
                 continue
-            apart = sorted(tuple(sorted(pair)) for pair in human.apart if len(pair) == 2 and all(find(k) == root for k in pair))
-            same_time = bool(index.coexist[np.ix_(tracks, tracks)].any())
+            apart = sorted(tuple(sorted(pair)) for pair in said.apart if len(pair) == 2 and all(find(k) == root for k in pair))
+            same_time = bool(then.coexist[np.ix_(tracks, tracks)].any())
             if not apart and not same_time:
                 continue
             why = ("a reviewer said two of the tracks it joined are different people" if apart
-                   else "tracks it joined are tracked at the same time")
+                   else "tracks it joined are tracked at the same time as a track a reviewer put with them")
             withdraw(db, [edge[2] for edge in mine], why)
-            contested.update(_key(index, k) for k in tracks)
+            contested.update(_crop_keys(then, tracks))
             for edge in mine:
                 withdrawn.append({"constraint": edge[2]["id"], "why": why, "round": round_number})
             if apart:
                 contradicted.append({"task": None, "said": "out", "round": round_number, "audit": False,
-                                     "keys": [_key(index, k) for k in apart[0]], "joined": True,
-                                     "recording": round(float(found.own[apart[0]]), 4), "generic": round(float(found.generic[apart[0]]), 4)})
+                                     "keys": [_key(then, k) for k in apart[0]], "joined": True,
+                                     "recording": round(float(similar.own[apart[0]]), 4) if similar is not None else None,
+                                     "generic": round(float(similar.generic[apart[0]]), 4) if similar is not None else None})
     if withdrawn:
         stored.setdefault("withdrawn", []).extend(withdrawn)
         db.log(f"re-id join rule: {len(withdrawn)} join(s) withdrawn - " + "; ".join(sorted({item['why'] for item in withdrawn})),

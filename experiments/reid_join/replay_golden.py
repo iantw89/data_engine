@@ -202,9 +202,11 @@ def contradict() -> None:
     made = reid_join.joins(ws.db)
     assert made, "run 'round' first"
     target = made[0]
-    said = ws.db.add_constraint("different", target["a"][:2], target["b"][:2], source="human", round_number=ws.db.current_round(),
-                                detail={"task_type": "person_review", "note": "experiments/reid_join/replay_golden.py contradict"})
-    print(f"a reviewer's 'different' (constraint {said}) against the rule's join {target['id']} of tracks {target['detail'].get('tracks')}")
+    note = "experiments/reid_join/replay_golden.py contradict"
+    if not any(c["detail"].get("note") == note for c in ws.db.constraints("different")):
+        said = ws.db.add_constraint("different", target["a"][:2], target["b"][:2], source="human", round_number=ws.db.current_round(),
+                                    detail={"task_type": "person_review", "note": note})
+        print(f"a reviewer's 'different' (constraint {said}) against the rule's join {target['id']} of tracks {target['detail'].get('tracks')}")
     ws.db.close()
     round_("contradict")
 

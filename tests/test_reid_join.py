@@ -310,6 +310,43 @@ def test_a_reviewers_answer_wins_at_once_and_suspends_the_rule_at_the_next_round
     assert reid_join.review(workspace, 3)["state"] == "collecting"
 
 
+def test_a_different_inside_a_track_the_rule_made_is_seen_after_the_solve_applied_the_join(workspace):
+    """Once a solve has applied a join, its tracks are ONE track of the next index. A reviewer who then says two
+    of its crops are different people contradicts the join all the same: it is judged on the index it was made on."""
+    old = cluster.load_index(workspace)
+    warm_up(workspace)
+    reid_join.review(workspace, 1)
+    assert reid_join.adopt(workspace, 1)["joined"] == 2
+    # the next round's solution: the tracks 20, 21 and 22 are one identity, and so they are one track of its index
+    merged = {4: 4, 5: 4, 6: 4, 7: 5}
+    place = np.array([merged.get(int(k), int(k)) for k in old.crop_track])
+    first = np.array([old.first[k] for k in (0, 1, 2, 3, 4, 7)])
+    last = np.array([old.last[0], old.last[1], old.last[2], old.last[3], old.last[6], old.last[7]])
+    coexist = (first[:, None] <= last[None, :]) & (first[None, :] <= last[:, None]) & ~np.eye(6, dtype=bool)
+    following = ClusterIndex(round=1, weights_sha256="w", cameras=old.cameras, track=np.array([10, 11, 12, 13, 20, 30]),
+                             first=first, last=last, detections=np.array([1800, 100, 80, 60, 1160, 20]),
+                             head=np.array([900, 50, 40, 30, 580, 10]), coexist=coexist, crop_track=place,
+                             crop_camera=old.crop_camera, crop_row=old.crop_row, crop_t=old.crop_t, crop_key=old.crop_key,
+                             vectors=old.vectors, generic=old.generic)
+    directory = workspace.round_dir(1)
+    identity = {name: np.full(1000, -1, np.int64) for name in old.cameras}
+    for k, row, camera in zip(place, old.crop_row, old.crop_camera):
+        identity[old.cameras[camera]][row] = following.track[k]
+    np.savez(directory / "solution.npz", **{f"identity_{name}": values for name, values in identity.items()})
+    following.save(directory, {})
+    cluster._INDEX_CACHE.clear()
+    cluster._OVERVIEW.clear()
+    index = cluster.load_index(workspace)
+    assert index.round == 1 and len(index) == 6 and not reid_join.pending_edges(workspace, index), "the joins are applied"
+    assert reid_join.review(workspace, 2)["state"] == "adopting" and len(machine(workspace)) == 2
+    # a reviewer: this crop (of what was track 22) is not the person of that crop (of what was track 20)
+    workspace.db.add_constraint("different", [old.crop_key[int(old.crops_of(6)[0])]], [old.crop_key[int(old.crops_of(4)[0])]],
+                                source="human", round_number=3, detail={"task_type": "person_review"})
+    outcome = reid_join.review(workspace, 3)
+    assert outcome["state"] == "suspended" and outcome["rejected"] == 1 and outcome["withdrawn"] == 2
+    assert not machine(workspace), "both joins of that person are withdrawn: nothing says which of them was wrong"
+
+
 def test_a_pair_it_would_join_that_a_reviewer_rules_out_on_a_screen_suspends_it(workspace):
     index = cluster.load_index(workspace)
     task = cluster.open_or_next(workspace)
