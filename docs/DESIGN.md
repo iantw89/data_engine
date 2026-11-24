@@ -1013,6 +1013,36 @@ would close `pose_quality`.
   it, and the round summary names what was held. What the stage produced before is kept: with `recover`
   held, the solve keeps using the positions recovered earlier where they still belong to today's tracks,
   and nothing new is recovered until the entry is removed.
+* **2026-11-23 - the engine moves to ViTPose-Huge; a workspace keeps the pose model of its detections.** The
+  owner, on the comparison below: "Let's use the larger model (huge). Machine time is much less expensive than
+  people time", with the ten accepted active-learning jobs as training data, and a correction: golden, felix,
+  curated v6 and v7 are all the same site (the comparison had read two evaluation sets as two sites; curated v6
+  is the first 30 s of one recording, and that half minute is what a fine-tune on it learns).
+  *The model* (`experiments/vitpose_h/REPORT.md` section 9): ViTPose+-H, body expert only, fine-tuned on
+  `curated_v8_al` (cvat_labeling's own collection and dataset scripts, unchanged; 527 train images / 4,436
+  people) with two later recordings held out whole for validation and the checkpoint rule fixed beforehand
+  (lowest validation loss; 15 epochs, epoch 5). On 818 test people of two recordings nothing was trained or
+  selected on, joints off by more than 10% of the box: 5.4% with the current B, 4.2% with B on the same data,
+  2.9% with H+ (H+ - B current: +2.5 points, [+1.9, +3.2] over images; half of it the data, half the size). The
+  engine's triangulation keeps more joints with it in six of six one-minute windows of felix and golden (+0.2
+  to +1.1 points) at a 4-9% lower residual; B on the same data does not get that. Production path (ONNX,
+  TensorRT fp16) scores as the checkpoint. Detect: 51 frames per second staged against 73 for B on a busy
+  machine - about 82 minutes for a one-hour, 7-camera recording.
+  Released as `C:\data_engine_data\_models\vitpose\vitpose-plus-huge-curated-v8-9daf041ffba4` (522 files; `manifest.json`).
+  *A model is all of its bytes* (`pose_model.py`): the weights of a large export are files next to the `.onnx`;
+  the identity a run records is a hash over the `.onnx` and every weight file it names (a single-file model:
+  its file hash, unchanged - curated v6's identity and with it felix's recovery cache stay valid). The TensorRT
+  cache key is data_management's and covers the `.onnx` alone; not changed there - one directory per release,
+  named after the content hash, keeps two exports apart.
+  *A workspace keeps its model*: detect pins the model with the detections (`detections/pose_model.json`);
+  detect (resumed) and recover read with the pinned model or fail, saying so - never with another one. A
+  workspace from before the pin (felix, golden) reads with `models.vitpose_onnx_legacy` (curated v6) and must
+  match the hash its detect run recorded. `models.vitpose_onnx` is the model of datasets without detections.
+  Not a recipe threshold: no label of an existing dataset changes.
+  *Not switched on yet*: the default stays curated v6 until the owner sets `models.vitpose_onnx` to the release
+  (one line; README). *Not built*: re-reading an existing recording with H+ (a refine-only pass into a second
+  generation of the detection store; everything after detect goes stale; human evidence stays attached to its
+  detection keys) - written down in the report. The labelling recipe in cvat_labeling still names curated v6.
 * **2026-11-23 - a rule that joins tracks across a gap by appearance: built, measured, OFF.** After the owner
   lifted the prohibition (next entry) and the re-id check found a candidate (`experiments/reid_tracking/CHECK.md`
   section 3), the rule exists as `tasks/reid_join.py` with `RECIPE["reid_join"]["enabled"]` False. **The owner

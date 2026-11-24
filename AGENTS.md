@@ -34,6 +34,9 @@ Read [README.md](README.md) and [docs/DESIGN.md](docs/DESIGN.md) first.
   rule."): appearance may join or cut where a measurement against golden's reference and against
   human answers shows it is safe - as a recipe change with a decision-log entry, recorded with a
   machine source (never as `human`), and always giving way to a human answer.
+- A workspace reads with the pose model its detections were made with (`pose_model.py`): a stage that runs
+  the refiner asks `pose_model.resolve(workspace)`, never `site.model("vitpose_onnx")`, and fails rather than
+  read with another model. A model's identity covers every weight file next to its `.onnx`.
 - Labels are published only through the data_management label store
   (`stages/publish.py`), never by writing files into `data/labels`. Publication to the real
   store is an explicit operator action; machine provenance needs a commit of this repo.

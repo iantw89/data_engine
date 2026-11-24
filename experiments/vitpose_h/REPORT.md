@@ -5,6 +5,13 @@ run through TensorRT by `data_management/live_vitpose.py` - with ViT-H, fine-tun
 make the detect stage as fast as it can be. Nothing in production was changed. Everything ran on the owner's
 GPU while other jobs used it (section 8 says what that cost).
 
+**Correction (later the same day).** Golden, felix, curated v6 and curated v7 are all the same site, the gym
+(the owner). Sections 1-8 first read the difference between the two evaluation sets as two sites; that was wrong
+and is corrected in place: curated v6 is 180 images of the first 30 seconds of one recording (20250505071549), so
+what a fine-tune on it learns is that half minute - those people, those poses, that day - and the "felix" images
+are later recordings of the same room. Section 9 has the fine-tune on the ten accepted jobs (curated v8) and
+the model the engine switches to; the owner decided for the larger model against the recommendation of section 1.
+
 Scripts: this directory. `vp_experiment.py` (evaluation and fine-tunes), `export_onnx.py`, `summarize.py`,
 `step_timing.py`, `profile_detect.py`, `trt_parity.py`, `multiview_consistency.py`.
 Outputs: `C:\data_engine_data\_scratch\vitpose_h\runs` (tables for every model: `runs\summary_all.txt`).
@@ -43,8 +50,9 @@ Outputs: `C:\data_engine_data\_scratch\vitpose_h\runs` (tables for every model: 
   the diagonal of the person's reviewed box (PCK@.10); also the mean error in px (1280x960 images).
   *Oracle*: the reviewed boxes. *Detector*: the boxes of the curated v6 YOLO, the same for every model; a
   missed person counts as missed joints, so recall cannot change with the pose model.
-* **Did fine-tuning help B?** On its own site, yes: oracle PCK@.10 0.924 -> 0.982, 5.2 -> 2.7 px. On felix
-  people it did not move PCK@.10 at all (0.955 both; mean error 4.17 -> 3.72 px): it learned the site.
+* **Did fine-tuning help B?** On its own half minute, yes: oracle PCK@.10 0.924 -> 0.982, 5.2 -> 2.7 px. On
+  people of later recordings it did not move PCK@.10 at all (0.955 both; mean error 4.17 -> 3.72 px): what it
+  learned is that half minute (those people, those poses, that day), not the room.
 
 `vp_experiment.py` imports that script's own functions (crop: box padded to 3:4, x1.25, 256x192; augmentation;
 loss; HF decode; metric), so the numbers are comparable; B fine-tuned reproduces that run to the digit
@@ -58,8 +66,8 @@ loss; HF decode; metric), so the numbers are comparable; B fine-tuned reproduces
 * **v6** = curated v6 train (above). The owner's condition "fine-tuned, if that improved performance" holds on
   v6's validation, so H+ was fine-tuned with the same recipe on v6.
 * **v7** = `curated_v7_al` train: v6 plus 190 active-learning images (1,643 people) of nine felix recordings.
-  Both are reported because the v6 fine-tune only helps on its own site, while the engine's datasets are
-  felix: v7 is what a fine-tune for the engine would use.
+  Both are reported because the v6 fine-tune only helps on its own recording, while the engine's datasets
+  are later recordings of the same gym: v7 is what a fine-tune for the engine would use.
 * **val** - curated v6 validation, 341 people / 3,161 joints. No model was trained on these images, but every
   fine-tuned checkpoint here (curated v6 itself too) was *selected* on them: optimistic for fine-tunes.
 * **test** - the `test` split of `curated_v7_al`: 448 people / 3,910 joints in 55 images drawn at random from
@@ -110,8 +118,8 @@ Val: occluded 0.955 -> 0.983.
 
 Reading it:
 
-* Size alone, without fine-tuning, already beats the current model on another site (H+ and L+ as published:
-  +2.0 points on felix), and loses to it on its own site (-3.3 on val).
+* Size alone, without fine-tuning, already beats the current model on recordings it was not fine-tuned on
+  (H+ and L+ as published: +2.0 points on the test), and loses to it on its own half minute (-3.3 on val).
 * Fine-tuning H+ on v6 adds what it added for B on val (0.949 -> 0.992) and nearly nothing on felix (+0.3,
   interval includes 0) - the same pattern as B.
 * Felix images in training help both sizes. The two checkpoints of the one B v7 run differ by 0.7 points on
@@ -144,7 +152,7 @@ felix, round 22, instants 12000..12599: 5,328 groups, 18,888 detections, 63,936 
 | H+ fine-tuned (v6) | 93.46% | 2.81 | 4.49 | 9.74 |
 | H+ fine-tuned (v7, epoch 4) | 93.07% | 2.77 | 4.43 | 9.59 |
 
-golden (the site of curated v6), round 8, instants 3000..3599: 7,988 groups, 30,552 detections, 95,856 joints.
+golden (the recording curated v6 was cut from), round 8, instants 3000..3599: 7,988 groups, 30,552 detections, 95,856 joints.
 
 | model | gated: triangulated | gated: residual | all views: mean | all views: p90 |
 |---|---:|---:|---:|---:|
@@ -159,7 +167,7 @@ golden (the site of curated v6), round 8, instants 3000..3599: 7,988 groups, 30,
 * H+ lowers the all-view residual by 5-12% and lets the gate keep 0.3-1.1 points more joints (felix: 814-930
   joints gained against 238-239 lost with H+ pretrained / fine-tuned v6, of 63,936).
 * B on v7 gains the same share of triangulated joints, without the lower residual.
-* Fine-tuning H+ does not improve on H+ as published here; on golden - the fine-tune's own site - it is
+* Fine-tuning H+ does not improve on H+ as published here; on golden - the fine-tune's own recording - it is
   slightly worse in the all-view residual. Agreement with the reviewed labels (section 4) and agreement
   between cameras are not the same thing; on the second, the gain comes from model size.
 * One 60 s window per recording; tracks, identities and recovered positions were not recomputed, so the effect
@@ -255,8 +263,8 @@ it changes what the raw store holds: a recipe decision); hardware video decode (
   names the ViTPose model of the external labelling recipe. Nothing was written there. A fine-tune of H+ or L+
   in that repository needs the two additions of `vp_experiment.py` (expert index 0; unused experts left out)
   and gradient accumulation; whether the labelling recipe follows the engine is the owner's decision.
-* **Fine-tune first.** The checkpoints here are experiments: H+ v6 is selected on 341 people of the other
-  site, H+ v7 stopped at epoch 5. A model to switch to should be a completed v7 run.
+* **Fine-tune first.** The checkpoints here are experiments: H+ v6 is selected on 341 people of the first
+  recording's half minute, H+ v7 stopped at epoch 5. A model to switch to should be a completed v7 run.
 
 Files kept under `C:\data_engine_data\_scratch\vitpose_h` (nothing a switch needs was deleted):
 
@@ -297,3 +305,188 @@ Files kept under `C:\data_engine_data\_scratch\vitpose_h` (nothing a switch need
 * Written outside the scratch directory and this branch: nothing. cvat_labeling, data_management and Autofit
   were read and their code imported (which may refresh Python's own `__pycache__` files there); the
   production ONNX files and engine caches were copied to `prod_copy` and only the copies were run.
+
+## 9. Later on 2026-11-23: curated v8, and the model the engine switches to
+
+The owner read sections 1-8 and decided: "Golden/felix/v6/v7 are all from the same site" (corrected throughout,
+see the note at the top), "There are 10 tasks in cvat that are marked accepted, you can include the delta of the
+new data", and "Let's use the larger model (huge). Machine time is much less expensive than people time."
+Scripts: `vp_release.py` (fine-tune, evaluation, tables), `release_model.py`. Outputs:
+`C:\data_engine_data\_scratch\vitpose_h\runs8` (all tables: `runs8\summary_v8.txt`).
+
+### The data
+
+CVAT task 247 (active-learning round 1) has ten jobs in stage *acceptance*, state *completed*: 377, 381, 382, 385,
+386 (the five of curated v7) and now 383, 387, 389, 392, 393. They were read (nothing in CVAT is written) with
+cvat_labeling's own `python -m cvat_workflow.active_learning collect-accepted` into
+`C:\cvat_labeling_data\20250505071549\active_learning_r1_accepted_20261123`, and the dataset was built with that
+repository's unchanged `prepare_active_learning.py` as `cvat_labeling/finetuning/data/curated_v8_al` (its rule, as
+for v7: development-pool images train, audit images are a test never trained or selected on, controls excluded).
+That repository's code, README and decision log were not changed.
+
+| | curated v7 | curated v8 |
+|---|---:|---:|
+| accepted jobs | 5 | 10 |
+| train: images / people | 328 / 2,699 | 527 / 4,436 |
+| of them single frames of later recordings (felix cameras) | 190 / 1,643 | 389 / 3,380 |
+| validation (curated v6: frames 240..300 of the first recording's half minute) | 42 / 341 | 42 / 341 |
+| test (audit images of two recordings) | 55 / 448 | 102 / 818 |
+| control images, excluded | 5 | 9 |
+
+The splits of this fine-tune (`vp_release.py sets()`, asserted: no image in two splits; the two test recordings are
+in neither training nor validation; a validation recording is not trained on):
+
+| split | images / people | what |
+|---|---:|---|
+| train | 440 / 3,722 | curated v6 train (138 images of 20250505071549) + 302 images of six later recordings |
+| val_gym | 42 / 341 | curated v6 validation |
+| val_felix | 87 / 714 | two development recordings held out whole: `felix_20251213100019` (an hour, December) and `felix_20260425205028` (a clip, April) |
+| test_old | 55 / 448 | the test of sections 3-5, unchanged |
+| test_new | 47 / 370 | the audit images of the five new jobs (the same two recordings, 20251210 and 20260429) |
+
+### The runs
+
+Recipe as before (whole network, AdamW 2e-5 / 2e-4, batch 16 as two accumulated halves for H+, cosine, at most 40
+epochs; body expert only). **Checkpoint rule, fixed before the run**: the epoch with the lowest masked heatmap loss
+over val_gym + val_felix together; stop after 10 epochs without a lower one; the test sets are read once at the end.
+
+* **H+ on v8**: stopped by the rule after 15 epochs, epoch 5 selected. 2 h 2 min on a GPU shared with other jobs
+  (epochs of 134 to 951 s; 14.4 GB of GPU memory). The validation loss is flat from epoch 3 on (6.5 to 6.9e-4).
+* **B on v8** (the control: same data, same rule): 20 epochs, epoch 10 selected. It was **interrupted at epoch 13**
+  by the coordinator of this work when the machine ran out of commit charge (0.9 GB of 136 free), and **resumed**
+  from its saved epoch state once the H+ run had finished - the runs keep model, optimizer, schedule and random
+  states after every epoch (`--resume`). The H+ process held 27.6 GB of commit for 8.7 GB in use: on Windows the
+  GPU memory (14 GB) is charged against the system commit, the epoch state (7.6 GB) is serialised through host
+  memory, and all images are kept decoded in memory (3 GB). Later runs were started one at a time, each only
+  with 20 GB of commit free.
+
+### Accuracy
+
+Reviewed boxes: PCK@.10 / mean px. "det": PCK@.10 on the detector's boxes, missed people included.
+
+| model | trained on | test_old | det | test_new | det | val_felix | val_gym |
+|---|---|---:|---:|---:|---:|---:|---:|
+| B current (curated v6) | v6 | 0.955 / 3.72 | 0.844 | 0.935 / 4.69 | 0.807 | 0.953 / 3.71 | 0.982 / 2.71 |
+| B | v8 | 0.969 / 3.39 | 0.853 | 0.945 / 4.24 | 0.809 | 0.962 / 3.46 | 0.983 / 2.69 |
+| **H+ (released)** | v8 | **0.984 / 2.83** | 0.857 | **0.954 / 3.86** | 0.812 | 0.975 / 2.94 | 0.984 / 2.75 |
+| H+ as published | - | 0.975 / 3.33 | 0.854 | 0.948 / 4.33 | 0.813 | 0.967 / 3.49 | 0.949 / 4.32 |
+| H+ (section 4) | v6 | 0.978 / 3.14 | 0.858 | 0.951 / 4.07 | 0.813 | 0.977 / 3.01 | 0.992 / 2.33 |
+| H+ (section 4, stopped at epoch 5: epoch 4) | v7 | 0.984 / 2.85 | 0.860 | 0.954 / 3.93 | 0.813 | (trained on part of it) | 0.990 / 2.43 |
+| B (section 4, lowest loss) | v7 | 0.972 / 3.37 | 0.849 | 0.939 / 4.50 | 0.809 | (trained on part of it) | 0.982 / 2.85 |
+
+Paired on the same joints; 95% intervals from 2,000 bootstrap draws of **images** (people of one image are not
+independent; the intervals of section 4 drew joints and were too narrow):
+
+| comparison | test_old (448 people) | test_new (370 people) | both (818 people, 102 images) | mean px, both |
+|---|---|---|---|---|
+| H+ v8 - B current | +2.9 points [+2.1, +3.9] | +2.0 [+1.1, +2.9] | **+2.5 [+1.9, +3.2]** | -0.86 [-1.07, -0.65] |
+| H+ v8 - B v8 (equal data: the size) | +1.5 [+0.6, +2.4] | +0.9 [-0.0, +1.8] | +1.2 [+0.6, +1.9] | -0.48 [-0.68, -0.28] |
+| B v8 - B current (the data) | +1.5 [+0.5, +2.4] | +1.1 [+0.3, +1.9] | +1.3 [+0.6, +1.9] | -0.39 [-0.58, -0.17] |
+| H+ v8 - H+ as published | +0.9 [+0.4, +1.5] | +0.7 [+0.0, +1.5] | +0.8 [+0.4, +1.3] | -0.48 [-0.61, -0.36] |
+| H+ v8 - H+ v6 | +0.6 [+0.0, +1.3] | +0.3 [-0.1, +0.8] | +0.5 [+0.1, +0.9] | -0.26 [-0.41, -0.13] |
+| H+ v8 - H+ v7 (epoch 4) | +0.1 [-0.3, +0.5] | 0.0 [-0.4, +0.4] | 0.0 [-0.2, +0.3] | -0.04 [-0.14, +0.06] |
+
+* Over the 818 test people the share of body joints off by more than 10% of the box is 5.4% with the current B,
+  4.2% with B on v8 and **2.9% with the released H+**. About half of the gain is the data, half the size.
+* Where it sits (current B -> H+ v8): occluded joints 0.899 -> 0.967 (test_old) and 0.880 -> 0.935 (test_new);
+  ankles 0.934 -> 0.982 and 0.928 -> 0.953.
+* **The second half of the active-learning data did not move H+**: the run on v8 equals the unfinished run on
+  v7 (epoch 4) on both tests. What fine-tuning on these recordings buys H+ over the published weights is 0.8
+  points; curated v6 alone bought 0.3.
+* test_new is harder than test_old for every model (0.935 to 0.954).
+* On val_gym the released model equals the current B (0.984 against 0.982); the H+ of section 4 that was
+  selected on that set alone is ahead there (0.992) and behind on the tests.
+* On the detector's boxes the differences stay small (0.844 -> 0.857, 0.807 -> 0.812): the people YOLO does not
+  find are not found by a pose model.
+
+### Without labels, six windows
+
+`multiview_consistency.py`, 60 s each, the engine's triangulation on the stored boxes. Share of body joints the
+engine's rule triangulates / residual of the used views / mean residual over all views, px.
+
+| window | current B (stored keypoints) | B v8 | H+ v8 (released) |
+|---|---|---|---|
+| felix, instants 3000.. (98,784 joints) | 95.05% / 2.48 / 4.18 | 95.63% / 2.51 / 4.36 | 96.14% / 2.34 / 3.95 |
+| felix, 12000.. (63,936) | 92.38% / 2.91 / 4.85 | 92.95% / 2.93 / 4.96 | 93.34% / 2.79 / 4.47 |
+| felix, 24000.. (71,544) | 98.84% / 2.50 / 3.78 | 98.97% / 2.52 / 3.91 | 99.05% / 2.32 / 3.60 |
+| golden, 600.. (91,308) | 97.29% / 2.57 / 4.32 | 97.50% / 2.59 / 4.46 | 97.72% / 2.39 / 4.06 |
+| golden, 3000.. (95,856) | 96.83% / 2.84 / 4.73 | 97.13% / 2.81 / 4.89 | 97.08% / 2.58 / 4.63 |
+| golden, 5200.. (98,436) | 96.17% / 2.96 / 5.12 | 96.30% / 2.98 / 5.34 | 96.49% / 2.82 / 4.88 |
+
+The released H+ triangulates more joints in all six windows (+0.2 to +1.1 points), with a 4 to 9% lower residual
+of the used views and a 2 to 8% lower residual over all views. B on v8 triangulates slightly more than the
+current B and agrees slightly *less* across cameras (all-view residual 2 to 4% higher in all six windows): the
+agreement between cameras comes from the size of the model, not from the data.
+
+### Through the production path, and speed
+
+* Exported (`export_onnx.py`), TensorRT fp16 engine built by data_management's own session code in 158 s,
+  scored with `trt_parity.py`: val_gym 0.9845 / 2.72 px, test_old 0.9849 / 2.83 px - the Hugging Face path gives
+  0.9835 / 2.75 and 0.9841 / 2.83. Nothing is lost in the export or in half precision.
+* Detect pipeline on the felix slice of section 6 (2,100 frames), with the machine busy this time (the owner's
+  12-process job and other work; section 6 has the undisturbed numbers): current B 50.2 frames per second as the
+  worker was, **73.2 staged**; released H+ 35.2, **50.8 staged**; output identical with and without staging for
+  both (largest difference 0.0). The refiner alone: H+ 680 to 730 crops a second in TensorRT (476 to 517 with
+  upload, crop and download), B 4,200 to 4,450 (1,365 to 1,460).
+* A one-hour, 7-camera recording (250,761 frames): about 82 minutes of detect with H+ at this rate (B: 47 on a
+  quiet machine, 57 at today's rate).
+
+### The release
+
+`C:\data_engine_data\_models\vitpose\vitpose-plus-huge-curated-v8-9daf041ffba4\model.onnx` - 522 files (the graph and 521 weight files), 2.37 GB, plus the TensorRT
+engine cache (1.2 GB, `.cache`, rebuilt in about three minutes if deleted). `manifest.json` lists every file with
+size and SHA-256, the content hash (`9daf041ffba4dea4...`, what the engine records and pins), the training data
+(`curated_v8_al`, the SHA-256 of its records, the splits), the recipe and checkpoint rule, the checkpoint and the
+metrics above. Released engine models live under `C:\data_engine_data\_models` (where the Autofit ray-net weights
+already are); `data_management/models`, where curated v6's ONNX is, was not written to.
+
+### What changed in the engine (`src/data_engine/pose_model.py`)
+
+* **A model is all of its bytes.** The identity recorded with a detect run (`vitpose_onnx_sha256`) is a hash over
+  the `.onnx` and every weight file it names; for a single-file model it is the file hash, as before (curated
+  v6's identity is unchanged, so felix's recovery cache and seeds stay valid). A release with a manifest that no
+  longer matches its files is refused.
+* **The TensorRT cache key** lives in `data_management/live_vitpose.py` (`tensorrt_session`: the first 16 hex of
+  the `.onnx` file's SHA-256, cache in `<model directory>/.cache`). It does not cover the weight files. Not
+  changed there (not this repository's to change); the engine's side of it is one directory per release, named
+  after the content hash, so two exports never share a cache directory. The fix proper would be to hash the
+  external files into that key.
+* **A workspace keeps its model.** The detect stage pins the model (`detections/pose_model.json`) when it first
+  runs; a resumed detect and recovery read with the pinned model, and fail with a clear message if it is missing
+  or changed ("... it is not read with another one"). A workspace with detections and no pin (felix, golden)
+  reads with `models.vitpose_onnx_legacy` (curated v6) and must match the hash its detect run recorded - both
+  live workspaces recorded `82dcbc26...`, which is curated v6. `models.vitpose_onnx` is the model of datasets
+  that have no detections yet.
+* **Switching on** is one line and was not done: `"vitpose_onnx"` in `SITE_DEFAULTS["models"]`
+  (`src/data_engine/config.py`), or under `"models"` in `engine.local.json`:
+  `C:\data_engine_data\_models\vitpose\vitpose-plus-huge-curated-v8-9daf041ffba4\model.onnx`. `vitpose_onnx_legacy` stays where it is.
+
+### Re-reading an existing recording with H+ (written down, not built)
+
+1. **A refine-only pass.** A worker that decodes every frame and reads the *stored* boxes with the new model
+   (no YOLO), writing a second generation of the detection store (`detections/<generation>/`: the same shards,
+   boxes, scores and row order, new keypoints). The raw store stays as it is; the workspace's pin names the
+   generation it reads. felix: 250,761 frames, 1,544,386 boxes - decode at about 100 frames a second and H+ at
+   about 700 crops a second: 45 to 60 minutes, against 82 for a full detect.
+2. **What goes stale: everything after detect.** Time alignment reads pose motion; the tracklet stage's
+   post-filter suppresses by pose, so `kept` can change; Autofit, the solve, recovery (its crop cache is keyed by
+   the model, so every recovered pose is read again: about half a million crops, 15 to 20 minutes), tasks,
+   publish. For felix that is a full round of about 75 to 100 minutes plus recovery.
+3. **Human evidence stays attached.** Answers are keyed by detection keys (camera/frame/index) and boxes and
+   row order do not change, so every `same`, `different`, flag and review mark still names the same detection.
+   The tracklets, components and identities they are about can come out differently, as after any re-solve;
+   open questions are regenerated. To check before doing it on a live workspace: an answer about a detection
+   that the post-filter no longer keeps with the new keypoints.
+4. **Do it on a copy first** and compare pieces, identities, held joins and open questions with the workspace
+   as it is - the measure of what the model is worth to the engine, which the label and multi-view numbers
+   above only suggest.
+
+### Not done
+
+* The engine's detect stage has not run a whole new dataset with the release (the worker's own objects ran 2,100
+  frames with it, and the production-path score above); the recovery worker has not run with it (recovery is
+  held). The effect on tracks, identities and questions of a whole recording is not measured.
+* The labelling recipe (`cvat_labeling/prelabel_policy.json`) still names curated v6; nothing was registered in
+  cvat_labeling beyond the dataset directory and the collection it is built from.
+* The test labels are reviewed prelabels of the curated v6 models (section 3): they favour the current B at fine
+  thresholds.

@@ -148,6 +148,16 @@ A pilot on a slice of a recording uses a tagged workspace:
 | `data-engine triage-rule DATASET [--resume \| --revoke]` | State and evidence of the rule that closes single-camera triage questions as "a person seen by one camera"; `--resume` after a suspension, `--revoke` switches it off and re-opens what it closed |
 | `data-engine publish DATASET` | Build and validate label-set drafts at 10 Hz (every frame); publish only when enabled |
 
+**The pose model.** `models.vitpose_onnx` (site configuration) is the pose refiner of datasets that have no
+detections yet. A workspace keeps the model its detections were made with: the detect stage records it in
+`detections/pose_model.json` (path and a hash over the `.onnx` and all of its weight files), and detect and
+recover read with that model or stop with a message - they never read with another one. Workspaces from before
+that record read with `models.vitpose_onnx_legacy` (curated v6). A released model is a directory of its own under
+`C:\data_engine_data\_models\vitpose` with a `manifest.json` (`experiments/vitpose_h/release_model.py`). To move
+new datasets to ViTPose-Huge (fine-tuned on curated v8, `experiments/vitpose_h/REPORT.md` section 9), set
+`"vitpose_onnx"` in `SITE_DEFAULTS["models"]` (`src/data_engine/config.py`) or under `"models"` in
+`engine.local.json` to `C:\data_engine_data\_models\vitpose\vitpose-plus-huge-curated-v8-9daf041ffba4\model.onnx`.
+
 ## How it decides when it is done
 
 Every stage reports the **complete set of things it could not decide** (the *unknown
