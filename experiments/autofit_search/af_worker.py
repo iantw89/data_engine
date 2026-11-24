@@ -25,6 +25,10 @@ Run with the AUTOFIT interpreter from the Autofit repository root. It is ``exper
                   somebody else. ``veto_min`` vectors the track must have seen before it may veto (default 5).
     weight        0..1: inside the matching range, cost = (1 - weight) * distance cost + weight * cost_app
                   (appearance can then raise a cost as well as lower it). Applied before the minimum.
+    lost_after    frames: a track lost for longer cannot be matched by distance any more, only by appearance in its gate
+                  (makes a long ``track_buffer`` safe)
+    lost_max_dist cosine distance a lost track's candidate may have at most; ``lost_offset`` is added to a lost
+                  track's appearance cost (it then takes only detections no live track explains well)
     feature       "combined" (Autofit: the mean of the track's smoothed vectors over cameras) or "same_camera" (the
                   track's smoothed vector of the detection's own camera where it has one, else the mean)
     stats         true: counters of what appearance did are written to ``fusion_stats.json`` next to the labels
@@ -129,7 +133,8 @@ BOTrack.update_features = counted_update_features
 # ---------------------------------------------------------------- the appearance memory of a track
 # Autofit's HumanKeypointsTrack.update / re_activate return on their ray-net path without BOTrack.update, the only
 # place a live track takes the vectors of the detections it was matched with: a track's appearance memory stays the
-# detections it was born from (diagnosis of the "reid-check" fork, C:\data_engine_data\_scratcheid_check# autofit_handover.md). "memory": "refresh" does what BOTrack.update would; "frozen" is Autofit as it is.
+# detections it was born from (diagnosis of the "reid-check" fork, C:\data_engine_data\_scratch
+eid_check# autofit_handover.md). "memory": "refresh" does what BOTrack.update would; "frozen" is Autofit as it is.
 if overrides.get("memory", "frozen") == "refresh":
     _update, _re_activate = hbs.HumanKeypointsTrack.update, hbs.HumanKeypointsTrack.re_activate
 
@@ -210,8 +215,22 @@ def fused(tracker, tracks, detections):
     gate = np.where(lost, float(f.get("prox_lost", f.get("prox_tracked", 0.0))) + float(f.get("lost_growth", 0.0)) * age,
                     float(f.get("prox_tracked", 0.0)))
     in_gate = known & (raw <= gate[:, None])
+    if f.get("lost_after") is not None:
+        # a track lost for longer than this is not where it was predicted any more: distance alone cannot bring it
+        # back, only appearance inside its (growing) gate
+        old = lost & (age > float(f["lost_after"]))
+        cost[old] = 1.0
+        STATS["old_lost_rows"] = STATS.get("old_lost_rows", 0) + int(old.sum())
+    if f.get("lost_max_dist") is not None or f.get("lost_offset"):
+        # stricter terms for a lost track: it must look alike (cosine distance at most lost_max_dist), and its
+        # appearance cost is raised by lost_offset so that it does not take a detection a live track explains well
+        mine = lost[:, None] & in_gate
+        if f.get("lost_max_dist") is not None:
+            in_gate &= ~(mine & (emb > float(f["lost_max_dist"])))
+        app = np.where(lost[:, None], np.minimum(1.0, app + float(f.get("lost_offset", 0.0))), app)
     lowered = in_gate & (app < cost)
     cost[lowered] = app[lowered]
+    STATS["lost_cells_lowered"] = STATS.get("lost_cells_lowered", 0) + int((lowered & lost[:, None]).sum())
     if f.get("stats"):
         from trackers.utils import matching
 

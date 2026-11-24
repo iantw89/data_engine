@@ -39,10 +39,13 @@ HALF = 3054
 PASSES = {"dev_f": ["--t-end", str(HALF)], "dev_b": ["--t-end", str(HALF), "--reverse"],
           "test_f": ["--t-start", str(HALF)], "test_b": ["--t-start", str(HALF), "--reverse"],
           "all_f": [], "all_b": ["--reverse"]}
-FLOOR_GB = 20.0  # free commit that must remain: running out of commit kills other people's jobs (os error 1455)
-ROOMY_GB = 40.0  # above this, --jobs processes at once; below it at most TIGHT_JOBS
-TIGHT_JOBS = 6
-FOOTPRINT_GB = {"native": 0.5, "python": 2.5}  # commit one worker takes (torch + ray net for the Python tracker)
+# Memory rules (coordinator, 2026-11-23): the machine's commit is nearly full and running out of it kills other
+# people's jobs (os error 1455). A worker starts only while FLOOR_GB of commit stays free AFTER it has started; at
+# most TIGHT[tracker] workers of a kind at once unless ROOMY_GB is free. The runner waits; it never fails for memory.
+FLOOR_GB = 8.0
+ROOMY_GB = 40.0
+TIGHT = {"native": 4, "python": 3}
+FOOTPRINT_GB = {"native": 0.6, "python": 2.6}  # commit of one worker; measured, see RESULTS.md (footprint command)
 
 
 def free_commit_gb() -> float:
@@ -167,29 +170,31 @@ def run(name: str, jobs: int, passes: list[str], threads: int) -> None:
     todo = [(label, spec, p) for label, spec in specs.items() for p in passes
             if not (RUNS / key_of(spec) / p / "labels.npz").is_file()]
     # python-tracker runs are long: start them first
-    todo.sort(key=lambda item: normal(item[1])["tracker"] != "python")
+    # the batch's own order is the order of interest; ``jobs`` threads take the runs in that order
     print(f"{name}: {len(specs)} configurations, {len(todo)} runs to do, {jobs} at a time", flush=True)
     started = time.time()
     done = 0
     import threading
 
-    gate, active = threading.Lock(), {"n": 0, "reserved": 0.0}
+    gate, active = threading.Lock(), {"n": 0, "reserved": 0.0, "native": 0, "python": 0, "said": 0.0}
 
     def work(item):
         label, spec, p = item
-        need = FOOTPRINT_GB[normal(spec)["tracker"]]
-        waited = False
+        kind = normal(spec)["tracker"]
+        need = FOOTPRINT_GB[kind]
         while True:  # wait for room: never start a worker that would take the free commit below the floor
             with gate:
                 free = free_commit_gb() - active["reserved"]
-                allowed = jobs if free >= ROOMY_GB else min(jobs, TIGHT_JOBS)
-                if active["n"] < allowed and free - need >= FLOOR_GB:
+                roomy = free >= ROOMY_GB
+                allowed = jobs if roomy else min(jobs, TIGHT[kind])
+                if (active[kind] < allowed and (roomy or active["n"] < max(TIGHT.values()))) and free - need >= FLOOR_GB:
                     active["n"] += 1
+                    active[kind] += 1
                     active["reserved"] += need
                     break
-            if not waited:
-                print(f"waiting for memory: {free:.0f} GB of commit free, {active['n']} running", flush=True)
-                waited = True
+                if active["n"] == 0 and time.time() - active["said"] > 600:
+                    print(f"waiting for memory: {free:.1f} GB of commit free, nothing running", flush=True)
+                    active["said"] = time.time()
             time.sleep(15)
         timer = threading.Timer(60, lambda: active.__setitem__("reserved", max(0.0, active["reserved"] - need)))
         timer.daemon = True
@@ -199,6 +204,7 @@ def run(name: str, jobs: int, passes: list[str], threads: int) -> None:
         finally:
             with gate:
                 active["n"] -= 1
+                active[kind] -= 1
             if timer.is_alive():
                 timer.cancel()
                 active["reserved"] = max(0.0, active["reserved"] - need)
@@ -225,6 +231,8 @@ def score(name: str | None) -> None:
         old = json.loads(out.read_text(encoding="utf-8")) if out.is_file() else {}
         if old.get("_passes") == have:
             continue
+        while g is None and free_commit_gb() < FLOOR_GB + 3:  # the scorer holds golden's scene: about 2 GB
+            time.sleep(15)
         g = g or Golden()
         result = {"_passes": have}
         for window in ("dev", "test", "all"):
@@ -265,9 +273,18 @@ def table(name: str, window: str, sort: str | None) -> None:
         print(f"| {r['name']} | " + " | ".join("-" if r[c] is None else str(r[c]) for c in COLUMNS) + " |")
 
 
+def footprint() -> None:
+    """Commit (GB) of the workers that are running now, by kind: run it once while a batch is going."""
+    script = ("Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*af_native.py*' -or "
+              "$_.CommandLine -like '*af_worker.py*' } | ForEach-Object { ($(if ($_.CommandLine -like '*af_native*') "
+              "{'native'} else {'python'})) + ' ' + $_.ProcessId + ' ' + [math]::Round($_.PageFileUsage / 1MB, 2) }")
+    print(subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True).stdout)
+    print(f"free commit now: {free_commit_gb():.1f} GB")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["run", "score", "table"])
+    parser.add_argument("command", choices=["run", "score", "table", "footprint"])
     parser.add_argument("batch", nargs="?")
     parser.add_argument("--jobs", type=int, default=8)
     parser.add_argument("--threads", type=int, default=1)
@@ -280,5 +297,7 @@ if __name__ == "__main__":
         run(args.batch, args.jobs, args.passes.split(","), args.threads)
     elif args.command == "score":
         score(args.batch)
+    elif args.command == "footprint":
+        footprint()
     else:
         table(args.batch, args.window, args.sort)
