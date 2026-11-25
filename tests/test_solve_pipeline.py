@@ -433,3 +433,54 @@ def test_coverage_metrics_on_a_clean_scene():
     assert metrics["share_detections_in_3d_tracks"] == 1.0 and metrics["identities"] == 1
     assert metrics["person_frames"] == metrics["person_frames_with_3d_root"] == T
     assert metrics["reprojection_px_p90"] < 3.0
+
+
+def test_triangulation_in_worker_processes_equals_the_serial_run(monkeypatch):
+    import concurrent.futures
+
+    pools = []
+
+    class Counted(concurrent.futures.ProcessPoolExecutor):
+        def __init__(self, *args, **kwargs):
+            pools.append(kwargs.get("max_workers"))
+            super().__init__(*args, **kwargs)
+    monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", Counted)
+    sim = SceneBuilder(T, seed=3)
+    for x in (-150, -50, 60):
+        p = sim.add_person(stationary((x, -40), T))
+        sim.see(p, ["0", "1", "2"])
+    scene = sim.build()
+    labels = [np.where(c.kept, 0, -1).astype(np.int32) for c in scene.scene.cameras]
+    serial, _ = triangulate_labels(scene.scene, labels, RECIPE, workers=1)
+    pooled, _ = triangulate_labels(scene.scene, labels, RECIPE, chunk=max(1, len(serial.label) // 3), workers=2)
+    assert pools == [2], "the blocks ran in worker processes"
+    assert np.isfinite(serial.xyz).any()
+    for field in serial.__dataclass_fields__:
+        assert np.array_equal(getattr(serial, field), getattr(pooled, field), equal_nan=True), field
+
+
+def test_a_broken_triangulation_pool_falls_back_to_the_serial_run(monkeypatch):
+    import concurrent.futures
+
+    class Broken(concurrent.futures.ProcessPoolExecutor):
+        submitted = 0
+
+        def submit(self, fn, *args, **kwargs):  # the second block's message never gets through
+            Broken.submitted += 1
+            if Broken.submitted == 2:
+                future = concurrent.futures.Future()
+                future.set_exception(OSError(1450, "Insufficient system resources"))
+                return future
+            return super().submit(fn, *args, **kwargs)
+    monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", Broken)
+    sim = SceneBuilder(T, seed=3)
+    for x in (-150, -50, 60):
+        p = sim.add_person(stationary((x, -40), T))
+        sim.see(p, ["0", "1", "2"])
+    scene = sim.build()
+    labels = [np.where(c.kept, 0, -1).astype(np.int32) for c in scene.scene.cameras]
+    serial, _ = triangulate_labels(scene.scene, labels, RECIPE, workers=1)
+    pooled, _ = triangulate_labels(scene.scene, labels, RECIPE, chunk=max(1, len(serial.label) // 3), workers=2)
+    assert Broken.submitted >= 2
+    for field in serial.__dataclass_fields__:
+        assert np.array_equal(getattr(serial, field), getattr(pooled, field), equal_nan=True), field

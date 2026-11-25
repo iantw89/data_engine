@@ -1688,3 +1688,30 @@ would close `pose_quality`.
   kernels (39% of kernel time) and sm80 kernels; TensorRT is the next step (14.2 ms a frame measured against about
   28 ms), not yet in the worker (its builder through the TensorRT Python API ran out of memory; ONNX Runtime's
   built it in 36 minutes with the GPU to itself).
+* **2026-11-25 - one detect pass through TensorRT; the face-fixed ViTPose-H; triangulation in worker processes.**
+  *One pass*: with `models.rfdetr.onnx` set (an ONNX export of the release, batch 8 at 1520x2040), the detect stage
+  runs `workers/detect_rfdetr_trt.py`: NVDEC decodes each frame once, RF-DETR runs through ONNX Runtime's TensorRT
+  execution provider (fp16, IO binding to torch tensors, engine cached beside the export), its postprocess is
+  reproduced on the GPU (per-class sigmoid, top 300, scores above the floor, crop offset back to native pixels), and
+  ViTPose-H refines the same GPU frames. Frames whose box shards already exist are only re-posed; the shard format
+  is the two-phase workers', so either path resumes the other. Without the export the two phases run as before.
+  Measured on felix 12-23: 42.9 frames a second for boxes + pose (about 20 before: 29 boxes, then 65 pose), 68 for
+  RF-DETR alone; pose only 58-65 on felix (about 8-9 people a frame, about 635 crops a second against the refiner's
+  ceiling of about 700). The rest of the time is inside the refiner's 8-source call (`data_management`, not changed).
+  Keypoints agree with the two-phase path within ViTPose's own run-to-run fp16 noise (about 1.4% of joints over
+  5 px, mostly occluded ones, also between two runs on identical boxes).
+  *Face-fixed pose model* (owner approved): `models.vitpose_onnx` is
+  `vitpose-plus-huge-curated-v8-face-5efe68ec51d7`; the first ViTPose-H release left the head joints unsupervised
+  (felix 12-22: median head y 1.04 of the box height, 75% of head joints outside the box). After the re-pose: 0.13,
+  about 6% (felix), 0.14, about 5% (12-22). All three felix workspaces were re-posed (`--force detect`, the boxes
+  reused, so detection keys are unchanged); their headless shards are kept in
+  `C:\data_engine_data\_backups\before_face_repose_20261125`. Felix after the re-pose (r025 against r024): answers
+  still open 1 / 1, left open 8 / 8, human constraints not honoured 44 / 25 of about 1,860 (30 newly split "same"
+  answers, 11 now honoured).
+  *Triangulation in worker processes*: `triangulate_labels` was about two thirds of a cold solve. Joints are
+  triangulated independently, so blocks of 2,000 labels run in a process pool (NumPy's small batched operations
+  hold the GIL; threads did not help); the result is identical to a serial run (tested). Blocks travel through a
+  pipe, so they are small and few are in flight: 20,000-label blocks, up to 32 in flight, exhausted Windows pipe
+  resources (`WinError 1450`) and hung the golden solve. A failed or stuck pool (600 s per block) is abandoned and
+  the rest runs serially. 252 -> 88 s per call on felix 12-22 (measured with 20,000-label blocks); felix's solve
+  stage 19 minutes after the re-pose.

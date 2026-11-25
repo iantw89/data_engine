@@ -70,14 +70,21 @@ SITE_DEFAULTS: dict[str, Any] = {
         # made with (pose_model.py); one from before that record reads with vitpose_onnx_legacy.
         # ViTPose+-H fine-tuned on curated v8 since 2026-11-23 (owner: "Let's use the larger model (huge). Machine
         # time is much less expensive than people time."; experiments/vitpose_h/REPORT.md section 9).
-        "vitpose_onnx": r"C:\data_engine_data\_models\vitpose\vitpose-plus-huge-curated-v8-9daf041ffba4\model.onnx",
+        # Since 2026-11-25 the face-fixed release (owner approved): the first release left the five head joints
+        # unsupervised (73-80% of them outside the box); this one keeps body PCK level and puts the face back
+        # (0.3-1.4% outside the box), trained with face targets from the pretrained ViTPose+-H.
+        "vitpose_onnx": r"C:\data_engine_data\_models\vitpose\vitpose-plus-huge-curated-v8-face-5efe68ec51d7\model.onnx",
         "vitpose_onnx_legacy": str(GIT_ROOT / "data_management" / "models" / "vitpose-curated-v6.onnx"),
         # The person detector (detector.py, stages/detect.py) of every workspace since 2026-11-24 (owner: "Let's
         # officially switch detections over to rf-detr 2xl w/ native resolution and vitpose-h"; "everything is
         # rf-detr"; experiments/rfdetr/RESULTS.md section 11): person boxes by the fine-tuned 2xlarge checkpoint on
         # the frame's centred 2040x1520 crop (interpreter with ``rfdetr``), then ViTPose inside them. ``floor``:
-        # candidates kept in the raw store (below every score threshold of RECIPE["detector_scores"]).
+        # candidates kept in the raw store (below every score threshold of RECIPE["detector_scores"]). ``onnx``: the
+        # same weights exported at batch 8 for the crop; when the file exists the stage runs both models in one pass
+        # through TensorRT (workers/detect_rfdetr_trt.py, data_management's interpreter), otherwise the two PyTorch /
+        # TensorRT phases. Either path resumes the other's shards.
         "rfdetr": {"checkpoint": r"C:\data_engine_data\_models\rfdetr\rfdetr-2xl-native-curated-v8-3492fe6f75d9\checkpoint.pth",
+                   "onnx": r"C:\data_engine_data\_models\rfdetr\rfdetr-2xl-native-curated-v8-3492fe6f75d9\model_b8_1520x2040.onnx",
                    "size": "2xlarge", "resolution": 1520, "floor": 0.15,
                    "interpreter": r"C:\data_engine_data\_envs\rfdetr\Scripts\python.exe"},
         "yolo_pt": str(GIT_ROOT / "cvat_labeling" / "finetuning" / "runs" / "curated_v7_al" / "weights" / "best.pt"),

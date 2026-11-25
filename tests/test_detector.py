@@ -79,3 +79,36 @@ def test_a_damaged_picture_on_the_gpu_decoder_reads_the_rest_on_the_cpu(env):
     result = detect.run(context(env, "detect"))
     assert result.status == "done", result.message
     assert asked == ["gpu", "cpu"]
+
+
+def test_with_the_onnx_export_both_models_run_in_one_pass(env):
+    install_dataset(env, make_dataset(("c0",), frames=6))
+    onnx = Path(env.site.values["models"]["rfdetr"]["checkpoint"]).with_name("model_b8_1520x2040.onnx")
+    onnx.write_bytes(b"onnx")
+    env.site.values["models"]["rfdetr"]["onnx"] = str(onnx)
+    asked = []
+
+    def one_pass(args, stdout):
+        asked.append(args["--decode"])
+        assert Path(args["--boxes"]) == env.workspace.path("detections", "rfdetr_boxes")
+        assert Path(args["--onnx"]) == onnx and args["--floor"] == "0.15"
+        if args["--decode"] == "gpu":
+            return 3  # a damaged picture: the rest is read on the CPU
+        write_shard(Path(args["--out"]), "c0", 0, range(6))
+        return 0
+    env.fake.handlers["detect_rfdetr_trt.py"] = one_pass
+    result = detect.run(context(env, "detect"))
+    assert result.status == "done", result.message
+    assert asked == ["gpu", "cpu"]
+    assert not env.fake.calls("detect_rfdetr_boxes.py") and not env.fake.calls("detect_rfdetr_pose.py")
+    assert result.inputs["rfdetr"]["runtime"] == "onnxruntime-tensorrt-fp16" and result.inputs["rfdetr"]["onnx_sha256"]
+
+
+def test_without_the_onnx_export_the_two_phases_run(env):
+    install_dataset(env, make_dataset(("c0",), frames=6))
+    env.site.values["models"]["rfdetr"]["onnx"] = str(env.workspace.path("missing.onnx"))
+    env.fake.handlers["detect_rfdetr_boxes.py"] = lambda args, stdout: 0
+    env.fake.handlers["detect_rfdetr_pose.py"] = lambda args, stdout: write_shard(Path(args["--out"]), "c0", 0, range(6)) or 0
+    result = detect.run(context(env, "detect"))
+    assert result.status == "done", result.message
+    assert env.fake.calls("detect_rfdetr_boxes.py") and "runtime" not in result.inputs["rfdetr"]
