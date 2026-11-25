@@ -50,7 +50,9 @@ Read [README.md](README.md) and [docs/DESIGN.md](docs/DESIGN.md) first.
   opened between rounds, and a round is suggested and started only on `live.signal`. A new answer type or
   question type must say what it records (`apply.outcome`) and, where it can, when the state answers it
   (`live.settle`); never write evidence to close a question.
-- "Done" for a person is `tasks/done.py`: complete, pure, covered, solved (owner, 2026-11-24). Never report
+- "Done" for a person is `tasks/done.py`: complete, pure, covered, solved, and seen the whole recording (owner,
+  2026-11-24). A person seen only part of the time is at most "settled within its time": never report it as done
+  for its whole range (a person who left the view and came back looking different is not caught). Never report
   Build people's "finished" or the settled share as a person being done.
 - Labels are published only through the data_management label store
   (`stages/publish.py`), never by writing files into `data/labels`. Publication to the real

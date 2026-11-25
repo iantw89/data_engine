@@ -18,9 +18,20 @@ applied or not). Owner, 2026-11-24: a person is done when it is
 ``solved``    the last solve has it as one identity (no join waits for a round). *Estimate*: the share of its
               clear views in its largest identity - what the solve labels as this person already.
 
-``done`` = all four. The *estimated completeness* of a person is the product of the first three estimates (a
-round makes ``solved`` true by itself; it is shown beside them). Over a recording: the share of clear views in
-done people, and the clear-view-weighted mean of the estimates. Nothing here decides a label or asks anything.
+``whole``     it is seen from the start of the recording to its end (within ``gap_s``). Owner, 2026-11-24: someone
+              who leaves the cameras' view (another room) and comes back minutes later - perhaps in other clothes -
+              is two people to every check above, and nothing can tell automatically. A person seen only part of
+              the time may be someone else before or after, so the checks hold *within its time* only.
+              *Estimate*: the share of the recording between its first and last instant.
+
+``done`` = all five. A person that passes the first four but not ``whole`` is *settled within its time*
+(``status`` "settled_in_span"): nothing is open between its first and last instant, but whether it is also
+someone seen before or after is not known. ``ranges`` tells, along its timeline, which stretches are settled (a
+track no question is about, in the identity the solve has as this person) and which are open or gaps;
+``settled`` merges the settled stretches across brief misses. The *estimated completeness* of a person is the
+product of the complete, pure and covered estimates (a round makes ``solved`` true by itself; ``whole`` is not
+a matter of being right). Over a recording: the share of clear views in done people, in people settled within
+their time, and the clear-view-weighted mean of the estimates. Nothing here decides a label or asks anything.
 """
 from __future__ import annotations
 
@@ -110,9 +121,22 @@ class Person:
     head: int
     checks: dict = field(default_factory=dict)
 
+    ranges: list = field(default_factory=list)
+    settled: list = field(default_factory=list)
+
     @property
     def done(self) -> bool:
         return all(check["ok"] for check in self.checks.values())
+
+    @property
+    def settled_in_span(self) -> bool:
+        """Nothing open between its first and last instant; whether it is also someone seen before or after is not
+        known."""
+        return all(check["ok"] for name, check in self.checks.items() if name != "whole")
+
+    @property
+    def status(self) -> str:
+        return "done" if self.done else "settled_in_span" if self.settled_in_span else "open"
 
     @property
     def estimate(self) -> float:
@@ -153,18 +177,22 @@ def assess(workspace, index=None, state=None) -> dict:
     by_track = {k: root for root, members in groups.items() for k in members}
     position = index.position()
 
-    def roots_of(keys) -> set[int]:
-        return {by_track[k] for k in index.tracks_of_keys(workspace, keys) if k in by_track}
+    def tracks_of(keys) -> list[int]:
+        return [k for k in set(index.tracks_of_keys(workspace, keys)) if k in by_track]
 
-    # open questions of the ledger, by person
+    # open questions of the ledger, by person; and the tracks each one is about, for the ranges
     identity_open: dict[int, list[dict]] = {}
     inside_open: dict[int, list[dict]] = {}
+    track_issues: dict[int, set[str]] = {}
     for unknown in db.unknowns(status="open"):
         if unknown["kind"] not in COMPLETE_KINDS + PURE_KINDS:
             continue
         table = identity_open if unknown["kind"] in COMPLETE_KINDS else inside_open
         n_head = int(((unknown.get("detail") or {}).get("head") or {}).get("n_head") or 0)
-        for root in roots_of(live._named_keys(unknown)):
+        tracks = tracks_of(live._named_keys(unknown))
+        for k in tracks:
+            track_issues.setdefault(k, set()).add(unknown["kind"])
+        for root in {by_track[k] for k in tracks}:
             table.setdefault(root, []).append({"kind": unknown["kind"], "subject": unknown["subject"], "n_head": n_head})
     # suspected inconsistencies, by person
     suspicions: dict[int, list[dict]] = {}
@@ -176,10 +204,14 @@ def assess(workspace, index=None, state=None) -> dict:
         tracks = [position[t] for t in item.get("tracks") or [] if t in position]
         for root in {by_track[k] for k in tracks if k in by_track}:
             inside = [k for k in tracks if by_track.get(k) == root]
+            for k in inside:
+                track_issues.setdefault(k, set()).add(item["kind"])
             stake = 1 if item["kind"] == "odd_crop" else (int(index.head[inside].sum()) // 2 if item["kind"] == "two_people"
                                                           else int(min(index.head[k] for k in inside)) if inside else 0)
             suspicions.setdefault(root, []).append({"kind": item["kind"], "id": item["id"], "n_head": stake})
 
+    recording_last = int(index.last.max()) if len(index) else 0  # the recording as the index knows it: 0 to here
+    gap = float(settings["gap_s"]) * HZ
     people: dict[int, Person] = {}
     roots = list(groups)
     for root in roots:
@@ -229,15 +261,33 @@ def assess(workspace, index=None, state=None) -> dict:
         largest = int(max(index.head[k] for k in members)) if members else 0
         person.checks["solved"] = {"ok": len(members) == 1, "estimate": round(largest / head, 4) if head else 1.0,
                                    "identities": len(members)}
+        # whole: seen from the start of the recording to its end
+        first, last = segments[0][0], segments[-1][1]
+        person.checks["whole"] = {"ok": first <= gap and last >= recording_last - gap,
+                                  "estimate": round(span / (recording_last + 1), 4),
+                                  "first_s": round(first / HZ, 1), "last_s": round((last + 1) / HZ, 1),
+                                  "recording_s": round((recording_last + 1) / HZ, 1)}
+        # ranges: along its timeline, which stretches are settled and which are open
+        main = max(members, key=lambda k: int(index.head[k]))
+        pieces = []
+        for k in sorted(members, key=lambda k: int(index.first[k])):
+            why = sorted(track_issues.get(k, set()))
+            if k != main:
+                why.append("other_identity")
+            pieces.append((int(index.first[k]), int(index.last[k]), why))
+        person.ranges, person.settled = _ranges(pieces, gap)
         people[root] = person
     total = int(index.head.sum())
     done_head = sum(p.head for p in people.values() if p.done)
+    span_head = sum(p.head for p in people.values() if p.status == "settled_in_span")
     estimated = sum(p.head * p.estimate for p in people.values())
     summary = {"available": True, "people": len(people), "done": sum(1 for p in people.values() if p.done),
                "clear_views": total, "done_share": round(done_head / total, 4) if total else 0.0,
+               "settled_in_span": sum(1 for p in people.values() if p.status == "settled_in_span"),
+               "settled_in_span_share": round(span_head / total, 4) if total else 0.0,
                "estimated_share": round(estimated / total, 4) if total else 0.0,
                "by_check": {name: round(sum(p.head for p in people.values() if p.checks[name]["ok"]) / total, 4) if total else 0.0
-                            for name in ("complete", "pure", "covered", "solved")},
+                            for name in ("complete", "pure", "covered", "solved", "whole")},
                "calibration": {"source": calibration.source, **calibration.pairs},
                "min_chance": float(settings["min_chance"]), "gap_s": float(settings["gap_s"])}
     result = {"people": people, "by_track": by_track, "summary": summary}
@@ -245,7 +295,43 @@ def assess(workspace, index=None, state=None) -> dict:
     return result
 
 
+def _ranges(pieces: list[tuple], gap: float) -> tuple[list[dict], list[dict]]:
+    """Along a person's timeline (its tracks as (first, last, reasons open)): stretches that are ``settled`` (no
+    reason open), ``open`` (with its reasons) or a ``gap`` longer than ``gap`` instants; a shorter gap is a brief miss
+    and joins its neighbours. Where tracks of one person overlap in time, the instant takes every reason. Returns the
+    stretches and the settled ones merged across brief misses, both in seconds."""
+    if not pieces:
+        return [], []
+    start = 0
+    cuts = sorted({first for first, _, _ in pieces} | {last + 1 for _, last, _ in pieces})
+    # runs of equal state between cuts; untracked runs are a gap when long, else they belong to their neighbours
+    runs: list[list] = []  # [first, last, key] with key None (untracked) or a sorted tuple of reasons
+    for a, b in zip(cuts, cuts[1:]):
+        covering = [set(why) for first, last, why in pieces if first <= a and last >= b - 1]
+        key = tuple(sorted(set().union(*covering))) if covering else None
+        if runs and runs[-1][2] == key:
+            runs[-1][1] = b - 1
+        else:
+            runs.append([a, b - 1, key])
+    out: list[dict] = []
+    for first, last, key in runs:
+        if key is None:
+            if last - first + 1 > gap:
+                out.append({"from": first, "to": last, "state": "gap", "why": []})
+            continue  # a brief miss
+        state = "open" if key else "settled"
+        if out and out[-1]["state"] == state and tuple(out[-1]["why"]) == key:
+            out[-1]["to"] = last
+        else:
+            out.append({"from": first, "to": last, "state": state, "why": list(key)})
+    seconds = lambda item: {"from_s": round((item["from"] + start) / HZ, 1), "to_s": round((item["to"] + start + 1) / HZ, 1),
+                            "seconds": round((item["to"] - item["from"] + 1) / HZ, 1)}
+    # brief misses are already inside their stretch, so the settled stretches are those of ``out``
+    return ([{**seconds(item), "state": item["state"], "why": item["why"]} for item in out],
+            [seconds(item) for item in out if item["state"] == "settled"])
+
+
 def of_person(person: Person, index) -> dict:
     """A person's checks as plain data, for the person page and the board."""
-    return {"done": person.done, "estimate": round(person.estimate, 4), "clear_views": person.head,
-            "checks": person.checks}
+    return {"done": person.done, "status": person.status, "estimate": round(person.estimate, 4),
+            "clear_views": person.head, "checks": person.checks, "ranges": person.ranges, "settled": person.settled}

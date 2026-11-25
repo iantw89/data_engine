@@ -52,6 +52,7 @@ function tiles(work) {
   const found = [];
   if (build.lanes) {
     found.push(tile(pct((build.done || {}).done_share || 0), t('tile.done')));
+    found.push(tile(pct((build.done || {}).settled_in_span_share || 0), t('tile.inSpan')));
     found.push(tile(pct((build.done || {}).estimated_share || 0), t('tile.estimated')));
     found.push(tile(`${(build.done || {}).done || 0} / ${(build.done || {}).people || 0}`, t('tile.people')));
     found.push(tile(fmtNumber((pieces.with_clear_views || 0) + (pieces.without_clear_views || 0)), t('tile.pieces')));

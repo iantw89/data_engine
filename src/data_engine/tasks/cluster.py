@@ -567,7 +567,8 @@ def _done_of(checked: dict, members: list[int]) -> dict:
     person = checked["people"].get(root) if root is not None else None
     if person is None:
         return {}
-    return {"done": person.done, "estimate": round(person.estimate, 4),
+    return {"done": person.done, "status": person.status, "estimate": round(person.estimate, 4),
+            "settled_s": round(sum(item["seconds"] for item in person.settled), 1),
             "checks": {name: {"ok": check["ok"], "estimate": check["estimate"]} for name, check in person.checks.items()}}
 
 

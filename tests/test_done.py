@@ -82,7 +82,39 @@ def test_the_board_and_the_person_page_carry_the_checks(workspace):
     join_p(workspace, index)
     board = cluster.overview(workspace, min_seconds=0)
     lane = next(item for item in board["lanes"] if item["track"] == 10)
-    assert set(lane["checks"]) == {"complete", "pure", "covered", "solved"} and "estimate" in lane and lane["done"] is False
+    assert set(lane["checks"]) == {"complete", "pure", "covered", "solved", "whole"} and "estimate" in lane and lane["done"] is False
+    assert lane["status"] == "open" and "settled_s" in lane
     assert board["done"]["available"] and board["done"]["people"] >= 1
     page = review.person(workspace, index, cluster.state_of(workspace, index), 10)
     assert page["done"]["checks"]["complete"]["ok"] and page["done_summary"]["gap_s"] == 30.0
+    assert page["done"]["ranges"] and page["done"]["status"] == "open"
+
+
+def test_a_person_seen_only_part_of_the_recording_is_at_most_settled_within_its_time(workspace):
+    """Someone who leaves the cameras' view and comes back later, perhaps in other clothes, is two people to every
+    other check: a person not seen from the start of the recording to its end is never done."""
+    index = cluster.load_index(workspace)
+    answered_same(workspace, keys(index, P10), keys(index, P11), subject="identity_link:join:11")
+    person, found = person_of(workspace, P10)
+    whole = person.checks["whole"]
+    assert not whole["ok"] and whole["first_s"] == 0.0 and whole["last_s"] == 30.1 and whole["recording_s"] == 70.1
+    assert whole["estimate"] == round(301 / 701, 4)
+    assert found["summary"]["by_check"]["whole"] < 1
+    joined = done.Person(0, [0], 10, {name: {"ok": True, "estimate": 1.0} for name in ("complete", "pure", "covered", "solved")})
+    joined.checks["whole"] = {"ok": False, "estimate": 0.4}
+    assert joined.status == "settled_in_span" and not joined.done
+    joined.checks["whole"]["ok"] = True
+    assert joined.status == "done"
+
+
+def test_the_ranges_say_which_stretches_of_a_timeline_are_settled():
+    gap = 300  # 30 s at 10 Hz
+    ranges, settled = done._ranges([(0, 999, []), (1100, 1999, []), (2500, 2999, ["identity_swap"]),
+                                    (3000, 3999, ["other_identity"]), (4500, 5999, [])], gap)
+    assert [(item["from_s"], item["to_s"], item["state"]) for item in ranges] == [
+        (0.0, 200.0, "settled"), (200.0, 250.0, "gap"), (250.0, 300.0, "open"), (300.0, 400.0, "open"), (400.0, 450.0, "gap"), (450.0, 600.0, "settled")]
+    assert ranges[2]["why"] == ["identity_swap"] and ranges[3]["why"] == ["other_identity"]
+    assert [(item["from_s"], item["to_s"]) for item in settled] == [(0.0, 200.0), (450.0, 600.0)], "a brief miss joins"
+    overlap, _ = done._ranges([(0, 99, []), (50, 149, ["tracklet_purity"])], gap)
+    assert [(item["from_s"], item["to_s"], item["why"]) for item in overlap] == [
+        (0.0, 5.0, []), (5.0, 15.0, ["tracklet_purity"])], "overlapping tracks: the instant takes every reason"

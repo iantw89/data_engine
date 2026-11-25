@@ -24,7 +24,8 @@ export function peopleChart(build, href) {
     title: `${t('chart.track', { n: item.track })}${item.tracks > 1 ? ` +${item.tracks - 1}` : ''}: ${fmtDuration(item.tracked_s)}`
       + (item.estimate !== undefined ? ` - ${t('chart.laneEstimate', { pct: pct(item.estimate) })}` : '') + (item.built ? ` - ${t('chart.screened')}` : '') },
     h(href ? 'a' : 'div', { class: 'pl-label', href: href ? href(item.track) : null }, h('span', { class: 'pl-n' }, n + 1), t('chart.track', { n: item.track }), item.tracks > 1 ? h('span', { class: 'muted' }, ` +${item.tracks - 1}`) : null,
-      item.done ? h('span', { class: 'pl-done' }, ' ✓') : item.estimate !== undefined ? h('span', { class: 'muted small' }, ` ${Math.round(100 * item.estimate)}%`) : null),
+      item.done ? h('span', { class: 'pl-done' }, ' ✓')
+        : item.status === 'settled_in_span' ? h('span', { class: 'pl-span', title: t('chart.inSpanLane') }, ' ✓*') : item.estimate !== undefined ? h('span', { class: 'muted small' }, ` ${Math.round(100 * item.estimate)}%`) : null),
     h('div', { class: 'pl-bar' }, item.segments.map((seg) => h('span', { class: 'pl-seg', style: place(seg), title: `${clock(seg[0])} - ${clock(seg[1])}` }))));
   const loose = (pieces.with_clear_views || 0) + (pieces.without_clear_views || 0);
   const rest = h('div', { class: 'pl-lane pieces' },
@@ -32,16 +33,18 @@ export function peopleChart(build, href) {
     h('div', { class: 'pl-bar' }, (pieces.segments || []).map((seg) => h('span', { class: 'pl-seg', style: place(seg) }))));
   // done: the share of the clear views in people that pass all four checks; the estimate: how complete they all are
   const done = build.done || {};
-  const doneShare = done.done_share || 0, estimated = done.estimated_share || 0;
+  const doneShare = done.done_share || 0, estimated = done.estimated_share || 0, inSpan = done.settled_in_span_share || 0;
   const head = done.available
     ? [h('div', {}, h('strong', {}, t('chart.isDone', { pct: pct(doneShare) })), h('span', { class: 'muted' }, t('chart.isDoneText', { est: pct(estimated) }))),
       h('div', { class: 'head-bar', role: 'img', 'aria-label': t('chart.isDone', { pct: pct(doneShare) }) },
         h('span', { class: 'settled', style: { width: `${100 * doneShare}%` } }),
-        h('span', { class: 'open-head', style: { width: `${100 * Math.max(0, estimated - doneShare)}%` } }),
+        h('span', { class: 'in-span', style: { width: `${100 * inSpan}%` } }),
+        h('span', { class: 'open-head', style: { width: `${100 * Math.max(0, estimated - doneShare - inSpan)}%` } }),
         h('span', { class: 'open-other', style: { width: `${100 * Math.max(0, 1 - estimated)}%` } })),
       h('div', { class: 'head-legend' },
         h('span', {}, h('i', { style: { background: 'var(--same)' } }), t('chart.donePeople', { pct: pct(doneShare), n: done.done || 0, m: done.people || 0 })),
-        h('span', {}, h('i', { style: { background: 'var(--amber)' } }), t('chart.notYet', { pct: pct(Math.max(0, estimated - doneShare)) })),
+        h('span', {}, h('i', { style: { background: 'var(--cyan)' } }), t('chart.inSpan', { pct: pct(inSpan), n: done.settled_in_span || 0 })),
+        h('span', {}, h('i', { style: { background: 'var(--amber)' } }), t('chart.notYet', { pct: pct(Math.max(0, estimated - doneShare - inSpan)) })),
         h('span', {}, h('i', { style: { background: 'var(--dim)' } }), t('chart.toDo', { pct: pct(Math.max(0, 1 - estimated)) })))]
     : [];
   return h('div', { class: 'panel people-chart' },

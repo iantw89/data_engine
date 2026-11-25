@@ -1232,6 +1232,20 @@ would close `pose_quality`.
   *Not switched.* Nothing in production was changed; the model is a site setting (`models.vitpose_onnx`) and
   a switch on a processed dataset would mix models between detect and recovery (the detect stage's input
   hash does not hold the model). Open for the owner: a completed B fine-tune on v7 first, then L+ or H+.
+* **2026-11-24 - done only when seen the whole recording; settled ranges.** Someone who leaves the cameras'
+  view (another room) and comes back minutes later, perhaps in other clothes, is two people to every check, and
+  nothing can tell automatically (owner). So a fifth check, **whole**: the person is seen from the start of the
+  recording to its end (within `gap_s`). A person that passes complete, pure, covered and solved but not whole is
+  *settled within its time* (`status` "settled_in_span"): nothing is open between its first and last instant, but
+  it is not known whether it is also someone seen before or after. Each person also has `ranges` along its
+  timeline - settled (a track no open question or suspicion is about, in the identity the solve has as this
+  person), open (with the reasons) or a gap over `gap_s` - and `settled`, the settled stretches merged across
+  brief misses. The person page draws the timeline over the whole recording (stretches before the first and
+  after the last instant hatched: not seen, unchecked) and says so in words; the board marks such a lane with a
+  cyan tick and an asterisk; the tiles and the chart show the share of clear views in people settled within their
+  time beside the share in people done. *Felix:* the one person that was done (track 29, seen 0:01-21:51 of the
+  60:12 recording) is now settled within its time; 0 of 44 done; 18.2% of the clear views are in people seen the
+  whole recording.
 * **2026-11-24 - when a person is done, and how complete each one is.** Before, "done" was two things that
   meant neither: Build people's "finished" (the last screen about a person added nothing - a step of the
   workflow; the less alike pieces, the purity of the tracks and the gaps are not looked at) and the engine's

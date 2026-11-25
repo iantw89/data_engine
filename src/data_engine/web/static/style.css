@@ -420,3 +420,12 @@ a.tile.tile-link { text-decoration: none; color: inherit; } a.tile.tile-link:hov
 .done-row.ok .done-head strong { color: var(--same); }
 .done-row.open .done-head strong { color: var(--amber); }
 .done-row ul { margin: 4px 0 0 18px; padding: 0; }
+.done-strip { position: relative; height: 14px; margin: 8px 0 4px; background: var(--bg2); border-radius: 3px; overflow: hidden; }
+.done-strip .dr { position: absolute; top: 0; bottom: 0; }
+.dr.settled { background: var(--same); } .dr.open { background: var(--amber); }
+.dr.gap { background: repeating-linear-gradient(45deg, var(--diff) 0 3px, transparent 3px 6px); }
+.dr.unseen { background: repeating-linear-gradient(45deg, var(--dim) 0 2px, transparent 2px 6px); opacity: .7; }
+.done-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 4px; }
+.done-legend i { display: inline-block; position: static; width: 12px; height: 10px; margin-right: 4px; vertical-align: middle; border-radius: 2px; }
+.done-warn { border-left: 3px solid var(--cyan); padding-left: 8px; }
+.pill.in-span { background: #123236; color: var(--cyan); border-color: #1f5a5e; } .pl-span { color: var(--cyan); font-weight: 700; } .head-bar .in-span { background: var(--cyan); }

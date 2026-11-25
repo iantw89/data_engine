@@ -222,7 +222,9 @@ function statTiles(s) {
   if (build.lanes) {
     const done = build.done || {};
     tiles.push(tile(pct(done.done_share || 0), 'of the clear views are in a person who is done',
-      'Clear views: detections of a person seen clearly by two or more cameras. Done: complete, pure, covered and solved (open a person to see each check).'));
+      'Clear views: detections of a person seen clearly by two or more cameras. Done: complete, pure, covered, solved, and seen from the start of the recording to its end (open a person to see each check).'));
+    tiles.push(tile(pct(done.settled_in_span_share || 0), 'in people settled within their time',
+      'Nothing is open between their first and last instant, but they are not seen the whole recording: someone who left the view and came back looking different would be another person here.'));
     tiles.push(tile(pct(done.estimated_share || 0), 'estimated completeness', 'The clear-view-weighted mean of the estimate of every person: complete x pure x covered.'));
     tiles.push(tile(`${done.done || 0} of ${done.people || 0}`, 'people done', 'People: the groups of tracks as built so far, every answer counted.'));
     tiles.push(tile(fmtNumber((pieces.with_clear_views || 0) + (pieces.without_clear_views || 0)), 'pieces left over', 'Short tracks that belong to nobody yet, and tracks too unclear to be shown.'));

@@ -45,6 +45,7 @@ export async function renderPeople(root, id) {
       h('h1', {}, t('board.title'), ' ', h('span', { class: 'count' }, `${recordingName(id)} - ${t(`stage.${data.stage}`)}`)),
       h('div', { class: 'tiles stat-tiles' },
         build.lanes ? [tile(pct((build.done || {}).done_share || 0), t('tile.done')),
+          tile(pct((build.done || {}).settled_in_span_share || 0), t('tile.inSpan')),
           tile(pct((build.done || {}).estimated_share || 0), t('tile.estimated')),
           tile(`${(build.done || {}).done || 0} / ${(build.done || {}).people || 0}`, t('tile.people')),
           tile(fmtNumber((pieces.with_clear_views || 0) + (pieces.without_clear_views || 0)), t('tile.pieces')),
@@ -133,9 +134,24 @@ export async function renderPerson(root, id, track) {
         h('div', { class: 'done-head' }, h('strong', {}, `${c[name].ok ? '✓' : '○'} ${t(`done.${name}`)}`),
           h('span', { class: 'muted' }, ` ${t('done.estimate', { pct: pc(c[name].estimate) })} - ${what}`)),
         c[name].ok ? null : h('ul', { class: 'small' }, details.filter(Boolean).length ? details : h('li', {}, t('done.nothing'))));
+      // its timeline over the whole recording: settled, open and gap stretches; before and after it nothing is checked
+      const w = c.whole, R = w.recording_s || 1, at = (s) => `${(100 * s / R).toFixed(3)}%`;
+      const why = (r) => r.why.map((k) => t(`done.kind.${k}`)).join(', ');
+      const strip = h('div', { class: 'done-strip', role: 'img', 'aria-label': t('done.timeline') },
+        w.first_s > 0 ? h('span', { class: 'dr unseen', style: { left: '0%', width: at(w.first_s) }, title: t('done.unseen', { from: clock(0), to: clock(w.first_s) }) }) : null,
+        d.ranges.map((r) => h('span', { class: `dr ${r.state}`, style: { left: at(r.from_s), width: at(r.to_s - r.from_s) },
+          title: `${clock(r.from_s)} - ${clock(r.to_s)}: ${t(`done.range.${r.state}`)}${r.why.length ? ` (${why(r)})` : ''}` })),
+        w.last_s < R ? h('span', { class: 'dr unseen', style: { left: at(w.last_s), width: at(R - w.last_s) }, title: t('done.unseen', { from: clock(w.last_s), to: clock(R) }) }) : null);
+      const settledText = d.settled.length ? d.settled.map((r) => `${clock(r.from_s)} - ${clock(r.to_s)}`).join(', ') : t('done.settledNone');
+      const pill = d.status === 'done' ? ['phase-published', t('done.yes')] : d.status === 'settled_in_span' ? ['in-span', t('done.inSpan')] : ['phase-waiting_for_human', t('done.no')];
       return h('section', { class: 'panel done-box' },
-        h('h2', {}, `${t('done.title')} `, h('span', { class: `pill ${d.done ? 'phase-published' : 'phase-waiting_for_human'}` }, d.done ? t('done.yes') : t('done.no'))),
+        h('h2', {}, `${t('done.title')} `, h('span', { class: `pill ${pill[0]}` }, pill[1])),
         h('p', { class: 'muted' }, t('done.overall', { pct: pc(d.estimate) })),
+        strip,
+        h('div', { class: 'done-legend small muted' },
+          ['settled', 'open', 'gap', 'unseen'].map((k) => h('span', {}, h('i', { class: `dr ${k}` }), t(`done.range.${k}`)))),
+        h('p', { class: 'small' }, h('strong', {}, `${t('done.settledIn')} `), settledText),
+        w.ok ? null : h('p', { class: 'small done-warn' }, t('done.notWhole', { from: clock(w.first_s), to: clock(w.last_s), all: clock(R) })),
         row('complete', t('done.completeWhat'), [
           c.complete.undecided ? h('li', {}, t('done.undecided', { n: c.complete.undecided, min: Math.round(100 * (about.min_chance || 0.05)), views: fmtNumber(c.complete.expected_missing_clear_views) }),
             h('ul', {}, c.complete.likeliest.map((x) => h('li', {}, h('a', { href: `/d/${q}/people/${x.track}` },
@@ -144,6 +160,7 @@ export async function renderPerson(root, id, track) {
         row('pure', t('done.pureWhat'), [list(c.pure.questions, 'done.questions'), list(c.pure.suspicions, 'done.suspicions')]),
         row('covered', t('done.coveredWhat', { s: about.gap_s || 30 }), c.covered.gaps.map((g) => h('li', {}, t('done.gap', { from: clock(g.from_s), to: clock(g.to_s), s: g.seconds })))),
         row('solved', t('done.solvedWhat'), [h('li', {}, t('done.identities', { n: c.solved.identities, pct: pc(c.solved.estimate) }))]),
+        row('whole', t('done.wholeWhat', { s: about.gap_s || 30 }), [h('li', {}, t('done.seen', { from: clock(w.first_s), to: clock(w.last_s), all: clock(R) }))]),
         about.calibration ? h('p', { class: 'muted small' }, t('done.calibration', { source: about.calibration.source })) : null);
     };
     setChildren(page,
