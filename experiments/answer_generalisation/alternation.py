@@ -41,11 +41,11 @@ def stretches(scene, label) -> list[dict]:
     out = []
     for camera in scene.cameras:
         who = label[camera.index]
-        ok = np.flatnonzero((camera.tracklet >= 0) & (camera.t >= 0) & camera.kept & (who >= 0))
-        order = ok[np.lexsort((camera.t[ok], camera.tracklet[ok]))]
+        ok = np.flatnonzero((camera.raw_tracklet >= 0) & (camera.t >= 0) & camera.kept & (who >= 0))
+        order = ok[np.lexsort((camera.t[ok], camera.raw_tracklet[ok]))]
         if not len(order):
             continue
-        for part in np.split(order, np.flatnonzero(np.diff(camera.tracklet[order])) + 1):
+        for part in np.split(order, np.flatnonzero(np.diff(camera.raw_tracklet[order])) + 1):
             p, t = who[part], camera.t[part]
             change = np.flatnonzero(p[:-1] != p[1:])
             if len(change) < MIN_CHANGES:
@@ -65,7 +65,7 @@ def stretches(scene, label) -> list[dict]:
                 runs = [int(p[lo])] + [int(p[c + 1]) for c in g]
                 if len(set(runs)) == len(runs):
                     continue  # nobody comes back: fragments, not hopping
-                out.append({"camera": camera.camera, "tracklet": int(camera.tracklet[part[0]]), "t": [int(t[lo]), int(t[hi])],
+                out.append({"camera": camera.camera, "tracklet": int(camera.raw_tracklet[part[0]]), "t": [int(t[lo]), int(t[hi])],
                             "changes": len(g), "people": sorted(set(runs)), "detections": int(hi - lo + 1),
                             "rows": [int(part[lo]), int(part[hi])]})
     return out
@@ -129,7 +129,7 @@ def main() -> None:
     inside = Counter()
     for x in truth:
         camera = index[x["camera"]]
-        rows = np.flatnonzero((camera.tracklet == x["tracklet"]) & (camera.t >= x["t"][0]) & (camera.t <= x["t"][1]))
+        rows = np.flatnonzero((camera.raw_tracklet == x["tracklet"]) & (camera.t >= x["t"][0]) & (camera.t <= x["t"][1]))
         who, ident = reference.person[camera.index][rows], solution[f"identity_{camera.camera}"][rows]
         for p, i in zip(who, ident):
             if p < 0:

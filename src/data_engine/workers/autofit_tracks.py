@@ -21,7 +21,7 @@ and the 3D poses: pose_tid, pose_t, pose_state (0 tracked 1 tentative(back-fille
 
 ``--extra FILE.npz`` adds detections that are not in the raw store (poses the recover stage read from guided
 crops): arrays ``camera`` (name), ``frame``, ``box`` (N, 4), ``keypoints`` (N, 17, 3), ``score``. They are fed
-like any detection of their frame - without an identity: Autofit associates them itself - and their tracker
+like any detection of their frame - without a linked track: Autofit associates them itself - and their tracker
 ids are written as ``extra_raw`` / ``extra_global`` / ``extra_t`` in the order of the file.
 
 ``--hints FILE.npz`` replays the recording with what people said (Autofit's ``trackers/assignment_hints.py``).

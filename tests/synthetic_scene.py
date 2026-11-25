@@ -2,7 +2,7 @@
 
 Builds a real ``data_engine.solve.scene.Scene`` directly (no files): simulated people with
 articulated 17-joint COCO skeletons (inches, z up) are projected through the standard
-calibration, detections are made per camera and grouped into 2D tracklets, and the ground
+calibration, detections are made per camera and grouped into 2D raw tracklets, and the ground
 truth person of every detection row is kept so tests can measure purity / completeness.
 
 Usage::
@@ -14,9 +14,9 @@ Usage::
     sim.see(q, ["0", "1"], 10, 40)            # frames [10, 40)
     s = sim.build()                           # -> SynthScene (.scene, .gt, ...)
 
-Tracklets: by default one tracklet per (person, camera, contiguous visible run).
+Raw tracklets: by default one raw tracklet per (person, camera, contiguous visible run).
 ``fragment=n`` splits a run every n frames; ``sim.tracklet(cam, [(pid, t0, t1), ...])``
-builds an explicit tracklet that follows several people in turn (identity switch).
+builds an explicit raw tracklet that follows several people in turn (identity switch).
 """
 
 from __future__ import annotations
@@ -115,7 +115,7 @@ class SynthScene:
     scene: Scene
     gt: list[np.ndarray]  # per camera (M,) simulated person of each raw row
     truth: dict[int, np.ndarray]  # pid -> (T,17,3) world joints
-    tracklet_ids: dict[tuple, int]  # (cam id, local key) -> global tracklet id
+    raw_tracklet_ids: dict[tuple, int]  # (cam id, local key) -> global raw tracklet id
     cam_ids: list[str]
     seen: dict[tuple[int, int], np.ndarray]  # (pid, camera index) -> (T,) bool detections present
     joint_ok_truth: dict[tuple[int, int], np.ndarray]  # (pid, camera index) -> (T,17) bool joint inside image
@@ -130,12 +130,12 @@ class SynthScene:
         sel = (self.gt[c] == pid) & camera.kept & (camera.t >= t0) & (camera.t < (t1 if t1 is not None else 10 ** 9))
         return np.flatnonzero(sel)
 
-    def tracklet_of(self, pid: int, cam: str, t: int | None = None) -> int:
+    def raw_tracklet_of(self, pid: int, cam: str, t: int | None = None) -> int:
         rows = self.rows(pid, cam)
         camera = self.scene.cameras[self.cam_index(cam)]
         if t is not None:
             rows = rows[camera.t[rows] == t]
-        return int(camera.tracklet[rows[0]])
+        return int(camera.raw_tracklet[rows[0]])
 
     def endpoint(self, pid: int, cam: str, t: int) -> tuple[int, int]:
         """(camera index, row) of the detection of ``pid`` in ``cam`` at sync index ``t``."""
@@ -184,7 +184,7 @@ class SceneBuilder:
         self.cam_ids = CAM_IDS
         self.persons: dict[int, Trajectory] = {}
         self.visible: dict[tuple[int, str], np.ndarray] = {}  # (pid, cam) -> (T,) bool
-        self.explicit: dict[str, list[list[tuple[int, int, int]]]] = {}  # cam -> list of tracklets of (pid,t0,t1)
+        self.explicit: dict[str, list[list[tuple[int, int, int]]]] = {}  # cam -> list of raw tracklets of (pid,t0,t1)
         self.fragment: dict[tuple[int, str], int] = {}
         self.low_joints: dict[tuple[int, str], tuple[list[int], float]] = {}
         self.dropped_joints: dict[tuple[int, str], list[int]] = {}
@@ -207,8 +207,8 @@ class SceneBuilder:
             if fragment:
                 self.fragment[(pid, cam)] = fragment
 
-    def tracklet(self, cam: str, parts: list[tuple[int, int, int]]) -> None:
-        """Explicit tracklet in ``cam`` following person ``pid`` over [t0, t1) for each part, in order."""
+    def raw_tracklet(self, cam: str, parts: list[tuple[int, int, int]]) -> None:
+        """Explicit raw tracklet in ``cam`` following person ``pid`` over [t0, t1) for each part, in order."""
         self.explicit.setdefault(cam, []).append(parts)
 
     def low_peak(self, pid: int, cam: str, joints: list[int], value: float = 0.05) -> None:
@@ -219,19 +219,19 @@ class SceneBuilder:
         T = self.T
         truth = {pid: tr.xyz for pid, tr in self.persons.items()}
         cameras, gts = [], []
-        tracklet_ids: dict[tuple, int] = {}
+        raw_tracklet_ids: dict[tuple, int] = {}
         seen: dict[tuple[int, int], np.ndarray] = {}
         joint_in: dict[tuple[int, int], np.ndarray] = {}
-        next_tracklet = 0
+        next_raw_tracklet = 0
         for index, cid in enumerate(self.cam_ids):
             cam = self.cams[cid]
-            records = []  # (t, pid, tracklet global id)
+            records = []  # (t, pid, raw tracklet global id)
             claimed: dict[int, np.ndarray] = {}
-            # explicit tracklets first
+            # explicit raw tracklets first
             for k, parts in enumerate(self.explicit.get(cid, [])):
-                tid = next_tracklet
-                next_tracklet += 1
-                tracklet_ids[(cid, f"explicit{k}")] = tid
+                tid = next_raw_tracklet
+                next_raw_tracklet += 1
+                raw_tracklet_ids[(cid, f"explicit{k}")] = tid
                 for pid, t0, t1 in parts:
                     mask = self.visible.get((pid, cid), np.zeros(T, bool)).copy()
                     sel = np.zeros(T, bool)
@@ -250,17 +250,17 @@ class SceneBuilder:
                     continue
                 runs = np.split(ts, np.flatnonzero(np.diff(ts) > 1) + 1)
                 for r, run in enumerate(runs):
-                    pieces = [run] if not frag else [run[i:i + frag] for i in range(0, len(run), frag)]
-                    for q, piece in enumerate(pieces):
-                        tid = next_tracklet
-                        next_tracklet += 1
-                        tracklet_ids[(cid, f"p{pid}r{r}q{q}")] = tid
-                        records.extend((int(t), pid, tid) for t in piece)
+                    tracklets = [run] if not frag else [run[i:i + frag] for i in range(0, len(run), frag)]
+                    for q, tracklet in enumerate(tracklets):
+                        tid = next_raw_tracklet
+                        next_raw_tracklet += 1
+                        raw_tracklet_ids[(cid, f"p{pid}r{r}q{q}")] = tid
+                        records.extend((int(t), pid, tid) for t in tracklet)
             records.sort(key=lambda x: (x[0], x[1]))
             M = len(records)
             kp = np.zeros((M, 17, 3), np.float32)
             boxes = np.zeros((M, 5), np.float32)
-            tracklet = np.full(M, -1, np.int32)
+            raw_tracklet = np.full(M, -1, np.int32)
             t_arr = np.zeros(M, np.int32)
             gt = np.zeros(M, np.int32)
             drop_rows = []
@@ -282,18 +282,18 @@ class SceneBuilder:
                 lo, hi = xy[inside].min(axis=0), xy[inside].max(axis=0)
                 pad = 0.05 * (hi - lo)
                 boxes[m] = [lo[0] - pad[0], lo[1] - pad[1], hi[0] + pad[0], hi[1] + pad[1], 0.9]
-                tracklet[m], t_arr[m], gt[m] = tid, t, pid
+                raw_tracklet[m], t_arr[m], gt[m] = tid, t, pid
                 seen.setdefault((pid, index), np.zeros(T, bool))[t] = True
                 joint_in.setdefault((pid, index), np.zeros((T, 17), bool))[t] = inside
             keep = np.ones(M, bool)
             keep[drop_rows] = False
-            kp, boxes, tracklet, t_arr, gt = kp[keep], boxes[keep], tracklet[keep], t_arr[keep], gt[keep]
+            kp, boxes, raw_tracklet, t_arr, gt = kp[keep], boxes[keep], raw_tracklet[keep], t_arr[keep], gt[keep]
             M = len(t_arr)
             start = np.searchsorted(t_arr, np.arange(T + 1)).astype(np.int64)
             dets = CameraDetections(cid, T, start, boxes, kp, np.ones(T, bool))
             kept = np.ones(M, bool)
             order = np.arange(M)  # already sorted by t
-            camera = CameraScene(index, cid, cam, dets, kept, tracklet, t_arr, start.copy(), order)
+            camera = CameraScene(index, cid, cam, dets, kept, raw_tracklet, t_arr, start.copy(), order)
             gate = 0.3
             camera.rays = np.full((M, 17, 3), np.nan, np.float32)
             camera.joint_ok = np.zeros((M, 17), bool)
@@ -306,7 +306,7 @@ class SceneBuilder:
             gts.append(gt)
         native = np.tile(np.arange(T, dtype=np.int32)[:, None], (1, len(self.cam_ids)))
         scene = Scene(None, cameras, native, np.arange(T) / 10.0, 0.3)  # type: ignore[arg-type]
-        return SynthScene(scene, gts, truth, tracklet_ids, self.cam_ids, seen, joint_in)
+        return SynthScene(scene, gts, truth, raw_tracklet_ids, self.cam_ids, seen, joint_in)
 
 
 # --------------------------------------------------------------------------- helpers for tests

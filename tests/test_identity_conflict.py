@@ -1,7 +1,7 @@
 """Answers that make one person of two tracks measured apart at the same time.
 
 The answer is accepted (a track can be wrong) and says what it contradicts; the solver holds the join that
-would put one identity in two places; a question shows the moment the two tracks are apart.
+would put one linked track in two places; a question shows the moment the two tracks are apart.
 """
 from __future__ import annotations
 
@@ -31,35 +31,35 @@ def linked(spec=SPEC, *, with_frames=True, **kwargs):
 
 def test_a_join_that_puts_one_person_in_two_places_is_held():
     links = linked(must_link=[(A, B), (A, C)])
-    assert links.identity[A] == links.identity[B] != links.identity[C], "one of the two is joined, the other held"
+    assert links.linked_track[A] == links.linked_track[B] != links.linked_track[C], "one of the two is joined, the other held"
     [held] = links.conflicts
     assert (held["from"], held["to"], held["x"], held["y"]) == (A, C, B, C)
     assert held["distance_m"] == 3.0 and held["seconds"] == 8.0 and held["span_t"] == [20, 99] and 20 <= held["t"] <= 99
     assert [(link["from"], link["to"]) for link in links.accepted] == [(A, B)]
     # said directly about the two tracks: held as well
     direct = linked(must_link=[(B, C)])
-    assert direct.identity[B] != direct.identity[C] and direct.conflicts[0]["from"] == B and direct.conflicts[0]["x"] == B
+    assert direct.linked_track[B] != direct.linked_track[C] and direct.conflicts[0]["from"] == B and direct.conflicts[0]["x"] == B
 
 
 def test_an_answer_also_joins_a_track_too_short_to_be_linked_by_motion():
     """Three measured positions are too few for the machine's own linking; a person's answer still counts."""
     spec = {B: {"t0": 0, "t1": 100, "xy": (0.0, 0.0)}, C: {"t0": 150, "t1": 153, "xy": (3.0, 0.0)},
             A: {"t0": 200, "t1": 260, "xy": (6.0, 0.0)}}
-    assert len({int(i) for i in linked(spec).identity}) == 3
+    assert len({int(i) for i in linked(spec).linked_track}) == 3
     links = linked(spec, must_link=[(A, C)])
-    assert links.identity[A] == links.identity[C] != links.identity[B]
+    assert links.linked_track[A] == links.linked_track[C] != links.linked_track[B]
     assert [(link["from"], link["to"], link["source"]) for link in links.accepted] == [(A, C, "human")]
 
 
 def test_it_is_applied_once_a_person_confirmed_it_at_that_moment():
     links = linked(must_link=[(A, B), (A, C)], together=[(C, B)])
-    assert links.conflicts == [] and len({int(links.identity[i]) for i in (A, B, C)}) == 1
+    assert links.conflicts == [] and len({int(links.linked_track[i]) for i in (A, B, C)}) == 1
 
 
 def test_one_person_tracked_twice_at_one_place_is_no_contradiction():
     spec = {**SPEC, C: {"t0": 20, "t1": 120, "xy": (0.2, 0.0)}}
     links = linked(spec, must_link=[(A, B), (A, C)])
-    assert links.conflicts == [] and len({int(links.identity[i]) for i in (A, B, C)}) == 1
+    assert links.conflicts == [] and len({int(links.linked_track[i]) for i in (A, B, C)}) == 1
     # tracks that never share an instant cannot contradict each other either
     spec = {**SPEC, C: {"t0": 120, "t1": 180, "xy": (3.0, 0.0)}}
     assert linked(spec, must_link=[(A, B), (A, C)]).conflicts == []
@@ -164,7 +164,7 @@ def test_both_at_that_moment_is_one_person_tracked_twice(workspace):
 def test_a_same_is_never_joined_over_a_different():
     """A person said A is C at one place and A is not C at another: C has to be separated before anything is joined."""
     links = linked(must_link=[(A, C)], cannot_link=[(A, C)])
-    assert links.identity[A] != links.identity[C]
+    assert links.linked_track[A] != links.linked_track[C]
     assert links.conflicts == [{"from": A, "to": C, "kind": "different"}]
     assert not [link for link in links.accepted if link.get("source") == "human"]
 
@@ -190,9 +190,9 @@ def three_tracks():
     return scene, (first, second, later), a, b, c
 
 
-def identity_at(solved, scene, pid, cam, t):
+def linked_track_at(solved, scene, pid, cam, t):
     camera, row = scene.endpoint(pid, cam, t)
-    return int(solved.identity_of_label[solved.labels.label[camera][row]])
+    return int(solved.linked_track_of_label[solved.labels.label[camera][row]])
 
 
 @needs_calibration
@@ -200,7 +200,7 @@ def test_two_re_identification_answers_that_contradict_do_not_merge_two_people()
     scene, (first, second, later), a, b, c = three_tracks()
     both = [(a, b), (a, c)]
     solved = solve(scene.scene, RECIPE, constraints=Constraints(same=both, across_time=both), log=lambda *args: None)
-    who = {name: identity_at(solved, scene, pid, cam, t)
+    who = {name: linked_track_at(solved, scene, pid, cam, t)
            for name, pid, cam, t in (("first", first, "0", 50), ("second", second, "2", 50), ("later", later, "0", 250))}
     assert who["first"] != who["second"], "two people in two places stay two people"
     assert who["later"] in (who["first"], who["second"]), "one of the answers is applied"
@@ -208,13 +208,13 @@ def test_two_re_identification_answers_that_contradict_do_not_merge_two_people()
     assert held["distance_m"] > 5 and held["seconds"] >= 9
     # a single answer is simply applied
     one = solve(scene.scene, RECIPE, constraints=Constraints(same=[(a, c)], across_time=[(a, c)]), log=lambda *args: None)
-    assert identity_at(one, scene, later, "0", 250) == identity_at(one, scene, second, "2", 50) and one.links.conflicts == []
+    assert linked_track_at(one, scene, later, "0", 250) == linked_track_at(one, scene, second, "2", 50) and one.links.conflicts == []
 
 
 @needs_calibration
 def test_forced_into_the_grouping_of_detections_the_same_answers_merge_the_two_people():
-    """Why re-identification answers are applied where identities are linked: as must-links of the association
+    """Why re-identification answers are applied where linked tracks are linked: as must-links of the association
     (before any position is known) nothing stops them."""
     scene, (first, second, later), a, b, c = three_tracks()
     solved = solve(scene.scene, RECIPE, constraints=Constraints(same=[(a, b), (a, c)]), log=lambda *args: None)
-    assert identity_at(solved, scene, first, "0", 50) == identity_at(solved, scene, second, "2", 50)
+    assert linked_track_at(solved, scene, first, "0", 50) == linked_track_at(solved, scene, second, "2", 50)

@@ -23,8 +23,8 @@ and copies of its files). Scripts: this directory. Outputs: `C:\data_engine_data
 2. **Fine-tuned against generic: the owner was right; the earlier "not better" was a measurement that could not
    see a difference.** It compared the two models only as input to the single-camera tracker, half a second ahead,
    where geometry does nearly all the work, and the solve it then ran never used the fine-tuned model at all. Its
-   intervals were wide: fine-tuned minus generic, mixed tracklets -2 with a 95% interval of -13 to +9; one solve
-   per variant, and a neighbouring setting of the generic model gives the "fine-tuned" result (25 identities).
+   intervals were wide: fine-tuned minus generic, mixed raw tracklets -2 with a 95% interval of -13 to +9; one solve
+   per variant, and a neighbouring setting of the generic model gives the "fine-tuned" result (25 linked tracks).
    Where re-identification is the question - the same person again after a minute or more - the fine-tuned
    model is much better on both recordings:
    * golden, frames it has not seen (17 people; it has seen the people): ranking same person over others, AUC
@@ -96,15 +96,15 @@ Of 24,015 matches with a reference label in the first 240 s, 37 put a detection 
 (0.15%). Of 1,904 labelled cases where a track had a right and a wrong candidate in range in one camera, the nearest
 was the wrong one in 6. "The most alike wins" by itself would break far more than it fixes (generic 23, fine-tuned
 7, against 4 to 5 fixed): geometry must stay in charge, appearance has to act where geometry is undecided. What the
-engine takes from Autofit over the two scored windows: 65 wrong links of about 3,000, 4 mixed pieces, 63 impure
-observations in pieces. That is the whole target.
+engine takes from Autofit over the two scored windows: 65 wrong links of about 3,000, 4 mixed tracklets, 63 impure
+observations in tracklets. That is the whole target.
 
 ### One demonstration that a different fusion moves it (not a search)
 
 Memory refreshed, the track's memory of the detection's own camera, cost = 0.7 x distance + 0.3 x (1 - similarity)
 anywhere in matching range; whole recording, links in the two scored windows:
 
-| | matches changed | links right / wrong | mixed pieces | impure in pieces |
+| | matches changed | links right / wrong | mixed tracklets | impure in tracklets |
 |---|---|---|---|---|
 | no appearance (= Autofit's own fusion with generic vectors) | 0 | 2,940 / 65 | 4 | 63 |
 | generic, weighted sum 0.3 | 758 | 2,925 / 57 | 4 | 58 |
@@ -121,11 +121,11 @@ needs the Python tracker (the stage runs Autofit's native tracker, which has no 
 * **Where it looked.** `REPORT.md` fed both models to BoT-SORT (one camera, the next frame) and then ran the
   engine's solve. In that solve appearance orders candidates and is one cue of the swap check; the copy it ran on
   has no recording model, so the solve used the generic model in every variant. "After the solve the fine-tuned
-  model ends where the generic one does" compares two sets of tracklets, not two models at re-identification.
-* **Tracklets, with intervals** (`sample_check.py tracklets`; both scored windows; block bootstrap over the 17
+  model ends where the generic one does" compares two sets of raw tracklets, not two models at re-identification.
+* **Raw tracklets, with intervals** (`sample_check.py tracklets`; both scored windows; block bootstrap over the 17
   people / over 30 s blocks of time):
 
-  | | mixed tracklets | 95% interval (people) | 95% interval (time) |
+  | | mixed raw tracklets | 95% interval (people) | 95% interval (time) |
   |---|---|---|---|
   | no appearance | 44 | 21 to 68 | 30 to 59 |
   | generic, widened gate | 26 | 10 to 47 | 14 to 39 |
@@ -134,20 +134,20 @@ needs the Python tracker (the stage runs Autofit's native tracker, which has no 
   | fine-tuned minus generic | -2 | -12 to +10 | -13 to +9 |
 
   Re-id against no re-id is a real difference. Fine-tuned against generic is not measurable here: anything smaller
-  than about 10 mixed tracklets (of 26) is inside the noise; 58% of the impure observations sit in the three worst
+  than about 10 mixed raw tracklets (of 26) is inside the noise; 58% of the impure observations sit in the three worst
   people.
 * **The solve, with replicates** (`solve_check.py`; neighbouring tracker settings as replicates, a whole solve
   each, same recording):
 
-  | tracklets from | identities (17 people) | open questions | mixed identities | impure | pair recall |
+  | raw tracklets from | linked tracks (17 people) | open questions | mixed linked tracks | impure | pair recall |
   |---|---|---|---|---|---|
   | no appearance: adopted; `track_buffer` 3600; `track_buffer` 300 | 28, 28, 27 | 84, 85, 83 | 4, 4, 4 | 43, 43, 43 | 0.900, 0.900, 0.895 |
   | generic: default gate; prox 0.1 app 0.7; prox 0.1 app 0.8; prox 0.3 app 0.8 | 26, 26, 25, 24 | 82, 77, 77, 76 | 4, 3, 3, 3 | 41, 35, 36, 36 | 0.949, 0.933, 0.924, 0.957 |
   | fine-tuned: default gate; prox 0.1 app 0.7; prox 0.1 app 0.8 | 25, 25, 25 | 82, 77, 78 | 3, 3, 3 | 38, 36, 36 | 0.930, 0.950, 0.948 |
 
-  Re-id against none is outside the spread of the replicates (2 to 4 identities, 5 to 8 questions fewer).
-  Generic against fine-tuned is inside it: the generic model's settings give 24 to 26 identities, the fine-tuned
-  model's 25; the "one identity" of REPORT.md disappears at the next setting. (Four more replicates were queued; a
+  Re-id against none is outside the spread of the replicates (2 to 4 linked tracks, 5 to 8 questions fewer).
+  Generic against fine-tuned is inside it: the generic model's settings give 24 to 26 linked tracks, the fine-tuned
+  model's 25; the "one linked track" of REPORT.md disappears at the next setting. (Four more replicates were queued; a
   solve took 14 to 29 minutes on the busy machine and the queue was stopped after these ten.) So yes -
   that comparison was within noise, in both directions: it shows neither that the fine-tuned model is better at
   this stage nor that it is not.
@@ -170,7 +170,7 @@ The whole recording gives the same picture (AUC 0.835 / 0.995 / 0.998). The fine
 alike over minutes (g0: median similarity within a camera 0.93; generic 0.49 - at half a second the generic model
 has 0.77). g0 was trained with the reference's identities of these people, so it is an upper bracket; "own"
 (`golden_own.py`) is the model the engine trains for itself - `data-engine reid-finetune` on a scratch copy of
-golden: 8,352 crops of round 8's 29 identities, 310 of the 406 pairs of identities known to be different people -
+golden: 8,352 crops of round 8's 29 linked tracks, 310 of the 406 pairs of linked tracks known to be different people -
 and it has never seen a reference label. It is trained on the whole recording, as the engine does it, and scored on
 the 60,767 reference-labelled detections. It is as good as g0.
 
@@ -226,21 +226,21 @@ Adding the motion evidence of `solve/link_ranking.py` (gap and distance between 
 does not help here: the gaps are long (median 700 s), where a person was 12 minutes ago says little (motion alone
 AUC 0.76; recording's model + motion 0.992 against 0.996 without). It may matter for short gaps; not separated.
 
-**golden** (`golden_joins.py`), second half, against the reference. Units: the adopted tracker's tracklets with a
+**golden** (`golden_joins.py`), second half, against the reference. Units: the adopted tracker's raw tracklets with a
 clear majority person (222; 1,460 same-person pairs 10 s or more apart, 15,254 other pairs), and a person's minute
 (68 units, 132 same pairs, 1,716 other):
 
-| threshold | tracklets, fine-tuned: right / wrong | recall | tracklets, generic | recall | person-minutes, fine-tuned | generic |
+| threshold | raw tracklets, fine-tuned: right / wrong | recall | raw tracklets, generic | recall | person-minutes, fine-tuned | generic |
 |---|---|---|---|---|---|---|
 | 0.95 | 718 / 0 | 49% | 7 / 0 | 0.5% | 111 / 0 | 20 / 0 |
 | 0.90 | 964 / 0 | 66% | 56 / 0 | 4% | 127 / 0 | 61 / 0 |
 | 0.85 | 1,119 / 1 | 77% | 102 / 0 | 7% | 131 / 0 | 92 / 0 |
 | 0.80 | 1,253 / 7 | 86% | 186 / 8 | 13% | 131 / 0 | 106 / 21 |
 
-Whole recording, tracklets, g0 at 0.95: 4,573 right, 0 wrong of 116,235 other pairs; at 0.90: 6,353 / 2.
+Whole recording, raw tracklets, g0 at 0.95: 4,573 right, 0 wrong of 116,235 other pairs; at 0.90: 6,353 / 2.
 
 **The recording's own model alone, and asking both models** (`golden_own_wrong.py`, `both_models.py`). The
-engine-trained model of golden, whole recording: tracklets at 0.95: 5,333 right, 9 wrong; a person's minutes at
+engine-trained model of golden, whole recording: raw tracklets at 0.95: 5,333 right, 9 wrong; a person's minutes at
 0.95: 707 right, 5 wrong (g0 and the generic model: none). All of its wrong person-minute pairs are ONE pair of
 people (of 136): reference persons 14 and 16. Round 8 never put the two into one track; their tracks overlap for
 5 seconds, so the fine-tune even counted them as known to be different - and still they come out alike. Why was
@@ -248,10 +248,10 @@ not established: two look-alikes that 63 crops of one of them did not separate, 
 labels as two (the two labels share only 3 labelled instants; one ends as the other begins). The generic model
 does not put them above 0.6. Either way the lesson for a rule is the same, and it has a structural side too: the
 fine-tune pushes apart only people known to be different, which means people who are tracked together (golden:
-310 of 406 pairs of identities; felix: 2,600 of 18,915) - a join across a gap decides about the others. The
+310 of 406 pairs of linked tracks; felix: 2,600 of 18,915) - a join across a gap decides about the others. The
 generic model is weaker but was not trained on the recording's tracks, so ask both:
 
-| recording's model at least | generic at least | golden, person-minutes: right / wrong | golden, tracklets: right / wrong | felix, track pairs: right / wrong | felix: joins of the owner's 141 |
+| recording's model at least | generic at least | golden, person-minutes: right / wrong | golden, raw tracklets: right / wrong | felix, track pairs: right / wrong | felix: joins of the owner's 141 |
 |---|---|---|---|---|---|
 | 0.95 | - | 707 / 5 | 5,333 / 9 | 388 / 0 | 100 |
 | 0.95 | 0.6 | 691 / 0 | 3,138 / 2 | 386 / 0 | 99 |
@@ -261,10 +261,10 @@ generic model is weaker but was not trained on the recording's tracks, so ask bo
 | 0.90 | 0.7 | 672 / 0 | 2,179 / 0 | 400 / 4 | 106 |
 | 0.90 | 0.8 | 585 / 0 | 918 / 0 | 359 / 0 | 97 |
 
-(golden: the engine-trained model, whole recording, 737 same pairs of person-minutes and 9,515 of tracklets; felix:
+(golden: the engine-trained model, whole recording, 737 same pairs of person-minutes and 9,515 of raw tracklets; felix:
 the recording's model, 570 same pairs.) With the generic model at 0.7 or more beside the recording's model at 0.95
-there is no wrong join on either recording: 89% of the person-minute pairs, 20% of the tracklet pairs (short
-single-camera tracklets are what the generic model is weak on), 67% of felix's track pairs - 98 of the owner's 141
+there is no wrong join on either recording: 89% of the person-minute pairs, 20% of the raw tracklet pairs (short
+single-camera raw tracklets are what the generic model is weak on), 67% of felix's track pairs - 98 of the owner's 141
 joins.
 
 **How sure is "no wrong join"?** With 0 wrong among n joins the 95% upper bound on the share of wrong joins is
@@ -278,17 +278,17 @@ three ruled out by the owner on a screen (look-alikes, or an answer to look at a
 
 ### Cutting: does a track that mixes two people look like it?
 
-**golden** (`golden_joins.py cuts`): for every tracklet with six or more embedded detections, the lowest similarity
-between what comes before and what comes after a point in time. Second half, 267 tracklets, 12 of them mixed (three
+**golden** (`golden_joins.py cuts`): for every raw tracklet with six or more embedded detections, the lowest similarity
+between what comes before and what comes after a point in time. Second half, 267 raw tracklets, 12 of them mixed (three
 or more observations of another person):
 
-| | AUC | flagging 1% of the pure tracklets (3) catches | flagging 5% (13) catches |
+| | AUC | flagging 1% of the pure raw tracklets (3) catches | flagging 5% (13) catches |
 |---|---|---|---|
 | generic | 0.80 | 1 of 12 | 5 of 12 |
 | fine-tuned | 0.986 | 10 of 12 | 10 of 12 |
 
 Raw tracker ids, second half (162 ids, 20 mixed): fine-tuned 13 of 20 at 1% (2 false), 18 of 20 at 5%; generic 1
-and 6. Whole recording, tracklets: fine-tuned 23 of 44 at 1% (7 false), 33 at 5%.
+and 6. Whole recording, raw tracklets: fine-tuned 23 of 44 at 1% (7 false), 33 at 5%.
 
 **felix**: the 30 crops the owner flagged as "someone else" on Build-people screens against the other crops of
 their tracks, by similarity to the rest of the track: recording's model AUC 0.97, 21 of 30 flagged crops lie below
@@ -302,7 +302,7 @@ several clear views, and no human answer or geometry speaks against it; join gro
 tracks passes (complete linkage); everything else stays a question, ordered by similarity as today. The recording's
 model alone should not join: it produced golden's only wrong pairs, and what it is trained to separate is not what
 the rule decides about. **Cut**: not automatic yet - a
-low before/after similarity is a very good reason to ASK (10 of 12 mixed tracklets at 3 false alarms), and a
+low before/after similarity is a very good reason to ASK (10 of 12 mixed raw tracklets at 3 false alarms), and a
 flagged-crop score a good reason to show a crop first.
 
 Missing before it is switched on:

@@ -174,11 +174,11 @@ def test_cases_judged_in_processes_give_what_one_after_the_other_gives():
     scene.workspace = SimpleNamespace(dataset=SimpleNamespace(
         cameras={camera.camera: SimpleNamespace(width=IMG_W, height=IMG_H) for camera in scene.cameras}))
     # the tracks know both people except between 12 and 26: the recovery has to find those from "pixels"
-    identity, when, xyz = [], [], []
+    linked_track, when, xyz = [], [], []
     for person in people:
         for t in [t for t in range(T) if not 12 <= t < 26]:
-            identity.append(person), when.append(t), xyz.append(built.truth[person][t])
-    identity, when, xyz = np.array(identity), np.array(when), np.array(xyz, np.float64)
+            linked_track.append(person), when.append(t), xyz.append(built.truth[person][t])
+    linked_track, when, xyz = np.array(linked_track), np.array(when), np.array(xyz, np.float64)
     root = xyz[:, [11, 12]].mean(axis=1)
 
     def read(plan):
@@ -192,7 +192,7 @@ def test_cases_judged_in_processes_give_what_one_after_the_other_gives():
         return keypoints, plan.job_box.copy()
 
     def run(pool):
-        return coverage.recover_iteratively(scene, identity, when, root, xyz, read, RECIPE["geometry"], RECIPE["coverage"],
+        return coverage.recover_iteratively(scene, linked_track, when, root, xyz, read, RECIPE["geometry"], RECIPE["coverage"],
                                             log=lambda message: None, pool=pool)
 
     alone = run(None)

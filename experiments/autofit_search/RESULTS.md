@@ -13,8 +13,8 @@ by monkeypatch from this directory. Outputs: `C:\data_engine_data\_scratch\autof
 * **Without appearance, Autofit's own settings are on a flat optimum.** 37 one-at-a-time changes and a joint grid:
   nothing beats them beyond single events, except a wider matching range (`match_thresh` 30 instead of 25), which
   joins a little more and is a little less pure. On golden's held-out half it is better on every measure (one wrong
-  episode of 228 observations avoided); in the engine's solve it gives 27 instead of 31 identities and 83 instead
-  of 87 open questions, for one more mixed identity; on felix it joins 24% more of what the owner joined and 22%
+  episode of 228 observations avoided); in the engine's solve it gives 27 instead of 31 linked tracks and 83 instead
+  of 87 open questions, for one more mixed linked track; on felix it joins 24% more of what the owner joined and 22%
   more of what the owner separated. **Not a clear gain: keep Autofit's values.**
 * **Autofit's own re-id path does nothing, for two reasons inside Autofit** (found by the "reid-check" fork, confirmed
   here: identical output with the appearance memory frozen or refreshed): a track never refreshes its appearance
@@ -31,13 +31,13 @@ by monkeypatch from this directory. Outputs: `C:\data_engine_data\_scratch\autof
   does as well as the fine-tuned one, and no rebirth of its own added more than two impure observations in six runs
   (the fine-tuned one made one wrong rebirth of 53 observations).
 * **It does not reach the engine as the engine uses Autofit today.** The engine takes Autofit's ids only to cut
-  tracklets and to link simultaneous pieces; with rebirth the solve ends with the same identities, questions and
-  scores (11 fewer pieces before the solve). **So: omit re-id inside Autofit for now.** It would cost the Python
+  raw tracklets and to link simultaneous tracklets; with rebirth the solve ends with the same linked tracks, questions and
+  scores (11 fewer tracklets before the solve). **So: omit re-id inside Autofit for now.** It would cost the Python
   tracker (the native one has no re-id) and a vector for every detection, for no change after the solve.
 * **What to take from it under the lifted rule:** the rebirth rule is a class of join that was safe on golden - a
   track that ends and a track that starts within seconds and within reach, alike in appearance, with no other
-  candidate as alike. It belongs in the engine's own identity step (on the engine's tracks, where geometry can veto
-  it), not in Autofit: the engine's identities are purer than Autofit's ids (42 against 127 impure observations)
+  candidate as alike. It belongs in the engine's own linking step (on the engine's tracks, where geometry can veto
+  it), not in Autofit: the engine's linked tracks are purer than Autofit's ids (42 against 127 impure observations)
   but split more in time (time recall 0.84 against 0.91 with rebirth). Autofit's ids across gaps as such are not
   safe: on felix its forward ids join 65 pairs of tracks the owner joined and 433 pairs the owner separated.
 
@@ -51,9 +51,9 @@ there). `score.py`.
   two moments and in any cameras, the share that carry one id. It is what matters once the engine may take joins
   across gaps.
 * **Guard rails**: time precision, impure observations and mixed ids of the forward pass; and what the engine takes
-  today from both passes together (`autofit_hints.combine`): links right / wrong between simultaneous pieces
-  (the engine's rule on the pieces of golden's adopted solution), pieces after cutting tracklets at id changes,
-  mixed pieces and impure observations in pieces. None may get worse beyond single events.
+  today from both passes together (`autofit_hints.combine`): links right / wrong between simultaneous tracklets
+  (the engine's rule on the tracklets of golden's adopted solution), tracklets after cutting raw tracklets at id changes,
+  mixed tracklets and impure observations in tracklets. None may get worse beyond single events.
 * **The real thing for finalists**: the engine's solve on a scratch copy of golden with the configuration's ids put
   where the Autofit stage keeps its own (`solve.py`; the copy has no recovered poses as extra detections; recovery
   held). Check: Autofit's settings put in this way give exactly what the engine's own stage gives.
@@ -89,7 +89,7 @@ clustering distance of new tracks 4.0, the ray net's re-initialisation (on, mini
 `_POSE_REJECT_ANGLE` (defined, unused), `fuse_score` (off; the native tracker refuses it).
 
 Tuning half, forward pass unless "both"; differences from Autofit's values (0.9170 time recall, 0.9961 precision,
-118 impure, 34 ids; both passes: 43 impure, 1691 right / 17 wrong links, 700 pieces, 2 mixed pieces):
+118 impure, 34 ids; both passes: 43 impure, 1691 right / 17 wrong links, 700 tracklets, 2 mixed tracklets):
 
 | setting | time recall | impure | ids | both: impure | links right / wrong | remark |
 |---|---|---|---|---|---|---|
@@ -99,7 +99,7 @@ Tuning half, forward pass unless "both"; differences from Autofit's values (0.91
 | new_track_thresh 0.5 / 0.6 | 0 | 0 | 0 | 0 | 0 | no effect |
 | new_track_thresh 0.8 / 0.9 | 0 / -0.001 | -68 / -67 | -1 / -3 | 0 / +1 | -2 / -44 | the event |
 | track_buffer 15 / 30 / 120 | 0 | 0 | -2 / -2 / -1 | +8 / +8 / 0 | 0 | |
-| track_buffer 300 / 900 / 3000 | 0 | -60 / -58 / -56 | -1 / -1 / 0 | 0 | -5 / -18 / -33 | the event; more pieces (+10 / +17 / +45) |
+| track_buffer 300 / 900 / 3000 | 0 | -60 / -58 / -56 | -1 / -1 / 0 | 0 | -5 / -18 / -33 | the event; more tracklets (+10 / +17 / +45) |
 | match_thresh 10 / 15 / 20 | -0.108 / -0.065 / -0.004 | -61 / -23 / -22 | +60 / +16 / +5 | +6 / +13 / 0 | -400 / -146 / -48 | worse |
 | match_thresh 30 | +0.001 | +4 | -3 | +7 | +15, wrong 0 | |
 | match_thresh 40 | +0.019 | +13 | -6 | +75 | +9, wrong +3 | joins more, less pure |
@@ -123,7 +123,7 @@ finer look at the matching range, both halves, difference from Autofit's values:
 | match 35, clustering 3 | +0.014 | -53 | -8 | +11 | +0.008 | -228 | -1 | 0 |
 | match 40, clustering 3 | +0.019 | -47 | -6 | +15 | +0.008 | -227 | -3 | +2 |
 
-(A buffer of 300 adds pieces and nothing else.) Best without appearance: `match_thresh` 30 with clustering distance
+(A buffer of 300 adds tracklets and nothing else.) Best without appearance: `match_thresh` 30 with clustering distance
 3 - on the held-out half the matching range alone does it. What it is worth is in sections 6 and 7.
 
 ## 5. Appearance
@@ -178,9 +178,9 @@ Forward pass; "both" = the ids of both passes together, which is what the engine
 | match 30, clustering 3 + rebirth, generic | 0.9404 | 0.9961 | 63 | 22 | 0.9393 | 49 | 0.9548 | 0.9940 | 77 | 18 | 0.9523 | 58 |
 | match 30, clustering 3 + rebirth, fine-tuned | 0.9345 | 0.9961 | 70 | 22 | 0.9332 | 52 | 0.9549 | 0.9940 | 77 | 19 | 0.9519 | 58 |
 
-What the engine takes today, both halves (links right / wrong, pieces, mixed pieces, impure in pieces): Autofit's
+What the engine takes today, both halves (links right / wrong, tracklets, mixed tracklets, impure in tracklets): Autofit's
 settings 1691 / 17, 700, 2, 26 and 1344 / 24, 572, 3, 28; match 30 with clustering 3: 1704 / 17, 702, 2, 26 and
-1356 / 24, 559, 3, 28; rebirth leaves links and purity as they are and removes 3 to 11 pieces.
+1356 / 24, 559, 3, 28; rebirth leaves links and purity as they are and removes 3 to 11 tracklets.
 
 Rebirths per run (generic): 6, 5 (tuning forward, backward), 9, 8 (held-out); impure observations exactly as
 without vectors in every run but one (+2). Fine-tuned: 6, 11, 7, 9, with one wrong rebirth of 53 observations in the
@@ -192,7 +192,7 @@ match 30 with clustering 3: time recall +0.008 [0.000, +0.024], impure -228 [-67
 of match 30: +0.011 [0.000, +0.032]. The gains are a few events in a few people; none of the differences is
 negative on either half.
 
-Whole recording (611 s), and the engine's identities after its solve on the same measures:
+Whole recording (611 s), and the engine's linked tracks after its solve on the same measures:
 
 | labelling | ids | time recall | precision | impure | mixed |
 |---|---|---|---|---|---|
@@ -200,7 +200,7 @@ Whole recording (611 s), and the engine's identities after its solve on the same
 | Autofit forward, match 30, clustering 3 | 34 | 0.901 | 0.9953 | 126 | 5 |
 | ... + rebirth, generic / fine-tuned (11 rebirths each) | 25 / 25 | 0.912 / 0.908 | 0.9954 / 0.9953 | 127 / 134 | 5 / 6 |
 | both passes, + rebirth generic | 39 | 0.910 | 0.9960 | 106 | 4 |
-| the engine's identities (solve with Autofit's settings) | 31 | 0.844 | 0.9988 | 42 | 4 |
+| the engine's linked tracks (solve with Autofit's settings) | 31 | 0.844 | 0.9988 | 42 | 4 |
 
 Eleven rebirths over the recording (generic): nine ids fewer for one more impure observation.
 
@@ -208,7 +208,7 @@ Eleven rebirths over the recording (generic): nine ids fewer for one more impure
 
 The engine's solve on the copy of golden (17 people):
 
-| Autofit ids from | pieces | components | identities | open questions | mixed identities | impure | fragments / person | pair precision | pair recall | time recall |
+| Autofit ids from | tracklets | components | linked tracks | open questions | mixed linked tracks | impure | fragments / person | pair precision | pair recall | time recall |
 |---|---|---|---|---|---|---|---|---|---|---|
 | the engine's own stage | 2332 | 1236 | 31 | 87 | 4 | 42 | 1.82 | 0.99840 | 0.9003 | 0.844 |
 | Autofit's settings, put in | 2332 | 1236 | 31 | 87 | 4 | 42 | 1.82 | 0.99840 | 0.9003 | 0.844 |
@@ -217,8 +217,8 @@ The engine's solve on the copy of golden (17 people):
 | ... + rebirth, fine-tuned | 2328 | 1241 | 27 | 83 | 5 | 45 | 1.59 | 0.99833 | 0.9099 | 0.832 |
 
 Open questions by kind, Autofit's settings -> match 30 with clustering 3: association 17 -> 16, identity link
-16 -> 14, pose ownership 2 -> 1, unassigned 51 -> 51. The wider matching range: four identities and four questions
-fewer, one more mixed identity, three more impure observations, time recall of the identities down. Rebirth: the
+16 -> 14, pose ownership 2 -> 1, unassigned 51 -> 51. The wider matching range: four linked tracks and four questions
+fewer, one more mixed linked track, three more impure observations, time recall of the linked tracks down. Rebirth: the
 same result as without it.
 
 Felix (the whole hour, native tracker, no hints; a scratch copy made by the reid-check fork, the live workspace was
@@ -257,7 +257,7 @@ takes them across a gap.
   5. the native tracker takes no vectors: the same there, or the Python tracker (about 3 to 8 times slower).
   Measured value of all of it on golden: Autofit's own ids 24 -> 18 on the held-out half with its settings (34 -> 25
   over the recording with the wider matching range) at no cost in purity - and nothing after the engine's solve.
-* **For the engine, under the lifted rule**: put the rebirth rule into the identity step as a machine join
+* **For the engine, under the lifted rule**: put the rebirth rule into the linking step as a machine join
   (source `machine:...`, giving way to any human answer): a track that ends and one that starts within a few
   seconds and within reach (40 in + 6 in a frame), most alike in appearance by a margin, never tracked at the same
   time. In Autofit's hands the rule made 28 joins on golden's two halves with the generic model (both passes), and none

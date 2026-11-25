@@ -12,12 +12,12 @@ that are easy to judge, or would that hide what the reviewer is catching?
 single images (40 re-identification, 40 cross-view, 4 swap check): 720 images, 293 groups,
 one reviewer. For each image: joints found, overlap with other boxes, cut by the image
 border, height, sharpness; the reviewer's flag; the verdict of its group; which other
-frames of the same piece of track were available; and, from a solve with the answers applied
+frames of the same tracklet were available; and, from a solve with the answers applied
 to a scratch copy, where the image and its alternatives end up. "Clear" is the rule already
 used for appearance (13+ joints, overlap <= 0.2, not cut, 96+ px).
 
 **Decision.** Adopted, in the narrowest form: the frame is exchanged for the nearest clear
-view of the *same piece of the same camera's tracklet*; cameras and pieces stay as chosen.
+view of the *same tracklet of the same camera's raw tracklet*; cameras and tracklets stay as chosen.
 One question in five keeps the nearest frames as a control.
 
 ## 1. The images shown were worse than the tracks they come from
@@ -34,10 +34,10 @@ to the lens and cut by the frame. Re-identification candidates were clear in 32%
 
 ## 2. A clear frame was usually a fraction of a second away
 
-Of the 428 unclear images, 265 (62%) had a clear view in the same piece within the time the
+Of the 428 unclear images, 265 (62%) had a clear view in the same tracklet within the time the
 question's rule may choose in; the median shift is 4 frames (0.4 s), 90% within 1.8 s.
 
-| | before | same-piece choice |
+| | before | same-tracklet choice |
 |---|---|---|
 | images that are clear views | 41% | 77% |
 | groups without any clear image | 35% | 8% |
@@ -91,16 +91,16 @@ problem; `selection.py report` keeps the two batches apart (`FLAGS_EXHAUSTIVE_AF
 
 ## 4. What the exchange would have hidden
 
-**Wrong groupings ("someone else", 31 flags).** A wrong grouping is a property of the piece,
-not of the frame, and the exchange never leaves the piece. 9 flags were on clear images and
-11 on unclear images with no clear frame in their piece: unchanged. For the other 11 the
+**Wrong groupings ("someone else", 31 flags).** A wrong grouping is a property of the tracklet,
+not of the frame, and the exchange never leaves the tracklet. 9 flags were on clear images and
+11 on unclear images with no clear frame in their tracklet: unchanged. For the other 11 the
 exchanged frame was checked in the solve with the answers applied: in 10 it leaves the
 track together with the flagged image (it shows the same wrong person, more clearly); the
 eleventh flag was given after that solve was run and could not be checked. So no flagged
 grouping is known to be hidden, and 30 of 31 are known to stay in front of the reviewer. A
-camera-level choice (any piece of the camera, cameras with clear views first - what commit
+camera-level choice (any tracklet of the camera, cameras with clear views first - what commit
 `8e3356e` did for re-identification candidates) would have hidden at least 2, where the
-clear frame came from another piece; it is replaced by the same-piece rule.
+clear frame came from another tracklet; it is replaced by the same-tracklet rule.
 
 **Problems of one detection (56 flags: mixed pose, not a person, unsure, bad pose).** 22
 would not have been shown. Each such flag changes one detection. Weighted to all tracked
@@ -122,7 +122,7 @@ rule (about one question in five is a control and keeps the nearest frames):
 
 The questions keep their subjects (they are anchored on the nearest frames, as before), so
 closed questions stay closed and nothing is asked twice because of the change. Triage barely
-moves: pieces nobody could associate rarely have a clear view.
+moves: tracklets nobody could associate rarely have a clear view.
 
 ## 6. What this does not show
 

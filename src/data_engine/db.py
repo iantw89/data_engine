@@ -2,7 +2,7 @@
 
 The database holds everything small and relational: which stages ran, what is still
 unknown, which human tasks exist and what was answered, and the constraints derived from
-answers. Large arrays (detections, tracklets, 3D tracks) are artifact files referenced by
+answers. Large arrays (detections, raw tracklets, 3D tracks) are artifact files referenced by
 stage runs.
 
 Vocabulary
@@ -11,7 +11,7 @@ Vocabulary
               Unknowns are the measure of progress: every round must shrink the open set.
 - task        a question for a human; resolves one or more unknowns.
 - constraint  durable evidence (human answers, or machine decisions worth pinning) that
-              later runs must respect. Endpoints are *detection keys*, never tracklet or
+              later runs must respect. Endpoints are *detection keys*, never raw tracklet or
               track numbers, because those are renumbered whenever a stage is rerun.
 """
 

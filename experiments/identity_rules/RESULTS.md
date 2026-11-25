@@ -18,13 +18,13 @@ workspaces were only read.
 
 | place | test before | now |
 |---|---|---|
-| the solve's identity step (`solve/identity.py`: a reviewer's "same" is held) | measured apart: 3D positions at 5+ common instants, median distance over 0.5 m | unchanged |
+| the solve's linking step (`solve/identity.py`: a reviewer's "same" is held) | measured apart: 3D positions at 5+ common instants, median distance over 0.5 m | unchanged |
 | Build people (`tasks/cluster.py`: a join is held, a track is never offered, the check track) | tracked at 5+ common instants | seen apart (below) |
 | the Build-people index (`ClusterIndex.coexist`) | tracked at 5+ common instants | seen apart; `overlap`, `distance`, `heights` kept beside it |
 | the training sample of the recording's model (`reid_finetune/sample.py`: known negatives) | tracked at 5+ common instants | seen apart |
 | the join rule (`tasks/reid_join.py`: never joins such groups) | tracked at 5+ common instants | unchanged: every same-time pair is left to people |
 
-So the solve already let one person be tracked twice (felix round 22: 14 identities hold two components at the
+So the solve already let one person be tracked twice (felix round 22: 14 linked tracks hold two components at the
 same instant, 1,769 instants in all); the screens, the index and the fine-tune did not, and on felix that held 69
 of the owner's joins.
 
@@ -113,11 +113,11 @@ Round 22's index, the owner's 87 screens, before and after `--retime` on the scr
 The three golden pairs that are one person in one place are each a long track (five or six cameras) and a second
 track of two or three cameras running inside it for 6 to 348 seconds, ten to thirty-five centimetres away. The two
 tracks alternate in the cameras they share, and at 1 to 3% of the instants one camera reports the person twice
-(two boxes of different extent). The association joins two pieces of one camera only if they show one pose at
+(two boxes of different extent). The association joins two tracklets of one camera only if they show one pose at
 EVERY instant they share (`solve/pipeline.one_pose_test`), so a few such instants keep the two components apart
 for their whole length. This was read from the pairs' rows, not traced through the association's log.
 
-**Proposal, not adopted** (a change of `RECIPE["temporal"]`, which makes every solve out of date): an identity
+**Proposal, not adopted** (a change of `RECIPE["temporal"]`, which makes every solve out of date): a track
 link "tracked twice" for two components measured within a radius at 5 or more common instants.
 
 | "measured within 0.5 m at 5+ common instants: one person" | pairs | right | wrong |
@@ -125,14 +125,14 @@ link "tracked twice" for two components measured within a radius at 5 or more co
 | golden (reference) | 3 | 3 | 0 |
 | felix (the owner joined them) | 5 | 5 | 0 |
 
-golden's identity scores with those three joins (`tracked_twice.py`): identities that hold reference observations
+golden's linked-track scores with those three joins (`tracked_twice.py`): linked tracks that hold reference observations
 27 -> 24, extra fragments 10 -> 7, impure observations 50 -> 50, coverage unchanged. Eight pairs is the whole
 evidence, and the radius would be chosen on them.
 
-**Also not built: one 3D position for an identity that is tracked twice.** The solve joins the identity but keeps
+**Also not built: one 3D position for a linked track that is tracked twice.** The solve joins the linked track but keeps
 both components, so `tracks3d.npz` holds two positions for the person at such an instant. Folding the two
 components into one (the union of their views, triangulated again; a camera that holds both is a pose-ownership
-question as today) belongs in the solve's cheap part, after the identity links; it changes the layout the
+question as today) belongs in the solve's cheap part, after the track links; it changes the layout the
 recovery, the coverage numbers and the publication read, and was left for a change of its own.
 
 **And the solve does not use the view test.** A reviewer's "same" between tracks that are apart in a view but not
@@ -153,14 +153,14 @@ persons_14_16_*.py`; outputs in `C:\data_engine_data\_scratch\reid_check`), afte
   on golden-0 at t 2874..2979 look like person 14 to the generic model (not verified). Scores that involve
   persons 14 and 16 in t 2801..2980 are therefore slightly off. The labels live in data_management's store and
   were not corrected.
-* **The engine's tracks are not mixed** by anything found: identity 48 (person 14; 302 labelled observations)
-  ends at t 2375, identity 337 (person 16; 841) starts at the wall later, and her time at the wall - seen by one
-  camera - is in no identity. The fine-tune had the two as known to be different and trained on 63 and 167 crops.
+* **The engine's tracks are not mixed** by anything found: linked track 48 (person 14; 302 labelled observations)
+  ends at t 2375, linked track 337 (person 16; 841) starts at the wall later, and her time at the wall - seen by one
+  camera - is in no linked track. The fine-tune had the two as known to be different and trained on 63 and 167 crops.
 * **All of the model's confusion is that block**: person 14 at the wall, 77 labelled observations on golden-6.
   Engine-trained model: 0.11 to her own minutes at the rack, 0.96 to 0.98 to person 16 (g0: 0.19-0.24 against
   0.76-0.81; generic: 0.50-0.62 against 0.55-0.66).
 * **Removing what could be a mis-association does not change it.** The engine-trained model retrained without any
-  crop of identities 48 and 337 in t 2250..3100, scored without the 8 doubtful reference observations: "person 14
+  crop of linked tracks 48 and 337 in t 2250..3100, scored without the 8 doubtful reference observations: "person 14
   at the wall" to person 16 0.980 before and 0.984 after; to her own minutes at the rack 0.107 and 0.044.
 * **It is not only the background either**: the block is 0.96 to person 16 seen from golden-5, a top-down view
   with another background.
@@ -175,23 +175,23 @@ people) is exactly the feedback that repairs the model - a human answer, which i
 
 ## 3. A machine join is never feedback
 
-`reid_finetune/sample.from_round` - the one place the recording's model gets its labels - now cuts every identity
+`reid_finetune/sample.from_round` - the one place the recording's model gets its labels - now cuts every linked track
 that a machine join holds together back into the parts that people and geometry vouch for
-(`without_machine_joins`): the solve records the source of each identity link (`solve.json`), and a part is the
-identity's components connected by the links that are not a machine rule's (the solve's motion links, reviewers'
+(`without_machine_joins`): the solve records the source of each track link (`solve.json`), and a part is the
+linked track's components connected by the links that are not a machine rule's (the solve's motion links, reviewers'
 answers). The parts get identities of their own - never positives - and two identities are negatives only on
 evidence (seen apart, a reviewer's "different") - so the parts are unknown to each other, exactly as two tracks
-that were never joined. A detection of such an identity that lies in no component is not trained on.
+that were never joined. A detection of such a linked track that lies in no component is not trained on.
 
 What else learns from tracks, checked:
 
 | what | reads | machine joins |
 |---|---|---|
-| the recording's model (`data-engine reid-finetune`) | the round's identities | cut back, as above |
+| the recording's model (`data-engine reid-finetune`) | the round's linked tracks | cut back, as above |
 | the join rule's warm-up and audit counts | reviewers' answers on Build-people screens | never counted (`reid_join.judged`: answered tasks only) |
 | the triage rule's evidence | reviewers' answers to triage questions | not involved |
 | the similarity curves of `link_ranking` | fixed recipe values | not fitted on a recording |
-| the Build-people index | the round's identities | a joined track is one track on the screens - display, no label |
+| the Build-people index | the round's linked tracks | a joined track is one track on the screens - display, no label |
 
 Test (`tests/test_identity_rules.py`): the same recording as two rounds, one with a machine join and one without,
 gives the same training sample - the same crops, the same pairs of one person, the same known negatives.
@@ -228,9 +228,9 @@ the wrong one there is the later explicit answer that supersedes it.
 
 * A verdict there that takes an answer back counts in Build people at once: `cluster.state_of` leaves out the
   constraints of `inconsistency.pending_withdrawn` (the round that supersedes them makes it durable).
-* A "same" recorded by a verdict joins identities, like a re-identification or Build-people answer - also between
+* A "same" recorded by a verdict joins linked tracks, like a re-identification or Build-people answer - also between
   tracks that are tracked at the same time: the crops of a verdict are not views of one moment, and "one person
-  tracked twice" is an identity link the solve makes unless the two are measured apart. `stages/solve.py` treats
+  tracked twice" is a track link the solve makes unless the two are measured apart. `stages/solve.py` treats
   the task type `inconsistency` as across-time, and a verdict's "same" is always recorded as such.
 * Its list "Joined, but tracked at the same time" is `State.held` minus what a "different" explains, so it follows
   the new definition. On the retimed felix copy it is empty: all 15 joins still held also have a reviewer's

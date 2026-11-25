@@ -1,6 +1,6 @@
-"""Which frame of a piece of track a question shows (solve/view_choice.py and its use in the stages).
+"""Which frame of a tracklet a question shows (solve/view_choice.py and its use in the stages).
 
-The clearer frame comes from the same piece of the same camera's tracklet; cameras and pieces are what the
+The clearer frame comes from the same tracklet of the same camera's raw tracklet; cameras and tracklets are what the
 question's own rule chose. One question in five keeps the nearest frames (a control).
 """
 from __future__ import annotations
@@ -42,9 +42,9 @@ def test_clearer_takes_the_nearest_clear_view_of_the_pool():
     assert view_choice.clearer(camera, 5, pool, SIZE, 0.3, CLEAR, t=11) == 9, "nearest to the question's moment"
 
 
-def two_pieces():
-    """Camera 0: the component in two pieces of the tracklet (atoms 0 and 1); the frame nearest to t=20 is a
-    partial view of piece 0, and the only clear views near it are in piece 1. Camera 1: a small clear view."""
+def two_tracklets():
+    """Camera 0: the component in two tracklets of the raw tracklet (atoms 0 and 1); the frame nearest to t=20 is a
+    partial view of tracklet 0, and the only clear views near it are in tracklet 1. Camera 1: a small clear view."""
     first = camera_of([(t, *person(joints=6 if t < 22 else 17)) for t in range(10, 30)], index=0)
     second = camera_of([(t, *person(x=900.0, height=150.0)) for t in range(10, 30)], index=1)
     scene = scene_of([first, second])
@@ -53,14 +53,14 @@ def two_pieces():
     return scene, labels
 
 
-def test_the_clearer_frame_comes_from_the_same_piece_and_cameras_keep_their_order():
-    scene, labels = two_pieces()
+def test_the_clearer_frame_comes_from_the_same_tracklet_and_cameras_keep_their_order():
+    scene, labels = two_tracklets()
     key = [camera.detections.key for camera in scene.cameras]
     nearest = solve_stage.component_keys_at(scene, labels, 0, 20, count=2, tolerance=8)
     assert nearest == [key[0](10), key[1](10)], "larger box first"
     shown = solve_stage.component_keys_at(scene, labels, 0, 20, count=2, tolerance=8, clear=CLEAR)
     assert shown == nearest, "piece 0 has no clear view: a clear frame of piece 1 is another piece, not a better frame"
-    # once the clear views are part of the same piece, the nearest of them is shown - same camera, same place in the order
+    # once the clear views are part of the same tracklet, the nearest of them is shown - same camera, same place in the order
     labels.atom[0][:] = 0
     shown = solve_stage.component_keys_at(scene, labels, 0, 20, count=2, tolerance=8, clear=CLEAR)
     assert shown == [key[0](12), key[1](10)]
@@ -69,7 +69,7 @@ def test_the_clearer_frame_comes_from_the_same_piece_and_cameras_keep_their_orde
     assert solve_stage.component_keys_at(scene, labels, 0, 20, count=1, tolerance=8, clear=CLEAR) == [key[0](10)]
 
 
-def test_evenly_spaced_images_of_a_piece_move_to_a_clear_view_nearby():
+def test_evenly_spaced_images_of_a_tracklet_move_to_a_clear_view_nearby():
     entries = [(t, *person(joints=17 if t % 10 == 3 else 6)) for t in range(100)]
     scene = scene_of([camera_of(entries)])
     key = scene.cameras[0].detections.key
@@ -79,16 +79,16 @@ def test_evenly_spaced_images_of_a_piece_move_to_a_clear_view_nearby():
     assert solve_stage.representative_keys(scene, 0, rows, clear=CLEAR, reach=2) == [key(0), key(50), key(99)]
 
 
-def test_swap_check_images_stay_on_the_same_tracklet():
+def test_swap_check_images_stay_on_the_same_raw_tracklet():
     """Just after a crossing the nearest frame is often two people in one box; the clear frame shown instead
-    must be of the same single-camera tracklet - another tracklet may be the other person."""
+    must be of the same single-camera raw tracklet - another raw tracklet may be the other person."""
     entries = [(t, *person(joints=6 if t < 4 else 17)) for t in range(12)]
     camera = camera_of(entries)
-    camera.tracklet = np.where(np.arange(12) < 6, 0, 1).astype(np.int32)
+    camera.raw_tracklet = np.where(np.arange(12) < 6, 0, 1).astype(np.int32)
     scene = scene_of([camera])
     index = SimpleNamespace(scene=scene, rows=lambda who, lo, hi: (np.zeros(12, np.int64), np.arange(12), np.arange(12)))
     key = camera.detections.key
     assert swap_check._keys(index, 0, 0, 11, nearest_to=0) == [key(0)]
     assert swap_check._keys(index, 0, 0, 11, nearest_to=0, clear=CLEAR) == [key(4)], "rows 4 and 5 are clear and of tracklet 0"
-    camera.tracklet = np.where(np.arange(12) < 4, 0, 1).astype(np.int32)  # every clear view is on the other tracklet
+    camera.raw_tracklet = np.where(np.arange(12) < 4, 0, 1).astype(np.int32)  # every clear view is on the other raw tracklet
     assert swap_check._keys(index, 0, 0, 11, nearest_to=0, clear=CLEAR) == [key(0)]

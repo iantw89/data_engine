@@ -122,8 +122,8 @@ class Golden:
         fired = ev.rule_mask(pairs, "raw", 0.95, 5, 0.1)
         pieces = mixed = impure = 0
         for camera in scene.cameras:
-            use = (camera.tracklet >= 0) & (inside[camera.index] >= 0)
-            key = camera.tracklet[use].astype(np.int64) * 10_000_000 + inside[camera.index][use]
+            use = (camera.raw_tracklet >= 0) & (inside[camera.index] >= 0)
+            key = camera.raw_tracklet[use].astype(np.int64) * 10_000_000 + inside[camera.index][use]
             person = self.reference.person[camera.index][use]
             pieces += len(np.unique(key))
             order = np.argsort(key, kind="stable")

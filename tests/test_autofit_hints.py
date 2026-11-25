@@ -12,10 +12,10 @@ REPLAY = RECIPE["autofit_replay"]
 
 
 def scene_with(first, second=None):
-    """Camera 0: the detections given (one tracklet unless told otherwise). Camera 1: one person, frames 0..59."""
+    """Camera 0: the detections given (one raw tracklet unless told otherwise). Camera 1: one person, frames 0..59."""
     cameras = [camera_of(first, index=0), camera_of(second or [(t, *person(x=900.0)) for t in range(60)], index=1)]
-    cameras[0].tracklet = np.zeros(len(cameras[0].t), np.int32)
-    cameras[1].tracklet = np.full(len(cameras[1].t), 5, np.int32)
+    cameras[0].raw_tracklet = np.zeros(len(cameras[0].t), np.int32)
+    cameras[1].raw_tracklet = np.full(len(cameras[1].t), 5, np.int32)
     return scene_of(cameras)
 
 
@@ -31,7 +31,7 @@ def alone(frames=60):
     return [(t, *person()) for t in range(frames)]
 
 
-def test_a_statement_covers_the_safe_range_of_its_tracklet():
+def test_a_statement_covers_the_safe_range_of_its_raw_tracklet():
     """Clear of other boxes from frame 0 to 29; at frame 30 someone walks into the box."""
     crowded = []
     for t in range(60):
@@ -40,8 +40,8 @@ def test_a_statement_covers_the_safe_range_of_its_tracklet():
             crowded.append((t, *person(x=540.0)))
     scene = scene_with(crowded)
     camera = scene.cameras[0]
-    camera.tracklet = np.where(camera.detections.boxes[:, 0] < 520, 0, 1).astype(np.int32)
-    judged = int(np.flatnonzero((camera.t == 10) & (camera.tracklet == 0))[0])
+    camera.raw_tracklet = np.where(camera.detections.boxes[:, 0] < 520, 0, 1).astype(np.int32)
+    judged = int(np.flatnonzero((camera.t == 10) & (camera.raw_tracklet == 0))[0])
     arrays, summary = autofit_hints.build(scene, [answer("different", [key(scene, 0, judged)], [key(scene, 1, 10)])], REPLAY)
     group = arrays["group_0"]
     mine = np.flatnonzero(group == group[judged])
@@ -49,7 +49,7 @@ def test_a_statement_covers_the_safe_range_of_its_tracklet():
     assert summary["different_pairs"] == 1 and summary["groups"] == 2
     assert tuple(arrays["different"][0]) == tuple(sorted((int(group[judged]), int(arrays["group_1"][10]))))
     # a detection that is itself overlapped has no range: the statement holds for it alone
-    inside = int(np.flatnonzero((camera.t == 33) & (camera.tracklet == 0))[0])
+    inside = int(np.flatnonzero((camera.t == 33) & (camera.raw_tracklet == 0))[0])
     arrays, _ = autofit_hints.build(scene, [answer("different", [key(scene, 0, inside)], [key(scene, 1, 33)])], REPLAY)
     assert int((arrays["group_0"] >= 0).sum()) == 1
 
@@ -60,7 +60,7 @@ def test_a_range_stops_at_a_gap_and_at_a_confirmed_cut():
     row = int(np.flatnonzero(scene.cameras[0].t == 5)[0])
     arrays, _ = autofit_hints.build(scene, [answer("different", [key(scene, 0, row)], [key(scene, 1, 5)])], REPLAY)
     assert sorted(scene.cameras[0].t[arrays["group_0"] >= 0]) == list(range(20))
-    # a reviewer confirmed that the tracklet changes person at frame 40 (window 2): nothing is spread across it
+    # a reviewer confirmed that the raw tracklet changes person at frame 40 (window 2): nothing is spread across it
     scene = scene_with(alone())
     cut = answer("split", [key(scene, 0, 30)], [key(scene, 0, 40)])
     arrays, summary = autofit_hints.build(scene, [cut], REPLAY)
@@ -73,7 +73,7 @@ def test_rejected_detections_are_left_out_and_same_answers_share_a_group():
     scene = scene_with(alone())
     answers = [answer("not_person", [key(scene, 0, 3)], scope="detection", problem="mixed_pose"),
                answer("bad_pose", [key(scene, 0, 7)]),
-               answer("not_person", [key(scene, 1, 0)], problem="not_person"),  # judged from samples: its whole tracklet
+               answer("not_person", [key(scene, 1, 0)], problem="not_person"),  # judged from samples: its whole raw tracklet
                answer("same", [key(scene, 0, 20)], [key(scene, 1, 20)], task_type="cross_view_match")]
     arrays, summary = autofit_hints.build(scene, answers, REPLAY)
     assert np.flatnonzero(arrays["drop_0"]).tolist() == [3, 7] and arrays["drop_1"].all()

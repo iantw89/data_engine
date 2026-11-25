@@ -1,5 +1,5 @@
 """The head measure (solve/head.py): which detections are head, what a question puts at stake, how far the head
-is settled and how many people the identities could be.
+is settled and how many people the linked tracks could be.
 
 Nothing here changes a label: the measure says how far people are settled.
 """
@@ -29,11 +29,11 @@ def person(x=500.0, y=300.0, height=300.0, joints=17):
 
 
 def build(tracks):
-    """tracks: [(cameras, t0, t1, x, component, identity, atom)] -> (scene, view). One detection per camera and
+    """tracks: [(cameras, t0, t1, x, component, linked track, atom)] -> (scene, view). One detection per camera and
     instant of each track; detection keys are "<camera>/<t>/<position at that instant>"."""
-    cameras, component, identity, atom = [], [], [], []
+    cameras, component, linked_track, atom = [], [], [], []
     for index in range(2):
-        entries = sorted(((t, x, comp, who, piece) for cams, t0, t1, x, comp, who, piece in tracks if index in cams
+        entries = sorted(((t, x, comp, who, tracklet) for cams, t0, t1, x, comp, who, tracklet in tracks if index in cams
                           for t in range(t0, t1)), key=lambda entry: (entry[0], entry[1]))
         t = np.array([entry[0] for entry in entries], np.int32)
         boxes = np.array([person(x=entry[1])[0] for entry in entries], np.float32).reshape(-1, 5)
@@ -43,16 +43,16 @@ def build(tracks):
         cameras.append(CameraScene(index, str(index), None, detections, np.ones(len(t), bool), np.zeros(len(t), np.int32), t,
                                    start.copy(), np.arange(len(t))))
         component.append(np.array([entry[2] for entry in entries], np.int64))
-        identity.append(np.array([entry[3] for entry in entries], np.int64))
+        linked_track.append(np.array([entry[3] for entry in entries], np.int64))
         atom.append(np.array([entry[4] for entry in entries], np.int64))
     workspace = SimpleNamespace(dataset=SimpleNamespace(cameras={
         camera.camera: SimpleNamespace(width=SIZE[0], height=SIZE[1]) for camera in cameras}))
     scene = Scene(workspace, cameras, np.zeros((T, 2), np.int32), np.arange(T) / 10.0, 0.3)
-    return scene, head_module.View(scene, component, identity, atom)
+    return scene, head_module.View(scene, component, linked_track, atom)
 
 
 # P: both cameras, 0..199. Q: both cameras, 200..399 (starts inside the recording). R: both cameras, 0..99, its box
-# cut by the image border. S: camera 0 only, 0..49 (a single-camera piece, no identity).
+# cut by the image border. S: camera 0 only, 0..49 (a single-camera tracklet, no linked track).
 TRACKS = [((0, 1), 0, 200, 500.0, 0, 0, 10), ((0, 1), 200, 400, 900.0, 1, 1, 11), ((0, 1), 0, 100, 0.0, 2, 2, 12),
           ((0,), 0, 50, 1300.0, 3, -1, 13)]
 
@@ -91,22 +91,22 @@ def test_every_unknown_gets_its_head_detections_at_stake_and_a_class(solution):
     swap = unknowns["identity_swap"][0]["detail"]["head"]
     assert swap["class"] == "tail", "identities of 20 s are not long ones"
     assert swap["n_head"] == 20 + 400, "P's last second and Q, from the moment on"
-    piece = unknowns["unassigned"][0]["detail"]
-    assert piece["head"] == {"n_head": 0, "n_stake": 50, "share": 0.0, "class": "tail"}
-    assert piece["triage"]["detections"] == 50 and piece["triage"]["border_cut_share"] == 0.0
+    tracklet = unknowns["unassigned"][0]["detail"]
+    assert tracklet["head"] == {"n_head": 0, "n_stake": 50, "share": 0.0, "class": "tail"}
+    assert tracklet["triage"]["detections"] == 50 and tracklet["triage"]["border_cut_share"] == 0.0
     assert unknowns["unassigned"][1]["detail"]["head"]["class"] == "policy" == unknowns["alignment"][0]["detail"]["head"]["class"]
     assert unknowns["association"][0]["detail"]["head"]["class"] == "tail"
     assert named == {"unsettled": {0, 1, 2}, "open_head": {1}}, "the identities open identity questions are about"
 
 
-def test_a_swap_between_long_identities_is_a_head_question(solution, monkeypatch):
+def test_a_swap_between_long_linked_tracks_is_a_head_question(solution, monkeypatch):
     unknowns = {"identity_swap": [{"subject": "identity_swap:0/190/0", "detail": {
         "reference_keys": ["0/190/0"], "after_b_keys": ["1/210/0"], "span_t": [190, 200]}}]}
     head_module.annotate(unknowns, solution.view, solution.table, {**HEAD, "long_identity_s": 15.0}, solution.index)
     assert unknowns["identity_swap"][0]["detail"]["head"]["class"] == "head"
 
 
-def test_a_single_camera_piece_cut_by_the_border_says_so():
+def test_a_single_camera_tracklet_cut_by_the_border_says_so():
     scene, view = build([((0, 1), 0, 100, 500.0, 0, 0, 10), ((0,), 0, 40, 0.0, 1, -1, 11)])
     table = head_module.table(view, RECIPE["link_ranking"])
     unknowns = {"unassigned": [{"subject": "unassigned:0/0/0", "detail": {"member_keys": ["0/3/0"]}}]}
@@ -114,7 +114,7 @@ def test_a_single_camera_piece_cut_by_the_border_says_so():
     assert unknowns["unassigned"][0]["detail"]["triage"]["border_cut_share"] == 1.0
 
 
-def test_coverage_is_the_head_in_identities_no_open_identity_question_is_about(solution):
+def test_coverage_is_the_head_in_linked_tracks_no_open_identity_question_is_about(solution):
     named = {"unsettled": {1}, "open_head": {1}}
     found = head_module.coverage(solution.index, solution.table, named, HEAD, {"lower": 2, "upper": 3})
     assert found["head"] == 800 and found["settled"] == 400 and found["settled_share"] == 0.5
@@ -127,15 +127,15 @@ def test_coverage_is_the_head_in_identities_no_open_identity_question_is_about(s
 
 
 def measured(tracks):
-    """(identity, t, root in inches) of [(identity, t0, t1, x_m)]."""
-    identity, t, root = [], [], []
+    """(linked track, t, root in inches) of [(linked track, t0, t1, x_m)]."""
+    linked_track, t, root = [], [], []
     for who, t0, t1, x in tracks:
         for instant in range(t0, t1):
-            identity.append(who), t.append(instant), root.append([x / 0.0254, 0.0, 40.0])
-    return np.array(identity), np.array(t), np.array(root, np.float64)
+            linked_track.append(who), t.append(instant), root.append([x / 0.0254, 0.0, 40.0])
+    return np.array(linked_track), np.array(t), np.array(root, np.float64)
 
 
-def test_the_people_range_is_the_identities_at_most_and_the_fewest_chains_at_least(solution):
+def test_the_people_range_is_the_linked_tracks_at_most_and_the_fewest_chains_at_least(solution):
     # P then Q at the same spot can be one person; R is measured 5 m from P at the same time: somebody else
     tracks = measured([(0, 0, 200, 0.0), (1, 200, 400, 0.0), (2, 0, 100, 5.0)])
     found = head_module.people_range(solution.index, tracks, [], RECIPE)
@@ -172,7 +172,7 @@ def test_measure_fills_the_block_the_solve_stage_writes(solution):
     unknowns = {"identity_link": [{"subject": "identity_link:0/200/0", "detail": {"reference_keys": ["0/200/0"]}}],
                 "unassigned": [{"subject": "unassigned:0/0/2", "detail": {"member_keys": ["0/10/2"]}}]}
     tracks = measured([(0, 0, 200, 0.0), (1, 200, 400, 0.0), (2, 0, 100, 5.0)])
-    different = [([(0, 0)], [(0, int(np.flatnonzero(solution.view.identity[0] == 1)[0]))])]  # a detection of P against one of Q
+    different = [([(0, 0)], [(0, int(np.flatnonzero(solution.view.linked_track[0] == 1)[0]))])]  # a detection of P against one of Q
     found = head_module.measure(solution.view, unknowns, tracks, different, RECIPE)
     assert found["settled_share"] == 0.5 and found["open_head_unknowns"] == 1
     assert found["people"]["lower"] == 2 and found["people"]["pairs"]["called_different"] == 1

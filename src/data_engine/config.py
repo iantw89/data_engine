@@ -112,7 +112,7 @@ RECIPE: dict[str, Any] = {
     # cvat_labeling/prelabel_policy.json) wherever the engine uses them (detector.py). EMPTY since 2026-11-24 (owner,
     # on the golden comparison): RF-DETR runs with the YOLO-scale values. The values matched by false positives per
     # validation image (post-filter 0.392; BoT-SORT .428/.318/.703; Autofit .595/.318/.788) gave fewer fragments and
-    # questions without human answers, but with the reference's identities as answers they mixed people (golden
+    # questions without human answers, but with the reference's linked tracks as answers they mixed people (golden
     # @refix: purity 99.90% -> 97.96%, wrong cross-camera pairs 201 -> 1,426); docs/DESIGN.md decision log.
     # An empty section is not an input of any stage (engine.EMPTY_MEANS_ABSENT).
     "detector_scores": {},
@@ -127,7 +127,7 @@ RECIPE: dict[str, Any] = {
         "match_thresh": 0.95, "track_buffer": 1800, "fuse_score": True,
         "gmc_method": "none", "proximity_thresh": 0.5, "appearance_thresh": 0.8,
         "with_reid": False, "frame_rate": 10,
-        # NEW: tracklets are deliberately over-split at risk events; links re-join them.
+        # NEW: raw tracklets are deliberately over-split at risk events; links re-join them.
         "split_gap_frames": 10, "split_jump_heights": 0.75,
         # NEW: a dropout of up to 5 s is bridged when the box reappears in place (IoU >= .5)
         # and no other detection overlaps the old box (competitor clearance).
@@ -148,7 +148,7 @@ RECIPE: dict[str, Any] = {
         "min_shared_frames": 10, "accept_p80_px": 5.0, "accept_p80_rel": 0.025,
         "review_p80_px": 10.0, "review_p80_rel": 0.05, "margin": 0.05, "margin_f2": 0.25,
         # NEW 2026-11-22 (solve/pipeline.one_pose_test, experiments/reasks): a person's "same" joins two groups
-        # of pieces although one camera shows both at some instants, when at every such instant the two
+        # of tracklets although one camera shows both at some instants, when at every such instant the two
         # detections show one pose - the detector reported the person twice while the single-camera tracker
         # handed over from one box to the other. The measure and both numbers are those publication uses for
         # two readings of one pose (workers/publish_dm.same_pose): median distance of the body joints both
@@ -156,17 +156,17 @@ RECIPE: dict[str, Any] = {
         # people with overlapping boxes in one frame none is within 10% (closest 11%; experiments/reasks/
         # pose_gate.py). Felix, round 19: of the 33 overlaps behind held answers, 1 to 8 frames long, 5 are
         # within 5% at every frame, 15 within 10%, 26 within 20% - the others are joined by the identity
-        # step only (the piece carries the identity, stages/solve.identified). Machine links are not
+        # step only (the tracklet carries the linked track, stages/solve.identified). Machine links are not
         # affected: for them one camera at one instant is still one person.
         "double_detection": {"pose_tolerance": 0.05, "min_joints": 4},
     },
     "refine": {
         # NEW, adopted 2026-11-18 on the golden bench (see docs/DESIGN.md decision log).
-        # A tracked person's measured pose is compared with single-camera pieces up to 1 s away
+        # A tracked person's measured pose is compared with single-camera tracklets up to 1 s away
         # (a stationary person who drops to one view); tracker hand-offs at one spot are merged.
         "temporal_reach_frames": 10, "merge_handoffs": True,
         # NEW 2026-11-19: a hand-off that position alone does not single out (a crowd, or someone
-        # walking) is merged when single-camera tracklets in at least this many cameras continue
+        # walking) is merged when single-camera raw tracklets in at least this many cameras continue
         # from the ending track into the starting one and into no other candidate.
         "handoff_tracklets": 2,
     },
@@ -189,7 +189,7 @@ RECIPE: dict[str, Any] = {
         "same_spot_gap_s": 60.0, "same_spot_radius_m": 0.4, "same_spot_clear_m": 1.0,
         # Two tracks are "measured apart" - two people - when they have positions at apart_min_common common
         # instants or more and the median distance between them exceeds apart_m. NEW 2026-11-21: a human
-        # "same" that would put two such tracks into one identity is held, not applied, and asked about
+        # "same" that would put two such tracks into one linked track is held, not applied, and asked about
         # (identity_conflict). Before, the task screen refused the answer and the solver had no check.
         "apart_min_common": 5, "apart_m": 0.5,
     },
@@ -201,7 +201,7 @@ RECIPE: dict[str, Any] = {
         # exchange_m more. Steps in between are crossings, merged over merge_frames.
         "radius_m": 1.0, "median_frames": 5, "margin_m": 0.3, "margin_per_second_m": 0.5, "exchange_m": 0.3,
         "step_gap_frames": 10, "max_gap_frames": 100, "merge_frames": 20, "window_frames": 100,
-        # Two identities whose common median distance is below duplicate_m are one person tracked
+        # Two linked tracks whose common median distance is below duplicate_m are one person tracked
         # twice; a track ending within ending_radius_m of a continuing one is checked one-sided.
         # The survivor must have been measured established_frames in the window before the ending.
         "duplicate_m": 0.3, "ending_radius_m": 0.5, "established_frames": 30,
@@ -219,14 +219,14 @@ RECIPE: dict[str, Any] = {
     },
     "autofit_refresh": {
         # NEW 2026-11-19 (autofit_refresh.py, experiments/autofit/augmented.py): recovered poses that are
-        # not a detection of the raw store are given to Autofit as detections (no identities), then the
+        # not a detection of the raw store are given to Autofit as detections (no linked tracks), then the
         # round takes a lap: Autofit -> solve -> recover. Golden: 2,240 such poses (0.7% of Autofit's
         # input) took its track ids per labelled person from 45 to 39 and the solve from 31 to 27
-        # identities with fewer impure observations (84 -> 50). A lap costs about a round, so it runs
-        # only with enough new detections, and again only while laps keep removing identities.
+        # linked tracks with fewer impure observations (84 -> 50). A lap costs about a round, so it runs
+        # only with enough new detections, and again only while laps keep removing linked tracks.
         # min_new_share 0.001 -> 0.005 (2026-11-19, felix): laps with 0.7% (golden) and 5.9% (felix) of
-        # Autofit's input removed 12% and 15% of the identities; a second felix lap with 0.28% (4,172
-        # detections) cost 66 min and changed nothing in its favour (270 -> 279 identities, positions
+        # Autofit's input removed 12% and 15% of the linked tracks; a second felix lap with 0.28% (4,172
+        # detections) cost 66 min and changed nothing in its favour (270 -> 279 linked tracks, positions
         # +0.1%). Three laps are all the evidence for this threshold.
         "enabled": True, "min_new_detections": 500, "min_new_share": 0.005, "max_laps_per_round": 2,
         "min_gain": 0.02,
@@ -235,7 +235,7 @@ RECIPE: dict[str, Any] = {
         # NEW 2026-11-19 (stages/recover.py, experiments/coverage/links_after_recovery.py): the recovery moves
         # where and when a track is first and last known. When that makes the linking rule above accept
         # links it could not accept on the measured positions (felix hour: 8), the round takes an identity
-        # lap: the solve decides identity again on its kept association (seconds, not minutes), and the
+        # lap: the solve decides the linked tracks again on its kept association (seconds, not minutes), and the
         # recovery looks again only around the tracks that were joined. Laps repeat while they join tracks.
         #
         # "apply": False (2026-11-19): the eight links this added on the felix hour were viewed
@@ -256,22 +256,22 @@ RECIPE: dict[str, Any] = {
         # NEW 2026-11-21 (autofit_hints.py, stages/autofit.py, experiments/autofit/REPLAY.md): Autofit is
         # replayed whenever reviewer answers change instead of being run once.
         # hints: rejected detections are left out, and detections reviewers called different people are kept
-        # out of one track - the judged detection and its "safe range" along its single-camera tracklet
+        # out of one track - the judged detection and its "safe range" along its single-camera raw tracklet
         # (while the box overlaps no other box by more than safe_overlap of its area and no gap exceeds
         # max_gap_frames). Held-out "different" answers Autofit keeps apart: 57% -> 63% forward, 71% -> 78%
         # backward; in the solve, which applies the answers itself, no effect beyond run-to-run spread.
-        # backward: a second pass from the last frame to the first; the solver then cuts a 2D tracklet where
+        # backward: a second pass from the last frame to the first; the solver then cuts a 2D raw tracklet where
         # EITHER pass changes person. This is what moves the solve: golden 63 -> 44 wrongly grouped
-        # observations; felix held-out "different" pairs in separate identities 69% -> 94%, for about 50%
+        # observations; felix held-out "different" pairs in separate linked tracks 69% -> 94%, for about 50%
         # more open questions (fragments around the places where the passes disagree).
         "hints": True, "backward": True, "safe_overlap": 0.2, "max_gap_frames": 5,
     },
     "task_images": {
-        # NEW 2026-11-20 (solve/view_choice.py, experiments/images/REPORT.md): which frame of a piece of track
+        # NEW 2026-11-20 (solve/view_choice.py, experiments/images/REPORT.md): which frame of a tracklet
         # a question shows. With prefer_clear, the detection the question's own rule picks (nearest to a
         # track's end, a crossing, ...) is exchanged for the nearest clear view (link_ranking's rule) of the
-        # SAME piece of the SAME camera's tracklet, within the time the rule may choose in. Cameras and
-        # pieces are unchanged. control_share of the questions keep the nearest frames, so that answers keep
+        # SAME tracklet of the SAME camera's raw tracklet, within the time the rule may choose in. Cameras and
+        # tracklets are unchanged. control_share of the questions keep the nearest frames, so that answers keep
         # measuring what the clearer frames hide. No label depends on it.
         "prefer_clear": True, "control_share": 0.2,
     },
@@ -303,8 +303,8 @@ RECIPE: dict[str, Any] = {
         # NEW 2026-11-22 (reid_finetune/, experiments/part_appearance and experiments/reid_finetune): a copy of the
         # fast-reid model fine-tuned on one recording, from what the engine knows about it. Nothing here decides
         # a label: the model only orders candidates and offers guesses.
-        # Training detections: tracked identities on every step_frames-th sync frame, clear enough to trust the
-        # label (gate), at most max_crops. Two identities are TRACKED AT THE SAME TIME when they share
+        # Training detections: tracked linked tracks on every step_frames-th sync frame, clear enough to trust the
+        # label (gate), at most max_crops. Two linked tracks are TRACKED AT THE SAME TIME when they share
         # coexist_frames instants; they are known to differ only when they are also SEEN APART then
         # (temporal: apart_min_common, apart_m - the solve's test) or a reviewer said so. 2026-11-23 (owner:
         # "overlapping tracks can be legitimate if the cameras that saw the tracks aren't the same"): before,
@@ -320,7 +320,7 @@ RECIPE: dict[str, Any] = {
         # 0.3 and 1.0 it is mixed (felix: 18 two people, 2 one person) and stays unknown.
         "step_frames": 30, "max_crops": 14000, "coexist_frames": 5, "apart_heights": 1.0,
         "gate": {"min_joints": 9, "max_overlap": 0.2, "min_height_px": 64},
-        # Fine-tuning: steps of batch crops (crops_per_identity of each identity, identities alive within
+        # Fine-tuning: steps of batch crops (crops_per_identity of each linked track, linked tracks alive within
         # near_frames of each other); blank_share of the crops are shown with the other people blanked.
         "steps": 1500, "batch": 64, "crops_per_identity": 4, "lr": 1e-4, "temperature": 0.1, "near_frames": 600,
         "blank_share": 0.5,
@@ -331,7 +331,7 @@ RECIPE: dict[str, Any] = {
         # count as head questions. No label depends on it: it is a measure of how far people are settled.
         # A head question puts at least min_detections head detections at stake (10 s of clear multi-view footage
         # at 10 Hz) and they are at least min_share of its stake (the study's cut-off; 30 to 1,000 detections give
-        # nearly the same split). A swap check is a head question only between identities of long_identity_s or
+        # nearly the same split). A swap check is a head question only between linked tracks of long_identity_s or
         # more, counted over swap_window_s after the moment. long_s: durations the measure is also reported for.
         "min_detections": 100, "min_share": 0.5, "long_identity_s": 60.0, "swap_window_s": 300.0,
         "long_s": [60.0, 300.0, 1200.0],
@@ -358,7 +358,7 @@ RECIPE: dict[str, Any] = {
     },
     "triage_rule": {
         # NEW 2026-11-22 (tasks/triage_rule.py, experiments/answer_generalisation/REPORT.md 3b, 4): single-camera
-        # pieces ("is this a real person?") are closed by rule as what a reviewer's "a person" means - a person
+        # tracklets ("is this a real person?") are closed by rule as what a reviewer's "a person" means - a person
         # seen by one camera, identity unknown - once the recording itself has shown that this is the answer.
         # warmup: agreeing reviewer answers in a row, without an exception, before the rule starts. With 0
         # exceptions in n answers the error rate is below about 3/n at 95%: 60 answers bound it at 5%, the bound
@@ -366,7 +366,7 @@ RECIPE: dict[str, Any] = {
         # audit_share: this share of the class is still asked (chosen by a hash of dataset and question, so it is
         # reproducible). An audit answered anything but "a person" suspends the rule and re-opens what it closed
         # since the last passed audit.
-        # max_border_cut_share: a piece with more of its detections cut by the image border is never closed by
+        # max_border_cut_share: a tracklet with more of its detections cut by the image border is never closed by
         # the rule (a cut box holds a skeleton fitted into a limb; those stay questions for a person).
         "enabled": True, "version": 1, "warmup": 60, "audit_share": 0.1, "max_border_cut_share": 0.2,
     },

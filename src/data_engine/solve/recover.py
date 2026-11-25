@@ -5,12 +5,12 @@ bootstrap gives some components a triangulated pose, this module
 
 * merges components that are measured at the same place at the same time (two people
   cannot occupy one spot), and
-* attaches single-camera pieces and untracked detections to the person whose *projected*
+* attaches single-camera tracklets and untracked detections to the person whose *projected*
   3D pose they match joint by joint ("projection ranking", golden recall_v2), by voting
-  over the piece's lifetime.
+  over the tracklet's lifetime.
 
 Every attachment adds views, which measures more joints and more frames in 3D, which makes
-further pieces decidable - the caller repeats triangulate -> merge -> attach to a fixpoint.
+further tracklets decidable - the caller repeats triangulate -> merge -> attach to a fixpoint.
 """
 
 from __future__ import annotations
@@ -37,8 +37,8 @@ class Labels:
     rejected: list[np.ndarray] = None  # per camera (M,) bool: a human said this is not a person
     duplicate_of: list[np.ndarray] = None  # per camera (M,) int32: component this row is a second detection of
     # What people said about pairs of detections, on raw rows ((camera index, row) lists per side): "one person
-    # detected twice" and "different people". ``forbidden`` / ``duplicates`` say the same for tracklet pieces;
-    # a detection without a tracklet (attached to a track by projection) is in no piece, and an answer about it
+    # detected twice" and "different people". ``forbidden`` / ``duplicates`` say the same for tracklets;
+    # a detection without a raw tracklet (attached to a track by projection) is in no tracklet, and an answer about it
     # reaches the solver only through these.
     said_duplicate: list = field(default_factory=list)
     said_different: list = field(default_factory=list)
@@ -179,7 +179,7 @@ def merge_colocated(scene: Scene, labels: Labels, frames: PersonFrames, *, radiu
 
 def merge_handoffs(scene: Scene, labels: Labels, frames: PersonFrames, *, max_overlap: int = 15,
                    max_gap: int = 10, radius_in: float = 20.0, clear_radius_in: float = 40.0,
-                   tracklet_support: int = 0, support_window: int = 30) -> list[dict]:
+                   raw_tracklet_support: int = 0, support_window: int = 30) -> list[dict]:
     """Merge a component that ends where and when another begins (a tracker hand-off).
 
     A person tracked in 3D does not vanish and get replaced by someone else at the same spot
@@ -190,11 +190,11 @@ def merge_handoffs(scene: Scene, labels: Labels, frames: PersonFrames, *, max_ov
     ``clear_radius_in``, they never show the same camera at the same time, and no human
     said otherwise.
 
-    In a crowd the pairing is rarely unique by position alone. With ``tracklet_support`` > 0 a
+    In a crowd the pairing is rarely unique by position alone. With ``raw_tracklet_support`` > 0 a
     non-unique hand-off is also merged when the single-camera tracker singles it out: in at
-    least that many cameras one 2D tracklet (the tracker's own, before any cut by the 3D
+    least that many cameras one 2D raw tracklet (the tracker's own, before any cut by the 3D
     tracker) holds detections of X before its end and of Y after its start, and no other
-    candidate successor of X or predecessor of Y has such a tracklet in any camera.
+    candidate successor of X or predecessor of Y has such a raw tracklet in any camera.
     """
     from .identity import summarise
 
@@ -220,14 +220,14 @@ def merge_handoffs(scene: Scene, labels: Labels, frames: PersonFrames, *, max_ov
         sorted_rows.append((order, labels.label[camera.index][order]))
     support_cache: dict[tuple[int, int], int] = {}
 
-    def continuing_tracklets(earlier: int, later: int) -> int:
-        """Cameras in which one 2D tracklet holds the earlier component before its end and the later one after its start."""
+    def continuing_raw_tracklets(earlier: int, later: int) -> int:
+        """Cameras in which one 2D raw tracklet holds the earlier component before its end and the later one after its start."""
         key = (earlier, later)
         if key not in support_cache:
             end, start = by_label[earlier].last_root_t, by_label[later].first_root_t
             count = 0
             for camera, (order, sorted_label) in zip(scene.cameras, sorted_rows):
-                source = getattr(camera, "source_tracklet", camera.tracklet)
+                source = getattr(camera, "source_raw_tracklet", camera.raw_tracklet)
                 found = []
                 for label, low, high in ((earlier, end - support_window, end), (later, start, start + support_window)):
                     rows = order[np.searchsorted(sorted_label, label):np.searchsorted(sorted_label, label, side="right")]
@@ -266,7 +266,7 @@ def merge_handoffs(scene: Scene, labels: Labels, frames: PersonFrames, *, max_ov
         later_label, distance = options[0]
         if len(options) == 1 and len(predecessors[later_label]) == 1 and distance <= radius_in:
             proposals.append((earlier_label, later_label, distance, "unique"))
-    if tracklet_support > 0:
+    if raw_tracklet_support > 0:
         # Hand-offs that position alone does not single out (a crowd), or that the 1 s endpoint medians
         # miss (someone walking): compare the positions AT the hand-off (last / first three measured
         # frames) and let the single-camera trackers single out the successor.
@@ -293,14 +293,14 @@ def merge_handoffs(scene: Scene, labels: Labels, frames: PersonFrames, *, max_ov
                     near_before.setdefault(later.label, []).append((earlier.label, distance))
         already = {(a, b) for a, b, _, _ in proposals}
         for earlier_label, options in sorted(near_after.items()):
-            supported = [(label, d, continuing_tracklets(earlier_label, label)) for label, d in options]
-            chosen = [(label, d, n) for label, d, n in supported if n >= tracklet_support and d <= radius_in]
+            supported = [(label, d, continuing_raw_tracklets(earlier_label, label)) for label, d in options]
+            chosen = [(label, d, n) for label, d, n in supported if n >= raw_tracklet_support and d <= radius_in]
             if len(chosen) != 1 or sum(1 for _, _, n in supported if n >= 1) != 1:
                 continue
             later_label, distance, count = chosen[0]
             if (earlier_label, later_label) in already:
                 continue
-            if any(continuing_tracklets(other, later_label) >= 1 for other, _ in near_before[later_label]
+            if any(continuing_raw_tracklets(other, later_label) >= 1 for other, _ in near_before[later_label]
                    if other != earlier_label):
                 continue
             proposals.append((earlier_label, later_label, distance, f"{count} continuing 2D tracklets"))
@@ -335,10 +335,10 @@ def projection_attach(scene: Scene, labels: Labels, frames: PersonFrames, *, min
     up to that many sync frames before or after it, at instants where the person has no
     measured pose of their own. A person who stays put (on a machine, at a rack) and drops
     to a single camera view is still exactly where they were measured a moment ago; the
-    piece that continues them matches the pose joint by joint, and a piece of someone
-    moving does not. Only tracked pieces are attached this way, never single detections,
+    tracklet that continues them matches the pose joint by joint, and a tracklet of someone
+    moving does not. Only tracked tracklets are attached this way, never single detections,
     and the same uniqueness rules apply. The attached frames get no 3D position of their
-    own (one view cannot measure it); they keep the person's 2D track and identity alive.
+    own (one view cannot measure it); they keep the person's 2D track and linked track alive.
     """
     multi = {l for l, cams in camera_counts(scene, labels).items() if len(cams) >= 2}
     body_measured = np.isfinite(frames.xyz[:, BODY, 0]).sum(axis=1)
@@ -372,7 +372,7 @@ def projection_attach(scene: Scene, labels: Labels, frames: PersonFrames, *, min
         c = camera.index
         # At the same instant the person must not already have a detection in this camera. A pose
         # borrowed from a nearby instant may come from a moment when this camera did see them
-        # (the piece being tested is then the continuation); overlaps are refused at attach time.
+        # (the tracklet being tested is then the continuation); overlaps are refused at attach time.
         select = (frames.rows[cand_index, c] < 0) | ~cand_exact
         candidates, times_c, exact_c = cand_index[select], cand_t[select], cand_exact[select]
         if not len(candidates):
@@ -446,7 +446,7 @@ def projection_attach(scene: Scene, labels: Labels, frames: PersonFrames, *, min
             continue
         runner = options[1] if len(options) > 1 else None
         if runner and runner[0] > runner_up_share * matches:
-            # One continuous single-camera piece that matches two people whose measured lifetimes
+            # One continuous single-camera tracklet that matches two people whose measured lifetimes
             # do not overlap is not a conflict: it is the same person, seen by one camera in between.
             second_ok = runner[0] >= min_votes and runner[0] >= vote_share * runner[1]
             third_weak = len(options) < 3 or options[2][0] <= runner_up_share * runner[0]
@@ -487,7 +487,7 @@ def projection_attach(scene: Scene, labels: Labels, frames: PersonFrames, *, min
             per_row.setdefault((c, r), set()).add(l)
             per_slot.setdefault((c, l, tt), set()).add(r)
         # A detection a person called someone else than a detection of this track is never attached to it. (A
-        # detection without a tracklet is in no piece, so the pieces' ``forbidden`` pairs do not cover it.)
+        # detection without a raw tracklet is in no tracklet, so the tracklets' ``forbidden`` pairs do not cover it.)
         not_with: dict[tuple[int, int], list[tuple[int, int]]] = {}
         for rows_a, rows_b in getattr(labels, "said_different", ()):
             for one, others in ((rows_a, rows_b), (rows_b, rows_a)):
@@ -513,15 +513,15 @@ def mark_duplicates(scene: Scene, labels: Labels, frames: PersonFrames, *, min_j
                     pixel_floor: float = 20.0, diagonal_fraction: float = 0.06, min_common: int = 5,
                     agree_share: float = 0.7, min_votes: int = 5, vote_share: float = 0.7,
                     runner_up_share: float = 0.3) -> list[dict]:
-    """Recognise single-camera pieces that are a second detection of an already tracked person.
+    """Recognise single-camera tracklets that are a second detection of an already tracked person.
 
     The detector sometimes reports a person twice in one image (typically a partial-body box
     beside the full one, with a different enough pose to survive near-identical-pose
-    suppression). Such a piece coincides, in the same camera and at the same instants, with a
+    suppression). Such a tracklet coincides, in the same camera and at the same instants, with a
     detection that already belongs to a tracked person, and its joints match that person's
     projected 3D pose. It is not a new person and not a missing association: it is marked
     ``duplicate_of`` that person and takes no further part (it stays in the raw store).
-    A piece whose joints match nobody's projection is left alone - that is another person.
+    A tracklet whose joints match nobody's projection is left alone - that is another person.
     """
     multi = {l for l, cams in camera_counts(scene, labels).items() if len(cams) >= 2}
     body_measured = np.isfinite(frames.xyz[:, BODY, 0]).sum(axis=1)
@@ -583,7 +583,7 @@ def mark_duplicates(scene: Scene, labels: Labels, frames: PersonFrames, *, min_j
                 continue
             rows = np.flatnonzero(labels.atom[c] == atom)
             on_timeline = rows[camera.t[rows] >= 0]
-            # Most of the piece must coincide with the person's own detection in this camera.
+            # Most of the tracklet must coincide with the person's own detection in this camera.
             if compared < 0.5 * len(on_timeline):
                 continue
             labels.duplicate_of[c][rows] = best
@@ -593,7 +593,7 @@ def mark_duplicates(scene: Scene, labels: Labels, frames: PersonFrames, *, min_j
 
 
 def competitor_share(scene: Scene, camera_index: int, rows: np.ndarray, *, iou: float = 0.2) -> float:
-    """Share of a piece's detections whose box is overlapped by another kept detection in the same frame."""
+    """Share of a tracklet's detections whose box is overlapped by another kept detection in the same frame."""
     camera = scene.cameras[camera_index]
     boxes = camera.detections.boxes
     crowded = 0
@@ -612,9 +612,9 @@ def competitor_share(scene: Scene, camera_index: int, rows: np.ndarray, *, iou: 
 
 
 def apply_bridges(scene: Scene, labels: Labels, bridges: list[dict], *, max_competitor_share: float = 0.0) -> list[dict]:
-    """Join two people linked by one clean single-camera piece (see ``projection_attach``).
+    """Join two people linked by one clean single-camera tracklet (see ``projection_attach``).
 
-    The piece must be clean - no other detection ever overlaps its box - because inside a
+    The tracklet must be clean - no other detection ever overlaps its box - because inside a
     single view nothing but the 2D tracker vouches that it is one person throughout.
     """
     applied = []

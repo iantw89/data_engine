@@ -67,7 +67,7 @@ def load_data(ws_id: str = WS_ID, emb_dir: Path = EMB_DIR) -> Data:
         parts["row"].append(rows)
         parts["t"].append(c.t[rows])
         parts["person"].append(ref.person[c.index][rows])
-        parts["tracklet"].append(c.tracklet[rows])
+        parts["tracklet"].append(c.raw_tracklet[rows])
         parts["box"].append(c.detections.boxes[rows])
         parts["emb"].append(emb)
     cat = {k: np.concatenate(v) for k, v in parts.items()}

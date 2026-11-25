@@ -192,13 +192,13 @@ def test_must_link_across_simultaneous_same_camera_atoms_is_blocked_unless_dupli
 # --------------------------------------------------------------------------- atoms / cuts
 
 
-def test_atoms_split_tracklets_at_cut_windows():
+def test_atoms_split_raw_tracklets_at_cut_windows():
     atoms = cluster.make_atoms(np.array([5, 7, 5, 9]), {5: [3, 6], 9: []})
-    assert list(atoms.tracklets) == [5, 7, 9] and atoms.count == 5
+    assert list(atoms.raw_tracklets) == [5, 7, 9] and atoms.count == 5
     windows = np.array([0, 2, 3, 5, 6, 9, 0, 4])
-    tracklets = np.array([5, 5, 5, 5, 5, 5, 7, 9])
-    assert list(atoms.atom_of(tracklets, windows)) == [0, 0, 1, 1, 2, 2, 3, 4]
-    assert list(atoms.tracklet_of_atom) == [5, 5, 5, 7, 9]
+    raw_tracklets = np.array([5, 5, 5, 5, 5, 5, 7, 9])
+    assert list(atoms.atom_of(raw_tracklets, windows)) == [0, 0, 1, 1, 2, 2, 3, 4]
+    assert list(atoms.raw_tracklet_of_atom) == [5, 5, 5, 7, 9]
     assert atoms.atom_of(np.array([42]), np.array([0]))[0] == -1
 
 
@@ -315,18 +315,18 @@ def test_two_close_stationary_people_are_never_mixed(distance, cameras):
 
 
 @needs_calibration
-def test_person_split_into_tracklets_and_occluded_is_still_one_component():
+def test_person_split_into_raw_tracklets_and_occluded_is_still_one_component():
     sim = SceneBuilder(T, seed=1)
     p = sim.add_person(walking((-100, -50), (50, 50), T))
     q = sim.add_person(stationary((150, 0), T, phase0=2))
-    sim.see(p, ["0"], fragment=20, drop=range(20, 25))  # cam 0: three tracklets (20, 20, 15 frames), a short occlusion
+    sim.see(p, ["0"], fragment=20, drop=range(20, 25))  # cam 0: three raw tracklets (20, 20, 15 frames), a short occlusion
     sim.see(p, ["1", "2", "3"])
     sim.see(q, ["0", "1", "2", "3"])
     scene = sim.build()
     labels = associate(scene.scene, RECIPE).row_component(scene.scene)
     assert_pure(scene, labels)
     assert scene.report(labels)["fragments"] == {0: 1, 1: 1}
-    assert len(set(scene.scene.cameras[0].tracklet[scene.rows(p, "0")])) == 3
+    assert len(set(scene.scene.cameras[0].raw_tracklet[scene.rows(p, "0")])) == 3
 
 
 # --------------------------------------------------------------------------- the epipolar trap
@@ -438,7 +438,7 @@ def test_trap_with_only_two_views_is_inherently_ambiguous_and_documented():
     assert np.median(ghost_vs_q) < 6.0, "the ghost is Q's real position: geometrically indistinguishable"
 
 
-# --------------------------------------------------------------------------- identity switch inside a tracklet
+# --------------------------------------------------------------------------- identity switch inside a raw tracklet
 
 
 def switched_scene(switch, n=120, p_xy=(-100, -50), q_xy=(150, 0), seed=1):
@@ -449,7 +449,7 @@ def switched_scene(switch, n=120, p_xy=(-100, -50), q_xy=(150, 0), seed=1):
     sim.see(q, ["3", "5"])
     sim.see(p, ["0"], 0, switch)
     sim.see(q, ["0"], switch, n)
-    sim.tracklet("0", [(p, 0, switch), (q, switch, n)])  # camera 0: ONE tracklet follows P, then Q
+    sim.raw_tracklet("0", [(p, 0, switch), (q, switch, n)])  # camera 0: ONE raw tracklet follows P, then Q
     scene = sim.build()
     return scene, p, q
 
@@ -458,13 +458,13 @@ def switched_scene(switch, n=120, p_xy=(-100, -50), q_xy=(150, 0), seed=1):
 @pytest.mark.parametrize("switch", [60])
 def test_identity_switch_at_a_window_boundary_is_split_and_reassigned(switch):
     scene, p, q = switched_scene(switch)
-    tracklet = scene.tracklet_of(p, "0")
-    assert tracklet == scene.tracklet_of(q, "0"), "setup: one tracklet carries both people"
+    raw_tracklet = scene.raw_tracklet_of(p, "0")
+    assert raw_tracklet == scene.raw_tracklet_of(q, "0"), "setup: one tracklet carries both people"
     association = associate(scene.scene, RECIPE)
     labels = association.row_component(scene.scene)
     assert_pure(scene, labels)
     # split-and-reassign happened: the first half is with P's component, the second with Q's.
-    assert [e for e in association.switch_events if e["kind"] == "switch" and e["tracklet"] == tracklet]
+    assert [e for e in association.switch_events if e["kind"] == "switch" and e["tracklet"] == raw_tracklet]
     assert association.passes == 2
     first = labels[0][scene.rows(p, "0")]
     second = labels[0][scene.rows(q, "0")]
@@ -501,11 +501,11 @@ def test_identity_switch_inside_a_window_must_not_leave_wrong_person_detections(
 
 
 @needs_calibration
-def test_human_cut_splits_the_tracklet_into_two_atoms_that_find_their_own_people():
+def test_human_cut_splits_the_raw_tracklet_into_two_atoms_that_find_their_own_people():
     scene, p, q = switched_scene(60)
-    tracklet = scene.tracklet_of(p, "0")
-    plain = associate(scene.scene, RECIPE, max_passes=1)  # without refine: the switched tracklet cannot be placed
-    cut = associate(scene.scene, RECIPE, max_passes=1, cuts={tracklet: [3]})
+    raw_tracklet = scene.raw_tracklet_of(p, "0")
+    plain = associate(scene.scene, RECIPE, max_passes=1)  # without refine: the switched raw tracklet cannot be placed
+    cut = associate(scene.scene, RECIPE, max_passes=1, cuts={raw_tracklet: [3]})
     assert cut.atoms.count == plain.atoms.count + 1
     labels = cut.row_component(scene.scene)
     assert_pure(scene, labels)

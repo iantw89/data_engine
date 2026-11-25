@@ -46,9 +46,9 @@ def context(workspace, round_number=1):
 TIMES: dict[str, int] = {}
 
 
-def piece(name, *, cut=0.0, camera="0", t=None, place=(0.5, 0.5, 0.2), measured=True):
-    """A single-camera piece as the solve reports it (subject, the keys an answer binds, the border-cut share).
-    Every piece has its own detections (its own time, unless given)."""
+def tracklet(name, *, cut=0.0, camera="0", t=None, place=(0.5, 0.5, 0.2), measured=True):
+    """A single-camera tracklet as the solve reports it (subject, the keys an answer binds, the border-cut share).
+    Every tracklet has its own detections (its own time, unless given)."""
     t = TIMES.setdefault(name, 1000 + 10 * len(TIMES)) if t is None else TIMES.setdefault(name, t)
     detail = {"camera": camera, "detections": 40, "t": t, "reference_keys": [f"{camera}/{t}/0"],
               "member_keys": [f"{camera}/{t}/0", f"{camera}/{t + 5}/0"], "why": "single camera",
@@ -58,16 +58,16 @@ def piece(name, *, cut=0.0, camera="0", t=None, place=(0.5, 0.5, 0.2), measured=
     return {"subject": f"unassigned:{name}", "severity": 40.0, "detail": detail}
 
 
-def report(workspace, pieces, round_number=1):
-    workspace.db.report_unknowns("solve", "unassigned", pieces, round_number)
+def report(workspace, tracklets, round_number=1):
+    workspace.db.report_unknowns("solve", "unassigned", tracklets, round_number)
 
 
 def ask_and_answer(workspace, name, answer, round_number=1, **options):
-    """A reviewer answers the triage question about a piece; the answer is applied as the engine applies it."""
+    """A reviewer answers the triage question about a tracklet; the answer is applied as the engine applies it."""
     db = workspace.db
     unknown = next((u for u in db.unknowns(status=None, kind="unassigned") if u["subject"] == f"unassigned:{name}"), None)
     if unknown is None:
-        report(workspace, [u for u in db.unknowns(kind="unassigned")] + [piece(name, **options)], round_number)
+        report(workspace, [u for u in db.unknowns(kind="unassigned")] + [tracklet(name, **options)], round_number)
         unknown = next(u for u in db.unknowns(kind="unassigned") if u["subject"] == f"unassigned:{name}")
     task = next((t for t in db.tasks(status="open") if t["subject"] == unknown["subject"]), None)
     if task is None:
@@ -122,7 +122,7 @@ def test_the_audit_sample_is_reproducible_and_about_the_share(monkeypatch):
 
 # --------------------------------------------------------------------------- warm-up
 def test_the_rule_starts_only_after_the_warm_up_of_agreeing_answers(workspace):
-    report(workspace, [piece("a")])
+    report(workspace, [tracklet("a")])
     assert warm_up(workspace, 2)["state"] == "collecting"
     assert triage_rule.adopt(workspace.db, DATASET, 2, workspace.db.unknowns(kind="unassigned"))["closed"] == 0
     assert unknown_of(workspace, "a")["status"] == "open"
@@ -155,7 +155,7 @@ def test_the_recipe_asks_for_a_warm_up_that_bounds_the_error_at_five_percent(mon
 def test_a_closure_records_what_a_person_answer_records_as_a_machine_decision(workspace):
     warm_up(workspace)
     human = [c for c in workspace.db.constraints() if c["source"] == "human"][-1]
-    report(workspace, [piece("a")])
+    report(workspace, [tracklet("a")])
     before = {c["id"] for c in workspace.db.constraints()}
     result = triage_rule.adopt(workspace.db, DATASET, 2, workspace.db.unknowns(kind="unassigned"))
     assert result["closed"] == 1
@@ -163,7 +163,7 @@ def test_a_closure_records_what_a_person_answer_records_as_a_machine_decision(wo
     assert len(new) == 1, "one record; nothing is joined, split or rejected"
     closure = new[0]
     assert closure["kind"] == human["kind"] == "undeterminable"
-    assert closure["a"] == piece("a")["detail"]["member_keys"] and closure["b"] == []
+    assert closure["a"] == tracklet("a")["detail"]["member_keys"] and closure["b"] == []
     assert closure["detail"]["reason"] == human["detail"]["reason"] == "single_view_person"
     assert closure["source"] == "machine:triage_rule:v1" != human["source"] and closure["task_id"] is None
     assert closure["detail"]["rule"] == "triage_rule" and closure["detail"]["unknown"] == "unassigned:a"
@@ -174,22 +174,22 @@ def test_a_closure_records_what_a_person_answer_records_as_a_machine_decision(wo
 
 def test_the_solve_takes_a_closure_as_it_takes_the_human_answer_and_no_stage_goes_out_of_date(workspace):
     warm_up(workspace)
-    report(workspace, [piece("a")])
+    report(workspace, [tracklet("a")])
     engine = Engine(workspace)
     digest = engine._constraint_digest(("undeterminable", "same"))
     triage_rule.adopt(workspace.db, DATASET, 2, workspace.db.unknowns(kind="unassigned"))
     assert engine._constraint_digest(("undeterminable", "same")) == digest, "it closes a question; no label depends on it"
     scene = Scene(None, [], np.zeros((10, 0), np.int32), np.arange(10) / 10.0, 0.3)
     _, info = solve_stage.load_constraints(context(workspace), scene)
-    assert set(piece("a")["detail"]["member_keys"]) <= info["resolved_keys"], "the piece is not asked about again"
+    assert set(tracklet("a")["detail"]["member_keys"]) <= info["resolved_keys"], "the piece is not asked about again"
     workspace.db.report_unknowns("solve", "unassigned", [], 3)  # the next solve no longer reports it
     assert unknown_of(workspace, "a")["resolution"] == "machine:triage_rule:v1", "and it stays the rule's closure"
 
 
 def test_what_the_rule_leaves_to_people(workspace):
     warm_up(workspace)
-    report(workspace, [piece("plain"), piece("cut", cut=0.5), piece("audit-1"), piece("unmeasured", measured=False),
-                       piece("barely-cut", cut=0.2), {"subject": "unassigned:short:0", "severity": 9.0,
+    report(workspace, [tracklet("plain"), tracklet("cut", cut=0.5), tracklet("audit-1"), tracklet("unmeasured", measured=False),
+                       tracklet("barely-cut", cut=0.2), {"subject": "unassigned:short:0", "severity": 9.0,
                                                       "detail": {"camera": "0", "detections": 9, "policy_question": True, "why": "w"}}])
     ask_and_answer(workspace, "asked", UNSURE, t=70)  # a person answered it: never the rule's
     result = triage_rule.adopt(workspace.db, DATASET, 2, workspace.db.unknowns(kind="unassigned"))
@@ -202,7 +202,7 @@ def test_what_the_rule_leaves_to_people(workspace):
 
 def test_the_tasks_stage_closes_asks_the_audits_and_withdraws_what_it_closed(workspace):
     warm_up(workspace)
-    report(workspace, [piece("a"), piece("b"), piece("audit-1"), piece("cut", cut=1.0)])
+    report(workspace, [tracklet("a"), tracklet("b"), tracklet("audit-1"), tracklet("cut", cut=1.0)])
     db = workspace.db
     asked_before = db.add_task("detection_triage", "unassigned:a", {"ui": "reference_candidates", "title": "t"}, priority=1.0,
                                round_number=1, unknown_ids=[unknown_of(workspace, "a")["id"]])
@@ -220,14 +220,14 @@ def test_the_tasks_stage_closes_asks_the_audits_and_withdraws_what_it_closed(wor
 
 
 # --------------------------------------------------------------------------- audit
-def adopting_round(workspace, pieces, round_number):
-    report(workspace, [u for u in workspace.db.unknowns(kind="unassigned")] + pieces, round_number)
+def adopting_round(workspace, tracklets, round_number):
+    report(workspace, [u for u in workspace.db.unknowns(kind="unassigned")] + tracklets, round_number)
     return stage_tasks.run(context(workspace, round_number))
 
 
 def test_a_passed_audit_keeps_the_rule_and_vouches_for_what_was_closed(workspace):
     warm_up(workspace)
-    adopting_round(workspace, [piece("a"), piece("audit-1")], 2)
+    adopting_round(workspace, [tracklet("a"), tracklet("audit-1")], 2)
     ask_and_answer(workspace, "audit-1", PERSON, 2)
     found = triage_rule.review(workspace, 3)
     assert found["state"] == "adopting" and len(found["audits"]["passed"]) == 1 and len(closures(workspace)) == 1
@@ -236,11 +236,11 @@ def test_a_passed_audit_keeps_the_rule_and_vouches_for_what_was_closed(workspace
 @pytest.mark.parametrize("answer, said", [(NOT_PERSON, "not_person"), (UNSURE, "undecided")])
 def test_a_failed_audit_suspends_the_rule_and_reopens_what_it_closed_since_the_last_passed_one(workspace, answer, said):
     warm_up(workspace)
-    adopting_round(workspace, [piece("old-1"), piece("old-2"), piece("audit-old")], 2)
+    adopting_round(workspace, [tracklet("old-1"), tracklet("old-2"), tracklet("audit-old")], 2)
     ask_and_answer(workspace, "audit-old", PERSON, 2)
     assert triage_rule.review(workspace, 3)["state"] == "adopting"
-    adopting_round(workspace, [piece("far", camera="1"), piece("near", place=(0.52, 0.5, 0.2), t=300),
-                               piece("nearer", place=(0.51, 0.5, 0.2), t=200), piece("audit-new", place=(0.5, 0.5, 0.2), t=190)], 3)
+    adopting_round(workspace, [tracklet("far", camera="1"), tracklet("near", place=(0.52, 0.5, 0.2), t=300),
+                               tracklet("nearer", place=(0.51, 0.5, 0.2), t=200), tracklet("audit-new", place=(0.5, 0.5, 0.2), t=190)], 3)
     assert len(closures(workspace)) == 5
     ask_and_answer(workspace, "audit-new", answer, 3)
     found = triage_rule.review(workspace, 4)
@@ -259,7 +259,7 @@ def test_a_failed_audit_suspends_the_rule_and_reopens_what_it_closed_since_the_l
     summary = triage_rule.summary(workspace.db)
     assert summary["state"] == "suspended" and summary["suspended_by"]["reopened"] == 3 and summary["waiting_reopened"] == 3
     # suspended: it decides nothing, and the questions it had closed are asked again, nearest first
-    result = adopting_round(workspace, [piece("later")], 4)
+    result = adopting_round(workspace, [tracklet("later")], 4)
     assert result.metrics["triage_rule"]["closed"] == 0 and unknown_of(workspace, "later")["status"] == "open"
     tasks = [task for task in workspace.db.tasks(status="open") if task["round"] == 4]
     reopened = [task for task in tasks if task["payload"]["unknown"].get("reopened")]
@@ -270,7 +270,7 @@ def test_a_failed_audit_suspends_the_rule_and_reopens_what_it_closed_since_the_l
 
 def test_without_a_passed_audit_everything_the_rule_closed_is_reopened(workspace):
     warm_up(workspace)
-    adopting_round(workspace, [piece("a"), piece("b"), piece("audit-1")], 2)
+    adopting_round(workspace, [tracklet("a"), tracklet("b"), tracklet("audit-1")], 2)
     ask_and_answer(workspace, "audit-1", NOT_PERSON, 2)
     assert triage_rule.review(workspace, 3)["state"] == "suspended" and closures(workspace) == []
     assert unknown_of(workspace, "a")["status"] == unknown_of(workspace, "b")["status"] == "open"
@@ -278,15 +278,15 @@ def test_without_a_passed_audit_everything_the_rule_closed_is_reopened(workspace
 
 def test_not_a_person_to_any_question_of_the_class_suspends_the_rule(workspace):
     warm_up(workspace)
-    adopting_round(workspace, [piece("a"), piece("cut", cut=1.0)], 2)
-    ask_and_answer(workspace, "cut", NOT_PERSON, 2)  # a piece the rule leaves to people is still its evidence
+    adopting_round(workspace, [tracklet("a"), tracklet("cut", cut=1.0)], 2)
+    ask_and_answer(workspace, "cut", NOT_PERSON, 2)  # a tracklet the rule leaves to people is still its evidence
     found = triage_rule.review(workspace, 3)
     assert found["state"] == "suspended" and found["agreeing_in_a_row"] == 0 and closures(workspace) == []
 
 
 def test_resume_is_an_operator_decision_and_needs_the_warm_up_again(workspace):
     warm_up(workspace)
-    adopting_round(workspace, [piece("a"), piece("audit-1")], 2)
+    adopting_round(workspace, [tracklet("a"), tracklet("audit-1")], 2)
     ask_and_answer(workspace, "audit-1", NOT_PERSON, 2)
     triage_rule.review(workspace, 3)
     assert triage_rule.resume(workspace).startswith("resumed")
@@ -299,7 +299,7 @@ def test_resume_is_an_operator_decision_and_needs_the_warm_up_again(workspace):
 
 def test_revoke_switches_the_rule_off_and_reopens_everything(workspace):
     warm_up(workspace)
-    adopting_round(workspace, [piece("a"), piece("b")], 2)
+    adopting_round(workspace, [tracklet("a"), tracklet("b")], 2)
     assert triage_rule.revoke(workspace) == "revoked: 2 question(s) the rule had closed are open again"
     assert closures(workspace) == [] and len(closures(workspace, active_only=False)) == 2
     assert unknown_of(workspace, "a")["status"] == "open"
@@ -308,10 +308,10 @@ def test_revoke_switches_the_rule_off_and_reopens_everything(workspace):
 
 
 # --------------------------------------------------------------------------- a human answer always wins
-def test_a_human_answer_about_a_closed_piece_withdraws_the_closure(workspace):
+def test_a_human_answer_about_a_closed_tracklet_withdraws_the_closure(workspace):
     warm_up(workspace)
-    adopting_round(workspace, [piece("a"), piece("b")], 2)
-    key = piece("a")["detail"]["member_keys"][0]
+    adopting_round(workspace, [tracklet("a"), tracklet("b")], 2)
+    key = tracklet("a")["detail"]["member_keys"][0]
     said = workspace.db.add_constraint("different", [key], ["1/5/0"], source="human", round_number=3, task_id=None,
                                        detail={"image_flag": "other_person"})
     found = triage_rule.review(workspace, 3)
@@ -319,23 +319,23 @@ def test_a_human_answer_about_a_closed_piece_withdraws_the_closure(workspace):
     assert {c["detail"]["unknown"] for c in closures(workspace)} == {"unassigned:b"}
     gone = next(c for c in closures(workspace, active_only=False) if not c["active"])
     assert gone["superseded_by"] == said and unknown_of(workspace, "a")["status"] == "open"
-    report(workspace, [piece("a")], 3)
+    report(workspace, [tracklet("a")], 3)
     assert triage_rule.adopt(workspace.db, DATASET, 3, workspace.db.unknowns(kind="unassigned"))["closed"] == 0, \
         "a piece a person spoke about is not closed by the rule again"
 
 
-def test_a_human_not_a_person_about_a_closed_piece_suspends_the_rule(workspace):
+def test_a_human_not_a_person_about_a_closed_tracklet_suspends_the_rule(workspace):
     warm_up(workspace)
-    adopting_round(workspace, [piece("a"), piece("b")], 2)
-    workspace.db.add_constraint("not_person", [piece("a")["detail"]["member_keys"][1]], None, source="human", round_number=3)
+    adopting_round(workspace, [tracklet("a"), tracklet("b")], 2)
+    workspace.db.add_constraint("not_person", [tracklet("a")["detail"]["member_keys"][1]], None, source="human", round_number=3)
     assert triage_rule.review(workspace, 3)["state"] == "suspended" and closures(workspace) == []
 
 
 def test_what_reviewers_said_before_a_closure_does_not_withdraw_it(workspace):
     warm_up(workspace)
-    key = piece("a")["detail"]["member_keys"][0]
+    key = tracklet("a")["detail"]["member_keys"][0]
     workspace.db.add_constraint("different", [key], ["1/5/0"], source="human", round_number=1)
-    adopting_round(workspace, [piece("a")], 2)
+    adopting_round(workspace, [tracklet("a")], 2)
     triage_rule.review(workspace, 3)
     assert len(closures(workspace)) == 1
 
@@ -349,19 +349,19 @@ def test_what_the_rule_closed_is_never_a_training_label():
     boxes = np.tile(np.array([500.0, 300.0, 600.0, 600.0, 0.9], np.float32), (40, 1))
     points = np.zeros((40, 17, 3), np.float32)
     points[:, :, 0], points[:, :, 1], points[:, :, 2] = 550.0, np.linspace(305, 595, 17), 0.9
-    tracklet = np.where(t < 20, 7, 8).astype(np.int32)  # two single-camera pieces
+    raw_tracklet = np.where(t < 20, 7, 8).astype(np.int32)  # two single-camera tracklets
     camera = CameraScene(0, "0", None, CameraDetections("0", 40, start, boxes, points, np.ones(40, bool)), np.ones(40, bool),
-                         tracklet, t, start.copy(), np.arange(40))
+                         raw_tracklet, t, start.copy(), np.arange(40))
     scene = Scene(SimpleNamespace(dataset=SimpleNamespace(cameras={"0": SimpleNamespace(width=1920, height=1080)})),
                   [camera], np.zeros((40, 1), np.int32), t / 10.0, 0.3)
     closed = sample.rule_closed_rows(scene, {"0/5/0", "9/9/9"})
     assert closed[0].tolist() == list(range(20)), "every detection of the closed piece, and only that piece"
-    # even if a later solution gave those detections an identity, the sample leaves them out
-    identity = [np.zeros(40, np.int64)]
+    # even if a later solution gave those detections a linked track, the sample leaves them out
+    linked_track = [np.zeros(40, np.int64)]
     recipe = {**RECIPE["reid_finetune"], "step_frames": 1}
-    picked = sample.choose(scene, identity, np.zeros(40, np.int64), t, recipe, exclude=sample.merge_rows({0: np.array([30])}, closed))
+    picked = sample.choose(scene, linked_track, np.zeros(40, np.int64), t, recipe, exclude=sample.merge_rows({0: np.array([30])}, closed))
     assert sorted(picked.picked[:, 1].tolist()) == [row for row in range(20, 40) if row != 30]
-    # and without an identity nothing is ever picked (single-camera pieces have none)
+    # and without a linked track nothing is ever picked (single-camera tracklets have none)
     assert len(sample.choose(scene, [np.full(40, -1, np.int64)], np.zeros(0, np.int64), np.zeros(0, np.int64), recipe).picked) == 0
 
 
@@ -382,7 +382,7 @@ def test_the_command_line_shows_and_changes_the_rule(workspace, monkeypatch, cap
 
     monkeypatch.setattr(cli, "_site", lambda: workspace.site)
     warm_up(workspace)
-    adopting_round(workspace, [piece("a")], 2)
+    adopting_round(workspace, [tracklet("a")], 2)
     assert cli.main(["triage-rule", DATASET]) == cli.OK
     out = capsys.readouterr().out
     assert "adopting" in out and "closed:    1 unknowns" in out and "3 reviewer answers 'a person' in a row" in out

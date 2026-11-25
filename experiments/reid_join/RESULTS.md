@@ -21,10 +21,10 @@ through a read-only backup). Nothing in `RECIPE` is switched on, recovery stayed
   (17% fewer) and rule in 95 tiles instead of 212 (55% fewer).
 * **golden, the model the engine trained itself (not g0):** 3 joins of its 27 tracks, all right (9 would be
   needed; only 7 same-person pairs of tracks are never tracked at the same time). The rule's own procedure on
-  finer units cut with the reference: a person's minutes 115 joins of 140 needed, tracklets 243 of 544 - **no
+  finer units cut with the reference: a person's minutes 115 joins of 140 needed, raw tracklets 243 of 544 - **no
   wrong join, no group that mixes two people**, on the whole recording and on its second half.
 * **The recording's model alone is not safe, and 0.7 is close to the edge.** Without the generic model the rule
-  joins golden's persons 14 and 16 (tracklets). The generic model puts tracklets of that pair at up to 0.68. The
+  joins golden's persons 14 and 16 (raw tracklets). The generic model puts raw tracklets of that pair at up to 0.68. The
   proposed `generic_min` is therefore **0.75**, not 0.7: on felix it costs no join, on golden's units 7% of them.
 * **On felix as it stands the rule has nothing left to do** (the owner made every join it would make); it would go
   straight to "adopting" there (99 pairs it would join were ruled in by the owner, none ruled out). Its use is the
@@ -68,7 +68,7 @@ directly or through other joins - is never made.
   `reid_join.adopt` (record the joins). A recorded join is `same(crops of the one group, crops of the other)`,
   source `machine:reid_join:v1`, never `human`, keyed by detection keys, with the two similarities, the thresholds
   and the least alike pair in its detail.
-* The solve reads it as an identity link of its own kind (`Constraints.machine_across`, not `same`): made after
+* The solve reads it as a track link of its own kind (`Constraints.machine_across`, not `same`): made after
   every human answer, and only where no "different" and no measured position stands against it. What it cannot
   make is neither a held answer nor a question: it is reported (`Links.machine_held`, `solve.json`), and the rule
   withdraws that join at the next round and leaves its tracks to people.
@@ -128,7 +128,7 @@ rule out what is known to be someone else, leave the rest), until nobody is left
 | with the rule and its audit | 88 | 781 | 100 |
 
 The rule takes over more than half of the ruling-in and a sixth of the screens: most screens are not spent on
-joining but on the one screen per person and per loose piece on which nothing is added.
+joining but on the one screen per person and per loose tracklet on which nothing is added.
 
 **Thresholds** (no audit, from the state before the screens; wrong joins in every cell: 0):
 
@@ -172,10 +172,10 @@ them at all.)
 
 **The rule's own procedure on finer units** cut with the reference (pure by construction; vectors of every
 labelled detection, up to 24 per unit): a person's minute, 157 units, 140 joins needed, never two units of one
-minute; the adopted tracker's tracklets with a clear majority person, 561 units, 544 joins needed, never two
-tracklets less than 10 s apart.
+minute; the adopted tracker's raw tracklets with a clear majority person, 561 units, 544 joins needed, never two
+raw tracklets less than 10 s apart.
 
-| recording_min | generic_min | minutes: joins | wrong | tracklets: joins | wrong | groups that mix two people |
+| recording_min | generic_min | minutes: joins | wrong | raw tracklets: joins | wrong | groups that mix two people |
 |---|---|---|---|---|---|---|
 | 0.95 | none | 130 | 0 | 311 | 1 (persons 14, 16) | 1 |
 | 0.95 | 0.6 | 128 | 0 | 287 | 1 (14, 16) | 1 |
@@ -191,7 +191,7 @@ tracklets less than 10 s apart.
 
 Second half only (units after t = 3054), at 0.95 / 0.75: 21 and 30 joins, none wrong. Every pair of units of
 different people that the recording's model puts at 0.9 or more is persons 14 and 16 (6 pairs of minutes, 13 of
-tracklets); the generic model gives those at 0.95 or more 0.43 to 0.61 (minutes) and 0.08 to 0.68 (tracklets).
+raw tracklets); the generic model gives those at 0.95 or more 0.43 to 0.61 (minutes) and 0.08 to 0.68 (raw tracklets).
 So the generic model is what keeps the two apart, and 0.7 is 0.02 above the worst case: **0.75** leaves a
 margin and costs 9 of 124 and 18 of 261 joins here, none on felix.
 
@@ -207,27 +207,27 @@ from all three):
 | | round 8 (as copied) | round 9: the rule on | round 11: a reviewer contradicts a join |
 |---|---|---|---|
 | joins of the rule in force | - | 3 | 0 (3 withdrawn) |
-| identity links the solve made from them / could not make | - | 7 / 0 | - |
-| identities in the solution | 29 | 25 | 28 |
-| identities of reference person 8 | 4 | 1 (2,677 labelled detections, 99.96% person 8) | 4 |
+| track links the solve made from them / could not make | - | 7 / 0 | - |
+| linked tracks in the solution | 29 | 25 | 28 |
+| linked tracks of reference person 8 | 4 | 1 (2,677 labelled detections, 99.96% person 8) | 4 |
 | fragments per person | 1.59 | 1.47 | 1.65 |
-| identities that mix people / impure observations | 4 / 50 | 4 / 43 | 4 / 43 |
+| linked tracks that mix people / impure observations | 4 / 50 | 4 / 43 | 4 / 43 |
 | pair precision / recall (simultaneous, across cameras) | 0.9980 / 0.902 | 0.9984 / 0.9004 | 0.9984 / 0.9004 |
 | coverage | 0.9694 | 0.9673 | 0.9673 |
 | open questions (of them identity links) | 77 (15) | 81 (12) | 84 (15) |
 
 * **Round 9** (`replay_golden.py round`). At the round's start the rule recorded three joins - tracks 470 + 553
   (0.998 / 0.927), 6 + 769 (0.997 / 0.884), then the two pairs (0.995 / 0.766) - as `machine:reid_join:v1`. The
-  solve made seven identity links from them (a join names several pieces), held none, and nobody was asked
-  anything about them: reference person 8 is one identity instead of four. The new round's index was built by the
+  solve made seven track links from them (a join names several tracklets), held none, and nobody was asked
+  anything about them: reference person 8 is one linked track instead of four. The new round's index was built by the
   solve with the generic vectors, and shows the four tracks as one.
 * **Round 11** (`replay_golden.py contradict`) is also the control. A "different" as a person review records it,
   between two crops of what had been tracks 470 and 553 - by then inside ONE track. At the round's start the rule,
   looking at the joins on the index they were made on, found the contradiction, withdrew all three joins of that
   person (kept, inactive, with the reason "a reviewer said two of the tracks it joined are different people";
   nothing says which of the three was wrong) and suspended itself. The solve made no machine link; the person is
-  four identities again and the "different" stands. Every score that does not count identities is the same in
-  rounds 9 and 11: the joins changed nothing but the three identities they merged (and three identity-link
+  four linked tracks again and the "different" stands. Every score that does not count linked tracks is the same in
+  rounds 9 and 11: the joins changed nothing but the three linked tracks they merged (and three identity-link
   questions fewer).
 * Found and fixed on the way: with no warm-up the rule failed at its first review; a "different" inside a track
   that a solve had already merged was not seen as a contradiction (the first contradiction round, stopped, ran
@@ -276,7 +276,7 @@ from all three):
 ## 8. Cuts: what a question "this track may hold two people" would need (not built)
 
 CHECK.md: the lowest similarity between what comes before and what comes after a point in a track finds 10 of 12
-mixed tracklets on golden's unseen half at 3 false alarms (fine-tuned model; the generic model 1 of 12), and 21 of
+mixed raw tracklets on golden's unseen half at 3 false alarms (fine-tuned model; the generic model 1 of 12), and 21 of
 the 30 crops the owner flagged as "someone else" on felix lie below the 1% point of the unflagged crops. That is a
 reason to ask, not to cut. A question type for it would need:
 
@@ -292,8 +292,8 @@ reason to ask, not to cut. A question type for it would need:
 * **Which tracks to ask about:** those below a threshold set on the recording's own distribution (the 1% point of
   tracks nobody flagged), most detections at stake first; never a track a reviewer has already confirmed on a
   person's page.
-* **What it must not do:** cut by itself. A track that mixes two people is rare (golden: 12 of 267 tracklets, 4
-  mixed identities after the solve), the false alarms are of the same order as the hits, and a wrong cut costs a
+* **What it must not do:** cut by itself. A track that mixes two people is rare (golden: 12 of 267 raw tracklets, 4
+  mixed linked tracks after the solve), the false alarms are of the same order as the hits, and a wrong cut costs a
   reviewer's join to repair.
 * **Its evidence:** as for the join rule - the share of asked tracks a reviewer cuts, per recording, before
   anything more is built on the score.

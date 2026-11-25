@@ -178,7 +178,7 @@ def main() -> None:
                 return "unknown"
             return "same" if person_of[later] == person_of[earlier] else "different"
     else:
-        final_identity = np.asarray(last.identity_of_label)
+        final_identity = np.asarray(last.linked_track_of_label)
         summaries = {x.label: x for x in last.summaries if x is not None}
         spans: dict[int, list[tuple[int, int]]] = {}
         for label, summary in summaries.items():
@@ -203,7 +203,7 @@ def main() -> None:
             return "different" if together[(x, y)] else "unknown"
 
     def eligible_identities(solved) -> int:
-        return len({int(solved.identity_of_label[s.label]) for s in solved.summaries if s is not None and s.n_measured >= 5})
+        return len({int(solved.linked_track_of_label[s.label]) for s in solved.summaries if s is not None and s.n_measured >= 5})
 
     def verdicts(question) -> list[str] | None:
         detail = question["detail"]
@@ -216,7 +216,7 @@ def main() -> None:
         if policy.startswith("random"):
             rng = random.Random(int(policy.split(":")[1]) + len(questions))
             return {q["subject"]: rng.random() for q in questions}
-        identity = solved.identity_of_label
+        identity = solved.linked_track_of_label
         ends = {end["component"]: end for end in solved.links.open_ends if end["end"] == "start"}
         feasible, severity = {}, {}
         for q in questions:

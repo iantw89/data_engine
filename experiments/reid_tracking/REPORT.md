@@ -8,17 +8,17 @@ this directory; outputs in `C:\data_engine_data\_scratch\reid_tracking`.
 
 ## Short answers
 
-* **Tracklets.** With BoT-SORT's own gate (`proximity_thresh` 0.5: appearance only re-orders candidates that already
+* **Raw tracklets.** With BoT-SORT's own gate (`proximity_thresh` 0.5: appearance only re-orders candidates that already
   overlap the predicted box by half) appearance changes little. With the gate widened to IoU >= 0.1 it removes a
-  good part of the tracklets that mix people: generic model 44 -> 26 mixed tracklets over the two scored windows (the
-  setting chosen on one window and confirmed on the other), fine-tuned model 44 -> 24, with the number of tracklets
+  good part of the raw tracklets that mix people: generic model 44 -> 26 mixed raw tracklets over the two scored windows (the
+  setting chosen on one window and confirmed on the other), fine-tuned model 44 -> 24, with the number of raw tracklets
   unchanged within 3%. After the engine's own solve the gain is modest and is in the joining, not the purity:
-  28 -> 26 identities for 17 people, 84 -> 77 open questions, pair recall 0.900 -> 0.933, mixed identities 4 -> 3,
+  28 -> 26 linked tracks for 17 people, 84 -> 77 open questions, pair recall 0.900 -> 0.933, mixed linked tracks 4 -> 3,
   impure observations 43 -> 35 of 61,467; a control without appearance left the solve where it was (section 4).
   **Recommendation: adopt, after one confirming run on felix**, with the generic model on crops with the other
   people blanked, `with_reid`, `proximity_thresh` 0.1, `appearance_thresh` 0.7. The price is an embedding pass over
   every kept detection (about 80 minutes for an hour of recording) and a tracker-policy change in cvat_labeling.
-  The fine-tuned model is purer still at tracklet level but ends about where the generic one does after the solve:
+  The fine-tuned model is purer still at raw tracklet level but ends about where the generic one does after the solve:
   not worth a second tracklet pass by itself.
 * **Autofit.** Leave off. At Autofit's own `proximity_thresh` (6.0) the vectors change nothing (identical assignments
   for all 132,680 detections of the window with the generic model; 8 rows with the fine-tuned one). With the gate
@@ -56,7 +56,7 @@ seven cameras (`tracklets.py check`).
 to engine detections, 89 person-camera pairs. "first": sync t < 2400 (24,624 observations, 86 pairs; seen by `g0`);
 "second": t >= 3054, tracker started there (30,057 observations, 74 pairs; not seen by `g0`); "full": all of it.
 
-**Measures.** For the raw tracker ids and for the tracklets after the engine's over-splitting. *mixed*: units with
+**Measures.** For the raw tracker ids and for the raw tracklets after the engine's over-splitting. *mixed*: units with
 three or more observations of a person who is not the unit's majority. *impure*: those observations. *frag/pair*:
 units a person's observations lie in, per person and camera. *breaks/min*: (fragments - pairs) per minute of
 reference observations. *switch/min*: changes of unit along a person's observations in time.
@@ -79,11 +79,11 @@ generic model (2.6% -> 1.9% wrong); the fine-tuned model is as good on the half 
 BoT-SORT's default `appearance_thresh` 0.8 means cosine similarity >= 0.6: with the generic model 15% of the true
 continuations fall below it.
 
-## 3. Tracklets
+## 3. Raw tracklets
 
 ### The adopted tracker, and re-id at BoT-SORT's default gate
 
-| variant | ids | frag/pair | breaks/min | switch/min | mixed ids | impure | coverage | tracklets | frag/pair | breaks/min | mixed tracklets | impure |
+| variant | ids | frag/pair | breaks/min | switch/min | mixed ids | impure | coverage | raw tracklets | frag/pair | breaks/min | mixed raw tracklets | impure |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | adopted, full | 491 | 7.08 | 1.076 | 1.354 | 71 | 4935 | 0.9818 | 808 | 10.01 | 1.595 | 44 | 1845 |
 | general_blank, full | 512 | 7.18 | 1.093 | 1.318 | 63 | 3647 | 0.9821 | 810 | 9.96 | 1.584 | 43 | 1684 |
@@ -96,17 +96,17 @@ continuations fall below it.
 | general_blank, first | 272 | 3.85 | 1.214 | 1.477 | 29 | 1037 | 0.9834 | 402 | 5.09 | 1.744 | 22 | 265 |
 | g0_blank, first | 272 | 3.80 | 1.194 | 1.442 | 30 | 1137 | 0.9835 | 401 | 5.06 | 1.729 | 22 | 345 |
 
-(ids and tracklets: those that hold reference observations.) The raw tracker ids get purer (impure -26% to -38%
-over the recording); the engine's over-splitting already removes most of that difference (mixed tracklets 44 -> 43 /
+(ids and raw tracklets: those that hold reference observations.) The raw tracker ids get purer (impure -26% to -38%
+over the recording); the engine's over-splitting already removes most of that difference (mixed raw tracklets 44 -> 43 /
 39). Fragmentation does not change: appearance does not make this tracker hold on to people longer.
 
 ### How far from the predicted box it may match, and how alike it has to look
 
-Tracklets after over-splitting; each window separately and their sum (`tracklets.py grid`). `prox` is
+Raw tracklets after over-splitting; each window separately and their sum (`tracklets.py grid`). `prox` is
 `proximity_thresh` (appearance is used for IoU >= 1 - prox; 0.0 means anywhere), `app` is `appearance_thresh`
 (cosine similarity >= 2 * app - 1).
 
-| vectors | setting | first: mixed | impure | frag/pair | second: mixed | impure | frag/pair | both: mixed | impure | tracklets |
+| vectors | setting | first: mixed | impure | frag/pair | second: mixed | impure | frag/pair | both: mixed | impure | raw tracklets |
 |---|---|---|---|---|---|---|---|---|---|---|
 | none (adopted) | - | 24 | 262 | 5.21 | 20 | 862 | 5.57 | 44 | 1124 | 782 |
 | general_blank | prox 0.5, app 0.9 | 24 | 270 | 5.21 | 22 | 758 | 5.49 | 46 | 1028 | 783 |
@@ -134,24 +134,24 @@ Tracklets after over-splitting; each window separately and their sum (`tracklets
 | g0_blank | prox 0.0, app 0.8 | 9 | 192 | 5.42 | 8 | 175 | 5.70 | 17 | 367 | 832 |
 | g0_blank | prox 0.0, app 0.7 | 7 | 97 | 6.10 | 6 | 266 | 6.68 | 13 | 363 | 959 |
 
-* **Generic model.** One cell stands out (prox 0.1, app 0.7: mixed 44 -> 26, impure 1124 -> 663, tracklets +2%). It
+* **Generic model.** One cell stands out (prox 0.1, app 0.7: mixed 44 -> 26, impure 1124 -> 663, raw tracklets +2%). It
   is the best cell on the first window among those that keep fragmentation, and the second window - not used for
   the choice - confirms it (20 -> 9 mixed, 862 -> 427 impure). Its neighbours are weaker (36 to 43 mixed) and move
   in opposite directions on the two windows (prox 0.3, app 0.8: 456 impure on the first window, worse than no
   re-id; 393 on the second, half of it): a single slide onto a neighbour is hundreds of impure observations, and
   which slides happen changes with any setting. With no spatial gate at all (prox 0.0) and a loose appearance gate
-  the tracker joins anybody who looks alike and the over-splitting then cuts everything apart (1,365 tracklets).
+  the tracker joins anybody who looks alike and the over-splitting then cuts everything apart (1,365 raw tracklets).
 * **Fine-tuned model.** The gain is larger and does not depend on the cell: every setting with prox 0.1 gives 24 to
-  26 mixed tracklets (44 without), on the half it has not seen 9 to 12 (20 without), with the same number of
-  tracklets. With no spatial gate and app 0.9 it is purer still (18) at no cost in fragments.
+  26 mixed raw tracklets (44 without), on the half it has not seen 9 to 12 (20 without), with the same number of
+  raw tracklets. With no spatial gate and app 0.9 it is purer still (18) at no cost in fragments.
 
 ### The three thresholds of the 2026-11-10 sweep
 
-`track_buffer` (300, 3600) and `new_track_thresh` (0.45) change nothing with or without appearance (mixed tracklets
+`track_buffer` (300, 3600) and `new_track_thresh` (0.45) change nothing with or without appearance (mixed raw tracklets
 over both windows 45 / 44 / 44 without; 41 / 41 / 42 with the generic set at the default gate). A stricter
-`match_thresh` adds tracklets (0.8: 941 instead of 782) and, with the widened gate, purer raw ids:
+`match_thresh` adds raw tracklets (0.8: 941 instead of 782) and, with the widened gate, purer raw ids:
 
-| vectors | setting | both windows: mixed tracklets | impure | tracklets |
+| vectors | setting | both windows: mixed raw tracklets | impure | raw tracklets |
 |---|---|---|---|---|
 | none | match 0.8 | 40 | 1017 | 941 |
 | none | match 0.9 | 42 | 1307 | 820 |
@@ -165,10 +165,10 @@ Nothing here argues for moving the three adopted thresholds.
 ## 4. What reaches the solve
 
 The engine's own solve (`data-engine run --force autofit solve --until solve`) on a scratch copy of golden with a
-variant's tracklets put in (`solve_check.py`; the association state removed each time; recovery held). Identity-level
+variant's raw tracklets put in (`solve_check.py`; the association state removed each time; recovery held). Linked-track-level
 scores against the reference over the whole recording:
 
-| tracklets from | tracklets | pieces | components | identities | open questions | mixed identities | impure | fragments/person | pair precision | pair recall | coverage |
+| raw tracklets from | raw tracklets | tracklets | components | linked tracks | open questions | mixed linked tracks | impure | fragments/person | pair precision | pair recall | coverage |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | adopted | 993 | 2322 | 1234 | 28 | 84 | 4 | 43 | 1.65 | 0.99840 | 0.9004 | 0.9673 |
 | control: adopted with `track_buffer` 3600, no appearance | 998 | 2326 | 1238 | 28 | 85 | 4 | 43 | 1.65 | 0.99840 | 0.9004 | 0.9673 |
@@ -177,22 +177,22 @@ scores against the reference over the whole recording:
 | g0_blank, default gate | 1039 | 2374 | 1305 | 25 | 82 | 3 | 38 | 1.47 | 0.99834 | 0.9304 | 0.9669 |
 | g0_blank, prox 0.1, app 0.7 | 1084 | 2522 | 1440 | 25 | 77 | 3 | 36 | 1.47 | 0.99834 | 0.9500 | 0.9747 |
 
-Second half only (the half `g0` has not seen): mixed identities 2 / 3 / 2 / 2 / 2 and impure 21 / 26 / 23 / 22 / 20
+Second half only (the half `g0` has not seen): mixed linked tracks 2 / 3 / 2 / 2 / 2 and impure 21 / 26 / 23 / 22 / 20
 in the order adopted, general default, general prox 0.1, g0 default, g0 prox 0.1 - no gain in purity there.
 Open questions by kind, adopted -> general prox 0.1 -> g0 prox 0.1: association 16 -> 10 -> 7, identity link 15 ->
 14 -> 12, unassigned 50 -> 52 -> 55, pose ownership 2 -> 0 -> 1, identity swap 0 -> 0 -> 1.
 
-The control (the adopted tracker with one unrelated setting changed: five more tracklets, the same purity) gives the
-same identities and the same scores, and one more question: the solve does not move by itself, so the differences
-of the re-id rows come from the tracklets. It is a weak control, though - its tracklets differ far less than any
-re-id variant's (36 to 91 more tracklets).
+The control (the adopted tracker with one unrelated setting changed: five more raw tracklets, the same purity) gives the
+same linked tracks and the same scores, and one more question: the solve does not move by itself, so the differences
+of the re-id rows come from the raw tracklets. It is a weak control, though - its raw tracklets differ far less than any
+re-id variant's (36 to 91 more raw tracklets).
 
-What the purer tracklets buy after the solve: two or three identities fewer for 17 people (28 -> 25 / 26), fewer
+What the purer raw tracklets buy after the solve: two or three linked tracks fewer for 17 people (28 -> 25 / 26), fewer
 fragments per person (1.65 -> 1.47 / 1.53), pair recall 0.90 -> 0.93 to 0.95, and with the widened gate seven
-questions fewer (association 16 -> 7 / 10). Purity is about the same (4 -> 3 mixed identities; 43 -> 35 to 41
+questions fewer (association 16 -> 7 / 10). Purity is about the same (4 -> 3 mixed linked tracks; 43 -> 35 to 41
 impure observations; nothing on the second half): Autofit's cuts and the solve's geometry already repair most of
-what the tracklets get wrong (44 mixed tracklets become 4 mixed identities without any appearance). The widened
-gate hands the solve 9% more pieces. The fine-tuned model ends one identity below the generic one and otherwise
+what the raw tracklets get wrong (44 mixed raw tracklets become 4 mixed linked tracks without any appearance). The widened
+gate hands the solve 9% more tracklets. The fine-tuned model ends one linked track below the generic one and otherwise
 the same.
 
 ## 5. Autofit
@@ -213,11 +213,11 @@ over (the Autofit repository is not changed). Two things the copy cannot do from
 
 **Result** on the first 240 s (sync t < 2400; one forward pass of the Python tracker, kept detections, no hints; the
 fine-tuned model has seen this stretch, so its rows are an upper bracket). A: the raw ids against the reference.
-Links: pairs of simultaneous pieces of different cameras the engine's rule would link (same single Autofit id on five
-or more common instants) among all such pairs of golden's adopted solution - right / wrong. Cuts: the pieces after
-cutting the tracklets wherever the Autofit id changes.
+Links: pairs of simultaneous tracklets of different cameras the engine's rule would link (same single Autofit id on five
+or more common instants) among all such pairs of golden's adopted solution - right / wrong. Cuts: the tracklets after
+cutting the raw tracklets wherever the Autofit id changes.
 
-| variant | tracker ids | coverage | impure | mixed ids | pair precision | pair recall | fragments/person | links right / wrong | pieces after cuts | mixed pieces | impure in pieces |
+| variant | tracker ids | coverage | impure | mixed ids | pair precision | pair recall | fragments/person | links right / wrong | tracklets after cuts | mixed tracklets | impure in tracklets |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | no vectors | 33 | 0.9766 | 37 | 3 | 0.99638 | 0.9739 | 1.71 | 1488 / 21 | 562 | 1 | 25 |
 | general_blank, proximity 6 (Autofit's) | 33 | 0.9766 | 37 | 3 | 0.99638 | 0.9739 | 1.71 | 1488 / 21 | 562 | 1 | 25 |
@@ -260,19 +260,19 @@ On the CPU the model ran at 6 crops a second on the day: not an option.
 * `with_reid`, `proximity_thresh`, `appearance_thresh` are part of `association_tracking.parameters` in
   `cvat_labeling/prelabel_policy.json`, which the engine's recipe must equal: a policy change there and in `RECIPE`,
   with a decision-log entry;
-* a confirming run on felix first (no reference there: compare pieces, identities, open questions and held joins of
+* a confirming run on felix first (no reference there: compare tracklets, linked tracks, open questions and held joins of
   one solve with and without, on a copy);
 * the generic model is the one that exists before a solve. The fine-tuned model is trained on the engine's tracks,
   so it can only serve a second tracklet pass - which makes Autofit and the association out of date (a full round)
   - and it would change the owner's rule of 2026-11-22 that this model "only orders candidates and offers guesses"
   (the tracker's ids are proposals that the engine over-splits and the solve re-joins, but they do decide which
-  detections start out together). On golden it buys one identity over the generic model after the solve.
+  detections start out together). On golden it buys one linked track over the generic model after the solve.
 
 ## 8. Could not be measured, and caveats
 
 * One recording, 17 people, ten minutes; the reference labels two frames a second.
-* The tracklet numbers are sensitive to single events: section 3's cells differ by hundreds of impure observations
-  for settings that should hardly matter. Differences of a few mixed tracklets between two rows are not evidence;
+* The raw tracklet numbers are sensitive to single events: section 3's cells differ by hundreds of impure observations
+  for settings that should hardly matter. Differences of a few mixed raw tracklets between two rows are not evidence;
   the setting recommended was chosen on one window and confirmed on the other. The solve was run once per variant.
 * `g0` is an upper bracket (reference identities; half of the recording seen). A model trained on the engine's own
   tracks was not trained here (no training in this experiment).
@@ -284,7 +284,7 @@ On the CPU the model ran at 6 crops a second on the day: not an option.
   not run: the Python tracker fell to 0.5 s a frame on the busy machine, and the first window - where the fine-tuned
   model is at its best - already shows no gain in what the engine uses.
 * The solve check ran with the engine's native Autofit tracker forward and backward, as the stage does; the copy's
-  first solve is close to golden's adopted numbers but not the same (28 identities here, 29 in the live
+  first solve is close to golden's adopted numbers but not the same (28 linked tracks here, 29 in the live
   workspace's last round, which had gone through recovery laps).
 
 ## 9. Reproduce

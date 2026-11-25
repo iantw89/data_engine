@@ -135,7 +135,7 @@ the export and half precision lose nothing.
 
 ## 5. Without labels: do the joints of one person agree across cameras?
 
-`multiview_consistency.py`: a 60 s window of a solved workspace; every (identity, instant) seen by two or more
+`multiview_consistency.py`: a 60 s window of a solved workspace; every (linked track, instant) seen by two or more
 cameras, with the boxes the detector stored; every model reads the same boxes; the body joints are
 triangulated with the engine's own routine. *Gated* = the engine's rule (peak >= 0.3, 2+ views, ray angle,
 every used view within 12 px, worst view dropped): the share of joints it triangulates and their residual.
@@ -170,7 +170,7 @@ golden (the recording curated v6 was cut from), round 8, instants 3000..3599: 7,
 * Fine-tuning H+ does not improve on H+ as published here; on golden - the fine-tune's own recording - it is
   slightly worse in the all-view residual. Agreement with the reviewed labels (section 4) and agreement
   between cameras are not the same thing; on the second, the gain comes from model size.
-* One 60 s window per recording; tracks, identities and recovered positions were not recomputed, so the effect
+* One 60 s window per recording; tracks, linked tracks and recovered positions were not recomputed, so the effect
   on what the engine publishes is not measured beyond this. H+ v7 was not run on golden.
 
 ## 6. Throughput
@@ -298,7 +298,7 @@ Files kept under `C:\data_engine_data\_scratch\vitpose_h` (nothing a switch need
 * **L+ on v7 not finished**: three epochs in 28 minutes on the shared GPU; stopped at the coordinator's time
   limit. Epoch 3 is on disk, not evaluated. L+ fine-tuned is therefore an open question, and so is whether a
   completed H+ v7 run beats epoch 4.
-* **Not measured**: H+ v7 on golden's multi-view window; the effect on tracks, identities and recovery of a
+* **Not measured**: H+ v7 on golden's multi-view window; the effect on tracks, linked tracks and recovery of a
   whole recording; run-time GPU memory per model in isolation.
 * A stop command of mine matched one of my own job chains by a substring and ended it early; its last step
   (golden multi-view for two models) was run by hand afterwards. No one else's process was touched.
@@ -474,10 +474,10 @@ already are); `data_management/models`, where curated v6's ONNX is, was not writ
    publish. For felix that is a full round of about 75 to 100 minutes plus recovery.
 3. **Human evidence stays attached.** Answers are keyed by detection keys (camera/frame/index) and boxes and
    row order do not change, so every `same`, `different`, flag and review mark still names the same detection.
-   The tracklets, components and identities they are about can come out differently, as after any re-solve;
+   The raw tracklets, components and linked tracks they are about can come out differently, as after any re-solve;
    open questions are regenerated. To check before doing it on a live workspace: an answer about a detection
    that the post-filter no longer keeps with the new keypoints.
-4. **Do it on a copy first** and compare pieces, identities, held joins and open questions with the workspace
+4. **Do it on a copy first** and compare tracklets, linked tracks, held joins and open questions with the workspace
    as it is - the measure of what the model is worth to the engine, which the label and multi-view numbers
    above only suggest.
 
@@ -485,7 +485,7 @@ already are); `data_management/models`, where curated v6's ONNX is, was not writ
 
 * The engine's detect stage has not run a whole new dataset with the release (the worker's own objects ran 2,100
   frames with it, and the production-path score above); the recovery worker has not run with it (recovery is
-  held). The effect on tracks, identities and questions of a whole recording is not measured.
+  held). The effect on tracks, linked tracks and questions of a whole recording is not measured.
 * The labelling recipe (`cvat_labeling/prelabel_policy.json`) still names curated v6; nothing was registered in
   cvat_labeling beyond the dataset directory and the collection it is built from.
 * The test labels are reviewed prelabels of the curated v6 models (section 3): they favour the current B at fine

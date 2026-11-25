@@ -1,7 +1,7 @@
 """Build a person (tasks/cluster.py, solve/cluster_index.py): screens that gather the tracks of one person.
 
 The generator only selects and orders what is shown. Every join and every "different" is the reviewer's answer on
-the crops shown; a "same" joins identities like a re-identification answer, and a join between tracks that are
+the crops shown; a "same" joins linked tracks like a re-identification answer, and a join between tracks that are
 tracked at the same time is held by the solver, never made.
 """
 from __future__ import annotations
@@ -28,7 +28,7 @@ from data_engine.workspace import Workspace
 quiet = dict(log=lambda *args: None)
 SETTINGS = {**RECIPE["cluster"], "score": "mean", "candidates": 3, "decoys": 1}
 
-# identity, person, first, last, head detections
+# linked track, person, first, last, head detections
 TRACKS = [(10, "P", 0, 100, 900), (11, "P", 200, 300, 50), (12, "P", 400, 500, 40), (13, "P", 600, 700, 30),
           (20, "Q", 0, 150, 500), (21, "Q", 250, 350, 60), (22, "Q", 650, 700, 20), (30, "R", 50, 90, 10)]
 AXIS = {"P": 0, "Q": 1, "R": 2}
@@ -40,7 +40,7 @@ def make_index(tracks=TRACKS, crops=4, dim=6, noise=0.05, seed=0) -> ClusterInde
     rng = np.random.default_rng(seed)
     n = len(tracks)
     vectors, crop_track, crop_camera, crop_row, crop_t, keys = [], [], [], [], [], []
-    for k, (_identity, person, first, _last, _head) in enumerate(tracks):
+    for k, (_linked_track, person, first, _last, _head) in enumerate(tracks):
         for j in range(crops):
             v = rng.normal(0, noise, dim)
             v[AXIS[person]] += 1.0
@@ -197,10 +197,10 @@ def workspace(tmp_path):
     ws = Workspace("x", root=tmp_path)
     index = make_index()
     directory = ws.round_dir(0)
-    identity = {name: np.full(1000, -1, np.int64) for name in index.cameras}
+    linked_track = {name: np.full(1000, -1, np.int64) for name in index.cameras}
     for k, row, camera in zip(index.crop_track, index.crop_row, index.crop_camera):
-        identity[index.cameras[camera]][row] = index.track[k]
-    np.savez(directory / "solution.npz", **{f"identity_{name}": values for name, values in identity.items()})
+        linked_track[index.cameras[camera]][row] = index.track[k]
+    np.savez(directory / "solution.npz", **{f"identity_{name}": values for name, values in linked_track.items()})
     index.save(directory, {})
     ws.__dict__["detections"] = Detections(index)
     cluster._INDEX_CACHE.clear()
@@ -402,7 +402,7 @@ def test_applied_answers_carry_into_the_next_index_as_constraints(workspace):
 
 
 # --------------------------------------------------------------------------- the solver
-def test_a_cluster_same_joins_identities_not_detections(tmp_path):
+def test_a_cluster_same_joins_linked_tracks_not_detections(tmp_path):
     ws = Workspace("z", root=tmp_path)
     sim = SceneBuilder(60, seed=1)
     p = sim.add_person(stationary((-100, -50), 60))
@@ -425,9 +425,9 @@ def cluster_task(reference, candidates):
             "cannot_both": [], "cluster": {"round": 0}}
 
 
-def identity_at(solved, scene, who, camera, t):
+def linked_track_at(solved, scene, who, camera, t):
     c, r = scene.endpoint(who, camera, t)
-    return int(solved.identity_of_label[int(solved.labels.label[c][r])])
+    return int(solved.linked_track_of_label[int(solved.labels.label[c][r])])
 
 
 @pytest.mark.skipif(not HAVE_CALIBRATION, reason="standard calibration not available")
@@ -456,13 +456,13 @@ def test_a_round_does_what_the_screen_said(tmp_path, said):
     apply_task_answer(ws, ws.db.task(task_id), 1)
     constraints, _ = stage.load_constraints(SimpleNamespace(db=ws.db, log=lambda *a, **k: None), scene.scene)
     solved = solve(scene.scene, RECIPE, constraints=constraints, **quiet)
-    one = identity_at(solved, scene, early, "0", 50) == identity_at(solved, scene, later, "0", 250)
+    one = linked_track_at(solved, scene, early, "0", 50) == linked_track_at(solved, scene, later, "0", 250)
     if said == "in":
         assert one, "the two tracks are one identity"
     elif said == "out":
         assert not one and len(constraints.different) == 1
     else:
-        assert identity_at(solved, scene, early, "0", 50) != identity_at(solved, scene, other, "1", 60), "never one person in two places"
+        assert linked_track_at(solved, scene, early, "0", 50) != linked_track_at(solved, scene, other, "1", 60), "never one person in two places"
         assert solved.links.conflicts, "the join is held: the engine asks about the moment the two are apart"
     ws.db.close()
 
@@ -483,10 +483,10 @@ def client(tmp_path, monkeypatch):
     index = make_index()
     ws.db.close_round(ws.db.open_round("init"), {})
     directory = ws.round_dir(0)
-    identity = {name: np.full(1000, -1, np.int64) for name in index.cameras}
+    linked_track = {name: np.full(1000, -1, np.int64) for name in index.cameras}
     for k, row, camera in zip(index.crop_track, index.crop_row, index.crop_camera):
-        identity[index.cameras[camera]][row] = index.track[k]
-    np.savez(directory / "solution.npz", **{f"identity_{name}": values for name, values in identity.items()})
+        linked_track[index.cameras[camera]][row] = index.track[k]
+    np.savez(directory / "solution.npz", **{f"identity_{name}": values for name, values in linked_track.items()})
     index.save(directory, {})
     ws.db.add_task("visibility_check", "d1", {"ui": "decision", "title": "t", "question": "q", "panels": [],
                                                "options": [{"value": "visible", "label": "Visible"}]}, priority=1, round_number=0)

@@ -25,7 +25,7 @@ class CameraScene:
     cam: Cam | None
     detections: CameraDetections
     kept: np.ndarray  # (M,) bool
-    tracklet: np.ndarray  # (M,) int32 global tracklet id or -1
+    raw_tracklet: np.ndarray  # (M,) int32 global raw tracklet id or -1
     t: np.ndarray  # (M,) int32 sync index of each row, -1 if its frame is not on the timeline
     row_start: np.ndarray  # (T+1,) rows of sync index t are order[row_start[t]:row_start[t+1]]
     order: np.ndarray  # kept rows with t >= 0, sorted by t
@@ -77,7 +77,7 @@ def load_scene(workspace: Workspace, *, joint_peak: float, calibration: Path | N
     for index, camera in enumerate(camera_names):
         detections = workspace.detections.camera(camera)
         with np.load(workspace.path("tracklets", f"{camera}.npz")) as data:
-            kept, tracklet = data["kept"], data["tracklet"]
+            kept, raw_tracklet = data["kept"], data["tracklet"]
         # Sync index per native frame (first index showing the frame), then per row.
         frames = native[:, index]
         sync_of_frame = np.full(detections.frame_count, -1, dtype=np.int32)
@@ -88,7 +88,7 @@ def load_scene(workspace: Workspace, *, joint_peak: float, calibration: Path | N
         order = usable[np.argsort(t[usable], kind="stable")]
         row_start = np.searchsorted(t[order], np.arange(len(native) + 1)).astype(np.int64)
         cam = cams.get(dataset.cameras[camera].calibration_id)
-        scene = CameraScene(index, camera, cam, detections, kept, tracklet, t, row_start, order)
+        scene = CameraScene(index, camera, cam, detections, kept, raw_tracklet, t, row_start, order)
         if rays and cam is not None:
             scene.rays = np.full((len(kept), 17, 3), np.nan, dtype=np.float32)
             scene.joint_ok = np.zeros((len(kept), 17), dtype=bool)
@@ -102,12 +102,12 @@ def load_scene(workspace: Workspace, *, joint_peak: float, calibration: Path | N
     return Scene(workspace, scenes, native, aligned_time, joint_peak)
 
 
-def tracklet_table(scene: Scene) -> dict[int, dict]:
-    """tracklet id -> camera index, rows (sorted by time), sync indices."""
+def raw_tracklet_table(scene: Scene) -> dict[int, dict]:
+    """raw tracklet id -> camera index, rows (sorted by time), sync indices."""
     table: dict[int, dict] = {}
     for camera in scene.cameras:
-        rows = camera.order[camera.tracklet[camera.order] >= 0]
-        ids = camera.tracklet[rows]
+        rows = camera.order[camera.raw_tracklet[camera.order] >= 0]
+        ids = camera.raw_tracklet[rows]
         grouping = np.argsort(ids, kind="stable")
         rows, ids = rows[grouping], ids[grouping]
         boundaries = np.flatnonzero(np.diff(ids)) + 1

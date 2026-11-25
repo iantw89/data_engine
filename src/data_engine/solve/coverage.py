@@ -16,7 +16,7 @@ The hint only says where to look. It never enters a position: a recovered positi
 gated triangulation of poses read from pixels, exactly like every other position. What the
 hint could have biased is *which* person a crop shows, so a crop is dropped when another
 measured person overlaps the hint box and the pose follows that person at least as well
-(the competitor rule), and a recovery is refused when another identity is already measured
+(the competitor rule), and a recovery is refused when another linked track is already measured
 at that place.
 
 Measured on the golden recording (``experiments/coverage``): 816 of 5,065 missing
@@ -44,18 +44,18 @@ HINT_KINDS = ("interpolated", "held_from_before", "held_from_after")
 
 @dataclass
 class Presence:
-    """Per identity: sorted sync indices with a measured root, and their row in the track table."""
+    """Per linked track: sorted sync indices with a measured root, and their row in the track table."""
     t: dict[int, np.ndarray]
     row: dict[int, np.ndarray]
     xyz: np.ndarray
     root: np.ndarray
 
 
-def build_presence(identity: np.ndarray, t: np.ndarray, root: np.ndarray, xyz: np.ndarray) -> Presence:
-    ok = np.flatnonzero((identity >= 0) & np.isfinite(root).all(axis=1))
-    ok = ok[np.lexsort((t[ok], identity[ok]))]
+def build_presence(linked_track: np.ndarray, t: np.ndarray, root: np.ndarray, xyz: np.ndarray) -> Presence:
+    ok = np.flatnonzero((linked_track >= 0) & np.isfinite(root).all(axis=1))
+    ok = ok[np.lexsort((t[ok], linked_track[ok]))]
     times, rows = {}, {}
-    who_sorted, t_sorted = identity[ok], t[ok]
+    who_sorted, t_sorted = linked_track[ok], t[ok]
     bounds = np.flatnonzero(np.concatenate(([True], who_sorted[1:] != who_sorted[:-1], [True]))) if len(ok) else np.zeros(1, np.int64)
     for start, end in zip(bounds[:-1].tolist(), bounds[1:].tolist()):
         mine, when = ok[start:end], t_sorted[start:end]
@@ -66,7 +66,7 @@ def build_presence(identity: np.ndarray, t: np.ndarray, root: np.ndarray, xyz: n
 
 @dataclass
 class Hint:
-    identity: int
+    linked_track: int
     t: int
     pose: np.ndarray  # (17, 3) world inches, NaN where unknown - where to LOOK, never an output
     root: np.ndarray
@@ -111,7 +111,7 @@ def make_hint(presence: Presence, who: int, t: int, reach: int) -> Hint | None:
 
 
 def missing_instants(presence: Presence, total: int, end_frames: int) -> list[tuple[int, int]]:
-    """(identity, t) for every unmeasured instant inside a track and up to ``end_frames`` beyond its ends."""
+    """(linked track, t) for every unmeasured instant inside a track and up to ``end_frames`` beyond its ends."""
     out = []
     for who, times in presence.t.items():
         have = np.zeros(total, bool)
@@ -194,7 +194,7 @@ def view_in(cam, width: float, height: float, pose: np.ndarray, recipe: dict):
 @dataclass
 class Plan:
     """Cases (one hinted person-instant each) and the crops to read (one per case and camera)."""
-    identity: np.ndarray  # (N,)
+    linked_track: np.ndarray  # (N,)
     t: np.ndarray  # (N,) sync index
     pose: np.ndarray  # (N, 17, 3) hint pose
     root: np.ndarray  # (N, 3) hint root
@@ -218,10 +218,10 @@ def hint_views(scene, pose: np.ndarray, cameras: list[int], sizes: list, recipe:
 
 
 def plan(scene: Scene, presence: Presence, recipe: dict, min_angle_deg: float,
-         only: set[tuple[int, int]] | None = None, identities: set[int] | None = None,
+         only: set[tuple[int, int]] | None = None, linked_tracks: set[int] | None = None,
          pool: "AcceptPool | None" = None) -> Plan:
-    """Cases and crops for the missing instants (``only``: restrict to these (identity, t) - used when a
-    later pass looks again around positions that were just recovered; ``identities``: restrict to these
+    """Cases and crops for the missing instants (``only``: restrict to these (linked track, t) - used when a
+    later pass looks again around positions that were just recovered; ``linked_tracks``: restrict to these
     people - used when only they changed since an earlier recovery)."""
     cases, jobs, hinted = [], [], []
     counts = {"missing_instants": 0, "without_hint": 0, "seen_by_fewer_than_2_cameras": 0}
@@ -229,7 +229,7 @@ def plan(scene: Scene, presence: Presence, recipe: dict, min_angle_deg: float,
     for who, t in missing_instants(presence, scene.T, int(recipe["end_frames"])):
         if only is not None and (who, t) not in only:
             continue
-        if identities is not None and who not in identities:
+        if linked_tracks is not None and who not in linked_tracks:
             continue
         counts["missing_instants"] += 1
         hint = make_hint(presence, who, t, int(recipe["reach_frames"]))
@@ -258,7 +258,7 @@ def plan(scene: Scene, presence: Presence, recipe: dict, min_angle_deg: float,
         cases.append(hint)
         jobs += [(case, c, int(scene.native[t, c]), views[c]) for c in cameras]
     counts["cases"] = len(cases)
-    return Plan(np.array([h.identity for h in cases], np.int64), np.array([h.t for h in cases], np.int64),
+    return Plan(np.array([h.linked_track for h in cases], np.int64), np.array([h.t for h in cases], np.int64),
                 np.array([h.pose for h in cases], np.float64).reshape(-1, 17, 3),
                 np.array([h.root for h in cases], np.float64).reshape(-1, 3),
                 np.array([h.kind for h in cases], np.int8), np.array([h.distance for h in cases], np.int32),
@@ -546,7 +546,7 @@ class AcceptPool:
             self.pool = None
 
 
-def accept(scene: Scene, presence: Presence, tr_identity: np.ndarray, tr_t: np.ndarray, the_plan: Plan,
+def accept(scene: Scene, presence: Presence, tr_linked_track: np.ndarray, tr_t: np.ndarray, the_plan: Plan,
            keypoints: np.ndarray, boxes: np.ndarray, geometry: dict, recipe: dict,
            ranges: np.ndarray | None = None, pool: AcceptPool | None = None) -> Recovered:
     """Triangulate and gate every case. ``keypoints`` (J, 17, 3) and ``boxes`` (J, 4) are what the pose model
@@ -554,7 +554,7 @@ def accept(scene: Scene, presence: Presence, tr_identity: np.ndarray, tr_t: np.n
     ``pool``: judge the cases in its processes (the same outcome, sooner)."""
     measured_at: dict[int, list[int]] = {}
     asked = np.isin(tr_t, np.unique(the_plan.t)) if len(the_plan.t) else np.zeros(len(tr_t), bool)
-    for row in np.flatnonzero(asked & (tr_identity >= 0) & np.isfinite(presence.root).all(axis=1)):
+    for row in np.flatnonzero(asked & (tr_linked_track >= 0) & np.isfinite(presence.root).all(axis=1)):
         measured_at.setdefault(int(tr_t[row]), []).append(int(row))
     ranges = bone_ranges(presence.xyz) if ranges is None else ranges
     jobs_of: dict[int, list[int]] = {}
@@ -562,8 +562,8 @@ def accept(scene: Scene, presence: Presence, tr_identity: np.ndarray, tr_t: np.n
         jobs_of.setdefault(int(case), []).append(job)
     items = []
     for case in range(len(the_plan.t)):
-        who, t = int(the_plan.identity[case]), int(the_plan.t[case])
-        others = [row for row in measured_at.get(t, []) if int(tr_identity[row]) != who]
+        who, t = int(the_plan.linked_track[case]), int(the_plan.t[case])
+        others = [row for row in measured_at.get(t, []) if int(tr_linked_track[row]) != who]
         items.append({
             "pose": the_plan.pose[case], "root": the_plan.root[case], "kind": int(the_plan.kind[case]),
             "distance": int(the_plan.distance[case]),
@@ -601,7 +601,7 @@ ARRAYS = ("identity", "t", "xyz", "used", "residual", "root", "tier", "pass", "h
 
 
 def measured_signature(component: np.ndarray, t: np.ndarray, root: np.ndarray) -> str:
-    """Identifies the measured person-frames a recovery belongs to, whatever identities they are grouped into."""
+    """Identifies the measured person-frames a recovery belongs to, whatever linked tracks they are grouped into."""
     import hashlib
 
     digest = hashlib.sha256()
@@ -611,7 +611,7 @@ def measured_signature(component: np.ndarray, t: np.ndarray, root: np.ndarray) -
 
 
 def positions_signature(t: np.ndarray, root: np.ndarray) -> str:
-    """Identifies a set of recovered positions, whatever identities and components they are attached to."""
+    """Identifies a set of recovered positions, whatever linked tracks and components they are attached to."""
     import hashlib
 
     # as stored (float32), so that a set of positions has one signature before and after it was written
@@ -621,20 +621,20 @@ def positions_signature(t: np.ndarray, root: np.ndarray) -> str:
     return hashlib.sha256(np.ascontiguousarray(table).tobytes()).hexdigest()
 
 
-def nearest_component(identity: np.ndarray, t: np.ndarray, component: np.ndarray,
-                      query_identity: np.ndarray, query_t: np.ndarray) -> np.ndarray:
-    """For every (identity, t) asked about: the component of that identity's person-frame nearest in time
-    (-1 when the identity has none). Ties go to the earlier frame."""
+def nearest_component(linked_track: np.ndarray, t: np.ndarray, component: np.ndarray,
+                      query_linked_track: np.ndarray, query_t: np.ndarray) -> np.ndarray:
+    """For every (linked track, t) asked about: the component of that linked track's person-frame nearest in time
+    (-1 when the linked track has none). Ties go to the earlier frame."""
     out = np.full(len(query_t), -1, np.int64)
-    order = np.lexsort((t, identity))
-    identity, t, component = identity[order], t[order], component[order]
-    bounds = np.flatnonzero(np.concatenate(([True], identity[1:] != identity[:-1], [True]))) if len(identity) else np.zeros(1, np.int64)
-    span = {int(identity[s]): (int(s), int(e)) for s, e in zip(bounds[:-1], bounds[1:])}
-    for who in np.unique(query_identity):
+    order = np.lexsort((t, linked_track))
+    linked_track, t, component = linked_track[order], t[order], component[order]
+    bounds = np.flatnonzero(np.concatenate(([True], linked_track[1:] != linked_track[:-1], [True]))) if len(linked_track) else np.zeros(1, np.int64)
+    span = {int(linked_track[s]): (int(s), int(e)) for s, e in zip(bounds[:-1], bounds[1:])}
+    for who in np.unique(query_linked_track):
         if int(who) not in span:
             continue
         s, e = span[int(who)]
-        mine = np.flatnonzero(query_identity == who)
+        mine = np.flatnonzero(query_linked_track == who)
         times = t[s:e]
         after = np.clip(np.searchsorted(times, query_t[mine]), 0, len(times) - 1)
         before = np.clip(after - 1, 0, len(times) - 1)
@@ -643,9 +643,9 @@ def nearest_component(identity: np.ndarray, t: np.ndarray, component: np.ndarray
     return out
 
 
-def recover_iteratively(scene: Scene, identity: np.ndarray, t: np.ndarray, root: np.ndarray, xyz: np.ndarray,
+def recover_iteratively(scene: Scene, linked_track: np.ndarray, t: np.ndarray, root: np.ndarray, xyz: np.ndarray,
                         read, geometry: dict, recipe: dict, log=print, *, seed: dict | None = None,
-                        seed_rejected: dict | None = None, only_identities: set[int] | None = None,
+                        seed_rejected: dict | None = None, only_linked_tracks: set[int] | None = None,
                         pool: "AcceptPool | None" = None) -> dict:
     """Recover positions pass after pass, each pass looking around what the previous one found.
 
@@ -657,15 +657,15 @@ def recover_iteratively(scene: Scene, identity: np.ndarray, t: np.ndarray, root:
 
     ``read(plan) -> (keypoints (J, 17, 3), boxes (J, 4))`` reads the crops of a plan.
 
-    ``seed``: the arrays of an earlier recovery on the same measured positions, with today's identities
+    ``seed``: the arrays of an earlier recovery on the same measured positions, with today's linked tracks
     (``ARRAYS``). They are known poses from the start and are returned again; the first pass then looks only
-    at ``only_identities`` - the people whose tracks were joined since - and later passes around what was
+    at ``only_linked_tracks`` - the people whose tracks were joined since - and later passes around what was
     found, as always. ``seed_rejected`` are the earlier recovery's still-missing instants.
     Returns the recovered person-frames (arrays), the per-pass log and, for every instant that was looked
-    at and is still missing, why (``rejected``: {(identity, t): record}).
+    at and is still missing, why (``rejected``: {(linked track, t): record}).
     """
-    measured = (identity >= 0) & np.isfinite(root).all(axis=1)
-    known_identity, known_t = identity[measured].astype(np.int64), t[measured].astype(np.int64)
+    measured = (linked_track >= 0) & np.isfinite(root).all(axis=1)
+    known_linked_track, known_t = linked_track[measured].astype(np.int64), t[measured].astype(np.int64)
     known_root, known_xyz = root[measured].astype(np.float64), xyz[measured].astype(np.float64)
     ranges = bone_ranges(known_xyz)  # from measured poses only: recoveries must not widen their own gate
     cameras = len(scene.cameras)
@@ -675,11 +675,11 @@ def recover_iteratively(scene: Scene, identity: np.ndarray, t: np.ndarray, root:
     reach = int(recipe["reach_frames"])
     first_pass, limit_to = 0, None
     if seed is not None:
-        limit_to = set(int(who) for who in (only_identities or ()))
+        limit_to = set(int(who) for who in (only_linked_tracks or ()))
         if len(seed["t"]):
             for name in ARRAYS:
                 out[name].append(seed[name])
-            known_identity = np.concatenate([known_identity, seed["identity"].astype(np.int64)])
+            known_linked_track = np.concatenate([known_linked_track, seed["identity"].astype(np.int64)])
             known_t = np.concatenate([known_t, seed["t"].astype(np.int64)])
             known_root = np.concatenate([known_root, seed["root"].astype(np.float64)])
             known_xyz = np.concatenate([known_xyz, seed["xyz"].astype(np.float64)])
@@ -687,20 +687,20 @@ def recover_iteratively(scene: Scene, identity: np.ndarray, t: np.ndarray, root:
         rejected = {key: record for key, record in (seed_rejected or {}).items() if key[0] not in limit_to}
         exhausted = not limit_to
     for number in range(first_pass, first_pass + (int(recipe["max_passes"]) if limit_to is None or limit_to else 0)):
-        presence = build_presence(known_identity, known_t, known_root, known_xyz)
+        presence = build_presence(known_linked_track, known_t, known_root, known_xyz)
         the_plan = plan(scene, presence, recipe, geometry["min_ray_angle_deg"], only=only,
-                        identities=limit_to if number == first_pass else None, pool=pool)
+                        linked_tracks=limit_to if number == first_pass else None, pool=pool)
         if first_counts is None:
             first_counts = dict(the_plan.counts)
         if not len(the_plan.t):
             exhausted = True
             break
         keypoints, boxes = read(the_plan)
-        result = accept(scene, presence, known_identity, known_t, the_plan, keypoints, boxes, geometry, recipe, ranges,
+        result = accept(scene, presence, known_linked_track, known_t, the_plan, keypoints, boxes, geometry, recipe, ranges,
                         pool=pool)
         for record in result.rejected:
             case = record["case"]
-            key = (int(the_plan.identity[case]), int(the_plan.t[case]))
+            key = (int(the_plan.linked_track[case]), int(the_plan.t[case]))
             rejected[key] = {**{k: v for k, v in record.items() if k != "case"}, "pass": number,
                              "hint_kind": int(the_plan.kind[case]), "hint_frames": int(the_plan.distance[case])}
         cases = np.array(result.case, np.int64)
@@ -715,7 +715,7 @@ def recover_iteratively(scene: Scene, identity: np.ndarray, t: np.ndarray, root:
         jobs = np.array(result.jobs, np.int64).reshape(len(cases), cameras)
         has = jobs >= 0
         safe = np.clip(jobs, 0, None)
-        out["identity"].append(the_plan.identity[cases])
+        out["identity"].append(the_plan.linked_track[cases])
         out["t"].append(the_plan.t[cases])
         out["xyz"].append(np.array(result.xyz, np.float64).reshape(len(cases), 17, 3))
         out["used"].append(used)
@@ -728,12 +728,12 @@ def recover_iteratively(scene: Scene, identity: np.ndarray, t: np.ndarray, root:
         out["pose_frame"].append(np.where(has, the_plan.job_frame[safe], -1))
         out["pose_keypoints"].append(np.where(has[:, :, None, None], keypoints[safe], np.nan))
         out["pose_box"].append(np.where(has[:, :, None], boxes[safe], np.nan))
-        known_identity = np.concatenate([known_identity, the_plan.identity[cases]])
+        known_linked_track = np.concatenate([known_linked_track, the_plan.linked_track[cases]])
         known_t = np.concatenate([known_t, the_plan.t[cases]])
         known_root = np.concatenate([known_root, out["root"][-1]])
         known_xyz = np.concatenate([known_xyz, out["xyz"][-1]])
         only = set()
-        for who, when in zip(the_plan.identity[cases], the_plan.t[cases]):
+        for who, when in zip(the_plan.linked_track[cases], the_plan.t[cases]):
             rejected.pop((int(who), int(when)), None)
             only.update((int(who), int(when) + delta) for delta in range(-reach, reach + 1) if delta)
     empty = {"identity": np.zeros(0, np.int64), "t": np.zeros(0, np.int64), "xyz": np.zeros((0, 17, 3)),
@@ -742,13 +742,13 @@ def recover_iteratively(scene: Scene, identity: np.ndarray, t: np.ndarray, root:
              "hint_frames": np.zeros(0, np.int32), "pose_frame": np.zeros((0, cameras), np.int64),
              "pose_keypoints": np.zeros((0, cameras, 17, 3)), "pose_box": np.zeros((0, cameras, 4))}
     arrays = {name: (np.concatenate(parts) if parts else empty[name]) for name, parts in out.items()}
-    final = build_presence(known_identity, known_t, known_root, known_xyz)
+    final = build_presence(known_linked_track, known_t, known_root, known_xyz)
     return {"arrays": arrays, "passes": passes, "rejected": rejected, "first_plan": first_counts or {},
             "stopped_by_pass_limit": not exhausted, "seeded": int(len(seed["t"])) if seed is not None else 0,
-            "inside_missing_before": inside_missing(build_presence(identity[measured], t[measured], root[measured], xyz[measured])),
+            "inside_missing_before": inside_missing(build_presence(linked_track[measured], t[measured], root[measured], xyz[measured])),
             "inside_missing_after": inside_missing(final), "positions_before": int(measured.sum())}
 
 
 def inside_missing(presence: Presence) -> int:
-    """Instants without a position between each identity's first and last known position."""
+    """Instants without a position between each linked track's first and last known position."""
     return int(sum(int(times[-1]) - int(times[0]) + 1 - len(times) for times in presence.t.values()))

@@ -72,7 +72,7 @@ def replay(round_number: int, scene, workspace, connection, tasks: list[dict]) -
     pairs = set()
     for row in connection.execute("select a, b from constraints where active = 1 and source = 'human' and kind in "
                                   "('different', 'split') and round <= ?", (round_number,)):
-        first, second = set(index.identities(json.loads(row["a"]))), set(index.identities(json.loads(row["b"])))
+        first, second = set(index.linked_tracks(json.loads(row["a"]))), set(index.linked_tracks(json.loads(row["b"])))
         pairs.update((i, j) for i in first for j in second if i != j)
     people = head_module.people_range(index, measured, sorted(pairs), RECIPE)
     measure = head_module.coverage(index, table, named, RECIPE["head"], people)

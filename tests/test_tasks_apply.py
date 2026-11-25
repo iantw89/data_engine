@@ -65,7 +65,7 @@ def unassigned(context):
     return stage_tasks.unassigned_task(context, unknown)
 
 
-def identity(context):
+def linked_track(context):
     unknown = {"detail": {"identity": 3, "t": 300, "reference_keys": REF, "feasible_candidates": 2, "why": "w",
                           "candidates": [{"component": 4, "identity": 1, "gap_s": 3.0, "distance_m": 1.0, "keys": CAND_B},
                                          {"component": 5, "identity": 2, "gap_s": 4.0, "distance_m": 2.0, "keys": CAND_C}]}}
@@ -179,7 +179,7 @@ def test_candidate_duplicate_problem_yields_duplicate(workspace, context):
 
 @pytest.mark.parametrize("task_type,builder,reason", [
     ("cross_view_match", association, "none_of_candidates"),
-    ("reidentify", identity, "no_predecessor"),
+    ("reidentify", linked_track, "no_predecessor"),
     ("detection_triage", unassigned, "single_view_person"),
 ])
 def test_none_of_these_is_undeterminable_with_reason(workspace, context, task_type, builder, reason):
@@ -211,7 +211,7 @@ def test_unknown_candidate_id_is_ignored(workspace, context):
 
 
 def test_reidentify_same_links_reference_to_the_chosen_earlier_person(workspace, context):
-    task_type, payload = identity(context)
+    task_type, payload = linked_track(context)
     task = make_task(workspace, task_type, "s", payload, {"candidates": {"B": "different", "C": "same"}})
     apply_task_answer(workspace, task, 2)
     assert [(r["kind"], r["b"]) for r in constraints(workspace)] == [("different", CAND_B), ("same", CAND_C)]
@@ -280,7 +280,7 @@ def test_strip_break_is_split_before_first_different(workspace):
     row, before, after = constraints(workspace)
     assert (row["kind"], row["a"], row["b"]) == ("split", [keys[0], keys[2]], keys[3:])
     assert row["detail"]["first_different"] == 3
-    # each side is one person (the crop marked unclear is on neither): its pieces stay together
+    # each side is one person (the crop marked unclear is on neither): its tracklets stay together
     assert (before["kind"], before["a"], before["b"]) == ("same", [keys[0]], [keys[2]])
     assert (after["kind"], after["a"], after["b"]) == ("same", [keys[3]], keys[4:])
 
@@ -459,7 +459,7 @@ def test_swap_neither_candidate_closes_the_question(workspace, context):
 # --------------------------------------------------------------------------- one person, several earlier tracks
 
 
-def fragmented_identity(context, cannot_both=()):
+def fragmented_linked_track(context, cannot_both=()):
     """Reference A and three earlier tracks; B and C are tracked one after the other, D at the same time as C."""
     unknown = {"detail": {"identity": 3, "t": 3000, "reference_keys": REF, "feasible_candidates": 3, "why": "w",
                           "cannot_both": list(cannot_both),
@@ -473,7 +473,7 @@ def fragmented_identity(context, cannot_both=()):
 def test_reidentify_lets_several_earlier_tracks_be_the_same_person(workspace, context):
     from data_engine.web.validate import AnswerError, validate_answer
 
-    task_type, payload = fragmented_identity(
+    task_type, payload = fragmented_linked_track(
         context, cannot_both=[{"components": [5, 6], "seconds": 55.0, "distance_m": 3.2}])
     assert payload["single_choice"] is False
     assert "tracked 0:10.0 to 1:30.0" in payload["candidates"][0]["caption"]
@@ -614,7 +614,7 @@ def test_strip_marks_are_recorded_whatever_the_verdict(workspace):
     task = make_task(workspace, "continuity", "b", payload, validate_answer("strip", payload, {"verdict": "continuous", "not_person": [0]}))
     assert apply_task_answer(workspace, task, 2) == {"constraints": 2, "decided": True}
     assert strip_rows(workspace)[-1] == ("same", [keys[1]], keys[2:])
-    # every crop is not a person: the tracklet they are samples of
+    # every crop is not a person: the raw tracklet they are samples of
     everything = validate_answer("strip", payload, {"verdict": "unclear", "not_person": [0, 1, 2, 3]})
     task = make_task(workspace, "continuity", "c", payload, everything)
     apply_task_answer(workspace, task, 2)
@@ -631,11 +631,11 @@ def test_strip_answers_given_before_several_switches_existed_keep_their_meaning(
 # --------------------------------------------------------------------------- one track is offered once
 
 
-def hypothesis(component, identity, keys, **facts):
-    return {"component": component, "identity": identity, "evidence": "projected 3D pose", "keys": keys, **facts}
+def hypothesis(component, linked_track, keys, **facts):
+    return {"component": component, "identity": linked_track, "evidence": "projected 3D pose", "keys": keys, **facts}
 
 
-def test_two_components_of_one_identity_are_one_candidate():
+def test_two_components_of_one_linked_track_are_one_candidate():
     from data_engine.stages.solve import merge_same_person
 
     b, c, d, e = ["1/10/0", "2/12/1"], ["3/11/2", "4/11/1"], ["1/30/0", "2/31/1"], ["5/40/0"]
@@ -664,7 +664,7 @@ def test_association_task_shows_one_track_once_and_binds_the_answer_to_all_its_i
     assert [(c["id"], c["track"]) for c in payload["candidates"]] == [("B", 1), ("C", 2)]
     assert len({c["track"] for c in payload["candidates"]}) == len(payload["candidates"])
     one = payload["candidates"][0]
-    assert one["keys"] == CAND_B + ["7/50/0"] and one["components"] == [4, 6] and "1 more piece" in one["caption"]
+    assert one["keys"] == CAND_B + ["7/50/0"] and one["components"] == [4, 6] and "1 more tracklet" in one["caption"]
     assert [p["highlight"][0] for p in one["panels"]] == one["keys"]
     assert payload["evidence"]["candidates"] == 2
     task = make_task(workspace, task_type, "association:0/10/0", payload,
@@ -674,7 +674,7 @@ def test_association_task_shows_one_track_once_and_binds_the_answer_to_all_its_i
         ("same", REF, CAND_B + ["7/50/0"]), ("different", REF, CAND_C)]
 
 
-def test_candidates_without_an_identity_are_never_merged():
+def test_candidates_without_a_linked_track_are_never_merged():
     from data_engine.stages.solve import merge_same_person
 
     loose = [{"component": 4, "identity": -1, "keys": ["c0/1/0"]}, {"component": 9, "identity": -1, "keys": ["c0/2/0"]},

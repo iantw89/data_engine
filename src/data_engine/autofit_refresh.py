@@ -2,14 +2,14 @@
 
 The recover stage reads poses where tracked people must be. A pose that does not coincide with a
 detection the detector made is a NEW detection: a real person read from pixels at that frame, confirmed
-by triangulation with other cameras. Autofit never saw it. Given these detections (without identities -
+by triangulation with other cameras. Autofit never saw it. Given these detections (without linked tracks -
 Autofit associates them itself) it loses fewer people and starts fewer new track ids, so the solver gets
-longer independent tracks: fewer identities to link, fewer questions, and gaps that were between two
-identities become gaps inside one track, which the next recovery can close.
+longer independent tracks: fewer linked tracks to link, fewer questions, and gaps that were between two
+linked tracks become gaps inside one track, which the next recovery can close.
 
 A lap (Autofit -> solve -> recover) costs about as much as a round, so it is only run when
   * the recovery produced enough detections Autofit has not seen (count and share of what it was fed),
-  * the previous lap, if any, paid off (it removed identities), and
+  * the previous lap, if any, paid off (it removed linked tracks), and
   * the laps of this round are not used up.
 ``decide`` is that judgement; everything it used is returned and logged.
 
@@ -117,15 +117,15 @@ def save(path: Path, detections: dict, signature: dict) -> None:
     temporary.replace(path)
 
 
-def decide(*, new: int, fed: int, identities: int, history: list[dict], laps_this_round: int, recipe: dict) -> dict:
+def decide(*, new: int, fed: int, linked_tracks: int, history: list[dict], laps_this_round: int, recipe: dict) -> dict:
     """Is another Autofit lap worth its cost? Returns {"refresh": bool, "reason": str, ...what it looked at}.
 
     ``new``: recovered detections Autofit has not seen. ``fed``: detections it was fed in its last run.
-    ``identities``: identities of the current solve. ``history``: earlier laps, each
+    ``linked_tracks``: linked tracks of the current solve. ``history``: earlier laps, each
     {"new", "identities_before", "identities_after"} (``identities_after`` None while the lap is unfinished).
     """
     share = new / fed if fed else 0.0
-    facts = {"new_detections": int(new), "share_of_autofit_input": round(share, 5), "identities": int(identities),
+    facts = {"new_detections": int(new), "share_of_autofit_input": round(share, 5), "identities": int(linked_tracks),
              "laps_this_round": int(laps_this_round)}
     finished = [lap for lap in history if lap.get("identities_after") is not None]
     last = finished[-1] if finished else None

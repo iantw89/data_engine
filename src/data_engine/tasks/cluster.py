@@ -10,7 +10,7 @@ anchor at once and the next screen is about the same person, until a screen adds
 
 Nothing is decided here. The generator orders and selects what is shown; every join and every "different" is a
 reviewer's answer on the crops that were shown, recorded and applied by the next round like any other answer
-(``tasks/apply.py``; a "same" joins identities, as a re-identification answer does).
+(``tasks/apply.py``; a "same" joins linked tracks, as a re-identification answer does).
 
 ``State``        the index's tracks grouped by what reviewers have said: active human constraints, and the cluster
                  screens answered since the index was built (``screens``). In: joins the group. Out: kept apart.
@@ -293,18 +293,18 @@ def payload(workspace, index: ClusterIndex, screen: dict, settings: dict | None 
 
     anchor = screen["anchor"]
     look = int(screen.get("pass", 1))
-    identities = [int(index.track[k]) for k in anchor]
+    linked_tracks = [int(index.track[k]) for k in anchor]
     anchor_crops = _pick(index, usable(anchor), int(settings["anchor_crops"]))
     head, detections = int(index.head[anchor].sum()), int(index.detections[anchor].sum())
     first, last = int(index.first[anchor].min()), int(index.last[anchor].max())
     spec = TASK_TYPES[TASK_TYPE]
     task = {
         "ui": spec.ui, "question": spec.question, "time_seconds": first / 10.0,
-        "title": f"Build a person: track {identities[0]}" + (f" and {len(identities) - 1} more" if len(identities) > 1 else "")
+        "title": f"Build a person: track {linked_tracks[0]}" + (f" and {len(linked_tracks) - 1} more" if len(linked_tracks) > 1 else "")
                  + (" - the undecided again" if look > 1 else ""),
         # the same texts by key and values, for the browser to say them in the reader's language (stages/tasks.text_key)
-        "title_key": text_key("cluster.title", track=identities[0],
-                         more=text_key("cluster.title.more", n=len(identities) - 1) if len(identities) > 1 else "",
+        "title_key": text_key("cluster.title", track=linked_tracks[0],
+                         more=text_key("cluster.title.more", n=len(linked_tracks) - 1) if len(linked_tracks) > 1 else "",
                          again=text_key("cluster.title.again") if look > 1 else ""),
         "why_key": text_key("cluster.why"),
         "evidence_keys": {"tracks of this person so far": "cluster.ev.tracks", "its detections": "cluster.ev.detections",
@@ -315,18 +315,18 @@ def payload(workspace, index: ClusterIndex, screen: dict, settings: dict | None 
         "why": "one person's track breaks many times in an hour; these are the tracks that look most like this person "
                "and are never seen somewhere else at the same time. Rule in the ones that show this person, rule "
                "out the ones that clearly do not, and leave the rest: they stay open",
-        "evidence": {"tracks of this person so far": len(identities), "its detections": detections,
+        "evidence": {"tracks of this person so far": len(linked_tracks), "its detections": detections,
                      "of them clear views seen by 2+ cameras": head, "tracked": f"{_clock(first)} to {_clock(last)}",
                      "screen for this person": int(screen["screen"]),
                      **({"pass": f"{look}: only tracks left undecided for this person before"} if look > 1 else {})},
-        "reference": {"id": "A", "caption": f"{len(identities)} track{'s' if len(identities) != 1 else ''}, {_clock(first)} to {_clock(last)}",
-                      "caption_key": text_key("cluster.refCaption" if len(identities) != 1 else "cluster.refCaption.1",
-                                         n=len(identities), a=_clock(first), b=_clock(last)),
-                      "tracks": identities, "flagged_before": flagged(anchor),
+        "reference": {"id": "A", "caption": f"{len(linked_tracks)} track{'s' if len(linked_tracks) != 1 else ''}, {_clock(first)} to {_clock(last)}",
+                      "caption_key": text_key("cluster.refCaption" if len(linked_tracks) != 1 else "cluster.refCaption.1",
+                                         n=len(linked_tracks), a=_clock(first), b=_clock(last)),
+                      "tracks": linked_tracks, "flagged_before": flagged(anchor),
                       "panels": [panel(context, index.crop_key[c], label="A") for c in anchor_crops]},
         "candidates": [], "cannot_both": [],
         # anchor_key: the first crop of the group's first track - the same for every screen about this person
-        "cluster": {"round": int(index.round), "weights_sha256": index.weights_sha256, "anchor_tracks": identities,
+        "cluster": {"round": int(index.round), "weights_sha256": index.weights_sha256, "anchor_tracks": linked_tracks,
                     "anchor_key": index.crop_key[int(index.crops_of(int(anchor[0]))[0])],
                     "screen": int(screen["screen"]), "score": str(settings["score"]), "pass": look},
     }
@@ -489,7 +489,7 @@ def overview(workspace, min_seconds: float = 300.0) -> dict:
     (seconds), how many tracks they are made of, and ``built``: the person has had a screen on which nothing was
     added (finished for this pass). ``pieces``: everything else - shorter groups, and the solution's tracks without
     enough clear crops to take part. ``coverage``: head detections (``solve/head.py``) in built lanes, in lanes not
-    built yet, and in pieces. It describes what a reviewer has gathered; it is not the engine's "settled", which
+    built yet, and in tracklets. It describes what a reviewer has gathered; it is not the engine's "settled", which
     only a round measures."""
     import json
 
@@ -521,7 +521,7 @@ def overview(workspace, min_seconds: float = 300.0) -> dict:
     from . import done as done_module
 
     checked = done_module.assess(workspace, index)
-    lanes, pieces, piece_head, piece_spans = [], 0, 0, []
+    lanes, tracklets, tracklet_head, tracklet_spans = [], 0, 0, []
     for group, members in state.groups().items():
         spans: list[list[int]] = []
         for first, last in sorted((int(index.first[k]), int(index.last[k])) for k in members):
@@ -537,8 +537,8 @@ def overview(workspace, min_seconds: float = 300.0) -> dict:
                           "head": head, "segments": segments, "built": group in state.finished,
                           "screens": int(state.asked.get(group, 0)), **_done_of(checked, members)})
         else:
-            pieces, piece_head = pieces + 1, piece_head + head
-            piece_spans += segments
+            tracklets, tracklet_head = tracklets + 1, tracklet_head + head
+            tracklet_spans += segments
     lanes.sort(key=lambda lane: (-lane["tracked_s"], lane["track"]))
     now = state.groups()
     # groups that would still get a screen in this pass: not finished, and somebody left to offer
@@ -550,7 +550,7 @@ def overview(workspace, min_seconds: float = 300.0) -> dict:
         **info, "pass": state.passes, "undecided": state.undecided(), "to_build": to_build, "min_seconds": float(min_seconds),
         "duration_s": round((int(index.last.max()) + 1) / HZ, 1) if len(index) else 0.0,
         "lanes": lanes,
-        "pieces": {"with_clear_views": pieces, "head": piece_head, "segments": sorted(piece_spans)[:600],
+        "pieces": {"with_clear_views": tracklets, "head": tracklet_head, "segments": sorted(tracklet_spans)[:600],
                    "without_clear_views": not_indexed, "head_without_clear_views": total_head - indexed_head},
         "coverage": {"head": total_head, "built": built, "main_not_built": main, "pieces": total_head - built - main},
         # when a person is done, and how complete each is estimated to be (tasks/done.py)

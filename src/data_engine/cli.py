@@ -266,8 +266,8 @@ def cmd_reid_finetune(args) -> int:
             recipe["steps"] = args.steps
         from .reid_finetune import sample
         from .tasks import triage_rule
-        # Pieces the triage rule closed are "a person, identity unknown": never a training label (they have no
-        # identity today; this keeps it so whatever the solution says).
+        # Tracklets the triage rule closed are "a person, identity unknown": never a training label (they have no
+        # linked track today; this keeps it so whatever the solution says).
         exclude = sample.merge_rows(sample.untrusted_rows(constraints),
                                     sample.rule_closed_rows(scene, triage_rule.closed_keys(workspace.db), solution.parent))
         info = model.train_workspace(workspace, scene, recipe, round_dir=solution.parent,

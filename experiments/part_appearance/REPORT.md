@@ -73,9 +73,9 @@ feet - regions around the keypoints sized by the torso length (`parts.py`; check
 | `A + B` | weighted sum of two scores (weight fitted on the tuning half) | |
 
 Suffix of a learned model: `:plain` = box crop as it is, `:noother` = other people blanked (both seen in training).
-Free labels (`finetune_reid.py`): *same* = two trusted detections (overlap <= 0.2, 9+ joints, 64+ px) of one identity
-of the engine's solution; *different* = two identities with five or more common instants in `tracks3d.npz`;
-identities that never coexist are *unknown* and never used as negatives. No reviewer answer and no reference label
+Free labels (`finetune_reid.py`): *same* = two trusted detections (overlap <= 0.2, 9+ joints, 64+ px) of one linked track
+of the engine's solution; *different* = two linked tracks with five or more common instants in `tracks3d.npz`;
+linked tracks that never coexist are *unknown* and never used as negatives. No reviewer answer and no reference label
 enters training (on felix see section 8 for the one way they could, and how it was closed).
 
 Choices of the part heuristic (histogram smoothing 0.7 bins, a part needs 40% of its region and 24 pixels, equal part
@@ -250,7 +250,7 @@ Last 300 s only (427 windows, 14 people), with the models trained on the first 3
 
 ### Felix (the reviewer's verdicts; `eval_felix.py groups`)
 
-A judged image stands for the detections of its tracklet piece within 4 s. 84 questions, 303 judged pairs (69
+A judged image stands for the detections of its tracklet within 4 s. 84 questions, 303 judged pairs (69
 "same"). "Order": among the questions with a "same" and a "different" candidate, how often the best-scored
 candidate is a "same", and the share of (same, different) pairs in the right order.
 
@@ -320,10 +320,10 @@ change the swap check where a GPU is available; it gives the check its appearanc
 |---|---|---|---|---|
 | nothing (`fr_noother`) | golden, last 300 s | 95.4 | 84.2 | pretrained, others blanked |
 | nothing (`parts_occ3d`) | golden, last 300 s | 98.2 | 93.4 | |
-| golden first 300 s, all people (`ft_g0:noother`) | golden, last 300 s: **same people, other time** | **99.4** | **99.8** | 14,000 crops, 24 engine identities, 110 s |
+| golden first 300 s, all people (`ft_g0:noother`) | golden, last 300 s: **same people, other time** | **99.4** | **99.8** | 14,000 crops, 24 engine linked tracks, 110 s |
 | ... small CNN from scratch (`small_g0:noother`) | same | 97.4 | 99.8 | 71 s |
 | ... closed-form head (`lin_g0:noother`) | same | 96.6 | 95.9 | CPU |
-| felix hour (`ft_felix:noother`) | golden, last 300 s: **another recording, nobody seen** | 96.9 | 92.8 | 187 felix identities; its labels include the reviewer's felix answers, which is fair for a test on golden |
+| felix hour (`ft_felix:noother`) | golden, last 300 s: **another recording, nobody seen** | 96.9 | 92.8 | 187 felix linked tracks; its labels include the reviewer's felix answers, which is fair for a test on golden |
 
 Hold-out by person inside golden (test half; decisions between people of one parity at cover >= 0.2;
 re-identification among those people only):
@@ -338,7 +338,7 @@ re-identification among those people only):
 
 A model fine-tuned on 6-9 people is no better than the pretrained one on people it has not seen (and worse at
 re-identification: 83.0 against 88.3); the gain is entirely for the recording's own people. Fine-tuned on a
-whole other recording of the same room (felix: 187 identities) it does carry over: re-identification 92.8% against
+whole other recording of the same room (felix: 187 linked tracks) it does carry over: re-identification 92.8% against
 84.2%, decisions under overlap 96.9% against 95.4% - about what part colours give with no training.
 
 **Felix, against the reviewer's answers.** The latest felix solution (round 19) already contains the reviewer's
@@ -346,7 +346,7 @@ answers (867 constraints applied), so labels taken from it leak the answers into
 scored 47 / 47 and 99% and is **not reported** (its vectors are set aside as
 `<scratch>/emb/answers_in_labels__felix_ftfelix`). The models below take their labels from the solution of round 17,
 before any identity answer was applied, and never train on a judged detection or its 4 s window
-(`--round r017 --exclude felix_rows_judged.npz`): 14,000 crops, 228 engine identities. Windows of any crop;
+(`--round r017 --exclude felix_rows_judged.npz`): 14,000 crops, 228 engine linked tracks. Windows of any crop;
 `ftgold` is the model trained on golden (another recording).
 
 | Method | Swap checks: right of 47 | Re-identification: AUC same / cross camera | a same above a different (116 pairs) | Cross-view AUC | Pairs inside one tracklet, AUC | Change guess inside the interval (ends, 73) | Flagged image against its group, AUC (shown image) |
@@ -408,7 +408,7 @@ person).
    descriptors per row), same frame reading (`reid._frame_iterator`), no model; 7 x 294 counts per detection,
    about 0.6 KB compressed. `parts.py`, `descriptors.py` and `change.py` are written to be lifted.
 5. **Next, as an engine experiment: the recording-specific model.** After the first solve, cut the trusted
-   detections of the tracked identities (about every 3 s), fine-tune fast-reid for two minutes
+   detections of the linked tracks (about every 3 s), fine-tune fast-reid for two minutes
    (`finetune_reid.py`), embed with the others blanked. It is the only thing measured that separates people in the
    same clothes, finds most tracklet changes unprompted, and compares across cameras (felix 0.98). Open before it
    can be relied on: it learns whatever the tracks say, including their errors (section 13); it was measured on one
@@ -460,7 +460,7 @@ for the owner to confirm (sizes approximate, to be checked at the source):
   people) or by person within the same ten minutes; the golden reference is provisional and the detector was
   fine-tuned on that recording.
 * Golden galleries are clean (reference identities, clear views). The felix numbers use windows of the engine's own
-  tracklet pieces from the latest solution, which the reviewer's answers have already cut at confirmed changes.
+  tracklets from the latest solution, which the reviewer's answers have already cut at confirmed changes.
 * The felix answers are the questions the engine chose to ask and the images it chose to show; "unsure" answers are
   not in any sample. Single-image flags before 2026-11-19 22:11 undercount; the flag table uses the later answers.
 * The recording-specific model trusts the engine's tracks. Golden's are 99.9% pure; what a model trained on tracks

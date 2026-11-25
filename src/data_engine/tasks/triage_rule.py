@@ -1,8 +1,8 @@
 """Single-camera triage closed by rule, with an audit.
 
-The question "is this a real person?" about a piece seen by one camera only has had one answer on the felix
+The question "is this a real person?" about a tracklet seen by one camera only has had one answer on the felix
 hour: "a person", 74 of 74 decided answers (``experiments/answer_generalisation/REPORT.md`` 3b). The answer adds
-no identity; it only says the piece is "a person seen by one camera, identity unknown". This rule gives that
+no identity; it only says the tracklet is "a person seen by one camera, identity unknown". This rule gives that
 answer itself, once the recording has earned it, and keeps checking it:
 
 * **Warm-up.** The rule starts only when reviewers have answered ``warmup`` triage questions "a person" in a
@@ -11,12 +11,12 @@ answer itself, once the recording has earned it, and keeps checking it:
 * **What it does.** For an open ``unassigned`` unknown of the class it records exactly what a reviewer's "a
   person" records (``tasks/apply.py``): an ``undeterminable`` constraint on the same detection keys with reason
   ``single_view_person`` - but with source ``machine:triage_rule:v<version>``, never ``human`` - and closes the
-  unknown with that resolution. Nothing is joined, no identity is given, no detection changes: the pieces stay
-  single-camera detections without identity, exactly as after the human answer. In particular the rule never
-  says the pieces of a chain show ONE person (20 of 49 triage answers carried a "someone else" flag).
-* **Never** for a piece cut by the image border (more than ``max_border_cut_share`` of its detections: a cut box
+  unknown with that resolution. Nothing is joined, no linked track is given, no detection changes: the tracklets stay
+  single-camera detections without linked track, exactly as after the human answer. In particular the rule never
+  says the tracklets of a chain show ONE person (20 of 49 triage answers carried a "someone else" flag).
+* **Never** for a tracklet cut by the image border (more than ``max_border_cut_share`` of its detections: a cut box
   holds a skeleton fitted into a limb), never for a question a person has already answered in any way, and
-  never while the solve has not measured the piece.
+  never while the solve has not measured the tracklet.
 * **Audit.** ``audit_share`` of the class is still asked, chosen by a hash of the dataset and the question's
   subject (reproducible). The reviewer is not told which questions are audits; the task payload is. An audit
   answered anything but "a person" - or any answer "not a person" to a question of the class - SUSPENDS the
@@ -80,16 +80,16 @@ def outcome(task: dict) -> str:
 
 
 def border_cut(triage: dict | None) -> bool | None:
-    """Is the piece cut by the image border (None: the solve has not measured it)."""
+    """Is the tracklet cut by the image border (None: the solve has not measured it)."""
     if not isinstance(triage, dict) or "border_cut_share" not in triage:
         return None
     return float(triage["border_cut_share"]) > float(recipe()["max_border_cut_share"])
 
 
 def in_class(task: dict) -> bool:
-    """A triage answer the rule rests on: every answer to a single-camera triage question, whatever the piece.
-    Pieces cut by the border are part of the evidence (felix: 20 of the 75 answered, all "a person") although
-    the rule never closes one - so a "not a person" about a cut piece suspends the rule too."""
+    """A triage answer the rule rests on: every answer to a single-camera triage question, whatever the tracklet.
+    Tracklets cut by the border are part of the evidence (felix: 20 of the 75 answered, all "a person") although
+    the rule never closes one - so a "not a person" about a cut tracklet suspends the rule too."""
     return task.get("type") == TASK_TYPE
 
 
@@ -172,7 +172,7 @@ def _place(camera: str | None, t, triage: dict | None) -> tuple:
 
 
 def _distance(a: tuple, b: tuple) -> float:
-    """How far two pieces are in evidence: another camera is far; in one camera, the distance in the image in
+    """How far two tracklets are in evidence: another camera is far; in one camera, the distance in the image in
     box heights, then the time between them (a reflection or a poster stays where it is)."""
     (camera_a, t_a, place_a), (camera_b, t_b, place_b) = a, b
     if camera_a is None or camera_a != camera_b:
@@ -188,7 +188,7 @@ def withdraw(db, round_number: int | None, reason: str, *, since_round: int | No
              by: int | None = None, only: list[dict] | None = None) -> list[str]:
     """Withdraw closures of the rule: constraints deactivated (kept, with the reason), unknowns open again.
     ``since_round``: only what was closed in that round or later. ``near``: order the re-opened questions by
-    their distance in evidence to this piece. Returns the subjects re-opened, nearest first."""
+    their distance in evidence to this tracklet. Returns the subjects re-opened, nearest first."""
     closures = only if only is not None else [c for c in db.constraints("undeterminable") if is_closure(c)]
     if since_round is not None:
         closures = [c for c in closures if int(c["round"]) >= int(since_round)]
@@ -384,8 +384,8 @@ def closed_keys(db) -> set[str]:
 
 
 def closed_rows(scene, keys, atoms: list[np.ndarray] | None = None) -> dict[int, np.ndarray]:
-    """Rows per camera index of the single-camera pieces the rule closed: every detection of the tracklet piece
-    (``atoms[camera index]`` per row, e.g. a round's ``atom_<camera>``; else the camera's tracklet) of each key.
+    """Rows per camera index of the single-camera tracklets the rule closed: every detection of the tracklet
+    (``atoms[camera index]`` per row, e.g. a round's ``atom_<camera>``; else the camera's raw tracklet) of each key.
     Nothing may learn an identity from them (``reid_finetune``): the rule says "a person", never who."""
     cameras = {camera.camera: camera for camera in scene.cameras}
     rows: dict[int, set] = {}
@@ -396,8 +396,8 @@ def closed_rows(scene, keys, atoms: list[np.ndarray] | None = None) -> dict[int,
             row = int(camera.detections.row(frame, det))
         except (KeyError, ValueError, IndexError):
             continue
-        groups = atoms[camera.index] if atoms is not None else camera.tracklet
-        piece = int(groups[row]) if row < len(groups) else -1
-        members = np.flatnonzero(np.asarray(groups) == piece) if piece >= 0 else [row]
+        groups = atoms[camera.index] if atoms is not None else camera.raw_tracklet
+        tracklet = int(groups[row]) if row < len(groups) else -1
+        members = np.flatnonzero(np.asarray(groups) == tracklet) if tracklet >= 0 else [row]
         rows.setdefault(camera.index, set()).update(int(member) for member in members)
     return {camera_index: np.array(sorted(found), np.int64) for camera_index, found in rows.items()}

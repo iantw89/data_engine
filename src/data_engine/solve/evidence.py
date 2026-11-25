@@ -3,7 +3,7 @@
 For every pair of simultaneous detections in two different cameras, the two-view residual
 of their common reliable body joints says how well they agree as one 3D person. A single
 frame is weak evidence (another person on the same epipolar line agrees too), so residuals
-are accumulated per (tracklet A, tracklet B, time window) cell: people move, and only the
+are accumulated per (raw tracklet A, raw tracklet B, time window) cell: people move, and only the
 true partner stays consistent over time.
 
 Residuals are normalised to *accept units*: ``u = residual_px / max(accept_px,
@@ -158,7 +158,7 @@ def pair_samples(scene: Scene, recipe: dict, *, step: int = 1, min_common: int =
 
 @dataclass
 class Cells:
-    """Pair evidence accumulated per (unit a, unit b, window); units are tracklets or fragments."""
+    """Pair evidence accumulated per (unit a, unit b, window); units are raw tracklets or fragments."""
     a: np.ndarray  # (K,) int64 unit ids, a < b
     b: np.ndarray
     window: np.ndarray  # (K,) int32

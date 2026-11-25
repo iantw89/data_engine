@@ -2,8 +2,8 @@
 
 The early layers (stem, layer1, layer2) stay as they are and the batch-norm statistics are kept; layer3, layer4
 and the neck are trained with a contrastive loss over batches of ``identities x crops_per_identity`` crops:
-every pair of crops of one identity is pulled together against that crop's KNOWN negatives only (crops of
-identities known to be other people, ``sample.py``). Identities are drawn among those alive within a minute of
+every pair of crops of one linked track is pulled together against that crop's KNOWN negatives only (crops of
+linked tracks known to be other people, ``sample.py``). Linked tracks are drawn among those alive within a minute of
 a random one, because those are the ones the engine has to tell apart. Half of the crops are shown with the other
 people blanked, half as they are; random erasing imitates occlusion.
 """
@@ -37,7 +37,7 @@ def finetune(model, images: np.ndarray, others: np.ndarray, label: np.ndarray, t
     Returns what happened (loss at the start and the end, seconds)."""
     import torch
 
-    steps, batch, per_identity = int(recipe["steps"]), int(recipe["batch"]), int(recipe["crops_per_identity"])
+    steps, batch, per_linked_track = int(recipe["steps"]), int(recipe["batch"]), int(recipe["crops_per_identity"])
     lr, temperature, near = float(recipe["lr"]), float(recipe["temperature"]), int(recipe["near_frames"])
     blank_share = float(recipe["blank_share"])
     height, width = INPUT_HW
@@ -62,10 +62,10 @@ def finetune(model, images: np.ndarray, others: np.ndarray, label: np.ndarray, t
     for step in range(steps):
         anchor = int(rng.choice(np.flatnonzero(usable)))
         alive = np.flatnonzero(usable & (span[:, 0] <= span[anchor, 1] + near) & (span[:, 1] >= span[anchor, 0] - near))
-        chosen = rng.choice(alive, min(len(alive), batch // per_identity), replace=False)
+        chosen = rng.choice(alive, min(len(alive), batch // per_linked_track), replace=False)
         if anchor not in chosen:
             chosen[0] = anchor
-        index = np.concatenate([rng.choice(by_label[k], per_identity, replace=len(by_label[k]) < per_identity) for k in chosen])
+        index = np.concatenate([rng.choice(by_label[k], per_linked_track, replace=len(by_label[k]) < per_linked_track) for k in chosen])
         index.sort()
         x = torch.from_numpy(images[index]).to(device).flip(3).permute(0, 3, 1, 2).float()  # BGR -> RGB, NCHW
         m = torch.from_numpy(others[index]).to(device)[:, None].float() / 255.0

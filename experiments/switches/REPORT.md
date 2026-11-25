@@ -24,7 +24,7 @@ data unchanged) and on `baseline`'s real swaps.
 ## 2. First rule (research), and why it was replaced
 
 Cues compared 10 s before and after a 10 s chunk of every encounter under 1 m: position
-continuity, body proportions, appearance (fast-reid, golden only), BoT-SORT tracklets in
+continuity, body proportions, appearance (fast-reid, golden only), BoT-SORT raw tracklets in
 views where the two stay apart, Autofit id churn, pose ownership. Under injection the
 "two of n cues" rule flagged 97-100% of swaps and 95-98% of takeovers at 2-3 questions per
 10 minutes on golden. Autofit id churn and pose ownership carried no signal.
@@ -45,7 +45,7 @@ pair, with 5-frame medians either side:
 * `swap - stay >= 0.3 m` (plus 0.5 m per second without a common measurement): unambiguous;
 * `swap - stay < -0.3 m`: the tracks exchanged places - flagged;
 * in between: a crossing, tested with heading (velocities through the crossing), body
-  proportions, 2D tracklets in separated views and, when available, appearance. Two "stay"
+  proportions, raw tracklets in separated views and, when available, appearance. Two "stay"
   cues and no "swap" cue verify it; anything else goes to a person.
 
 Skipped: pairs whose common median distance is under 0.3 m (one person tracked twice) and
@@ -70,7 +70,7 @@ hand-off exclusion were the same person tracked twice.
 
 ## 3b. Appearance cue (2026-11-19)
 
-`src/data_engine/appearance.py` embeds up to six crops per camera of each of the two identities
+`src/data_engine/appearance.py` embeds up to six crops per camera of each of the two linked tracks
 before and after the moment (fast-reid SBS R50-NL, MSMT17; boxes at least 48 px tall) and
 compares "labels kept" with "labels exchanged". The solve asks for embeddings only at
 moments the other cues did not verify. Felix hour (solution r006), `--appearance`:
@@ -120,7 +120,7 @@ off. The five additional flags were not viewed.
 * Injection exchanges labels, so it validates the continuity part and the before/after
   cues; it cannot reproduce what a real swap inside Autofit's filter looks like.
 * For two people of similar build who pass within about 0.3 m, heading and body carry
-  little; the decision rests on tracklets in a separated view, appearance (two people in
+  little; the decision rests on raw tracklets in a separated view, appearance (two people in
   similar clothes defeat it) or the reviewer.
 * Body and appearance thresholds come from 16 golden encounters; heading thresholds are
   round numbers. All are in `RECIPE["swap_check"]` and provisional.

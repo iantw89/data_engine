@@ -12,7 +12,7 @@ Read [README.md](README.md) and [docs/DESIGN.md](docs/DESIGN.md) first.
   measured is an unknown or NaN. A stage reports the complete open set of every unknown
   kind it owns.
 - Human evidence is append-only and keyed by detection keys (`camera/frame/index`). Never
-  key anything durable on tracklet, component or identity numbers. Never weaken or bypass
+  key anything durable on raw tracklet, tracklet, component or linked-track numbers. Never weaken or bypass
   a human `different`; supersede only with a later explicit human answer.
 - The raw detection store is immutable. Filtering, rejection and suppression are
   assignments (`kept`, `tracklet = -1`, `not_person`), never deletions.
@@ -38,7 +38,7 @@ Read [README.md](README.md) and [docs/DESIGN.md](docs/DESIGN.md) first.
   the refiner asks `pose_model.resolve(workspace)`, never `site.model("vitpose_onnx")`, and fails rather than
   read with another model. A model's identity covers every weight file next to its `.onnx`.
 - A machine join is never feedback (owner, 2026-11-23): not training data of the recording's model
-  (`reid_finetune/sample.py` cuts an identity that a machine join holds together back into the parts
+  (`reid_finetune/sample.py` cuts a linked track that a machine join holds together back into the parts
   that people and geometry vouch for; those parts are unknown to each other - neither positives nor
   negatives), and not evidence for a later rule or for a rule's own warm-up and audit. Only human
   answers and measured geometry are.

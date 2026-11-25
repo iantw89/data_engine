@@ -1,14 +1,14 @@
-"""Which frame of a piece of track to show a reviewer.
+"""Which frame of a tracklet to show a reviewer.
 
 A question shows a few detections of each track: one per camera, taken where the question is (a track's
-start or end, the middle of a piece, just before or after a crossing). Those moments are where views are
+start or end, the middle of a tracklet, just before or after a crossing). Those moments are where views are
 worst - the track ended *because* the person got hidden - so most detections shown were partial, cut or
 overlapped although a clear view of the same person existed a fraction of a second away
 (``experiments/images/REPORT.md``).
 
-The rule here changes only *which frame*: among the detections of the **same piece of the same camera's
-tracklet** near the chosen one, the nearest clear view is shown instead. The camera and the piece stay what
-the question's own rule chose, so what the question can reveal about the grouping (a piece that belongs to
+The rule here changes only *which frame*: among the detections of the **same tracklet of the same camera's
+raw tracklet** near the chosen one, the nearest clear view is shown instead. The camera and the tracklet stay what
+the question's own rule chose, so what the question can reveal about the grouping (a tracklet that belongs to
 somebody else) is still in front of the reviewer; what is no longer shown as often are problems of a single
 detection (a pose built from two people, a sliver, bad keypoints), which a question about tracks finds
 only by chance anyway.
@@ -46,7 +46,7 @@ def rule(recipe: dict, clear_rule: dict, anchor: str) -> dict | None:
 def clearer(camera: CameraScene, row: int, pool: np.ndarray, size: tuple[int, int], joint_peak: float,
             clear_rule: dict, *, t: int | None = None) -> int:
     """The detection to show instead of ``row``: ``row`` itself if it is a clear view, else the clear view of
-    ``pool`` (detections of the same piece, already limited to the time span a choice is allowed in) nearest
+    ``pool`` (detections of the same tracklet, already limited to the time span a choice is allowed in) nearest
     in time to ``t`` (default: the time of ``row``); ``row`` when the pool has none."""
     pool = np.asarray(pool, dtype=np.int64)
     if not len(pool):

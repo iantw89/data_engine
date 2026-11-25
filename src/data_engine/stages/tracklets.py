@@ -1,4 +1,4 @@
-"""2D tracklets: adopted post-filter + BoT-SORT per camera, then deliberate over-splitting.
+"""2D raw tracklets: adopted post-filter + BoT-SORT per camera, then deliberate over-splitting.
 
 The detector output is filtered with cvat_labeling's adopted post-filter
 (``detection_postprocess.keep_indices``: score floor, near-identical-pose suppression) and
@@ -6,17 +6,17 @@ tracked with the adopted 10 fps BoT-SORT parameters. Both are read from
 ``prelabel_policy.json`` and must equal the engine recipe, so a policy change is a visible,
 deliberate event rather than a silent drift.
 
-Tracker ids are only proposals. A tracklet here is a run of one tracker id that is cut
+Tracker ids are only proposals. A raw tracklet here is a run of one tracker id that is cut
 wherever the tracker bridged a gap or the box teleported: a wrong cut is cheap (the solve
-stage re-joins pieces with 3D evidence), a missed identity switch is expensive (it merges
+stage re-joins tracklets with 3D evidence), a missed identity switch is expensive (it merges
 two people). Filtered and untracked detections are kept in the raw store with
 ``tracklet = -1``; they are evidence for later recovery, never deleted.
 
 Artifact ``tracklets/<camera>.npz`` (rows parallel to the raw detection rows of the camera):
     kept      (M,) bool   survived the post-filter
-    tracklet  (M,) int32  global tracklet id, -1 if none
+    raw tracklet  (M,) int32  global raw tracklet id, -1 if none
     tracker   (M,) int32  raw BoT-SORT id (provenance only)
-and ``tracklets/index.npz``: per tracklet id -> camera index, first/last native frame, size.
+and ``tracklets/index.npz``: per raw tracklet id -> camera index, first/last native frame, size.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from ..engine import Context, StageResult
 from ..store import load_camera
 from ..workspace import file_sha256
 
-ID_STRIDE = 1_000_000  # global tracklet id = camera index * stride + local index
+ID_STRIDE = 1_000_000  # global raw tracklet id = camera index * stride + local index
 
 
 def adopted_policy(cvat_labeling: Path) -> tuple[dict, dict, str]:
@@ -120,7 +120,7 @@ def track_camera(args: tuple) -> dict:
 
     # Over-split: cut a tracker id wherever it bridged a gap or the box teleported.
     frame_of_row = detections.frame_of_row
-    tracklet = np.full(len(tracker_id), -1, dtype=np.int32)
+    raw_tracklet = np.full(len(tracker_id), -1, dtype=np.int32)
     next_id = 0
     cuts = {"gap": 0, "jump": 0, "bridged": 0}
     order = np.lexsort((frame_of_row, tracker_id))
@@ -152,12 +152,12 @@ def track_camera(args: tuple) -> dict:
                 cut, cuts["jump"] = True, cuts["jump"] + 1
         if cut:
             next_id += 1
-        tracklet[row] = next_id - 1
+        raw_tracklet[row] = next_id - 1
         previous = row
-    np.savez_compressed(output, kept=kept, tracklet=tracklet, tracker=tracker_id)
-    sizes = np.bincount(tracklet[tracklet >= 0], minlength=next_id)
+    np.savez_compressed(output, kept=kept, tracklet=raw_tracklet, tracker=tracker_id)
+    sizes = np.bincount(raw_tracklet[raw_tracklet >= 0], minlength=next_id)
     return {"camera": camera, "detections": int(len(kept)), "kept": int(kept.sum()),
-            "tracked": int((tracklet >= 0).sum()), "tracker_ids": int(len(np.unique(tracker_id[tracker_id >= 0]))),
+            "tracked": int((raw_tracklet >= 0).sum()), "tracker_ids": int(len(np.unique(tracker_id[tracker_id >= 0]))),
             "tracklets": int(next_id), "cuts": cuts, "short_tracklets": int((sizes < 10).sum())}
 
 
@@ -181,18 +181,18 @@ def run(context: Context) -> StageResult:
     with ProcessPoolExecutor(max_workers=min(len(jobs), 7)) as pool:
         results = list(pool.map(track_camera, jobs))
 
-    # Global tracklet index: ids unique across cameras.
+    # Global raw tracklet index: ids unique across cameras.
     index_camera, index_first, index_last, index_size, index_id = [], [], [], [], []
     for camera_index, camera in enumerate(cameras):
         path = directory / f"{camera}.npz"
         with np.load(path) as data:
-            kept, tracklet, tracker = data["kept"], data["tracklet"], data["tracker"]
-        tracklet = np.where(tracklet >= 0, tracklet + camera_index * ID_STRIDE, -1).astype(np.int32)
-        np.savez_compressed(path, kept=kept, tracklet=tracklet, tracker=tracker)
+            kept, raw_tracklet, tracker = data["kept"], data["tracklet"], data["tracker"]
+        raw_tracklet = np.where(raw_tracklet >= 0, raw_tracklet + camera_index * ID_STRIDE, -1).astype(np.int32)
+        np.savez_compressed(path, kept=kept, tracklet=raw_tracklet, tracker=tracker)
         detections = workspace.detections.camera(camera)
         frames = detections.frame_of_row
-        for tid in np.unique(tracklet[tracklet >= 0]):
-            rows = np.flatnonzero(tracklet == tid)
+        for tid in np.unique(raw_tracklet[raw_tracklet >= 0]):
+            rows = np.flatnonzero(raw_tracklet == tid)
             index_id.append(tid), index_camera.append(camera_index)
             index_first.append(frames[rows[0]]), index_last.append(frames[rows[-1]]), index_size.append(len(rows))
     np.savez_compressed(directory / "index.npz", cameras=np.array(cameras), tracklet=np.array(index_id, np.int32),

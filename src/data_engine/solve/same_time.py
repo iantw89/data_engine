@@ -1,7 +1,7 @@
 """Two tracks at the same time: one person tracked twice, or two people?
 
 Being tracked at the same time does not make two tracks two people (owner, 2026-11-23: "overlapping tracks can be
-legitimate if the cameras that saw the tracks aren't the same. That would mean a flaw in the tracklet merging
+legitimate if the cameras that saw the tracks aren't the same. That would mean a flaw in the raw tracklet merging
 logic, not an impossibility of simultaneous tracks"). What does is that they are SEEN APART, and there are two ways
 to see that:
 
@@ -53,33 +53,33 @@ def hip_centre(detections, rows: np.ndarray, joint_peak: float) -> tuple[np.ndar
     return centre, height
 
 
-def measure(scene, track_identity: np.ndarray, track_t: np.ndarray, track_rows: np.ndarray | None,
+def measure(scene, track_linked_track: np.ndarray, track_t: np.ndarray, track_rows: np.ndarray | None,
             track_root: np.ndarray, ids: np.ndarray, *, coexist_frames: int, min_common: int, apart_m: float,
             apart_heights: float | None) -> SameTime:
-    """``track_*``: the rows of ``tracks3d.npz`` (identity, sync index, detection row per camera or -1, 3D root in
+    """``track_*``: the rows of ``tracks3d.npz`` (linked track, sync index, detection row per camera or -1, 3D root in
     inches or NaN). ``ids``: the tracks asked about, sorted. ``track_rows`` None or ``apart_heights`` None: only
     the 3D test."""
     ids = np.asarray(ids, np.int64)
     n = len(ids)
-    track_identity, track_t = np.asarray(track_identity, np.int64), np.asarray(track_t, np.int64)
-    known = np.isin(track_identity, ids) & (track_t >= 0)
-    identity, t = track_identity[known], track_t[known]
+    track_linked_track, track_t = np.asarray(track_linked_track, np.int64), np.asarray(track_t, np.int64)
+    known = np.isin(track_linked_track, ids) & (track_t >= 0)
+    linked_track, t = track_linked_track[known], track_t[known]
     root = np.asarray(track_root, np.float64)[known]
     rows = None if track_rows is None else np.asarray(track_rows, np.int64)[known]
-    order = np.lexsort((t, identity))
-    identity, t, root = identity[order], t[order], root[order]
+    order = np.lexsort((t, linked_track))
+    linked_track, t, root = linked_track[order], t[order], root[order]
     rows = None if rows is None else rows[order]
-    # one row per (identity, instant): an identity can hold two components at one instant
+    # one row per (linked track, instant): a linked track can hold two components at one instant
     first = np.ones(len(t), bool)
-    first[1:] = (identity[1:] != identity[:-1]) | (t[1:] != t[:-1])
+    first[1:] = (linked_track[1:] != linked_track[:-1]) | (t[1:] != t[:-1])
     if rows is not None and not first.all():
         merged = np.full((int(first.sum()), rows.shape[1]), -1, np.int64)
         np.maximum.at(merged, np.cumsum(first) - 1, rows)
         rows = merged
-    identity, t, root = identity[first], t[first], root[first]
-    start, stop = np.searchsorted(identity, ids, side="left"), np.searchsorted(identity, ids, side="right")
+    linked_track, t, root = linked_track[first], t[first], root[first]
+    start, stop = np.searchsorted(linked_track, ids, side="left"), np.searchsorted(linked_track, ids, side="right")
     presence = np.zeros((n, int(t.max()) + 1 if len(t) else 1), np.float32)
-    presence[np.searchsorted(ids, identity), t] = 1.0
+    presence[np.searchsorted(ids, linked_track), t] = 1.0
     overlap = (presence @ presence.T) >= int(coexist_frames)
     np.fill_diagonal(overlap, False)
     distance = np.full((n, n), np.nan, np.float32)

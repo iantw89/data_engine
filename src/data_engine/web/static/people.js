@@ -1,5 +1,5 @@
 // The people as built so far (tasks/cluster.overview): one lane per group of tracks that is tracked for five minutes
-// or more, with the stretches it is tracked in; the pieces that are left; and how much of the clear views lies in
+// or more, with the stretches it is tracked in; the tracklets that are left; and how much of the clear views lies in
 // people that are finished. It includes the Build people answers no round has applied yet, so it moves with every
 // screen. Shown to everybody - the admin's dashboard and a worker's home page - in the reader's language.
 import { h, fmtDuration, fmtNumber } from './util.js';

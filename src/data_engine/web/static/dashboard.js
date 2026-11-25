@@ -160,7 +160,7 @@ function nowCard(s, id, startRun, state) {
     headline = 'The engine is stuck and needs an operator'; text = s.phase_detail;
   } else if (toBuild) {
     headline = 'Next: build people';
-    text = `${plural(toBuild, 'person or piece is', 'people or pieces are')} left to go through. For each one you pick the tracks that show the same person.`;
+    text = `${plural(toBuild, 'person or tracklet is', 'people or tracklets are')} left to go through. For each one you pick the tracks that show the same person.`;
     main = buildButton('primary big', 'Build people');
     if (questions) others.push(questionButton(''));
   } else if (questions) {
@@ -227,7 +227,7 @@ function statTiles(s) {
       'Nothing is open between their first and last instant, but they are not seen the whole recording: someone who left the view and came back looking different would be another person here.'));
     tiles.push(tile(pct(done.estimated_share || 0), 'estimated completeness', 'The clear-view-weighted mean of the estimate of every person: complete x pure x covered.'));
     tiles.push(tile(`${done.done || 0} of ${done.people || 0}`, 'people done', 'People: the groups of tracks as built so far, every answer counted.'));
-    tiles.push(tile(fmtNumber((pieces.with_clear_views || 0) + (pieces.without_clear_views || 0)), 'pieces left over', 'Short tracks that belong to nobody yet, and tracks too unclear to be shown.'));
+    tiles.push(tile(fmtNumber((pieces.with_clear_views || 0) + (pieces.without_clear_views || 0)), 'tracklets left over', 'Short tracklets that belong to nobody yet, and tracklets too unclear to be shown.'));
   } else if (s.head) tiles.push(tile(pct(s.head.settled_share), 'of the clear views are settled', 'The engine\'s measure at its last solve.'));
   tiles.push(tile(fmtNumber(questions), questions === 1 ? 'question open' : 'questions open'));
   tiles.push(tile(fmtNumber(s.tasks.answered_pending), 'answers not yet re-solved',
@@ -258,13 +258,13 @@ function ruleBox(r, id) {
   const audits = r.audits || { passed: [], failed: [], open: 0 };
   const bound = r.error_bound_95 !== null && r.error_bound_95 !== undefined ? `; error rate below ${pct(r.error_bound_95)} at 95%` : '';
   return h('div', { class: `panel rule-box ${r.state}`, role: r.state === 'suspended' ? 'alert' : null },
-    h('h3', { style: { margin: '0 0 6px', fontSize: '14px' } }, 'Rule: single-camera pieces are "a person seen by one camera" ', h('span', { class: 'state' }, `- ${stateText}`)),
+    h('h3', { style: { margin: '0 0 6px', fontSize: '14px' } }, 'Rule: single-camera tracklets are "a person seen by one camera" ', h('span', { class: 'state' }, `- ${stateText}`)),
     r.state === 'suspended' && r.suspended_by ? h('p', { class: 'state' }, `Suspended in round ${r.suspended_by.round}: ${r.suspended_by.what}. ${r.suspended_by.reopened} question(s) it had closed are open again and are asked first, nearest to the failure. ` +
       `It decides nothing until an operator resumes it (data-engine triage-rule ${id} --resume).`) : null,
     h('p', { class: 'muted small' }, `Rests on ${r.agreeing_in_a_row} reviewer answers "a person" in a row (starts at ${r.warmup}${bound}); exceptions: ${r.exceptions.length ? r.exceptions.map((x) => `#${x}`).join(', ') : 'none'}. ` +
       `Closed by the rule: ${r.closed}${r.withdrawn ? ` (${r.withdrawn} withdrawn)` : ''}, recorded as ${r.source}, never as a human answer. ` +
       `Audit: ${Math.round(100 * r.audit_share)}% of the class is still asked - ${audits.passed.length} passed, ${audits.failed.length} failed, ${audits.open} open. ` +
-      `Never for pieces cut by the image border.`));
+      `Never for tracklets cut by the image border.`));
 }
 
 // How each person has been answering on this dataset: counts for the admin, not judgements (tasks/signals.py).
@@ -333,7 +333,7 @@ function engineMeasure(s) {
   if (head) {
     const people = head.people || {};
     parts.push(h('div', { class: 'panel' },
-      h('div', {}, h('strong', {}, `At the last solve: ${pct(head.settled_share)} settled`), h('span', { class: 'muted' }, ` of ${fmtNumber(head.head)} head detections lie in settled identities (no open identity question is about them). The engine's own measure: it changes when a round runs`)),
+      h('div', {}, h('strong', {}, `At the last solve: ${pct(head.settled_share)} settled`), h('span', { class: 'muted' }, ` of ${fmtNumber(head.head)} head detections lie in settled linked tracks (no open identity question is about them). The engine's own measure: it changes when a round runs`)),
       nowHead ? h('div', { class: 'live-head' }, h('strong', {}, `Now, with the answers given since: ${pct(nowHead.settled_share)} settled`),
         h('span', { class: 'muted' }, ` (worked out on the people index between rounds: ${pct(nowHead.index_share)} there, against ${pct(nowHead.index_share_at_solve)} at the solve)`)) : null,
       h('div', { class: 'head-bar', role: 'img', 'aria-label': `settled ${pct(head.settled_share)}, open head questions ${pct(head.open_head_share)}, other open identity questions ${pct(head.open_other_share)}` },
@@ -341,13 +341,13 @@ function engineMeasure(s) {
         h('span', { class: 'open-other', style: { width: `${100 * head.open_other_share}%` } })),
       h('div', { class: 'head-legend' },
         h('span', {}, h('i', { style: { background: 'var(--same)' } }), `settled ${pct(head.settled_share)}`),
-        h('span', {}, h('i', { style: { background: 'var(--amber)' } }), `in identities with an open head question ${pct(head.open_head_share)} (${head.open_head_unknowns} questions)`),
+        h('span', {}, h('i', { style: { background: 'var(--amber)' } }), `in linked tracks with an open head question ${pct(head.open_head_share)} (${head.open_head_unknowns} questions)`),
         h('span', {}, h('i', { style: { background: 'var(--dim)' } }), `only other identity questions open ${pct(head.open_other_share)}`)),
       h('p', { class: 'muted small', style: { margin: '8px 0 0' } },
         h('strong', {}, `People: ${people.lower} to ${people.upper}. `),
-        `At most the ${people.upper} identities the tracks have now; at least ${people.lower}, the fewest people that could be all of them (two identities can be one person unless they are measured apart at the same time, a reviewer called them different, or one starts out of reach of where the other ended). ` +
-        `Up to ${people.at_once_max} identities are measured at one instant. People seen by one camera only are not counted. The range narrows as questions are answered. ` +
-        `Head detections are ${pct(head.head_share)} of all; ${head.identities_settled} of ${head.identities} identities are settled.`)));
+        `At most the ${people.upper} linked tracks the solve has now; at least ${people.lower}, the fewest people that could be all of them (two linked tracks can be one person unless they are measured apart at the same time, a reviewer called them different, or one starts out of reach of where the other ended). ` +
+        `Up to ${people.at_once_max} linked tracks are measured at one instant. People seen by one camera only are not counted. The range narrows as questions are answered. ` +
+        `Head detections are ${pct(head.head_share)} of all; ${head.identities_settled} of ${head.identities} linked tracks are settled.`)));
   } else parts.push(h('div', { class: 'panel muted' }, 'The last solve ran before the head was measured; the next round measures it.'));
   return h('div', {}, title,
     h('div', { class: 'head-grid' }, parts), rules.filter((r) => r.state !== 'off').map((r) => h('div', { style: { marginTop: '12px' } }, ruleBox(r, s.dataset_id))));

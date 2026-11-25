@@ -15,7 +15,7 @@ Scripts: this folder (`train.py`, `eval_golden.py`, `rank_questions.py`, `check_
 ## 1. Verdict
 
 * **The result holds in the engine's code and does not depend on the seed.** Golden, trained on the first 300 s
-  (4,072 crops of 25 engine identities, two minutes), tested on the last 300 s, decisions where the other person's
+  (4,072 crops of 25 engine linked tracks, two minutes), tested on the last 300 s, decisions where the other person's
   box covers 20% or more of the box: general model 92.9%, general model with the others blanked 95.4%, the
   recording's model 99.1% (three seeds: 99.1 / 99.2 / 98.6).
 * **Blanking is needed when the model is used, not when it is trained.** The fine-tuned model on the plain box is
@@ -55,17 +55,17 @@ with a 95% interval over encounters. "blank" = the other people's body regions r
 
 The first two rows are the numbers of `experiments/part_appearance` (92.9 / 95.4), so the engine's crop and mask
 code is the experiment's. The recording's model was trained there on 14,000 crops (99.4%); here on the 4,072 the
-engine's sampling gives for 300 s (one detection of every identity per camera every 3 s).
+engine's sampling gives for 300 s (one detection of every linked track per camera every 3 s).
 `check_engine_path.py`: what a round calls (`reid_finetune.model.embedder`: frames decoded, crops cut and kept,
 others blanked, embeddings cached) gives the same vectors as the experiment for 292 detections (cosine 1.0000),
 and a second call is served from the cache.
 
 ## 3. Trained on wrong tracks
 
-`train.py --swap SHARE`: that share of the identities exchange their labels with an identity they coexist with,
+`train.py --swap SHARE`: that share of the linked tracks exchange their labels with a linked track they coexist with,
 from a random common moment on - both tracks then hold both people, as after an identity switch the engine did not
-notice. `--merge SHARE`: two such identities are trained as one. The wrong tracks are in the first 300 s; the
-test is on the last 300 s, on decisions between exactly the people who were mixed (engine identity -> reference
+notice. `--merge SHARE`: two such linked tracks are trained as one. The wrong tracks are in the first 300 s; the
+test is on the last 300 s, on decisions between exactly the people who were mixed (engine linked track -> reference
 person by majority), cover >= 0.2, input blanked.
 
 | Trained on | Wrong tracks | Decisions between the mixed people | Same decisions, model trained on right tracks | Same, general model | Decisions between other people (right tracks: 99.1) |
@@ -84,8 +84,8 @@ question this is tolerable (a person still decides); for verifying a track it is
 except the re-identification answers, which are taken away. That leaves 325 track starts with 5,735 candidate
 earlier tracks (median 12 per question; four are shown at a time, likeliest first). The record - the last solve
 with every answer - knows the right earlier track of 34 of them; of all candidates it calls 44 the same person,
-869 a different person and 4,822 unknown. The model was trained on THAT solution (identities without any
-re-identification answer; 14,000 crops, 270 identities, 3,375 of 36,315 pairs known different; no answer used as
+869 a different person and 4,822 unknown. The model was trained on THAT solution (linked tracks without any
+re-identification answer; 14,000 crops, 270 linked tracks, 3,375 of 36,315 pairs known different; no answer used as
 a label), so it has not seen what it is scored on. Every method is run through `solve/link_ranking.py` as a round
 would (motion + appearance, appearance limited to 6).
 
@@ -112,10 +112,10 @@ tall with five joints. Letting appearance weigh twice as much (limit 12) changes
   track may be the same person without anyone having said so.
 
 **Simulated reviewer** (`rank_questions.py felix simulate`, the loop of `experiments/question_order`: the open
-questions are asked in the engine's order, the record answers those it can, identity is decided again, until the
+questions are asked in the engine's order, the record answers those it can, tracks are linked again, until the
 record can answer no more):
 
-| Order of candidates | Round size | Answers given | "same" | "none of these" | Questions left open | Identities |
+| Order of candidates | Round size | Answers given | "same" | "none of these" | Questions left open | Linked tracks |
 |---|---|---|---|---|---|---|
 | general, as today | 40 | 39 | 30 | 9 | 291 | 312 |
 | recording's | 40 | 44 | 32 | 12 | 287 | 310 |
@@ -123,7 +123,7 @@ record can answer no more):
 | recording's | 10 | 36 | 23 | 13 | 287 | 310 |
 
 With the recording's order the record can answer four more questions (the right track is shown where it was not
-before) and closes two to four more identities, for three to five more answers. Per answer nothing is saved. The
+before) and closes two to four more linked tracks, for three to five more answers. Per answer nothing is saved. The
 simulation only counts questions the record can answer, so it cannot show a "same" found one round earlier.
 
 **Golden** as a second bench says nothing: 13 track starts, 4 with a right track, every method perfect.
@@ -153,7 +153,7 @@ simulation only counts questions the record can answer, so it cannot show a "sam
 
 ## 7. What was adopted, and what would settle the open question
 
-* `src/data_engine/reid_finetune/`: sampling (same = one identity; different = coexisting identities or a
+* `src/data_engine/reid_finetune/`: sampling (same = one linked track; different = coexisting linked tracks or a
   reviewer's "different"; the rest unknown), crops with the others blanked, fine-tuning, embedding with a kept crop
   store. `data-engine reid-finetune DATASET` trains on the latest solved round, with the reviewer's "different"
   answers as known negatives.
@@ -166,22 +166,22 @@ re-identification answer given afterwards is a question the model had not seen. 
 would have given the chosen candidate (both orders are cheap to compute) would turn each answered question into
 a measurement; that is not built.
 
-## 7a. Border-cut detections, reported poses and fragment identities (added 2026-11-22)
+## 7a. Border-cut detections, reported poses and fragment linked tracks (added 2026-11-22)
 
 The owner's observations: detections heavily cut by the image border often carry a whole skeleton fitted into
-two legs or an arm, and the 270 identities the felix model was trained on are fragments of perhaps 20-30 people.
+two legs or an arm, and the 270 linked tracks the felix model was trained on are fragments of perhaps 20-30 people.
 
 **Cut detections** (`cut_detections.py`). A box that touches the border is let into the training sample when it
 passes the rest of the gate (9 joints found, at most 20% covered, 64 px tall).
 
 | | Count | Result |
 |---|---|---|
-| golden: gate-passing detections that are cut | 4,987 of 48,113 (10.4%) | engine identity right for 4,986 (uncut: 43,115 of 43,126) |
+| golden: gate-passing detections that are cut | 4,987 of 48,113 (10.4%) | engine linked track right for 4,986 (uncut: 43,115 of 43,126) |
 | felix: training sample of section 4 | 997 of 14,000 cut (7.1%) | none of its crops was reported as a bad pose |
 | felix: detections shown in answered tasks, reported "bad pose" | 91 | 15 cut (16.5%); of the 2,944 shown and not reported, 268 cut (9.1%) |
 | felix: reported bad poses that pass the training gate | 49 of 91 | the gate counts joints; it does not see that they are wrong |
 
-So the identity of a cut detection is as trustworthy as any other, and a partial view of the right person is a
+So the linked track of a cut detection is as trustworthy as any other, and a partial view of the right person is a
 legitimate training example. What is less trustworthy is its skeleton: a cut detection is reported as a bad pose
 about twice as often as an uncut one (5.3% against 2.8% of those shown), though most reported bad poses (76 of 91)
 are not cut at all. The model never reads keypoints; the skeleton matters where it draws the mask of the other
@@ -193,14 +193,14 @@ nothing - as another person it blanks nothing, as the detection itself it protec
 without a reviewer that a skeleton was squeezed into a cut-off box. Reported poses before 2026-11-19 22:11
 undercount.
 
-**Fragment identities.** The training never assumes that two identities are different people: only pairs that
+**Fragment linked tracks.** The training never assumes that two linked tracks are different people: only pairs that
 coexist (or that a reviewer called different) are negatives - 3,375 of 36,315 pairs (9%) on felix; the other 91%
 are unknown and never pushed apart. What fragmentation does cost is the other side: "same" is only known within a
 fragment, which is one person at one time and mostly one place, so the model is taught little about how a person
 looks across places and times - exactly what a re-identification question asks. That fits the results: on golden,
-where 25 identities cover 17 people for whole minutes, the model is near perfect (section 2); on felix, across
+where 25 linked tracks cover 17 people for whole minutes, the model is near perfect (section 2); on felix, across
 fragments, it is only somewhat better than the general model (section 4, AUC 0.949 against 0.914). Each confirmed
-link turns two fragments into one identity with positives across the gap, so the model should be trained again as
+link turns two fragments into one linked track with positives across the gap, so the model should be trained again as
 answers come in; how much that gains was not measured.
 
 ## 8. Reproduce

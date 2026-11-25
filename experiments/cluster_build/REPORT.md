@@ -20,7 +20,7 @@ The owner's GPU was busy from early in this work, and nothing may be trained. So
   were embedded: 4,280 crops per model, 54 minutes in all.
 * The felix replay had already run on the GPU (14,139 crops, a minute) when the constraint arrived.
 
-Golden's engine identities are few (31 for 17 people), so each was cut into fragments of 20 to 120 s (145
+Golden's engine linked tracks are few (31 for 17 people), so each was cut into fragments of 20 to 120 s (145
 fragments; 80 of 14 people in the last 300 s, 66 joins needed; 967 of 3,160 pairs coexist). Artificial cuts are
 kinder than real track breaks: no occlusion or change of camera at the cut. A fragment's person is the reference's
 majority over its labelled detections (99.9% of them agree).
@@ -61,8 +61,8 @@ material the constraint "never tracked at the same time" does much of the work (
 ## 3. Felix: the workspace's model against answers it never saw
 
 The model was trained on round 19 before the 149 answers of round 20 were applied. Units: the 138 round-19
-identities with four or more crops among the 14,139 the crop store held on the training grid (1,642 of 9,453 pairs
-coexist). Those answers name 24 pairs of such identities as the same and 94 as different. For each pair that is
+linked tracks with four or more crops among the 14,139 the crop store held on the training grid (1,642 of 9,453 pairs
+coexist). Those answers name 24 pairs of such linked tracks as the same and 94 as different. For each pair that is
 not tracked at the same time: where does the other track land among the larger one's candidates (median 114)?
 
 | score | same: pairs | in the first 4 | in the first 8 | in the first 16 | median place | different: pairs | in the first 8 | median place | first screens whose decoy would be among the first 8 |

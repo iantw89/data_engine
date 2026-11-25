@@ -152,20 +152,20 @@ def golden() -> dict:
     nearest = []
     for camera in scene.cameras:
         labels = reference.person[camera.index]
-        rows = np.flatnonzero((labels >= 0) & (camera.tracklet >= 0) & (camera.t >= 0))
-        order = rows[np.lexsort((camera.t[rows], camera.tracklet[rows]))]
-        nearest.append((order, camera.tracklet[order].astype(np.int64) * 1_000_000 + camera.t[order]))
+        rows = np.flatnonzero((labels >= 0) & (camera.raw_tracklet >= 0) & (camera.t >= 0))
+        order = rows[np.lexsort((camera.t[rows], camera.raw_tracklet[rows]))]
+        nearest.append((order, camera.raw_tracklet[order].astype(np.int64) * 1_000_000 + camera.t[order]))
     who = np.full(len(index.crop_key), -1)
     for n, (c, r) in enumerate(zip(index.crop_camera, index.crop_row)):
         camera = scene.cameras[camera_of[index.cameras[int(c)]]]
         order, keys = nearest[camera.index]
-        tracklet, t = int(camera.tracklet[int(r)]), int(camera.t[int(r)])
+        tracklet, t = int(camera.raw_tracklet[int(r)]), int(camera.t[int(r)])
         if tracklet < 0 or t < 0 or not len(order):
             continue
         at = int(np.searchsorted(keys, tracklet * 1_000_000 + t))
         best = None
         for j in (at - 1, at):
-            if 0 <= j < len(order) and int(camera.tracklet[order[j]]) == tracklet and abs(int(camera.t[order[j]]) - t) <= 10:
+            if 0 <= j < len(order) and int(camera.raw_tracklet[order[j]]) == tracklet and abs(int(camera.t[order[j]]) - t) <= 10:
                 if best is None or abs(int(camera.t[order[j]]) - t) < abs(int(camera.t[order[best]]) - t):
                     best = j
         if best is not None:

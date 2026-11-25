@@ -80,12 +80,12 @@ class Tracklets:
         self.clear = {}
         sizes = None
         for camera in scene.cameras:
-            ok = np.flatnonzero((camera.tracklet >= 0) & (camera.t >= 0))
-            order = ok[np.lexsort((camera.t[ok], camera.tracklet[ok]))]
-            bounds = np.flatnonzero(np.diff(camera.tracklet[order])) + 1
+            ok = np.flatnonzero((camera.raw_tracklet >= 0) & (camera.t >= 0))
+            order = ok[np.lexsort((camera.t[ok], camera.raw_tracklet[ok]))]
+            bounds = np.flatnonzero(np.diff(camera.raw_tracklet[order])) + 1
             for part in np.split(order, bounds):
                 if len(part):
-                    self.rows[(camera.index, int(camera.tracklet[part[0]]))] = part
+                    self.rows[(camera.index, int(camera.raw_tracklet[part[0]]))] = part
         del sizes
 
     def overlap(self, camera, rows) -> np.ndarray:
@@ -104,7 +104,7 @@ class Tracklets:
 
     def spread(self, camera, row: int, variant: str, cuts=()) -> np.ndarray:
         """The detections a statement about ``row`` is taken to hold for."""
-        tracklet = int(camera.tracklet[row])
+        tracklet = int(camera.raw_tracklet[row])
         if variant == "frame" or tracklet < 0:
             return np.array([row])
         rows = self.rows[(camera.index, tracklet)]
@@ -138,8 +138,8 @@ def human_cuts(by_name, constraints) -> dict:
             found = rows_of(by_name, c["b"][:1])
             if found:
                 camera, row = found[0]
-                if camera.tracklet[row] >= 0 and camera.t[row] >= 0:
-                    cuts[(camera.index, int(camera.tracklet[row]))].append(int(camera.t[row]) // WINDOW)
+                if camera.raw_tracklet[row] >= 0 and camera.t[row] >= 0:
+                    cuts[(camera.index, int(camera.raw_tracklet[row]))].append(int(camera.t[row]) // WINDOW)
     return cuts
 
 
@@ -154,8 +154,8 @@ def trust() -> None:
         label = (c["kind"], "image flag" if c["detail"].get("image_flag") else c["detail"].get("task_type", "?"))
         for camera_a, row_a in rows_of(by_name, c["a"]):
             for camera_b, row_b in rows_of(by_name, c["b"]):
-                if camera_a.index != camera_b.index or camera_a.tracklet[row_a] < 0 \
-                        or camera_a.tracklet[row_a] != camera_b.tracklet[row_b] or row_a == row_b:
+                if camera_a.index != camera_b.index or camera_a.raw_tracklet[row_a] < 0 \
+                        or camera_a.raw_tracklet[row_a] != camera_b.raw_tracklet[row_b] or row_a == row_b:
                     continue
                 reach = tracklets.spread(camera_a, row_a, "safe")
                 connected = row_b in set(int(r) for r in reach)
@@ -172,10 +172,10 @@ def trust() -> None:
     rng = np.random.default_rng(0)
     lengths, shares = [], []
     for camera in scene.cameras:
-        tracked = np.flatnonzero((camera.tracklet >= 0) & (camera.t >= 0))
+        tracked = np.flatnonzero((camera.raw_tracklet >= 0) & (camera.t >= 0))
         for row in rng.choice(tracked, size=min(300, len(tracked)), replace=False):
             reach = tracklets.spread(camera, int(row), "safe")
-            whole = tracklets.rows[(camera.index, int(camera.tracklet[row]))]
+            whole = tracklets.rows[(camera.index, int(camera.raw_tracklet[row]))]
             lengths.append(len(reach))
             shares.append(len(reach) / len(whole))
     print(f"safe range around a random tracked detection: median {np.median(lengths):.0f} detections "
@@ -194,10 +194,10 @@ def build(variant: str, half: str, out: Path) -> None:
     for c in used:
         if c["kind"] == "not_person":
             for camera, row in rows_of(by_name, c["a"]):
-                if c["detail"].get("scope") == "detection" or camera.tracklet[row] < 0:
+                if c["detail"].get("scope") == "detection" or camera.raw_tracklet[row] < 0:
                     drop[camera.camera][row] = True
                 else:
-                    drop[camera.camera][camera.tracklet == camera.tracklet[row]] = True
+                    drop[camera.camera][camera.raw_tracklet == camera.raw_tracklet[row]] = True
                 dropped[c["detail"].get("problem", "not_person")] += 1
         elif c["kind"] == "bad_pose":
             for camera, row in rows_of(by_name, c["a"]):
@@ -214,7 +214,7 @@ def build(variant: str, half: str, out: Path) -> None:
 
     def group_for(camera, row) -> int:
         """The group of the stretch a statement about this detection holds for (created on first use)."""
-        reach = tracklets.spread(camera, row, variant, cuts.get((camera.index, int(camera.tracklet[row])), ()))
+        reach = tracklets.spread(camera, row, variant, cuts.get((camera.index, int(camera.raw_tracklet[row])), ()))
         existing = group[camera.camera][reach]
         labels = {find(int(g)) for g in existing[existing >= 0]}
         if labels:

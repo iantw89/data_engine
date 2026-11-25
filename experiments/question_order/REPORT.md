@@ -9,12 +9,12 @@ Script: `simulate.py`. Outputs: `C:\data_engine_data\_scratch\question_order`.
 ## Method
 
 The recording is associated once (all answers, Autofit forward and backward); after that only
-identity is decided again, which is all a re-identification answer changes (5 to 15 s). Start:
+tracks are linked again, which is all a re-identification answer changes (5 to 15 s). Start:
 no re-identification answer. Each round the open questions are ordered by a policy, the first N
-that can be answered are answered, identity is decided again.
+that can be answered are answered, tracks are linked again.
 
 * **felix**: answers come from the record. Two tracks are the same person when the solve with all
-  answers has them in one identity, different when the reviewer said so or the identities are
+  answers has them in one linked track, different when the reviewer said so or the linked tracks are
   tracked at the same time, unknown otherwise. A question with an unknown candidate and no "same"
   is never asked. The record can answer 36 of the 327 questions of the start.
 * **golden**: the reference answers every question.
@@ -26,7 +26,7 @@ answer known: an upper bound), `random`.
 ## Results
 
 Felix: questions asked until the record has nothing left to answer (all runs end in the same
-state: 290 open questions, 312 to 314 identities).
+state: 290 open questions, 312 to 314 linked tracks).
 
 | Order | 1 per round | 10 per round | 40 per round |
 |---|---|---|---|

@@ -370,7 +370,7 @@ def detect(workspace, index, state=None, settings: dict | None = None) -> list[d
 
         {"id", "kind", "strength", "statements": [sid, ...] (the first is the suspect, where there is one),
          "suspect": sid | None, "looks": "same" | "different" | None, "clashes": n,
-         "tracks": [identity, ...], "track": identity, "cut": n, "crop": key, "score": float}
+         "tracks": [linked track, ...], "track": linked track, "cut": n, "crop": key, "score": float}
 
     ``state``: the Build-people state (``cluster.state_of``), for the joins it holds; None: worked out here."""
     from . import cluster
@@ -384,7 +384,7 @@ def detect(workspace, index, state=None, settings: dict | None = None) -> list[d
     items: list[dict] = []
     taken: set[str] = set()
 
-    def identities(positions) -> list[int]:
+    def linked_tracks(positions) -> list[int]:
         return sorted({int(index.track[k]) for k in positions})
 
     if "clash" in kinds:
@@ -395,7 +395,7 @@ def detect(workspace, index, state=None, settings: dict | None = None) -> list[d
             look = looks(suspect, settings)
             against = look is not None and look != suspect.kind
             taken.add(sid)
-            key = (suspect.kind, tuple(identities(suspect.ta + suspect.tb)))
+            key = (suspect.kind, tuple(linked_tracks(suspect.ta + suspect.tb)))
             if key in merged:  # another answer that says the same about the same tracks: one suspicion, both shown
                 held = merged[key]
                 held["statements"] = held["statements"][:held["suspects"]] + [sid] + held["statements"][held["suspects"]:]
@@ -406,7 +406,7 @@ def detect(workspace, index, state=None, settings: dict | None = None) -> list[d
             merged[key] = {"id": f"clash:{sid}", "kind": "clash", "suspect": sid, "suspects": 1,
                            "statements": [sid] + [other for other in entry["with"] if other != sid][:3],
                            "clashes": len(entry["with"]), "looks": look if against else None,
-                           "tracks": identities(suspect.ta + suspect.tb),
+                           "tracks": linked_tracks(suspect.ta + suspect.tb),
                            "strength": (3.0 if against else 2.0) + min(len(entry["with"]), 20) / 100.0 + suspicion(suspect, settings) / 1000.0}
         for held in merged.values():
             held["statements"] = list(dict.fromkeys(held["statements"]))
@@ -427,7 +427,7 @@ def detect(workspace, index, state=None, settings: dict | None = None) -> list[d
             if item.kind == "different" and item.coexist:
                 continue  # tracked at the same time: looking alike does not make them one person
             items.append({"id": f"looks:{item.sid}", "kind": "appearance", "suspect": item.sid, "statements": [item.sid],
-                          "clashes": 0, "looks": look, "tracks": identities(item.ta + item.tb),
+                          "clashes": 0, "looks": look, "tracks": linked_tracks(item.ta + item.tb),
                           "strength": 1.5 + suspicion(item, settings) / 10.0})
             taken.add(item.sid)
     if "same_time" in kinds:
@@ -450,8 +450,8 @@ def detect(workspace, index, state=None, settings: dict | None = None) -> list[d
             said.sort(key=lambda sid: -suspicion(by_id[sid], settings))
             unlike = any(looks(by_id[sid], settings) == "different" for sid in said)
             items.append({"id": f"time:{by_id[said[0]].sid}", "kind": "same_time", "suspect": None, "statements": said[:4],
-                          "clashes": 0, "looks": "different" if unlike else None, "tracks": identities(entry["first"] + entry["second"]),
-                          "people": [identities(entry["first"]), identities(entry["second"])], "overlap_s": overlap,
+                          "clashes": 0, "looks": "different" if unlike else None, "tracks": linked_tracks(entry["first"] + entry["second"]),
+                          "people": [linked_tracks(entry["first"]), linked_tracks(entry["second"])], "overlap_s": overlap,
                           "strength": (1.6 if unlike else 1.0) + min(overlap, 600.0) / 6000.0})
     if "two_people" in kinds:
         scores = split_scores(index)
@@ -602,7 +602,7 @@ def _statement_view(workspace, index, item: Statement, settings: dict, viewer: s
     a, b = _spread(item.a, shown), _spread(item.b, shown)
     look = looks(item, settings)
 
-    def identities(positions) -> list[int]:
+    def linked_tracks(positions) -> list[int]:
         return [int(index.track[k]) for k in positions]
 
     return {
@@ -610,7 +610,7 @@ def _statement_view(workspace, index, item: Statement, settings: dict, viewer: s
         "task_type": item.task_type, "when": item.when, "round": item.round,
         # a labeler or validator sees their own name only; whose answer another one was stays with the admin
         "by": item.by if admin or (item.by and item.by == viewer) else None, "mine": bool(item.by) and item.by == viewer,
-        "tracks": [identities(item.ta), identities(item.tb)], "coexist": item.coexist,
+        "tracks": [linked_tracks(item.ta), linked_tracks(item.tb)], "coexist": item.coexist,
         "looks": look, "against": look is not None and look != item.kind,
         "own": None if item.own is None else round(item.own, 3), "generic": None if item.generic is None else round(item.generic, 3),
         "said_key": text_key("inc.said.flag" if item.flag else f"inc.said.{item.kind}"),
@@ -798,7 +798,7 @@ def apply(workspace, task: dict, round_number: int, add) -> tuple[int, bool]:
     for record in info.get("records") or []:
         if record["why"] == "taken_back":
             said = withdraws[0]
-            # "the same person" joins identities, as a re-identification answer does (stages/solve.py and
+            # "the same person" joins linked tracks, as a re-identification answer does (stages/solve.py and
             # autofit_hints.py tell by the task type) - also between tracks that are tracked at the same time: the
             # crops of a verdict are not views of one moment, and one person tracked twice is an identity link
             # that the solve makes unless the two are measured apart (experiments/identity_rules/RESULTS.md)

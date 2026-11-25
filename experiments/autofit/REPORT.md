@@ -12,13 +12,13 @@ Dev half = sync t < 3054; thresholds chosen there and frozen on the other half.
 | Autofit raw ids, engine-filtered detections | 0.981 | 192 | 4 | 45 | 0.9954 | 0.9706 |
 | Autofit global ids | 0.981 | 201 | 5 | 38 | 0.9954 | 0.9706 |
 | Autofit raw ids, score > 0.25 only (old bridge input) | 0.975 | 522 | 14 | 106 | 0.9887 | 0.9299 |
-| Engine components (geometry on 2D tracklets) | 0.986 | 2,581 | 36 | 219 | 0.9695 | 0.7415 |
+| Engine components (geometry on raw tracklets) | 0.986 | 2,581 | 36 | 219 | 0.9695 | 0.7415 |
 
 Feeding Autofit the engine's post-filtered detections matters (53 vs 129 tracker ids).
 Both systems confuse the same neighbours ({1,4,10}, {2,11}, {14,16}, {12,13}), so their
 errors are correlated.
 
-## As corroborating evidence for simultaneous cross-camera pieces
+## As corroborating evidence for simultaneous cross-camera tracklets
 
 Rule: same Autofit raw id on >= n common frames, share >= x, conflicting share <= y.
 
@@ -29,10 +29,10 @@ Rule: same Autofit raw id on >= n common frames, share >= x, conflicting share <
 | x .5, n 3, y .1 (loose) | 207 / 1 | 200 / 0 |
 
 Near miss: two people (14, 16) shared one Autofit track for 333 of 375 common frames
-(share 0.888). The engine uses the stricter form: pieces are first cut wherever the
+(share 0.888). The engine uses the stricter form: tracklets are first cut wherever the
 Autofit id changes, so a link means "same single Autofit id on >= 5 common instants".
 
-## Identity across gaps: not safe
+## Linking across gaps: not safe
 
 Autofit's global ids (GlobalTrackMerger / ReIDMatcher at 30 fps defaults, no appearance)
 linked 79-111 pairs correctly on the dev half but with 2-4 wrong links at every threshold
@@ -40,7 +40,7 @@ linked 79-111 pairs correctly on the dev half but with 2-4 wrong links at every 
 
 ## Negative evidence
 
-"Different Autofit tracks, never the same" was wrong for up to 2.8% of truly-same piece
+"Different Autofit tracks, never the same" was wrong for up to 2.8% of truly-same tracklet
 pairs: useful for ordering candidates, not for discarding them.
 
 ## Runtime

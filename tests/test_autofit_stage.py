@@ -68,7 +68,7 @@ def test_both_directions_are_tracked_and_reused_until_an_answer_changes_the_hint
     stage.workers.commands.clear()
     again = stage.run()
     assert stage.workers.commands == [] and again.metrics["reused"] and again.output_hash == result.output_hash
-    # an answer of a machine is not a reviewer's; a re-identification joins identities, not detections
+    # an answer of a machine is not a reviewer's; a re-identification joins linked tracks, not detections
     stage.answers.append({**answer("different", [key(stage.scene, 0, 5)], [key(stage.scene, 1, 5)]), "source": "engine"})
     stage.answers.append(answer("same", [key(stage.scene, 0, 5)], [key(stage.scene, 1, 50)], task_type="reidentify"))
     assert stage.run().metrics["reused"] and stage.workers.commands == []

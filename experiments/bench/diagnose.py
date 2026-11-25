@@ -30,9 +30,9 @@ impure_tracklets = total_tracklets = impure_rows = labelled_rows = 0
 worst = []
 for camera in scene.cameras:
     person = reference.person[camera.index]
-    rows = np.flatnonzero((person >= 0) & (camera.tracklet >= 0))
+    rows = np.flatnonzero((person >= 0) & (camera.raw_tracklet >= 0))
     by_tracklet = defaultdict(Counter)
-    for tid, who in zip(camera.tracklet[rows], person[rows]):
+    for tid, who in zip(camera.raw_tracklet[rows], person[rows]):
         by_tracklet[int(tid)][int(who)] += 1
     for tid, counts in by_tracklet.items():
         total_tracklets += 1

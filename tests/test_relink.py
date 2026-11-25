@@ -1,4 +1,4 @@
-"""Identity after the coverage recovery: recovered positions move track ends, the solve decides identity
+"""Linking after the coverage recovery: recovered positions move track ends, the solve decides the linked tracks
 again on its kept association, and the recovery continues from its previous result."""
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from synthetic_scene import HAVE_CALIBRATION, SceneBuilder, walking
 
 from data_engine.config import RECIPE
 from data_engine.solve import coverage
-from data_engine.solve.identity import link_components, links_between_identities, summarise
+from data_engine.solve.identity import link_components, links_between_linked_tracks, summarise
 from data_engine.solve.pipeline import frames_with_recovered, solve
 from data_engine.solve.tracks3d import PersonFrames
 from data_engine.stages import recover as recover_stage
@@ -63,7 +63,7 @@ def test_recovered_positions_make_a_continuation_decidable():
     assert summaries[0].last_root_t == 169 and summaries[0].t_last == 169
     links = link_components(summaries, RECIPE, T=T, frames=known)
     assert pairs(links) == {(0, 1)} and links.accepted[0]["gap_s"] == 3.1
-    assert links.identity[0] == links.identity[1] and not links.open_ends
+    assert links.linked_track[0] == links.linked_track[1] and not links.open_ends
 
 
 def test_a_short_extension_changes_nothing():
@@ -91,18 +91,18 @@ def test_links_accepted_on_less_information_are_kept():
     assert not link_components(summarise(frames, 3), RECIPE, T=T).accepted, "two candidates: ambiguous on its own"
     again = link_components(summarise(frames, 3), RECIPE, T=T, keep=first.accepted)
     assert pairs(again) == {(0, 1)} and again.accepted[0] == first.accepted[0]
-    assert again.identity[2] != again.identity[0]
+    assert again.linked_track[2] != again.linked_track[0]
 
 
-def test_the_recover_stage_predicts_the_links_of_identities():
+def test_the_recover_stage_predicts_the_links_of_linked_tracks():
     frames = frames_of(LOST_WHILE_WALKING)
-    identity = np.where(frames.label == 0, 7, 9)
+    linked_track = np.where(frames.label == 0, 7, 9)
     recovered = walk()
     recovered["identity"] = np.full(len(recovered["t"]), 7)
-    links = links_between_identities(identity, frames.t, frames.rows, frames.root, recovered, RECIPE, T=T)
+    links = links_between_linked_tracks(linked_track, frames.t, frames.rows, frames.root, recovered, RECIPE, T=T)
     assert [(link["from"], link["to"]) for link in links] == [(7, 9)]
     nothing = {name: values[:0] for name, values in recovered.items()}
-    assert links_between_identities(identity, frames.t, frames.rows, frames.root, nothing, RECIPE, T=T) == []
+    assert links_between_linked_tracks(linked_track, frames.t, frames.rows, frames.root, nothing, RECIPE, T=T) == []
 
 
 # --------------------------------------------------------------------------- signatures and components
@@ -120,19 +120,19 @@ def test_signatures():
 
 
 def test_nearest_component_of_a_person_in_time():
-    identity, t, component = np.array([3, 3, 3, 5]), np.array([10, 20, 30, 10]), np.array([1, 1, 2, 9])
-    found = coverage.nearest_component(identity, t, component, np.array([3, 3, 3, 5, 4]), np.array([12, 28, 99, 50, 1]))
+    linked_track, t, component = np.array([3, 3, 3, 5]), np.array([10, 20, 30, 10]), np.array([1, 1, 2, 9])
+    found = coverage.nearest_component(linked_track, t, component, np.array([3, 3, 3, 5, 4]), np.array([12, 28, 99, 50, 1]))
     assert found.tolist() == [1, 2, 2, 9, -1]
 
 
 # --------------------------------------------------------------------------- continuing a recovery
 
 
-def recovered_arrays(identity, t, cameras=3) -> dict:
+def recovered_arrays(linked_track, t, cameras=3) -> dict:
     n = len(t)
     used = np.zeros((n, cameras, 17), bool)
     used[:, :2, :5] = True
-    return {"identity": np.array(identity, np.int64), "t": np.array(t, np.int64),
+    return {"identity": np.array(linked_track, np.int64), "t": np.array(t, np.int64),
             "xyz": np.random.default_rng(0).normal(size=(n, 17, 3)).astype(np.float32).astype(np.float64), "used": used,
             "residual": np.where(used, 1.5, np.nan), "root": np.arange(n * 3, dtype=np.float64).reshape(n, 3),
             "tier": np.array(["A"] * n), "pass": np.arange(n, dtype=np.int16), "hint_kind": np.zeros(n, np.int8),
@@ -140,12 +140,12 @@ def recovered_arrays(identity, t, cameras=3) -> dict:
             "pose_keypoints": np.zeros((n, cameras, 17, 3)), "pose_box": np.zeros((n, cameras, 4))}
 
 
-def tracks_of(identity_of_component: dict[int, int]) -> dict:
+def tracks_of(linked_track_of_component: dict[int, int]) -> dict:
     """Component 1 measured at t 0..9, component 2 at t 30..39, component 3 at t 0..39 (somebody else)."""
     component = np.array([1] * 10 + [2] * 10 + [3] * 40, np.int32)
     t = np.concatenate([np.arange(10), np.arange(30, 40), np.arange(40)]).astype(np.int32)
     root = np.stack([t * 1.0, component * 100.0, np.full(len(t), 36.0)], axis=1).astype(np.float32)
-    return {"component": component, "identity": np.array([identity_of_component[c] for c in component], np.int32),
+    return {"component": component, "identity": np.array([linked_track_of_component[c] for c in component], np.int32),
             "t": t, "root": root, "xyz": np.repeat(root[:, None, :], 17, axis=1), "rows": np.zeros((len(t), 3), np.int32)}
 
 
@@ -165,7 +165,7 @@ def write_recovery(tmp_path, tracks, arrays, rejected=None):
 
 def test_a_recovery_is_continued_when_tracks_were_only_joined(tmp_path):
     then = tracks_of({1: 10, 2: 11, 3: 12})
-    arrays = recovered_arrays(identity=[10, 10, 11, 12], t=[10, 11, 29, 50])
+    arrays = recovered_arrays(linked_track=[10, 10, 11, 12], t=[10, 11, 29, 50])
     rejected = {(10, 12): {"reason": recover_stage.REASONS[2], "hint_kind": 1, "hint_frames": 3},
                 (11, 28): {"reason": recover_stage.REASONS[3], "hint_kind": 2, "hint_frames": 2, "tier_tried": "B",
                            "features": {name: 1.0 for name in recover_stage.FEATURES}, "failed": ["residual", "bone lengths"],
@@ -189,28 +189,28 @@ def test_a_recovery_is_continued_when_tracks_were_only_joined(tmp_path):
     assert same["changed"] == set() and same["arrays"]["identity"].tolist() == [10, 10, 11, 12]
 
 
-def test_a_recovery_is_not_continued_on_other_positions_another_recipe_or_split_identities(tmp_path):
+def test_a_recovery_is_not_continued_on_other_positions_another_recipe_or_split_linked_tracks(tmp_path):
     then = tracks_of({1: 10, 2: 10, 3: 12})
-    signatures = write_recovery(tmp_path, then, recovered_arrays(identity=[10, 12], t=[15, 50]))
+    signatures = write_recovery(tmp_path, then, recovered_arrays(linked_track=[10, 12], t=[15, 50]))
     assert recover_stage.load_seed(tmp_path, then, signatures["measured"], "recipe", 3) is not None
     assert recover_stage.load_seed(tmp_path, then, "other positions", "recipe", 3) is None
     assert recover_stage.load_seed(tmp_path, then, signatures["measured"], "other recipe", 3) is None
-    split = tracks_of({1: 10, 2: 11, 3: 12})  # identity 10 of then is two identities now
+    split = tracks_of({1: 10, 2: 11, 3: 12})  # linked track 10 of then is two linked tracks now
     assert recover_stage.load_seed(tmp_path, split, signatures["measured"], "recipe", 3) is None
     assert recover_stage.load_seed(tmp_path / "nothing here", then, signatures["measured"], "recipe", 3) is None
 
 
 def test_a_recovered_position_gives_way_to_a_measured_one_of_the_joined_person(tmp_path):
     then = tracks_of({1: 10, 2: 11, 3: 12})
-    # identity 11 was followed back to t = 5 and 20; component 1 (identity 10) is measured at t = 5
-    signatures = write_recovery(tmp_path, then, recovered_arrays(identity=[11, 11, 10], t=[5, 20, 20]))
+    # linked track 11 was followed back to t = 5 and 20; component 1 (linked track 10) is measured at t = 5
+    signatures = write_recovery(tmp_path, then, recovered_arrays(linked_track=[11, 11, 10], t=[5, 20, 20]))
     seed = recover_stage.load_seed(tmp_path, tracks_of({1: 4, 2: 4, 3: 5}), signatures["measured"], "recipe", 3)
     assert seed["arrays"]["t"].tolist() == [20] and seed["dropped"] == 2, "one position per person and instant"
 
 
 def test_continuing_without_changed_people_reads_nothing():
     tracks = tracks_of({1: 4, 2: 4, 3: 5})
-    seed = recovered_arrays(identity=[4, 4], t=[10, 11])
+    seed = recovered_arrays(linked_track=[4, 4], t=[10, 11])
     rejected = {(4, 12): {"reason": recover_stage.REASONS[2], "hint_kind": 1, "hint_frames": 1}}
 
     def read(plan):
@@ -218,7 +218,7 @@ def test_continuing_without_changed_people_reads_nothing():
     result = coverage.recover_iteratively(
         scene_of(), tracks["identity"].astype(np.int64), tracks["t"].astype(np.int64), tracks["root"], tracks["xyz"],
         read, RECIPE["geometry"], RECIPE["coverage"], log=lambda message: None, seed=seed, seed_rejected=rejected,
-        only_identities=set())
+        only_linked_tracks=set())
     assert result["seeded"] == 2 and result["passes"] == [] and not result["stopped_by_pass_limit"]
     assert np.array_equal(result["arrays"]["t"], seed["t"]) and result["rejected"] == rejected
     assert result["inside_missing_before"] == 20 and result["inside_missing_after"] == 18
@@ -261,7 +261,7 @@ def test_links_through_recovered_positions_are_proposed_unless_the_recipe_applie
     measured = solve(scene.scene, RECIPE, **quiet)
     first, second = label_at(measured, 10), label_at(measured, 170)
     assert first != second and not measured.links.accepted
-    assert measured.identity_of_label[first] != measured.identity_of_label[second]
+    assert measured.linked_track_of_label[first] != measured.linked_track_of_label[second]
 
     t = np.arange(40, 120)  # the recovery followed the walk for 8 s: 3 s and 0.2 m short of the second track
     hips = sim.persons[person].xyz[t][:, [11, 12]].mean(axis=1)
@@ -271,11 +271,11 @@ def test_links_through_recovered_positions_are_proposed_unless_the_recipe_applie
     event = proposed.log[-1]
     assert [(link["from"], link["to"]) for link in event["links_proposed_after_recovery"]] == [(first, second)]
     assert not event["links_after_recovery"] and not proposed.links.accepted
-    assert proposed.identity_of_label[first] != proposed.identity_of_label[second], "proposed, not joined"
+    assert proposed.linked_track_of_label[first] != proposed.linked_track_of_label[second], "proposed, not joined"
     assert [end["t"] for end in proposed.links.open_ends] == [end["t"] for end in measured.links.open_ends]
 
     applied = solve(scene.scene, {**RECIPE, "relink": {**RECIPE["relink"], "apply": True}}, recovered=recovered, **quiet)
-    assert applied.identity_of_label[first] == applied.identity_of_label[second] >= 0
+    assert applied.linked_track_of_label[first] == applied.linked_track_of_label[second] >= 0
     link = applied.links.accepted[0]
     assert link["after_recovery"] and link["end_moved_s"] == 8.0 and link["gap_s"] == 3.1
     assert not applied.log[-1]["links_proposed_after_recovery"]

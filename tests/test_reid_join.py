@@ -179,10 +179,10 @@ def workspace(tmp_path, monkeypatch):
     ws = Workspace("x", root=tmp_path)
     index = both()
     directory = ws.round_dir(0)
-    identity = {name: np.full(1000, -1, np.int64) for name in index.cameras}
+    linked_track = {name: np.full(1000, -1, np.int64) for name in index.cameras}
     for k, row, camera in zip(index.crop_track, index.crop_row, index.crop_camera):
-        identity[index.cameras[camera]][row] = index.track[k]
-    np.savez(directory / "solution.npz", **{f"identity_{name}": values for name, values in identity.items()})
+        linked_track[index.cameras[camera]][row] = index.track[k]
+    np.savez(directory / "solution.npz", **{f"identity_{name}": values for name, values in linked_track.items()})
     index.save(directory, {})
     ws.__dict__["detections"] = Detections(index)
     cluster._INDEX_CACHE.clear()
@@ -318,7 +318,7 @@ def test_a_different_inside_a_track_the_rule_made_is_seen_after_the_solve_applie
     warm_up(workspace)
     reid_join.review(workspace, 1)
     assert reid_join.adopt(workspace, 1)["joined"] == 2
-    # the next round's solution: the tracks 20, 21 and 22 are one identity, and so they are one track of its index
+    # the next round's solution: the tracks 20, 21 and 22 are one linked track, and so they are one track of its index
     merged = {4: 4, 5: 4, 6: 4, 7: 5}
     place = np.array([merged.get(int(k), int(k)) for k in old.crop_track])
     first = np.array([old.first[k] for k in (0, 1, 2, 3, 4, 7)])
@@ -330,10 +330,10 @@ def test_a_different_inside_a_track_the_rule_made_is_seen_after_the_solve_applie
                              crop_camera=old.crop_camera, crop_row=old.crop_row, crop_t=old.crop_t, crop_key=old.crop_key,
                              vectors=old.vectors, generic=old.generic)
     directory = workspace.round_dir(1)
-    identity = {name: np.full(1000, -1, np.int64) for name in old.cameras}
+    linked_track = {name: np.full(1000, -1, np.int64) for name in old.cameras}
     for k, row, camera in zip(place, old.crop_row, old.crop_camera):
-        identity[old.cameras[camera]][row] = following.track[k]
-    np.savez(directory / "solution.npz", **{f"identity_{name}": values for name, values in identity.items()})
+        linked_track[old.cameras[camera]][row] = following.track[k]
+    np.savez(directory / "solution.npz", **{f"identity_{name}": values for name, values in linked_track.items()})
     following.save(directory, {})
     cluster._INDEX_CACHE.clear()
     cluster._OVERVIEW.clear()
@@ -399,17 +399,17 @@ def scene_with_three(tmp_path):
         c, r = scene.endpoint(who, camera, t)
         return [scene.scene.cameras[c].detections.key(int(r))]
 
-    def identity(who, camera, t, solved):
+    def linked_track(who, camera, t, solved):
         c, r = scene.endpoint(who, camera, t)
-        return int(solved.identity_of_label[int(solved.labels.label[c][r])])
+        return int(solved.linked_track_of_label[int(solved.labels.label[c][r])])
 
-    return ws, scene, keys, identity, (early, later, other)
+    return ws, scene, keys, linked_track, (early, later, other)
 
 
 @pytest.mark.skipif(not HAVE_CALIBRATION, reason="standard calibration not available")
 @pytest.mark.parametrize("case", ["join", "against a different", "two places"])
 def test_a_round_applies_a_machine_join_only_where_nothing_stands_against_it(tmp_path, case):
-    ws, scene, keys, identity, (early, later, other) = scene_with_three(tmp_path)
+    ws, scene, keys, linked_track, (early, later, other) = scene_with_three(tmp_path)
     first = keys(early, "0", 50) + keys(early, "1", 80)
     second = keys(other, "1", 60) if case == "two places" else keys(later, "0", 250) + keys(later, "2", 220)
     made = ws.db.add_constraint("same", first, second, source=reid_join.source(), round_number=1,
@@ -420,7 +420,7 @@ def test_a_round_applies_a_machine_join_only_where_nothing_stands_against_it(tmp
     constraints, _ = stage.load_constraints(SimpleNamespace(db=ws.db, log=lambda *a, **k: None), scene.scene)
     assert constraints.machine_ids == [made] and not constraints.same and not constraints.across_time, "not a reviewer's same"
     solved = solve(scene.scene, RECIPE, constraints=constraints, **quiet)
-    one = identity(early, "0", 50, solved) == (identity(other, "1", 60, solved) if case == "two places" else identity(later, "0", 250, solved))
+    one = linked_track(early, "0", 50, solved) == (linked_track(other, "1", 60, solved) if case == "two places" else linked_track(later, "0", 250, solved))
     assert not solved.links.conflicts, "never a held answer: nobody is asked about a machine's join"
     if case == "join":
         assert one and [link for link in solved.links.accepted if link.get("source") == "machine:reid_join"][0]["constraint"] == made

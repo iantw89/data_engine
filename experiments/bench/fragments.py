@@ -45,7 +45,7 @@ by_person = defaultdict(list)
 unlabelled = []
 for label, entry in info.items():
     span = (min(entry["t"]), max(entry["t"]))
-    record = (span[0], span[1], label, sorted(entry["cams"]), entry["rows"], int(solved.identity_of_label[label]),
+    record = (span[0], span[1], label, sorted(entry["cams"]), entry["rows"], int(solved.linked_track_of_label[label]),
               dict(entry["people"].most_common(2)))
     if entry["people"]:
         by_person[entry["people"].most_common(1)[0][0]].append(record)

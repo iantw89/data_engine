@@ -157,7 +157,7 @@ def main() -> None:
                 return "unknown"
             return "same" if person_of[later] == person_of[earlier] else "different"
     else:
-        final_identity = np.asarray(last.identity_of_label)
+        final_identity = np.asarray(last.linked_track_of_label)
         spans: dict[int, list[tuple[int, int]]] = {}
         for summary in (x for x in last.summaries if x is not None):
             spans.setdefault(int(final_identity[summary.label]), []).append((summary.t_first, summary.t_last))
@@ -209,7 +209,7 @@ def main() -> None:
                           "answerable_head": ans_head, "answerable_tail": len(answerable) - ans_head,
                           "tail_subjects": sorted(q["subject"] for q in tails),
                           "answered_subjects": sorted(answered_subjects),
-                          "identities": len({int(solved.identity_of_label[x.label]) for x in solved.summaries
+                          "identities": len({int(solved.linked_track_of_label[x.label]) for x in solved.summaries
                                              if x is not None and x.n_measured >= 5})}
                 if start_tail is None:
                     start_tail = record

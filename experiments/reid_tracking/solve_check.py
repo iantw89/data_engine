@@ -128,7 +128,7 @@ def run(names: list[str]) -> None:
         unknowns = {row["kind"]: int(row["n"]) for row in ws.db.query(
             "SELECT kind, COUNT(*) AS n FROM unknowns WHERE status = 'open' GROUP BY kind")}
         result = {"variant": name, "exit": code, "seconds": round(time.time() - started, 1), "solution": str(solution),
-                  "tracklets": int(sum(len(np.unique(camera.tracklet[camera.tracklet >= 0])) for camera in scene.cameras)),
+                  "tracklets": int(sum(len(np.unique(camera.raw_tracklet[camera.raw_tracklet >= 0])) for camera in scene.cameras)),
                   "atoms": int(sum(len(np.unique(a[a >= 0])) for a in atom)),
                   "components": int(len(np.unique(np.concatenate([c[c >= 0] for c in component])))),
                   "identities": int(len(np.unique(np.concatenate([i[i >= 0] for i in identity])))),

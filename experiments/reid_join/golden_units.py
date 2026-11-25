@@ -116,7 +116,7 @@ def main() -> None:
     reference = reference_of(scene)
     blocks, who, first, last = [], [], [], []
     for camera in scene.cameras:
-        tracklet, label = camera.tracklet, reference.person[camera.index]
+        tracklet, label = camera.raw_tracklet, reference.person[camera.index]
         rows = np.flatnonzero((tracklet >= 0) & (slot_of[camera.index] >= 0) & (camera.t >= 0))
         rows = rows[has[slot_of[camera.index][rows]]]
         order = rows[np.argsort(tracklet[rows], kind="stable")]

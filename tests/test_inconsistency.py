@@ -21,10 +21,10 @@ def workspace(tmp_path, monkeypatch):
     index = make_index(crops=8)
     index.generic = make_index(crops=8, noise=0.1, seed=5).vectors
     directory = ws.round_dir(0)
-    identity = {name: np.full(1000, -1, np.int64) for name in index.cameras}
+    linked_track = {name: np.full(1000, -1, np.int64) for name in index.cameras}
     for k, row, camera in zip(index.crop_track, index.crop_row, index.crop_camera):
-        identity[index.cameras[camera]][row] = index.track[k]
-    np.savez(directory / "solution.npz", **{f"identity_{name}": values for name, values in identity.items()})
+        linked_track[index.cameras[camera]][row] = index.track[k]
+    np.savez(directory / "solution.npz", **{f"identity_{name}": values for name, values in linked_track.items()})
     index.save(directory, {})
     ws.__dict__["detections"] = Detections(index)
     cluster._INDEX_CACHE.clear()
@@ -135,7 +135,7 @@ def test_a_different_taken_back_stops_counting_in_build_people_at_once(workspace
     assert after.find(P10) == after.find(P11) == after.find(P12), "the join it held is made"
 
 
-def test_a_verdicts_same_joins_identities_not_detections(tmp_path):
+def test_a_verdicts_same_joins_linked_tracks_not_detections(tmp_path):
     """stages/solve.load_constraints: a "same" recorded by a verdict is an identity link, never a must-link of the
     association - whatever task type it carries (old verdicts: "inconsistency"; now: "reidentify")."""
     from types import SimpleNamespace
@@ -373,10 +373,10 @@ def web(tmp_path, monkeypatch):
     index.generic = make_index(crops=8, noise=0.1, seed=5).vectors
     ws.db.close_round(ws.db.open_round("init"), {})
     directory = ws.round_dir(0)
-    identity = {name: np.full(1000, -1, np.int64) for name in index.cameras}
+    linked_track = {name: np.full(1000, -1, np.int64) for name in index.cameras}
     for k, row, camera in zip(index.crop_track, index.crop_row, index.crop_camera):
-        identity[index.cameras[camera]][row] = index.track[k]
-    np.savez(directory / "solution.npz", **{f"identity_{name}": values for name, values in identity.items()})
+        linked_track[index.cameras[camera]][row] = index.track[k]
+    np.savez(directory / "solution.npz", **{f"identity_{name}": values for name, values in linked_track.items()})
     index.save(directory, {})
     say(ws, "different", keys(index, P10), keys(index, P11), by="ana")
     say(ws, "same", keys(index, P10), keys(index, P11), by="luis", task_type="cluster")

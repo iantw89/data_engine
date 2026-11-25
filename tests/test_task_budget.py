@@ -62,7 +62,7 @@ def link(n):
         "candidates": [{"component": 4, "identity": 1, "gap_s": 3.0, "distance_m": 1.0, "keys": ["1/10/0"]}]}}
 
 
-def piece(n):
+def tracklet(n):
     return {"subject": f"unassigned:0/{n}/0", "severity": 1000.0 + n, "detail": {
         "camera": "0", "detections": 40, "t": 100, "reference_keys": [f"0/{n}/0"], "why": "single camera"}}
 
@@ -70,7 +70,7 @@ def piece(n):
 def test_the_stage_opens_each_type_up_to_its_budget_largest_label_volume_first(context):
     db = context.db
     db.report_unknowns("solve", "identity_link", [link(n) for n in range(1, 6)], 1)
-    db.report_unknowns("solve", "unassigned", [piece(n) for n in range(40)], 1)
+    db.report_unknowns("solve", "unassigned", [tracklet(n) for n in range(40)], 1)
     result = stage_tasks.run(context)
     budget = stage_tasks.ROUND_BUDGET["detection_triage"]
     assert result.metrics["created"] == {"detection_triage": budget, "reidentify": 5}

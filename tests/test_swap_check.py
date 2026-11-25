@@ -34,45 +34,45 @@ class World:
         self.paths, self.scales = paths, scales
         self.present = present or {who: np.ones(T, bool) for who in paths}
         people = sorted(paths)
-        self.tr_identity, self.tr_t, self.tr_root, self.tr_xyz = [], [], [], []
+        self.tr_linked_track, self.tr_t, self.tr_root, self.tr_xyz = [], [], [], []
         for who in people:
             for t in np.flatnonzero(self.present[who]):
-                self.tr_identity.append(who)
+                self.tr_linked_track.append(who)
                 self.tr_t.append(t)
                 self.tr_root.append(paths[who][t] * M)
                 self.tr_xyz.append(skeleton(paths[who][t], scales[who]))
-        self.tr_identity, self.tr_t = np.array(self.tr_identity), np.array(self.tr_t)
+        self.tr_linked_track, self.tr_t = np.array(self.tr_linked_track), np.array(self.tr_t)
         self.tr_root, self.tr_xyz = np.array(self.tr_root, np.float32), np.array(self.tr_xyz, np.float32)
-        self.cameras, self.row_identity = [], []
+        self.cameras, self.row_linked_track = [], []
         for index in range(cameras):
-            times, who_of_row, boxes, tracklet = [], [], [], []
+            times, who_of_row, boxes, raw_tracklet = [], [], [], []
             for slot, who in enumerate(people):
                 for t in np.flatnonzero(self.present[who]):
                     times.append(t)
                     who_of_row.append(who)
                     # people are far apart in the image (separated view); the 2D tracker follows the person
                     boxes.append([400 * slot, 100, 400 * slot + 100, 400, 0.9])
-                    tracklet.append(slot)
+                    raw_tracklet.append(slot)
             boxes = np.array(boxes, np.float32)
             detections = SimpleNamespace(boxes=boxes, key=lambda row, c=index: f"cam{c}/{row}/0")
             self.cameras.append(SimpleNamespace(index=index, camera=f"cam{index}", t=np.array(times),
-                                                tracklet=np.array(tracklet), detections=detections))
-            self.row_identity.append(np.array(who_of_row))
+                                                raw_tracklet=np.array(raw_tracklet), detections=detections))
+            self.row_linked_track.append(np.array(who_of_row))
         self.scene = SimpleNamespace(cameras=self.cameras, T=T,
                                      camera_index=lambda name: int(name[3:]))
 
     def exchange_labels(self, a: int, b: int, tau: int) -> None:
-        """Relabel as if the tracker had exchanged a and b from ``tau`` on (the 2D tracklets keep following people)."""
+        """Relabel as if the tracker had exchanged a and b from ``tau`` on (the 2D raw tracklets keep following people)."""
         later = self.tr_t >= tau
-        is_a, is_b = (self.tr_identity == a) & later, (self.tr_identity == b) & later
-        self.tr_identity[is_a], self.tr_identity[is_b] = b, a
-        for camera, identity in zip(self.cameras, self.row_identity):
+        is_a, is_b = (self.tr_linked_track == a) & later, (self.tr_linked_track == b) & later
+        self.tr_linked_track[is_a], self.tr_linked_track[is_b] = b, a
+        for camera, linked_track in zip(self.cameras, self.row_linked_track):
             later = camera.t >= tau
-            is_a, is_b = (identity == a) & later, (identity == b) & later
-            identity[is_a], identity[is_b] = b, a
+            is_a, is_b = (linked_track == a) & later, (linked_track == b) & later
+            linked_track[is_a], linked_track[is_b] = b, a
 
     def check(self) -> dict:
-        return swap_check.check(self.scene, self.row_identity, self.tr_identity, self.tr_t, self.tr_root, self.tr_xyz,
+        return swap_check.check(self.scene, self.row_linked_track, self.tr_linked_track, self.tr_t, self.tr_root, self.tr_xyz,
                                 RECIPE_SWAP)
 
 
@@ -146,12 +146,12 @@ def test_a_human_confirmation_closes_the_moment():
     world = passing_world()
     world.exchange_labels(1, 2, T // 2)
     camera = world.cameras[0]
-    before = int(np.flatnonzero((world.row_identity[0] == 1) & (camera.t == 20))[0])
-    after = int(np.flatnonzero((world.row_identity[0] == 1) & (camera.t == 380))[0])
-    before_b = int(np.flatnonzero((world.row_identity[0] == 2) & (camera.t == 20))[0])
-    after_b = int(np.flatnonzero((world.row_identity[0] == 2) & (camera.t == 380))[0])
+    before = int(np.flatnonzero((world.row_linked_track[0] == 1) & (camera.t == 20))[0])
+    after = int(np.flatnonzero((world.row_linked_track[0] == 1) & (camera.t == 380))[0])
+    before_b = int(np.flatnonzero((world.row_linked_track[0] == 2) & (camera.t == 20))[0])
+    after_b = int(np.flatnonzero((world.row_linked_track[0] == 2) & (camera.t == 380))[0])
     same = [([(0, before)], [(0, after)]), ([(0, before_b)], [(0, after_b)])]
-    result = swap_check.check(world.scene, world.row_identity, world.tr_identity, world.tr_t, world.tr_root,
+    result = swap_check.check(world.scene, world.row_linked_track, world.tr_linked_track, world.tr_t, world.tr_root,
                               world.tr_xyz, RECIPE_SWAP, same_rows=same)
     assert result["entries"][0]["status"] == "verified" and "human" in result["entries"][0]["stay_cues"]
 
@@ -159,19 +159,19 @@ def test_a_human_confirmation_closes_the_moment():
 def same_across(world: World, who: int, before_t: int = 20, after_t: int = 380) -> tuple[list, list]:
     """A person's "same" between a detection of ``who`` before the moment and one after it (camera 0)."""
     camera = world.cameras[0]
-    before = int(np.flatnonzero((world.row_identity[0] == who) & (camera.t == before_t))[0])
-    after = int(np.flatnonzero((world.row_identity[0] == who) & (camera.t == after_t))[0])
+    before = int(np.flatnonzero((world.row_linked_track[0] == who) & (camera.t == before_t))[0])
+    after = int(np.flatnonzero((world.row_linked_track[0] == who) & (camera.t == after_t))[0])
     return [(0, before)], [(0, after)]
 
 
 def checked(world: World, same: list) -> dict:
-    return swap_check.check(world.scene, world.row_identity, world.tr_identity, world.tr_t, world.tr_root,
+    return swap_check.check(world.scene, world.row_linked_track, world.tr_linked_track, world.tr_t, world.tr_root,
                             world.tr_xyz, RECIPE_SWAP, same_rows=same)["entries"][0]
 
 
 def test_the_answer_about_one_of_the_two_closes_the_moment():
-    """The question shows ONE identity before and both after. "It stays" is a "same" across the moment for that
-    identity only - and the moment was asked again in every round, because both identities were required."""
+    """The question shows ONE linked track before and both after. "It stays" is a "same" across the moment for that
+    linked track only - and the moment was asked again in every round, because both linked tracks were required."""
     world = passing_world()
     world.exchange_labels(1, 2, T // 2)
     assert checked(world, [])["status"] == "flagged"
@@ -211,8 +211,8 @@ def test_only_the_survivor_can_be_confirmed_at_an_ending():
     index = SimpleNamespace(scene=world.scene)
     survivor = [same_across(world, 1, before_t=150, after_t=250)]
     ended = [same_across(world, 2, before_t=100, after_t=199)]  # the track that ended has no "after"
-    assert swap_check.human_verified(index, ending, survivor, world.row_identity) == [1]
-    assert swap_check.human_verified(index, ending, ended, world.row_identity) == []
+    assert swap_check.human_verified(index, ending, survivor, world.row_linked_track) == [1]
+    assert swap_check.human_verified(index, ending, ended, world.row_linked_track) == []
 
 
 def test_verdict_rules():

@@ -46,7 +46,7 @@ def tracklets(ws, scene, reference, which: str) -> list[dict]:
             with np.load(ws.path("tracklets", f"{camera.camera}.npz")) as data:
                 ids = data["tracker"]
         else:
-            ids = camera.tracklet
+            ids = camera.raw_tracklet
         rows = store.rows[(ids[store.rows] >= 0) & (camera.t[store.rows] >= 0)]
         for tid in np.unique(ids[rows]):
             mine = rows[ids[rows] == tid]

@@ -9,7 +9,7 @@ reference-free (no golden labels).
 
 ## 1. Where positions are missing (golden 600 s, engine solution)
 
-375 gaps inside identities, 4,561 missing person-frames (79,560 present); 318 gaps are one
+375 gaps inside linked tracks, 4,561 missing person-frames (79,560 present); 318 gaps are one
 second or shorter. With the neighbouring measured pose as a hint (interpolated if both sides
 are within 3 s, held otherwise):
 
@@ -17,11 +17,11 @@ are within 3 s, held otherwise):
 |---|---|
 | No measured pose within 3 s (8 long gaps) | 2,190 |
 | The place is visible in 2+ cameras but only one has a detection near it | 1,224 |
-| Detections of this identity, unassigned or post-filter-rejected reach 2+ views | 494 |
-| Reaching two views would need a detection that sits on another identity | 215 |
+| Detections of this linked track, unassigned or post-filter-rejected reach 2+ views | 494 |
+| Reaching two views would need a detection that sits on another linked track | 215 |
 | Fewer than two cameras (8 degrees apart) see the place | 180 |
 | Visible in 2+ cameras, no detection anywhere near | 152 |
-| 2+ views carry this identity's detection but the triangulation gates failed | 106 |
+| 2+ views carry this linked track's detection but the triangulation gates failed | 106 |
 
 Only 53 of the "visible but undetected" frames look occluded. Of 10,418 golden
 person-instants with a single labelled view, 8,862 already have a 3D position.
@@ -42,7 +42,7 @@ exactly. The second read (on the box of the first result) adds about 4%.
 A recovery is the engine's gated triangulation of the poses read (confident joints, 8
 degrees, 12 px, leave-one-out), then:
 
-* root height 15-55 in, no other identity measured within 24 in;
+* root height 15-55 in, no other linked track measured within 24 in;
 * **tier A** (3+ cameras): 9+ body joints, at most one implausible bone, within 15 in of the hint;
 * **tier B** (2 cameras): 8+ body joints, median residual 3 px, every view's mean joint
   peak 0.6+, at most two implausible bones, within 12 in of the hint, and only in a gap
@@ -70,7 +70,7 @@ fewer than two cameras, 145 where the crops follow another person, 810 with no c
 pose in two cameras, 926 with a pose that the acceptance gate rejects.
 
 Correction (2026-11-19): the research report called two accepted negative controls "real
-people the engine never tracked". Checked against the tracks, that is wrong. One is identity
+people the engine never tracked". Checked against the tracks, that is wrong. One is linked track
 9 inside a 1.2 s gap of its own track (measured 0.9 s before and 0.4 s after at that spot).
 The other is a person with no position within 5 s at that spot while two tracks are
 unmeasured there (one starts 6.6 s later, 6 m away; one has a 100 s gap). Both are people
@@ -126,8 +126,8 @@ Of the 3,483 instants still missing inside tracks:
   readable in two views there), 67 had crops that follow another person, 584 triangulated
   but failed the acceptance gate.
 * Independently of the cause: at 1,051 of 3,401 missing instants (31%) the same golden
-  person IS measured at that instant under another engine identity. Linking those
-  identities (the open re-identification and association questions) removes them without
+  person IS measured at that instant under another engine linked track. Linking those
+  linked tracks (the open re-identification and association questions) removes them without
   any recovery.
 
 Gate-rejected recoveries (714 instants in 329 runs, inside tracks and beyond ends):
@@ -136,14 +136,14 @@ Gate-rejected recoveries (714 instants in 329 runs, inside tracks and beyond end
 |---|---|---|---|
 | Measurement fine, proof that it is this person missing (two cameras: residual over 3 px, low joint confidence, hint from one side only or far away) | 411 | 204 | A person saying "yes, both crops show this person" - the position is then an ordinary two-view triangulation. Or a third camera. |
 | Poor measurement (implausible bone lengths, too few joints) | 238 | 175 | Pose correction (CVAT), not a yes/no. Otherwise it stays unmeasured. |
-| Another identity is already measured at that place | 65 | 28 | An identity / association answer; 63 of them have the same golden person under another identity. |
+| Another linked track is already measured at that place | 65 | 28 | A linking / association answer; 63 of them have the same golden person under another linked track. |
 
 So a yes/no review would add at most about 58% of the gate-rejected instants, one question
 per run (a run is consecutive frames of one person). None of it is needed for a track to
-exist or to carry its identity: these are isolated frames inside tracks that already have
+exist or to carry its linked track: these are isolated frames inside tracks that already have
 positions around them.
 
-Felix hour, same breakdown (no labels, so no "same person under another identity" figure).
+Felix hour, same breakdown (no labels, so no "same person under another linked track" figure).
 28,411 instants remain missing inside or next to tracks after the recursion: 7,469 were never
 within reach of a known pose; 20,942 were looked at (15,141 of them inside tracks): 9,053
 gave no consistent pose in two cameras, 1,694 had crops that follow another person, 10,195
@@ -153,7 +153,7 @@ gave no consistent pose in two cameras, 1,694 had crops that follow another pers
 |---|---|---|
 | Poor measurement | 4,872 | 2,842 |
 | Measurement fine, proof missing (a yes/no would add them) | 4,129 | 1,877 |
-| Another identity is already measured at that place | 1,194 | 624 |
+| Another linked track is already measured at that place | 1,194 | 624 |
 
 1,877 yes/no questions for 4,129 frames (1% of the positions) is too much review for what it
 adds; these are not turned into tasks. They are kept in `recover_rejected.npz`.
@@ -161,25 +161,25 @@ adds; these are not turned into tasks. They are kept in `recover_rejected.npz`.
 ## 8. Recovered poses and the detections under them (`coinciding_detections.py`, golden)
 
 1,288 recovered camera poses lie on a kept raw detection (box IoU of at least 0.5). 1,043 of
-those detections already belong to the same identity. 206 are unassigned and show the same
+those detections already belong to the same linked track. 206 are unassigned and show the same
 pose (median joint distance at most 5% of the box height): at publication they take the
-track's identity instead of a second detection being written on top of them; where golden
-labels exist the identity is right for 50 of 52. 24 belong to another identity and 9 show a
+track's linked track instead of a second detection being written on top of them; where golden
+labels exist the linked track is right for 50 of 52. 24 belong to another linked track and 9 show a
 different pose: those detections are left as they are and counted; 6 would be adopted by two
-identities and are adopted by neither.
+linked tracks and are adopted by neither.
 
 Felix hour (drafts of round 12, after the laps): 113,610 recovered camera poses; 82,919 are
 written as new detections, 30,691 lie on a kept detection: 22,841 on one of the same
-identity, 5,037 adopted, 258 with a different pose, 97 adoption conflicts, and 2,399 (7.8%;
-golden 1.9%) on a detection the solve gave to another identity. The last group is not
-resolved by the engine: either the two identities are one person (felix has 197 open
+linked track, 5,037 adopted, 258 with a different pose, 97 adoption conflicts, and 2,399 (7.8%;
+golden 1.9%) on a detection the solve gave to another linked track. The last group is not
+resolved by the engine: either the two linked tracks are one person (felix has 197 open
 identity-link questions) or one of the two assignments is wrong. It is counted in the draft
 summary and is not yet used as evidence for linking or as a review question.
 
 ## 9. Recovered poses as detections for Autofit (the lap; `experiments/autofit/augmented.py`)
 
 A recovered pose that does not lie on a kept detection is a detection the detector missed.
-Autofit gets all kept detections plus these (without identities) and tracks the whole
+Autofit gets all kept detections plus these (without linked tracks) and tracks the whole
 recording again; the solve and the recovery then run on its new track ids.
 
 | | Golden 10 min | Felix hour, lap 1 | Felix hour, lap 2 |
@@ -187,7 +187,7 @@ recording again; the solve and the recovery then run on its new track ids.
 | New detections for Autofit (share of its input) | 2,240 (0.7%) | 83,262 (5.9%) | 4,172 (0.28%) |
 | Given detections Autofit put on a track (cumulative) | - | 81,181 of 83,262 | 84,917 of 87,434 |
 | Autofit track ids | 45 -> 39 per 17 labelled people | 550 -> 394 | 394 -> 394 |
-| Identities of the solve | 33 -> 29 | 317 -> 270 | 270 -> 279 |
+| Linked tracks of the solve | 33 -> 29 | 317 -> 270 | 270 -> 279 |
 | Open identity-link questions | 17 -> 15 (bench) | 226 -> 193 | 193 -> 197 |
 | Open association questions | - | 110 -> 105 | 105 -> 108 |
 | Open swap questions | - | 43 -> 49 | 49 -> 35 |
@@ -197,42 +197,42 @@ recording again; the solve and the recovery then run on its new track ids.
 | Cost (Autofit + solve + recovery) | 2.5 min + solve + recovery | 12 + 11 + 40 min | 12 + 17 + 37 min |
 
 Golden: recovered poses on another golden person 9 of 422 -> 2 of 416 checkable views; bench
-impure observations 84 -> 50. The gain of a lap is fewer, longer identities and fewer
-identity questions, not more positions: totals stay within 0.2%.
+impure observations 84 -> 50. The gain of a lap is fewer, longer linked tracks and fewer
+link questions, not more positions: totals stay within 0.2%.
 
 The second felix lap did not pay: Autofit's tracks did not change in number and the solve
-came out with 9 more identities, which is within what tracking the hour again changes. The
+came out with 9 more linked tracks, which is within what tracking the hour again changes. The
 decision rule let it run because the first lap had paid and 4,172 detections were above its
 thresholds (500 and 0.1% of Autofit's input); the share threshold is now 0.5%, which keeps
 the golden and first felix laps and drops this one. Three laps are the whole evidence for
 that number. After lap 2 the recovery found 2,299 new detections (0.15%) and declined.
 
-## 10. What the recovery says about identity and association (`recovery_as_identity_evidence.py`)
+## 10. What the recovery says about linking and association (`recovery_as_identity_evidence.py`)
 
 Not used by the engine yet. Running the solve again after the recovery changes nothing by
 itself: recovered poses are not among its inputs (they reach it only through an Autofit
-lap). But a recovered pose of identity A that lies on a raw detection with the same pose is
+lap). But a recovered pose of linked track A that lies on a raw detection with the same pose is
 direct evidence about that detection:
 
 | Evidence | Golden 10 min | Felix hour |
 |---|---|---|
-| Unassigned tracklet pieces under A's recovered poses, claimed by one identity | 10 pieces, 2,107 detections; the 7 labelled pieces (2,101 detections) are A's golden person | 753 pieces, 7,196 detections (2,213 directly under a pose) |
-| Pairs A, B never measured at the same instant, at least 5 instants of evidence (link candidates) | 1, the same golden person | 21 (of 283 identities) |
+| Unassigned tracklets under A's recovered poses, claimed by one linked track | 10 tracklets, 2,107 detections; the 7 labelled tracklets (2,101 detections) are A's golden person | 753 tracklets, 7,196 detections (2,213 directly under a pose) |
+| Pairs A, B never measured at the same instant, at least 5 instants of evidence (link candidates) | 1, the same golden person | 21 (of 283 linked tracks) |
 | Pairs measured at one place at the same instants (duplicates), at least 5 instants | 0 (1 weak, same golden person) | 9 |
 | Pairs measured apart at the same instants (cannot be one person: a wrong recovery or a wrong assignment there) | 3 weak, all different golden people | 44 with at least 5 instants, 124 weak |
 
-Golden's sample is small (one link, seven labelled pieces, three conflicts), all consistent.
+Golden's sample is small (one link, seven labelled tracklets, three conflicts), all consistent.
 
 ## 11. Re-identification from moved track ends (`links_after_recovery.py`)
 
 The recovery moves where and when a track is first and last measured. Running the solve's own
-linking rule (`solve/identity.py`, unchanged thresholds) on the final identities with the
+linking rule (`solve/identity.py`, unchanged thresholds) on the final linked tracks with the
 recovered positions added:
 
 | | Golden 10 min | Felix hour |
 |---|---|---|
 | New links with measured positions only (check: must be 0) | 0 | 0 |
-| New links with recovered positions added | 0 | 8 (283 -> 275 identities) |
+| New links with recovered positions added | 0 | 8 (283 -> 275 linked tracks) |
 | Open track ends | 30 -> 30 | 533 -> 518 |
 | Track ends moved later / starts moved earlier | 2 / 3, at most 2.4 s | 78 / 115, median 0.6 s, 12 by more than 5 s, at most 67 s |
 
@@ -243,12 +243,12 @@ giving a consistent pose, usually where the tracker lost the person too) and by 
 felix open ends have a candidate within the automatic gap and radius that is not unique.
 
 Swap check: of the 35 open felix swap moments (15 flagged, 20 unverified), 27 have recovered
-positions of the two identities within 2 s; in the unverified crossings they cover 364 of
+positions of the two linked tracks within 2 s; in the unverified crossings they cover 364 of
 753 unmeasured person-instants. The swap check does not read recovered positions; whether
 they change verdicts is not tested.
 
 In the engine since 2026-11-19 as the identity lap (`docs/DESIGN.md` section 4, item 12): the
-solve keeps its association and decides identity again with the recovered positions; on felix
+solve keeps its association and links tracks again with the recovered positions; on felix
 that lap takes about 2 minutes (solve 56 s, recovery 53 s) against about an hour for the
 stages it reuses.
 

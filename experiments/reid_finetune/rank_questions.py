@@ -92,7 +92,7 @@ def bench(which: str) -> SimpleNamespace:
                 return "unknown"
             return "same" if person_of[later] == person_of[earlier] else "different"
     else:
-        final_identity = np.asarray(last.identity_of_label)
+        final_identity = np.asarray(last.linked_track_of_label)
         summaries = {x.label: x for x in last.summaries if x is not None}
         spans: dict[int, list[tuple[int, int]]] = {}
         for label, summary in summaries.items():
@@ -129,10 +129,10 @@ def solution_arrays(solved) -> tuple[list[np.ndarray], np.ndarray, np.ndarray, d
     for camera in scene.cameras:
         component = solved.labels.label[camera.index]
         identity_of.append(np.where((component >= 0) & multi[np.clip(component, 0, None)],
-                                    solved.identity_of_label[np.clip(component, 0, None)], -1).astype(np.int32))
+                                    solved.linked_track_of_label[np.clip(component, 0, None)], -1).astype(np.int32))
     frames = solved.frames
     keep = multi[frames.label]
-    return identity_of, solved.identity_of_label[frames.label[keep]], frames.t[keep], \
+    return identity_of, solved.linked_track_of_label[frames.label[keep]], frames.t[keep], \
         {"rows": frames.rows[keep], "root": frames.root[keep]}
 
 

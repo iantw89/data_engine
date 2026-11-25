@@ -2,9 +2,9 @@
 
 The mechanisms found on the felix hour (experiments/reasks), each in a small scene:
 
-* a person's "same" between two pieces whose tracks share a camera for a few frames (a double detection while
-  the single-camera tracker hands over) was dropped, and the piece was asked about again;
-* "one person detected twice" / "two people" about a detection without a tracklet had no effect, and the same
+* a person's "same" between two tracklets whose tracks share a camera for a few frames (a double detection while
+  the single-camera tracker hands over) was dropped, and the tracklet was asked about again;
+* "one person detected twice" / "two people" about a detection without a raw tracklet had no effect, and the same
   two poses were asked about again;
 * the check after a solve: answered questions that are still open, human constraints the solution violates.
 
@@ -40,9 +40,9 @@ def label_of(solved, sim, pid, cam, t):
 
 
 def handover(second_at=(-100, -50), overlap=(28, 31)):
-    """Person p in cameras 1 and 2 throughout. Camera 0 follows p with one tracklet until ``overlap[1]`` and with a
+    """Person p in cameras 1 and 2 throughout. Camera 0 follows p with one raw tracklet until ``overlap[1]`` and with a
     second one from ``overlap[0]``: for the frames in between the camera holds two detections. The second
-    tracklet is simulated as a "person" d standing at ``second_at`` - at p's own spot the two detections show
+    raw tracklet is simulated as a "person" d standing at ``second_at`` - at p's own spot the two detections show
     one pose (the detector reported p twice); somewhere else they are two different poses."""
     sim = SceneBuilder(T, seed=1)
     p = sim.add_person(stationary((-100, -50), T))
@@ -51,25 +51,25 @@ def handover(second_at=(-100, -50), overlap=(28, 31)):
     return sim.build(), p, d
 
 
-AT = {0: 10, 1: 45}  # a frame of camera 0's first piece (simulated person 0) and of its second (person 1)
+AT = {0: 10, 1: 45}  # a frame of camera 0's first tracklet (simulated person 0) and of its second (person 1)
 
 
 def said_same(scene, p, d):
-    """Two cross-camera answers, as on felix: each of camera 0's two pieces is the person of cameras 1 and 2.
-    (The machine keeps one piece of a camera per instant, so the first answer frees the other piece and that
+    """Two cross-camera answers, as on felix: each of camera 0's two tracklets is the person of cameras 1 and 2.
+    (The machine keeps one tracklet of a camera per instant, so the first answer frees the other tracklet and that
     one is asked about next.)"""
     return Constraints(same=[([scene.endpoint(who, "0", AT[who])], [scene.endpoint(p, "1", AT[who]), scene.endpoint(p, "2", AT[who])])
                              for who in (p, d)])
 
 
-def piece_labels(solved, scene, p, d):
+def tracklet_labels(solved, scene, p, d):
     return [label_of(solved, scene, p, "0", AT[p]), label_of(solved, scene, d, "0", AT[d]), label_of(solved, scene, p, "1", 30)]
 
 
 def test_a_same_is_applied_across_a_double_detection():
     scene, p, d = handover()
     solved = solve(scene.scene, RECIPE, constraints=said_same(scene, p, d), **quiet)
-    assert len(set(piece_labels(solved, scene, p, d))) == 1  # both pieces of camera 0 are in the person's track
+    assert len(set(tracklet_labels(solved, scene, p, d))) == 1  # both tracklets of camera 0 are in the person's track
     human = [entry for entry in solved.association.solution.accepted if entry.get("source") == "human"]
     assert any(entry.get("double_detections") for entry in human)
     assert not [entry for entry in solved.association.solution.blocked if entry.get("source") == "human"]
@@ -84,38 +84,38 @@ def test_without_the_measurement_the_second_answer_was_dropped():
     scene, p, d = handover()
     recipe = {**RECIPE, "association": {**RECIPE["association"], "double_detection": {"pose_tolerance": -1.0, "min_joints": 4}}}
     solved = solve(scene.scene, recipe, constraints=said_same(scene, p, d), **quiet)
-    assert len(set(piece_labels(solved, scene, p, d))) == 2
+    assert len(set(tracklet_labels(solved, scene, p, d))) == 2
     assert any(entry["reason"] == "human same vs same_camera_overlap" for entry in solved.association.solution.blocked)
 
 
 def test_a_same_across_two_different_poses_is_applied_by_the_identity_step():
-    """The association does not take the second piece into the track (two different poses of one camera at
-    one instant are not one detection) - but who the piece shows was said by a person: the identity step joins
-    it, it carries the identity, and nothing is asked. Before, a single-camera piece never carried an identity,
+    """The association does not take the second tracklet into the track (two different poses of one camera at
+    one instant are not one detection) - but who the tracklet shows was said by a person: the identity step joins
+    it, it carries the linked track, and nothing is asked. Before, a single-camera tracklet never carried a linked track,
     whatever a person had said, and counted as free."""
     scene, p, d = handover(second_at=(-60, -50))  # 40 in to the side: clearly another pose in the shared frames
     solved = solve(scene.scene, RECIPE, constraints=said_same(scene, p, d), **quiet)
-    labels = piece_labels(solved, scene, p, d)
+    labels = tracklet_labels(solved, scene, p, d)
     assert len(set(labels)) == 2  # two components: never forced into one
     blocked = [entry for entry in solved.association.solution.blocked if entry.get("source") == "human"]
     assert blocked and all(entry["reason"] == "human same vs same_camera_overlap" and entry["clash"] for entry in blocked)
     carries = stage.identified(scene.scene, solved)
-    assert all(carries[label] for label in labels) and len({int(solved.identity_of_label[label]) for label in labels}) == 1
-    piece = next(label for label in labels if label != labels[2])
-    assert not stage.multi_camera(scene.scene, solved.labels)[piece]  # one camera only: it has the identity from the answer
+    assert all(carries[label] for label in labels) and len({int(solved.linked_track_of_label[label]) for label in labels}) == 1
+    tracklet = next(label for label in labels if label != labels[2])
+    assert not stage.multi_camera(scene.scene, solved.labels)[tracklet]  # one camera only: it has the linked track from the answer
     held = stage.held_answers(solved)
     assert not held["pose_ownership"] and not held["answer_conflict"] and not held["atoms"]
-    # "one person detected twice" about two detections of a shared frame takes the piece into the track itself
+    # "one person detected twice" about two detections of a shared frame takes the tracklet into the track itself
     twice = ([scene.endpoint(p, "0", 29)], [scene.endpoint(d, "0", 29)])
     answers = said_same(scene, p, d)
     answers.same.append(twice), answers.duplicate.append(twice)
     after = solve(scene.scene, RECIPE, constraints=answers, **quiet)
-    assert len(set(piece_labels(after, scene, p, d))) == 1
+    assert len(set(tracklet_labels(after, scene, p, d))) == 1
 
 
 def test_an_answer_nothing_could_apply_is_asked_about_as_pose_ownership():
     """Should the identity step not join the two tracks either, the two poses that stand in the way are the
-    question - not the piece again."""
+    question - not the tracklet again."""
     scene, p, d = handover(second_at=(-60, -50))
     solved = solve(scene.scene, RECIPE, constraints=said_same(scene, p, d), **quiet)
     solved.links.accepted[:] = []  # as if the identity step had not applied the answer
@@ -125,7 +125,7 @@ def test_an_answer_nothing_could_apply_is_asked_about_as_pose_ownership():
     assert unknown["subject"].startswith("pose_ownership:") and detail["frames_shared"] == 3 and detail["held_answer"]
     camera = scene.scene.cameras[0]
     assert sorted(detail["keys"]) == sorted(camera.detections.key(int(scene.endpoint(who, "0", detail["t"])[1])) for who in (p, d))
-    labels = piece_labels(solved, scene, p, d)
+    labels = tracklet_labels(solved, scene, p, d)
     free = p if labels[0] != labels[2] else d
     assert int(solved.labels.atom[0][scene.endpoint(free, "0", AT[free])[1]]) in held["atoms"]
 
@@ -135,7 +135,7 @@ def test_two_people_keeps_the_held_answer_out_as_a_contradiction_between_answers
     answers = said_same(scene, p, d)
     answers.different.append(([scene.endpoint(p, "0", 29)], [scene.endpoint(d, "0", 29)]))  # "two people" at t = 29
     solved = solve(scene.scene, RECIPE, constraints=answers, **quiet)
-    labels = piece_labels(solved, scene, p, d)
+    labels = tracklet_labels(solved, scene, p, d)
     assert labels[0] != labels[1]  # a "different" is never joined over
     held = stage.held_answers(solved)
     assert not held["pose_ownership"]
@@ -146,7 +146,7 @@ def test_two_people_keeps_the_held_answer_out_as_a_contradiction_between_answers
 def test_one_pose_measures_every_shared_instant():
     scene, p, d = handover()
     camera = scene.scene.cameras[0]
-    first, second = (int(camera.tracklet[scene.endpoint(who, "0", t)[1]]) for who, t in ((p, 10), (d, 45)))
+    first, second = (int(camera.raw_tracklet[scene.endpoint(who, "0", t)[1]]) for who, t in ((p, 10), (d, 45)))
     rows = {first: scene.rows(p, "0"), second: scene.rows(d, "0")}
     atom_rows = [rows.get(atom, np.zeros(0, np.int64)) for atom in range(max(rows) + 1)]
     atom_camera = np.zeros(len(atom_rows), np.int16)
@@ -166,14 +166,14 @@ def test_one_pose_measures_every_shared_instant():
 
 def two_poses_one_spot():
     """Two components measured at one spot that share camera 0 (``merge_colocated`` refuses: pose ownership).
-    As on felix, one of the two detections of camera 0 has no tracklet: it was attached by projection."""
+    As on felix, one of the two detections of camera 0 has no raw tracklet: it was attached by projection."""
     sim = SceneBuilder(T, seed=1)
     p = sim.add_person(stationary((-100, -50), T))
     d = sim.add_person(stationary((-99, -50), T, phase0=0.1))
     sim.see(p, ["0", "1", "2"]), sim.see(d, ["0", "3", "5"])
     scene = sim.build()
     label = [np.where(c.kept, scene.gt[c.index], -1).astype(np.int32) for c in scene.scene.cameras]
-    atom = [c.tracklet.copy() for c in scene.scene.cameras]
+    atom = [c.raw_tracklet.copy() for c in scene.scene.cameras]
     atom[0][scene.rows(d, "0")] = -1
     labels = recover.Labels(label, atom)
     frames, _ = triangulate_labels(scene.scene, labels.label, RECIPE)
@@ -187,7 +187,7 @@ def test_pose_ownership_is_asked_while_nobody_answered():
     assert refused["merged"] is False and refused["reason"] == "same_camera_overlap"
 
 
-def test_one_person_twice_merges_the_two_tracks_although_a_detection_has_no_tracklet():
+def test_one_person_twice_merges_the_two_tracks_although_a_detection_has_no_raw_tracklet():
     scene, labels, frames, pair = two_poses_one_spot()
     labels.said_duplicate = [pair]
     [merged] = recover.merge_colocated(scene.scene, labels, frames)
@@ -212,7 +212,7 @@ def test_a_detection_called_someone_else_is_not_attached_to_that_track_by_projec
     sim.see(p, ["0", "1", "2"])
     scene = sim.build()
     label = [np.where(c.kept, scene.gt[c.index], -1).astype(np.int32) for c in scene.scene.cameras]
-    atom = [c.tracklet.copy() for c in scene.scene.cameras]
+    atom = [c.raw_tracklet.copy() for c in scene.scene.cameras]
     loose = scene.rows(p, "2")
     label[2][loose], atom[2][loose] = -1, -1  # camera 2's detections are untracked and free
     frames, _ = triangulate_labels(scene.scene, label, RECIPE)
@@ -262,8 +262,8 @@ def test_the_check_lists_an_answered_question_that_is_open_again_and_the_constra
     scene, p, d = handover(second_at=(-60, -50))
     answers = said_same(scene, p, d)
     before = solve(scene.scene, RECIPE, **quiet)  # a solution in which the answers had no effect
-    labels = piece_labels(before, scene, p, d)
-    free = 0 if labels[0] != labels[2] else 1  # the answer about this piece of camera 0
+    labels = tracklet_labels(before, scene, p, d)
+    free = 0 if labels[0] != labels[2] else 1  # the answer about this tracklet of camera 0
     reference, candidate = (keys_of(scene, side) for side in answers.same[free])
     task = applied(workspace.db, "cross_view_match", f"association:{reference[0]}", cross_view_payload(reference, candidate),
                    {"candidates": {"B": "same"}}, [("same", reference, candidate, {"task_type": "cross_view_match"})])
@@ -277,7 +277,7 @@ def test_the_check_lists_an_answered_question_that_is_open_again_and_the_constra
     # the same question under another subject, anchored on a detection the reference showed, is the same question
     unknowns["association"][0]["subject"] = "association:0/1/1"
     assert stage.answer_check(workspace.db, scene.scene, before, unknowns)["still_open"]["count"] == 1
-    # with the answers applied the piece carries the person's identity: nothing answered is open, nothing violated
+    # with the answers applied the tracklet carries the person's linked track: nothing answered is open, nothing violated
     solved = solve(scene.scene, RECIPE, constraints=answers, **quiet)
     check = stage.answer_check(workspace.db, scene.scene, solved, {"association": []})
     assert check["still_open"]["count"] == 0 and check["constraints"] == {"checked": 1, "violated": 0, "by_kind": {}, "items": []}
@@ -299,7 +299,7 @@ def test_a_question_the_answer_left_open_is_not_a_discrepancy(workspace):
 
 def test_violated_constraints_by_kind():
     scene, p, d = handover(second_at=(-60, -50))
-    solved = solve(scene.scene, RECIPE, **quiet)  # p is one track; d's piece of camera 0 is a track of its own
+    solved = solve(scene.scene, RECIPE, **quiet)  # p is one track; d's tracklet of camera 0 is a track of its own
     key = lambda who, cam, t: keys_of(scene, [scene.endpoint(who, cam, t)])  # noqa: E731
     rows = [
         {"id": 1, "kind": "same", "a": key(p, "0", 10), "b": key(p, "1", 10), "detail": {}, "task_id": 7},  # honoured
@@ -330,7 +330,7 @@ def test_outcome_reads_an_answer_without_recording_it():
 
 
 def test_someone_else_in_a_triage_settles_the_triage_of_that_image(workspace):
-    """"Someone else" is a clean detection of another person: its piece is not asked about as "a real person?" again."""
+    """"Someone else" is a clean detection of another person: its tracklet is not asked about as "a real person?" again."""
     scene, p, d = handover()
     flagged, rest = keys_of(scene, [scene.endpoint(d, "0", 45)]), keys_of(scene, [scene.endpoint(p, "0", 10)])
     workspace.db.add_constraint("different", flagged, rest, source="human", round_number=1,
@@ -340,7 +340,7 @@ def test_someone_else_in_a_triage_settles_the_triage_of_that_image(workspace):
     context = SimpleNamespace(db=workspace.db)
     _, info = stage.load_constraints(context, scene.scene)
     assert info["resolved_keys"] == set(flagged) == info["closed"]["piece"] and not info["closed"]["start"]
-    # which question a closing answer closes: the piece's ("real person", "none of the tracked people") or the
+    # which question a closing answer closes: the tracklet's ("real person", "none of the tracked people") or the
     # track's start ("nobody tracked before") - a swap check's "neither" closes neither of the two
     for task_type, reason, key in (("detection_triage", "single_view_person", "0/1/0"), ("cross_view_match", "none_of_candidates", "0/2/0"),
                                    ("reidentify", "no_predecessor", "0/3/0"), ("swap_check", "neither_candidate", "0/4/0")):
@@ -355,14 +355,14 @@ def test_someone_else_in_a_triage_settles_the_triage_of_that_image(workspace):
 
 
 def asked_about(scene, unknowns, who) -> list[str]:
-    """Kinds of the open cross-camera / triage questions about camera 0's piece of ``who``."""
+    """Kinds of the open cross-camera / triage questions about camera 0's tracklet of ``who``."""
     camera = scene.scene.cameras[0]
     mine = {camera.detections.key(int(row)) for row in scene.rows(who, "0")}
     return [kind for kind in ("association", "unassigned") for unknown in unknowns[kind]
             if mine & set(unknown["detail"].get("reference_keys") or [])]
 
 
-def test_the_piece_a_person_assigned_is_not_asked_about_again():
+def test_the_tracklet_a_person_assigned_is_not_asked_about_again():
     scene, p, d = handover(second_at=(-60, -50))
     scene.scene.workspace = SimpleNamespace(dataset=SimpleNamespace(
         cameras={camera.camera: SimpleNamespace(width=2048, height=1536) for camera in scene.scene.cameras}))
@@ -418,9 +418,9 @@ def open_about(scene, solved, who, resolved=frozenset()):
     return asked_about(scene, unknowns, who), unknowns
 
 
-def test_a_closing_answer_holds_when_the_pieces_are_cut_differently():
-    """The question is recognised by a few representative detections of its piece. After another solve cut the
-    pieces differently those are other detections - the judged one still lies in the piece: not asked again."""
+def test_a_closing_answer_holds_when_the_tracklets_are_cut_differently():
+    """The question is recognised by a few representative detections of its tracklet. After another solve cut the
+    tracklets differently those are other detections - the judged one still lies in the tracklet: not asked again."""
     scene, q = lone_person()
     solved = solve(scene.scene, RECIPE, **quiet)
     asked, unknowns = open_about(scene, solved, q)
@@ -432,12 +432,12 @@ def test_a_closing_answer_holds_when_the_pieces_are_cut_differently():
     assert not open_about(scene, solved, q, {other})[0]  # a judged detection that is not one of the representatives
 
 
-def test_an_answer_about_one_piece_covers_the_chain_of_someone_who_stays_in_place():
-    scene, q = lone_person(fragment=30)  # the same box in two consecutive single-camera pieces
+def test_an_answer_about_one_tracklet_covers_the_chain_of_someone_who_stays_in_place():
+    scene, q = lone_person(fragment=30)  # the same box in two consecutive single-camera tracklets
     solved = solve(scene.scene, RECIPE, **quiet)
-    each = {"policy:review_individually:0"}  # (nobody is tracked in that part of the image: asked piece by piece)
+    each = {"policy:review_individually:0"}  # (nobody is tracked in that part of the image: asked tracklet by tracklet)
     asked, unknowns = open_about(scene, solved, q, each)
     assert asked == ["unassigned"] and unknowns["unassigned"][0]["detail"]["pieces"] == 2, "setup: one question for the chain"
     camera = scene.scene.cameras[0]
-    first_piece = camera.detections.key(int(scene.rows(q, "0", 0, 30)[7]))
-    assert not open_about(scene, solved, q, each | {first_piece})[0]  # ... the second piece is not asked about alone
+    first_tracklet = camera.detections.key(int(scene.rows(q, "0", 0, 30)[7]))
+    assert not open_about(scene, solved, q, each | {first_tracklet})[0]  # ... the second tracklet is not asked about alone

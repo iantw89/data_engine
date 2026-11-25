@@ -137,7 +137,7 @@ def make_tasks(workspace: Workspace, round_number: int, rng: random.Random) -> l
             "candidates": [{"id": labels[i], "caption": f"{c['camera']} f{c['frame']}", "panels": [panel(c, labels[i], COLORS[i % 4])], "track": 100 + i}
                            for i, c in enumerate(cands)],
             "answer_model": 2, "mode": "match", "multiple": False, "single_choice": True, "more_candidates": 0,
-            "texts": {"same": "{ref} is {ids}: this piece joins that person's track.",
+            "texts": {"same": "{ref} is {ids}: this tracklet joins that person's track.",
                       "none_closed": "{ref} is none of the tracked people shown: it stays a single-camera track of its own."}},
             priority=9 - n)
 
@@ -146,12 +146,12 @@ def make_tasks(workspace: Workspace, round_number: int, rng: random.Random) -> l
     other = next((dets.at(camera, ref["frame"], 0.5)[0] for camera in cams if camera != ref["camera"] and dets.at(camera, ref["frame"], 0.5)), ref)
     add("cross_view_match", "demo/cross/preselected", {**common(
         "reference_candidates", "Who is A?", "Which tracked person, if any, is the person in reference A?",
-        "Its only match is not confirmed by the person's other views.", {"detections in this piece": 41, "candidates": 1}, ref["frame"] / FPS),
+        "Its only match is not confirmed by the person's other views.", {"detections in this tracklet": 41, "candidates": 1}, ref["frame"] / FPS),
         "reference": {"id": "A", "caption": f"{ref['camera']} f{ref['frame']}", "panels": [panel(ref, "A", "green")]},
         "candidates": [{"id": "B", "caption": "person 104 (projected 3D pose; frames matching 34, frames compared 41)",
                         "panels": [panel(other, "B", COLORS[0])], "track": 104}],
         "answer_model": 2, "mode": "match", "multiple": False, "single_choice": True, "more_candidates": 0,
-        "texts": {"same": "{ref} is {ids}: this piece joins that person's track.",
+        "texts": {"same": "{ref} is {ids}: this tracklet joins that person's track.",
                   "none_closed": "{ref} is none of the tracked people shown: it stays a single-camera track of its own."},
         "preselect": {"class": "cross_view_one_candidate_by_pose", "version": 1, "frames_compared": 41, "frames_matching": 34,
                       "candidates": {"B": "same"},

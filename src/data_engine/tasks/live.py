@@ -20,11 +20,11 @@ only when solving again from scratch would pay off. This module is that, between
               the question undecided - so the next solve confirms each such closure or undoes it, and an unknown a
               solve re-reported after it was closed here (the solve could not apply what people said: a join held by
               geometry, say) is *disputed*: it is not closed here again, nor its question; the solve has the say.
-``head``      the settled share between rounds (``head_measure``): the head detections in identities that no
+``head``      the settled share between rounds (``head_measure``): the head detections in linked tracks that no
               still-open identity question is about, worked out on the people index (it holds nearly every head
               detection; the solve's own measure needs the whole scene) and reported against the solve's figure.
 ``signal``    is a round worth running now? The live state against the last solve (``Signal``): people joined
-              since that the solve has as separate identities (by head detections), answers it still honours that
+              since that the solve has as separate linked tracks (by head detections), answers it still honours that
               were taken back, questions whose shown candidates are all ruled out while the solve holds others,
               open questions about people that changed, and nothing left to ask that is not waiting for a solve.
 
@@ -38,7 +38,7 @@ What closes a question (``settle``):
   reference is (or is not) each candidate; or that the reference is no person;
 * two answers that contradict each other: one of the two has been taken back (or superseded) since.
 A question about the inside of one track (a continuity strip, a swap's "who is who afterwards" by track) is never
-closed by identities: the track is what it asks about. Only explicit statements about its detections close it.
+closed by linked tracks: the track is what it asks about. Only explicit statements about its detections close it.
 """
 from __future__ import annotations
 
@@ -395,7 +395,7 @@ def ledger(workspace, live: "Live", questions: Questions, skip: set[str]) -> tup
 
 # --------------------------------------------------------------------------- the settled share between rounds
 def _named_keys(unknown: dict) -> list[str]:
-    """Detection keys of the identities an identity question is about (``solve/head.annotate``): for a link, the
+    """Detection keys of the linked tracks an identity question is about (``solve/head.annotate``): for a link, the
     track whose start is in question - not the earlier tracks it offers; for the others, every track it shows."""
     detail = unknown.get("detail") or {}
     anchor = unknown["subject"].split(":", 1)[1].split("|") if ":" in unknown["subject"] else []
@@ -441,11 +441,11 @@ def head_measure(workspace, live: "Live") -> dict | None:
             named.update(int(index.track[k]) for k in index.tracks_of_keys(workspace, _named_keys(unknown)))
         return sum(int(index.head[k]) for k in range(len(index)) if int(index.track[k]) not in named) / total
 
-    identity = [unknown for kind in IDENTITY_KINDS for unknown in db.unknowns(status=None, kind=kind)]
-    now = share([unknown for unknown in identity if unknown["status"] == "open"])
+    identity_questions = [unknown for kind in IDENTITY_KINDS for unknown in db.unknowns(status=None, kind=kind)]
+    now = share([unknown for unknown in identity_questions if unknown["status"] == "open"])
     history = db.get_meta(META_UNKNOWNS, {}) or {}
     # what the solve left open: open now, or closed here since it ran
-    then = share([unknown for unknown in identity if unknown["status"] == "open"
+    then = share([unknown for unknown in identity_questions if unknown["status"] == "open"
                   or (unknown.get("resolution") == RESOLUTION and float((history.get(unknown["subject"]) or {}).get("at") or 0) >= started)])
     solve_share = float(measured.get("settled_share") or 0.0)
     settled = min(max(solve_share + now - then, 0.0), 1.0)
@@ -559,8 +559,8 @@ def signal(workspace, live: Live | None = None, *, starved: list | None = None) 
         {"suggest": bool, "reasons": [text, ...], "pending_answers": n, "merges": n, "merged_head": n,
          "head_share": x, "withdrawn": n, "starved": n, "touched_open": n, "open": n, "nothing_left": bool}
 
-    ``merges``: groups of tracks people have joined since the last solve that it has as separate identities;
-    ``merged_head``: head detections the solve would label differently (every piece of such a group but its
+    ``merges``: groups of tracks people have joined since the last solve that it has as separate linked tracks;
+    ``merged_head``: head detections the solve would label differently (every tracklet of such a group but its
     largest). ``withdrawn``: answers the solve still honours that were taken back. ``starved``: questions whose
     shown candidates are all ruled out while the solve holds more (only a solve can offer them). ``touched_open``:
     open questions about a track whose person changed since the solve (a solve re-ranks or closes them).
@@ -578,7 +578,7 @@ def signal(workspace, live: Live | None = None, *, starved: list | None = None) 
     head_total = 0
     changed: set[int] = set()
     if index is not None and state is not None:
-        # What the last solve had: the index's tracks are its identities, and what was applied before it (joins it
+        # What the last solve had: the index's tracks are its linked tracks, and what was applied before it (joins it
         # held stay held: solving again does not change them). A live group made of more than one of those is
         # people joined since that a solve would label as one.
         head_total = int(index.head.sum())

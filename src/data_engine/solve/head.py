@@ -10,26 +10,26 @@ head detection   a clear view (``solve/link_ranking.py``'s rule: most joints fou
 stake            the detections a question is about (below, per kind); ``n_head`` of them are head detections.
 head question    enough head detections at stake (``RECIPE["head"]``: ``min_detections`` and ``min_share``), for
                  the kinds that decide who a long track is.
-settled          an identity no open identity question is about: it is not the track whose start is in question
+settled          a linked track no open identity question is about: it is not the track whose start is in question
                  (``identity_link``), not a party of an open swap check (``identity_swap``) and not one of the
                  tracks of a held answer (``identity_conflict``). Being offered as the *earlier* track in somebody
                  else's question does not unsettle it. A short track is settled as soon as its question is closed -
                  by a join or by "none of these" - so someone who walks out after a minute does not count against
                  the measure for being short.
-head coverage    the share of head detections that lie in settled identities. No number of people enters it.
-people           a range, from the solution alone: at most its identities; at least the fewest people that could
+head coverage    the share of head detections that lie in settled linked tracks. No number of people enters it.
+people           a range, from the solution alone: at most its linked tracks; at least the fewest people that could
                  be all of them (``people_range``).
 
 What is at stake, per kind of unknown (resolved through detection keys, so the same code reads a stored round):
 
-  identity_link      every detection of the identity whose start is in question (long fragments first)
-  identity_swap      both identities from the moment on, ``swap_window_s`` long; a head question only between
-                     two identities of ``long_identity_s`` or more
-  identity_conflict  the identities of the two tracks and of the judged images; always a head question
-  answer_conflict    the identities of the two tracks; a head question where it can be asked
-  tracklet_purity    the stretch of the single-camera tracklet shown; a head question when the stretch lies in an
-                     identity with ``min_detections`` head detections (it protects the purity of a head track)
-  association        the single-camera piece; unassigned: every piece of the chain; pose_ownership: the two poses
+  identity_link      every detection of the linked track whose start is in question (long fragments first)
+  identity_swap      both linked tracks from the moment on, ``swap_window_s`` long; a head question only between
+                     two linked tracks of ``long_identity_s`` or more
+  identity_conflict  the linked tracks of the two tracks and of the judged images; always a head question
+  answer_conflict    the linked tracks of the two tracks; a head question where it can be asked
+  tracklet_purity    the stretch of the single-camera raw tracklet shown; a head question when the stretch lies in an
+                     linked track with ``min_detections`` head detections (it protects the purity of a head track)
+  association        the single-camera tracklet; unassigned: every tracklet of the chain; pose_ownership: the two poses
   policy questions (grouped fragments, outside coverage), calibration, alignment: class "policy", asked as before
 """
 
@@ -54,8 +54,8 @@ class View:
     """What a solution says about every raw detection row, per camera index."""
     scene: Scene
     component: list[np.ndarray]  # component label per row, -1 = none
-    identity: list[np.ndarray]  # identity per row; -1 unless the component is a 3D track (seen by 2+ cameras)
-    atom: list[np.ndarray] | None = None  # tracklet piece per row, -1 = untracked
+    linked_track: list[np.ndarray]  # linked track per row; -1 unless the component is a 3D track (seen by 2+ cameras)
+    atom: list[np.ndarray] | None = None  # tracklet per row, -1 = untracked
 
     @classmethod
     def from_solved(cls, solved) -> "View":
@@ -65,12 +65,12 @@ class View:
         multi = np.zeros(labels.next_label() + 1, dtype=bool)
         for label, cameras in recover.camera_counts(scene, labels).items():
             multi[label] = len(cameras) >= 2
-        identity = []
+        linked_track = []
         for camera in scene.cameras:
             component = labels.label[camera.index]
-            identity.append(np.where((component >= 0) & multi[np.clip(component, 0, None)],
-                                     solved.identity_of_label[np.clip(component, 0, None)], -1).astype(np.int64))
-        return cls(scene, [np.asarray(c) for c in labels.label], identity, [np.asarray(a) for a in labels.atom])
+            linked_track.append(np.where((component >= 0) & multi[np.clip(component, 0, None)],
+                                     solved.linked_track_of_label[np.clip(component, 0, None)], -1).astype(np.int64))
+        return cls(scene, [np.asarray(c) for c in labels.label], linked_track, [np.asarray(a) for a in labels.atom])
 
     @classmethod
     def from_round(cls, scene: Scene, round_dir: Path) -> "View":
@@ -187,24 +187,24 @@ def table(view: View, clear_recipe: dict, sizes: list[tuple[int, int]] | None = 
 
 
 class Index:
-    """Detections of the 3D identities, sorted by identity and time: counts and time windows per identity."""
+    """Detections of the 3D linked tracks, sorted by linked track and time: counts and time windows per linked track."""
 
     def __init__(self, view: View, head: Table):
         self.view, self.head = view, head
-        identity, t, is_head = [], [], []
+        linked_track, t, is_head = [], [], []
         for camera in view.scene.cameras:
             rows = camera.order
-            who = view.identity[camera.index][rows]
+            who = view.linked_track[camera.index][rows]
             keep = who >= 0
-            identity.append(who[keep].astype(np.int64))
+            linked_track.append(who[keep].astype(np.int64))
             t.append(camera.t[rows][keep].astype(np.int64))
             is_head.append(head.head[camera.index][rows][keep])
-        identity = np.concatenate(identity) if identity else np.zeros(0, np.int64)
+        linked_track = np.concatenate(linked_track) if linked_track else np.zeros(0, np.int64)
         t = np.concatenate(t) if t else np.zeros(0, np.int64)
         is_head = np.concatenate(is_head) if is_head else np.zeros(0, bool)
-        order = np.lexsort((t, identity))
-        self.identity, self.t, self.is_head = identity[order], t[order], is_head[order]
-        self.ids, self.start, self.size = np.unique(self.identity, return_index=True, return_counts=True)
+        order = np.lexsort((t, linked_track))
+        self.linked_track, self.t, self.is_head = linked_track[order], t[order], is_head[order]
+        self.ids, self.start, self.size = np.unique(self.linked_track, return_index=True, return_counts=True)
         self.n_head = np.add.reduceat(self.is_head.astype(np.int64), self.start) if len(self.ids) else np.zeros(0, np.int64)
         self.first = self.t[self.start] if len(self.ids) else np.zeros(0, np.int64)
         self.last = self.t[self.start + self.size - 1] if len(self.ids) else np.zeros(0, np.int64)
@@ -212,7 +212,7 @@ class Index:
         self._cameras = {camera.camera: camera for camera in view.scene.cameras}
 
     def counts(self, who: int, lo: int | None = None, hi: int | None = None) -> tuple[int, int]:
-        """(detections, head detections) of an identity, optionally with sync index in [lo, hi]."""
+        """(detections, head detections) of a linked track, optionally with sync index in [lo, hi]."""
         k = self.position.get(int(who))
         if k is None:
             return 0, 0
@@ -239,19 +239,19 @@ class Index:
     def rows(self, keys) -> list[tuple[int, int]]:
         return [found for found in (self.row(key) for key in keys or []) if found is not None]
 
-    def identities(self, keys) -> list[int]:
-        """Identities of the detections named, most frequent first."""
+    def linked_tracks(self, keys) -> list[int]:
+        """Linked tracks of the detections named, most frequent first."""
         found: dict[int, int] = {}
         for camera_index, row in self.rows(keys):
-            who = int(self.view.identity[camera_index][row])
+            who = int(self.view.linked_track[camera_index][row])
             if who >= 0:
                 found[who] = found.get(who, 0) + 1
         return [who for who, _ in sorted(found.items(), key=lambda item: -item[1])]
 
 
-def _piece_rows(index: Index, keys) -> dict[int, np.ndarray]:
-    """Rows per camera index of the tracklet pieces (atoms) the detections named lie in; the detections
-    themselves where a row has no piece."""
+def _tracklet_rows(index: Index, keys) -> dict[int, np.ndarray]:
+    """Rows per camera index of the tracklets (atoms) the detections named lie in; the detections
+    themselves where a row has no tracklet."""
     view = index.view
     out: dict[int, list] = {}
     for camera_index, row in index.rows(keys):
@@ -269,9 +269,9 @@ def _is_policy(kind: str, detail: dict) -> bool:
 
 def annotate(unknowns: dict[str, list[dict]], view: View, head: Table, recipe: dict, index: Index | None = None) -> dict:
     """Give every unknown its ``detail["head"]`` = ``{"n_head", "n_stake", "share", "class"}`` (class: head, tail or
-    policy), single-camera pieces their ``detail["triage"]`` (how much of the piece is cut by the image border and
-    where it is in the image), and return which identities open questions are about:
-    ``{"unsettled": identities named by an identity question, "open_head": those named by a head question}``."""
+    policy), single-camera tracklets their ``detail["triage"]`` (how much of the tracklet is cut by the image border and
+    where it is in the image), and return which linked tracks open questions are about:
+    ``{"unsettled": linked tracks named by an identity question, "open_head": those named by a head question}``."""
     index = index or Index(view, head)
     scene = view.scene
     sizes = image_sizes(scene)
@@ -296,17 +296,17 @@ def annotate(unknowns: dict[str, list[dict]], view: View, head: Table, recipe: d
             if _is_policy(kind, detail):
                 kind_class = "policy"
                 if kind == "identity_link":  # the short tracks asked about as a group: each start is still open
-                    named = index.identities(detail.get("member_keys") or detail.get("reference_keys"))
+                    named = index.linked_tracks(detail.get("member_keys") or detail.get("reference_keys"))
                     for who in named:
                         n, h = index.counts(who)
                         n_stake, n_head = n_stake + n, n_head + h
             elif kind == "identity_link":
-                named = (index.identities(anchor[:1]) or index.identities(detail.get("reference_keys")))[:1]
+                named = (index.linked_tracks(anchor[:1]) or index.linked_tracks(detail.get("reference_keys")))[:1]
                 if named:
                     n_stake, n_head = index.counts(named[0])
             elif kind == "identity_swap":
-                first = index.identities(detail.get("reference_keys"))[:1] or index.identities(detail.get("after_a_keys"))[:1]
-                second = [who for who in index.identities((detail.get("after_b_keys") or []) + (detail.get("before_b_keys") or []))
+                first = index.linked_tracks(detail.get("reference_keys"))[:1] or index.linked_tracks(detail.get("after_a_keys"))[:1]
+                second = [who for who in index.linked_tracks((detail.get("after_b_keys") or []) + (detail.get("before_b_keys") or []))
                           if who not in first][:1]
                 named = first + second
                 start = int((detail.get("span_t") or [detail.get("t") or 0])[0])
@@ -318,14 +318,14 @@ def annotate(unknowns: dict[str, list[dict]], view: View, head: Table, recipe: d
             elif kind == "identity_conflict":
                 keys = list(detail.get("reference_keys") or []) + [key for candidate in detail.get("candidates") or []
                                                                    for key in candidate.get("keys") or []]
-                named = index.identities(keys)
+                named = index.linked_tracks(keys)
                 for who in named:
                     n, h = index.counts(who)
                     n_stake, n_head = n_stake + n, n_head + h
                 kind_class = "head"  # a held human answer about two tracks: always asked with the head
             elif kind == "answer_conflict":
                 # A reviewer's "same" between two tracks is held by a reviewer's "different": both tracks are open.
-                named = index.identities(detail.get("keys"))
+                named = index.linked_tracks(detail.get("keys"))
                 for who in named:
                     n, h = index.counts(who)
                     n_stake, n_head = n_stake + n, n_head + h
@@ -335,29 +335,29 @@ def annotate(unknowns: dict[str, list[dict]], view: View, head: Table, recipe: d
                 if rows:
                     camera_index = rows[0][0]
                     camera = scene.cameras[camera_index]
-                    source = getattr(camera, "source_tracklet", camera.tracklet)
-                    tracklet = int(source[rows[0][1]])
+                    source = getattr(camera, "source_raw_tracklet", camera.raw_tracklet)
+                    raw_tracklet = int(source[rows[0][1]])
                     times = [int(camera.t[row]) for c, row in rows if c == camera_index]
-                    stretch = np.flatnonzero((source == tracklet) & (camera.t >= min(times)) & (camera.t <= max(times)) & camera.kept) \
-                        if tracklet >= 0 else np.array([row for _, row in rows], np.int64)
+                    stretch = np.flatnonzero((source == raw_tracklet) & (camera.t >= min(times)) & (camera.t <= max(times)) & camera.kept) \
+                        if raw_tracklet >= 0 else np.array([row for _, row in rows], np.int64)
                     n_stake, n_head = tally({camera_index: stretch})
-                    who = view.identity[camera_index][stretch]
+                    who = view.linked_track[camera_index][stretch]
                     protects = [int(i) for i in np.unique(who[who >= 0])]
                     kind_class = "head" if any(index.counts(i)[1] >= minimum for i in protects) else "tail"
             elif kind == "association":
-                n_stake, n_head = tally(_piece_rows(index, anchor[:1] or detail.get("reference_keys")))
+                n_stake, n_head = tally(_tracklet_rows(index, anchor[:1] or detail.get("reference_keys")))
             elif kind == "unassigned":
-                pieces = _piece_rows(index, detail.get("member_keys") or detail.get("reference_keys"))
-                n_stake, n_head = tally(pieces)
-                cut = sum(int(head.cut[c][rows].sum()) for c, rows in pieces.items())
-                total = sum(len(rows) for rows in pieces.values())
+                tracklets = _tracklet_rows(index, detail.get("member_keys") or detail.get("reference_keys"))
+                n_stake, n_head = tally(tracklets)
+                cut = sum(int(head.cut[c][rows].sum()) for c, rows in tracklets.items())
+                total = sum(len(rows) for rows in tracklets.values())
                 if total:
-                    c, rows = next(iter(pieces.items()))
+                    c, rows = next(iter(tracklets.items()))
                     boxes = scene.cameras[c].detections.boxes[rows, :4].astype(np.float64)
                     width, height = sizes[c]
                     detail["triage"] = {
                         "detections": int(total), "border_cut": int(cut), "border_cut_share": round(cut / total, 3),
-                        # where the piece is in its camera's image (centre and box height, as shares of the image)
+                        # where the tracklet is in its camera's image (centre and box height, as shares of the image)
                         "place": [round(float(np.median((boxes[:, 0] + boxes[:, 2]) / 2) / width), 4),
                                   round(float(np.median((boxes[:, 1] + boxes[:, 3]) / 2) / height), 4),
                                   round(float(np.median(boxes[:, 3] - boxes[:, 1]) / height), 4)]}
@@ -381,23 +381,23 @@ def annotate(unknowns: dict[str, list[dict]], view: View, head: Table, recipe: d
 
 
 def people_range(index: Index, tracks: tuple[np.ndarray, np.ndarray, np.ndarray], different: list, recipe: dict) -> dict:
-    """How many people the 3D identities of this solution could be, as a range.
+    """How many people the 3D linked tracks of this solution could be, as a range.
 
-    At most: every identity is a person of its own. At least: the fewest people that could be all of them. Two
-    identities can be one person unless they are measured at the same instants in different places
+    At most: every linked track is a person of its own. At least: the fewest people that could be all of them. Two
+    linked tracks can be one person unless they are measured at the same instants in different places
     (``temporal.apart_min_common`` / ``apart_m``, the engine's own "two people" test), a reviewer called them
     different people, or the later one starts farther from where the earlier one ended than anybody moves in the
-    time between (``temporal.max_speed_mps`` and ``slack_m``). People are then chains of identities in order of
-    first appearance, each next to the one before allowed; the fewest chains covering all identities is the
-    lower bound (a minimum path cover: identities minus a maximum matching of "could continue as").
+    time between (``temporal.max_speed_mps`` and ``slack_m``). People are then chains of linked tracks in order of
+    first appearance, each next to the one before allowed; the fewest chains covering all linked tracks is the
+    lower bound (a minimum path cover: linked tracks minus a maximum matching of "could continue as").
 
     It is a lower bound because every true person is such a chain. It ignores the engine's 120 s window for
     offering link candidates on purpose: someone can leave and come back later, so two tracks minutes apart can
-    still be one person. People seen by one camera only have no identity and are not counted at either end.
-    The range narrows from both sides as questions are answered: a join removes an identity, a "different"
-    (or "none of these") removes a way two identities could be one person.
+    still be one person. People seen by one camera only have no linked track and are not counted at either end.
+    The range narrows from both sides as questions are answered: a join removes a linked track, a "different"
+    (or "none of these") removes a way two linked tracks could be one person.
 
-    ``tracks``: (identity, sync index, root in inches) per measured position. ``different``: pairs of identities
+    ``tracks``: (linked track, sync index, root in inches) per measured position. ``different``: pairs of linked tracks
     reviewers called different people."""
     from scipy.sparse import csr_matrix
     from scipy.sparse.csgraph import maximum_bipartite_matching
@@ -409,14 +409,14 @@ def people_range(index: Index, tracks: tuple[np.ndarray, np.ndarray, np.ndarray]
               "at_once_max": 0, "pairs": {"measured_apart": 0, "called_different": 0, "out_of_reach": 0}}
     if n == 0:
         return result
-    identity, t, root = (np.asarray(part) for part in tracks)
-    known = np.isfinite(root[:, 0]) & np.isin(identity, ids) & (t >= 0)
-    identity, t, root = identity[known].astype(np.int64), t[known].astype(np.int64), root[known].astype(np.float64)
-    slot = np.searchsorted(ids, identity)
+    linked_track, t, root = (np.asarray(part) for part in tracks)
+    known = np.isfinite(root[:, 0]) & np.isin(linked_track, ids) & (t >= 0)
+    linked_track, t, root = linked_track[known].astype(np.int64), t[known].astype(np.int64), root[known].astype(np.float64)
+    slot = np.searchsorted(ids, linked_track)
     order = np.lexsort((t, slot))
     slot, t, root = slot[order], t[order], root[order]
     keep = np.ones(len(slot), dtype=bool)
-    keep[1:] = (slot[1:] != slot[:-1]) | (t[1:] != t[:-1])  # one position per identity and instant
+    keep[1:] = (slot[1:] != slot[:-1]) | (t[1:] != t[:-1])  # one position per linked track and instant
     slot, t, root = slot[keep], t[keep], root[keep]
     bounds = np.searchsorted(slot, np.arange(n + 1))
     if len(t):
@@ -503,8 +503,8 @@ def measure(view: View, unknowns: dict[str, list[dict]], tracks: tuple[np.ndarra
     named = annotate(unknowns, view, head, head_recipe, index)
     pairs = set()
     for first, second in different_rows:
-        a = {int(view.identity[c][r]) for c, r in first} - {-1}
-        b = {int(view.identity[c][r]) for c, r in second} - {-1}
+        a = {int(view.linked_track[c][r]) for c, r in first} - {-1}
+        b = {int(view.linked_track[c][r]) for c, r in second} - {-1}
         pairs.update((i, j) for i in a for j in b if i != j)
     people = people_range(index, tracks, sorted(pairs), recipe)
     result = coverage(index, head, named, head_recipe, people)

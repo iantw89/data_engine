@@ -6,7 +6,7 @@ Layout (under ``<data_root>/<dataset_id>/``)
     detections/raw/<camera>/     immutable detection shards (detect)
     calibration/                 calibration used for this dataset + mount check
     alignment/                   alignment.json, sync_table.npz, clocks.npz, report.json
-    tracklets/                   per-camera tracklets
+    tracklets/                   per-camera raw tracklets
     rounds/r<N>/                 association / identity / 3D artifacts of round N
     manifests/                   one run manifest per stage run
     frame_index/                 per-file frame time caches

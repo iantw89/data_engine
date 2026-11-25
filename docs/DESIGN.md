@@ -3,6 +3,21 @@
 Status: first version, 2026-11-18. Working example: `felix_20251223173052_20251223183103`
 (7 cameras, 2048x1536, 10 fps, about 60 minutes, a class of roughly 20 people).
 
+## Terms
+
+| Term | Meaning |
+|---|---|
+| raw tracklet | the single-camera tracker's (BoT-SORT) output for one id, as the `tracklets` stage writes it; it may hold several people |
+| tracklet | a 2D sequence of detections of one camera tied to one person: the part of a raw tracklet the solver handles as a unit after the cuts at gaps, box jumps and switches |
+| track | a continuous 3D unit: tracklets of several cameras associated at the same time (`tracks3d.npz`); a track may be seen by one camera only (a single-camera track) |
+| linked track | a chain of tracks the solve links over time (motion links, re-identification, human answers, joins); usually still incomplete |
+| identity, global track | a linked track that is complete: no other track has detections of this person and it holds all of them (a person who is done, `tasks/done.py`) |
+
+Some persisted names keep older words, so that existing workspaces, stored answers and the web API keep
+working: npz and json keys (`identity_{camera}` in `solution.npz`, `tracklet` arrays), unknown kinds and task
+types (`identity_link` is about linking tracks; also `identity_swap`, `identity_conflict`, `tracklet_purity`),
+the `identity` lap and module names such as `solve/identity.py`.
+
 ## 1. Principles (from the golden-set work)
 
 | Learning from `cvat_labeling` / `data_management` | What the engine does |
@@ -11,7 +26,7 @@ Status: first version, 2026-11-18. Working example: `felix_20251223173052_202512
 | Unknown is not negative; "unresolved" is a valid state; no identity by elimination, no new-person default. | Unknowns are first-class records. "Unsure" is a valid answer and creates no constraint. Elimination only removes *competitors*; the remaining candidate still has to pass its own evidence gate. |
 | Human negatives are never bypassed; evidence is never deleted. | Constraints are append-only; a later human answer supersedes with provenance. `different` pairs are forbidden before any machine merge. Rejected detections stay in the raw store. |
 | Answers bind to the detections actually shown, not to track numbers. | Every constraint and unknown subject is made of detection keys `camera/frame/index` into the immutable raw store. |
-| Tracker ids are proposals; a missed switch is expensive, a wrong cut is cheap. | Tracklets are cut at tracker gaps and box jumps; pieces are re-joined only by evidence. |
+| Tracker ids are proposals; a missed switch is expensive, a wrong cut is cheap. | Raw tracklets are cut at tracker gaps and box jumps; tracklets are re-joined only by evidence. |
 | Two-view geometry has epipolar ambiguity; low reprojection error is not plausibility. | Pairwise evidence only bootstraps. Merges need pooled N-view support; plausibility vetoes (floor, ceiling, room); then 3D-first refinement by projection. |
 | Never interpolate or invent; absent means unmeasured. | Triangulation gates (2+ views, 8 degrees, 12 px, positive depth); failed joints are NaN. |
 | Never silently change models, thresholds, calibration or timing. | The recipe is hashed into every stage's input hash and manifest; the post-filter and tracker settings are read from `prelabel_policy.json` and must equal the recipe. Mount corrections are applied only on a human decision. |
@@ -30,7 +45,7 @@ consume (`StageResult.rerun`). The stage judges whether a lap is worth its cost;
 bounds the laps of a round and keeps an unserved request for the next one. Tasks are built
 once, after the last lap. The recover stage asks for two kinds of lap: an *Autofit lap*
 (Autofit, the whole solve, the recovery: about an hour per recorded hour) and an *identity
-lap* (the solve decides identity again on its kept association, the recovery continues
+lap* (the solve links tracks again on its kept association, the recovery continues
 from its previous result: seconds to minutes).
 
 | Stage | Runs | Produces | Owns unknowns |
@@ -76,10 +91,10 @@ recipe, input identities, outputs and code identity.
 | `association` | Which simultaneous tracklets are the same person is ambiguous | pairwise geometry with margin, pooled N-view support, elimination, projection | cross-view match |
 | `identity_link` | A track starts inside the recording without a unique predecessor | unique motion continuity | re-identification |
 | `identity_conflict` | Human answers make one person of two tracks that are measured at the same time in different places | the join is held, not applied | re-identification at the moment the two are apart |
-| `answer_conflict` | A person's "same" between two tracks is held because a person's "different" stands between detections of the same two tracks (as the engine has the pieces) | the "different" stands, the "same" is held | `answer_conflict`: which of the four statements is wrong (one question per pair of tracks; none once a person said a track holds two people) |
-| `identity_swap` | Two tracks came within reach (or exchanged places) and nothing independent of the 3D tracker confirms who is who afterwards | step-by-step 3D continuity, heading, body proportions, 2D tracklets in separated views, (appearance) | swap check |
-| `unassigned` | A piece of confident detections belongs to no track | projection onto 3D tracks | detection triage / policy decision |
-| `pose_ownership` | Two poses in one camera claim one person: two tracks measured at one place share a camera, or a person's "same" joins two pieces that the camera shows at the same instants with different poses | pose suppression, 3D co-location, one pose at every shared instant (a double detection) | pose ownership |
+| `answer_conflict` | A person's "same" between two tracks is held because a person's "different" stands between detections of the same two tracks (as the engine has the tracklets) | the "different" stands, the "same" is held | `answer_conflict`: which of the four statements is wrong (one question per pair of tracks; none once a person said a track holds two people) |
+| `identity_swap` | Two tracks came within reach (or exchanged places) and nothing independent of the 3D tracker confirms who is who afterwards | step-by-step 3D continuity, heading, body proportions, raw tracklets in separated views, (appearance) | swap check |
+| `unassigned` | A tracklet of confident detections belongs to no track | projection onto 3D tracks | detection triage / policy decision |
+| `pose_ownership` | Two poses in one camera claim one person: two tracks measured at one place share a camera, or a person's "same" joins two tracklets that the camera shows at the same instants with different poses | pose suppression, 3D co-location, one pose at every shared instant (a double detection) | pose ownership |
 | `coverage` | A tracked person projects into a view without a detection | guided re-detection (`recover` stage) fills what triangulates; the rest is counted, not yet asked | visibility check (no generator yet) |
 | `pose_quality` | A reviewer reported a pose as wrong ("bad pose" flag); its keypoints are left out of 3D | - | pose correction (CVAT; hand-off not built, the unknown stays open) |
 | `audit` | Random sample awaiting spot check | - | audit |
@@ -99,7 +114,7 @@ in CVAT because it needs a skeleton editor.
 | `alignment_review` | Which frame shows the same instant? | `alignment` constraint |
 | `continuity` | Do all crops show one person? If not, where does a different person start (several places possible)? | `same`; per switch `split` (+ `different`), `same` within each run and for a person who comes back; `not_person` for marked crops |
 | `cross_view_match` | Which tracked person, if any, is the person in A? (one) | `same` / `different`; none and no further candidate: single-camera track |
-| `cluster` | Build a person: which of these tracks show the same person as A, the person built so far? Each is ruled in, ruled out, or left. Made on demand by the web server (`tasks/cluster.py`), one screen at a time, not by the tasks stage | in: `same` between the crops shown (it joins identities, like a re-identification); out: `different`; left: nothing. Any crop - also of a track's popup - can be flagged as on the groups screen; a popup crop left unflagged records nothing |
+| `cluster` | Build a person: which of these tracks show the same person as A, the person built so far? Each is ruled in, ruled out, or left. Made on demand by the web server (`tasks/cluster.py`), one screen at a time, not by the tasks stage | in: `same` between the crops shown (it joins linked tracks, like a re-identification); out: `different`; left: nothing. Any crop - also of a track's popup - can be flagged as on the groups screen; a popup crop left unflagged records nothing |
 | `reidentify` | Which earlier tracks are A's person? (several possible) | `same` / `different`; none and no further candidate: separate person |
 | `swap_check` | Which candidate (after) is A (before)? (one, neither, or both) | no swap: `same`; swap: `same` + `split`; neither: `split`; both: `same` twice, then for the other track before the moment `same` (one person tracked twice) or `split` (it moved onto this person) |
 | `detection_triage` | Is this a real person? | `not_person`, or single-view person |
@@ -120,7 +135,7 @@ fit waits in the ledger and is opened between rounds as the queue empties (`task
 detections that are clear views (the rule of the link ranking below: 13 of 17 joints, not cut
 by the image border, not overlapped, 96 px tall) of a person seen by two or more cameras at
 that instant in the current solution - 62% of the felix detections. A box cut by the border is
-never head. Everything else is the *tail* (single-camera pieces, slivers, overlapped and small
+never head. Everything else is the *tail* (single-camera tracklets, slivers, overlapped and small
 boxes).
 
 Every solve measures (written to `solve.json` under `head`, to the stage's metrics
@@ -128,55 +143,55 @@ and shown on the dashboard):
 
 * per unknown, the detections it puts *at stake* and how many of them are head detections
   (`detail["head"]`: `n_head`, `n_stake`, `share`, `class`). At stake: for an identity link every
-  detection of the identity whose start is in question (so long fragments join first); for a
-  swap check both identities for 5 minutes from the moment; for a held answer the tracks
-  involved; for a continuity question the stretch shown; for a single-camera piece the piece.
+  detection of the linked track whose start is in question (so long fragments join first); for a
+  swap check both linked tracks for 5 minutes from the moment; for a held answer the tracks
+  involved; for a continuity question the stretch shown; for a single-camera tracklet the tracklet.
   A *head question* has at least 100 head detections at stake and they are at least half of
-  the stake; a swap check only between identities of 60 s or more; a held answer always; a
-  continuity question when its stretch lies in an identity with 100 head detections (it
+  the stake; a swap check only between linked tracks of 60 s or more; a held answer always; a
+  continuity question when its stretch lies in a linked track with 100 head detections (it
   protects the purity of a head track). Grouped and operator questions are class `policy`.
-* *head coverage*: the share of head detections in **settled** identities - identities no
-  open identity question is about: not the track whose start is in question (`identity_link`),
+* *head coverage*: the share of head detections in **settled** linked tracks - linked tracks no
+  open linking question is about: not the track whose start is in question (`identity_link`),
   not a party of an open swap check, not a track of a held answer. Being offered as the earlier
-  track in somebody else's question does not unsettle an identity. A short track is settled as
+  track in somebody else's question does not unsettle a linked track. A short track is settled as
   soon as its question is closed, by a join or by "none of these": someone who walks out after
-  a minute does not count against the measure. Next to it: the share in identities with an open
-  head question and with only other identity questions open. Between rounds `tasks/live.py`
+  a minute does not count against the measure. Next to it: the share in linked tracks with an open
+  head question and with only other linking questions open. Between rounds `tasks/live.py`
   works the settled share out again on the people index.
 * a *people range* instead of an expected number of people (an hour can hold one class, or a
-  class leaving, another arriving, staff and passers-by). At most: the identities the solution
-  has. At least: the fewest people that could be all of them - two identities can be one person
+  class leaving, another arriving, staff and passers-by). At most: the linked tracks the solution
+  has. At least: the fewest people that could be all of them - two linked tracks can be one person
   unless they are measured apart at the same instants (`temporal.apart_*`), a reviewer called
   them different, or the later one starts out of reach of where the earlier one ended
-  (`temporal.max_speed_mps`); the fewest chains of identities, each next allowed after the one
-  before, is a minimum path cover (identities minus a maximum matching). It is a true lower
+  (`temporal.max_speed_mps`); the fewest chains of linked tracks, each next allowed after the one
+  before, is a minimum path cover (linked tracks minus a maximum matching). It is a true lower
   bound for the tracks as they are (the 120 s window for link candidates is deliberately not
   used: someone can come back later), people seen by one camera only are not counted, and it
-  narrows from both sides: a join removes an identity, a "different" or "none of these"
-  removes a way two identities could be one person. Felix round 19: 14 to 240.
+  narrows from both sides: a join removes a linked track, a "different" or "none of these"
+  removes a way two linked tracks could be one person. Felix round 19: 14 to 240.
 
 Which questions are asked first changes no label; the measure orders nothing.
 
 **Single-camera triage closed by rule, with an audit** (`tasks/triage_rule.py`,
 `RECIPE["triage_rule"]`, `experiments/answer_generalisation/REPORT.md`). The reviewer answered
-"a person" to 74 of 74 decided triage questions on felix; the answer adds no identity. Once
+"a person" to 74 of 74 decided triage questions on felix; the answer links no track. Once
 reviewers have answered `warmup` (60) triage questions "a person" in a row on the recording,
 the rule gives that answer itself: for an open `unassigned` unknown it records what the human
 answer records (`tasks/apply.py`) - an `undeterminable` constraint with reason
 `single_view_person` on the same detection keys - with source `machine:triage_rule:v1`, and
-closes the unknown with that resolution. Nothing is joined, nothing gets an identity, and it
-never says the pieces of a chain show one person. The constraint is *ledger only*: it closes a
+closes the unknown with that resolution. Nothing is joined, nothing is given a linked track, and it
+never says the tracklets of a chain show one person. The constraint is *ledger only*: it closes a
 question and is no input of any stage, so nothing goes out of date. What keeps it honest, as
 one camera offers no logical net for a wrong closure:
 
 | Guard | What it does |
 |---|---|
-| warm-up | 60 agreeing answers in a row, no exception: with 0 exceptions in n answers the error rate is below about 3/n at 95% (5%). Every triage answer counts, also about pieces the rule leaves alone |
+| warm-up | 60 agreeing answers in a row, no exception: with 0 exceptions in n answers the error rate is below about 3/n at 95% (5%). Every triage answer counts, also about tracklets the rule leaves alone |
 | audit | 10% of the class is still asked, drawn by a hash of dataset and subject (reproducible). The payload says it is an audit (`unknown.audit`); the screen does not. Audits are always asked, whatever the budget |
 | suspension | an audit answered anything but "a person", or any "not a person" to a triage question, suspends the rule: its closures since the last passed audit (the rounds after the one that audit was drawn in, and the failed question's own round) are deactivated, their unknowns are open again and asked nearest in evidence first (same camera and place in the image, then time). Reported as an error event and as an alert on the dashboard. Only an operator resumes it (`data-engine triage-rule DATASET --resume`); `--revoke` switches it off and re-opens everything |
-| border-cut pieces | a piece with more than 20% of its detections cut by the image border is never closed by the rule (a cut box holds a skeleton fitted into a limb) |
+| border-cut tracklets | a tracklet with more than 20% of its detections cut by the image border is never closed by the rule (a cut box holds a skeleton fitted into a limb) |
 | human answers | a question a person answered in any way is never the rule's; a human constraint that names a detection of a closure withdraws it, and a "not a person" among those suspends the rule |
-| training | detections of closed pieces are kept out of the re-identification training sample (`reid_finetune/sample.py: rule_closed_rows`); they have no identity anyway |
+| training | detections of closed tracklets are kept out of the re-identification training sample (`reid_finetune/sample.py: rule_closed_rows`); they belong to no linked track anyway |
 
 State and evidence (`collecting`, `adopting`, `suspended`, `revoked`; the answers it rests on,
 exceptions, audits, every change) are one row of `adoptions`; what it closed are its
@@ -198,13 +213,13 @@ shown, other images). Where it cannot do what the answer says, it asks about wha
 
 | Answer | What stood in its way | What the engine does |
 |---|---|---|
-| cross-view "same", continuity "same", swap "same" | the two groups of pieces have detections of one camera at the same instants (the track already has a pose there), so the association did not join them; the identity step did, but a single-camera piece never carried an identity and counted as free | a piece a person's answer joined to a track's identity carries that identity (`stages/solve.identified`): it is in the person's 2D track, has no 3D positions of its own, and is not asked about. Where at every shared instant the two detections show one pose - the detector reported the person twice while the single-camera tracker handed over - the association takes the piece into the track itself (`association.double_detection`) |
+| cross-view "same", continuity "same", swap "same" | the two groups of tracklets have detections of one camera at the same instants (the track already has a pose there), so the association did not join them; the linking step did, but a single-camera tracklet never carried a linked track and counted as free | a tracklet a person's answer joined to a track's linked track carries that linked track (`stages/solve.identified`): it is in the person's linked track, has no 3D positions of its own, and is not asked about. Where at every shared instant the two detections show one pose - the detector reported the person twice while the single-camera tracker handed over - the association takes the tracklet into the track itself (`association.double_detection`) |
 | any "same" | a person's "different" between the same two groups | held; an `answer_conflict` unknown, asked as the question of that name. Candidates a person rejected are not offered again |
-| any "same" | neither step can apply it and no other answer stands against it (not seen on felix) | the two poses of one camera that stand in the way are a `pose_ownership` question; the piece is not asked about again |
-| pose ownership "one person" / "two people" | one of the two detections has no tracklet (it was attached by projection), so no pair of pieces stood for the answer | answers about pairs of detections also reach the solver on the detections themselves (`Labels.said_duplicate`, `said_different`): the two tracks are merged, or kept apart and not asked about again; a detection called someone else is not attached to that track by projection |
-| swap check, any answer | the moment needed a "same" across it for BOTH identities; the question asks about one | one identity that a person compared before and after the moment settles it, also for an exchange of places (section 4, item 9) |
-| triage "real person" with an image flagged "someone else" | the flagged image's piece came back as a triage of its own | "someone else" is a clean detection of a person: that piece is closed as well |
-| "real person, this camera only", "none of the tracked people", "nobody tracked before" | a later solve cut the pieces differently, and the question was recognised by a few representative detections | closed also when the piece holds a detection the answer named, when a piece of its chain does (an answer covers the chain of someone who stays in place), or when the track holds one within 8 s of its start |
+| any "same" | neither step can apply it and no other answer stands against it (not seen on felix) | the two poses of one camera that stand in the way are a `pose_ownership` question; the tracklet is not asked about again |
+| pose ownership "one person" / "two people" | one of the two detections has no tracklet (it was attached by projection), so no pair of tracklets stood for the answer | answers about pairs of detections also reach the solver on the detections themselves (`Labels.said_duplicate`, `said_different`): the two tracks are merged, or kept apart and not asked about again; a detection called someone else is not attached to that track by projection |
+| swap check, any answer | the moment needed a "same" across it for BOTH linked tracks; the question asks about one | one linked track that a person compared before and after the moment settles it, also for an exchange of places (section 4, item 9) |
+| triage "real person" with an image flagged "someone else" | the flagged image's tracklet came back as a triage of its own | "someone else" is a clean detection of a person: that tracklet is closed as well |
+| "real person, this camera only", "none of the tracked people", "nobody tracked before" | a later solve cut the tracklets differently, and the question was recognised by a few representative detections | closed also when the tracklet holds a detection the answer named, when a tracklet of its chain does (an answer covers the chain of someone who stays in place), or when the track holds one within 8 s of its start |
 
 Answers that decide nothing on purpose keep their question open: "unsure", "keep open", and "none of these"
 while further candidates are held back (re-identification shows four at a time; the next four are a new
@@ -231,7 +246,7 @@ layers, and the screen says in words what the answer will do before it is sent.
    | Two people in one pose | the skeleton takes joints from two people | `not_person(image, mixed_pose)`, that detection only | - |
    | Not a person | reflection, poster, equipment | `not_person(image)`: that detection, or its tracklet when every image of the group is flagged | - |
    | Unsure | too little of the person is visible to tell whether the image belongs | nothing: the answer does not cover the image, and it stays where the engine put it | a group with no other image left counts as "unsure": the question stays open and is not asked again with the same images |
-   | Bad pose | the right person, keypoints wrong | `bad_pose(image)`: its keypoints give no rays (no part in 3D), the detection keeps its identity | a `pose_quality` unknown, open until pose correction exists |
+   | Bad pose | the right person, keypoints wrong | `bad_pose(image)`: its keypoints give no rays (no part in 3D), the detection keeps its linked track | a `pose_quality` unknown, open until pose correction exists |
 
 2. *A verdict on what remains.* Per candidate: same, different or unsure
    (`pose_ownership`: one person / two people / unsure, and for one person which pose is
@@ -243,8 +258,8 @@ There is no "reference unusable" and no "none of these". The first is what flagg
 reference's images says, image by image and with a reason. The second is what "different"
 for every candidate says; what follows from it is the engine's business: if it holds
 further candidates back (`more_candidates`), the question stays open and they are asked
-next; if not, the question is closed as it stands (the piece stays a single-camera track,
-the person stays a separate identity, the track is cut at the swap moment). "Unsure" for
+next; if not, the question is closed as it stands (the tracklet stays a single-camera track,
+the person stays a separate linked track, the track is cut at the swap moment). "Unsure" for
 any candidate keeps the question open and still records every "different".
 
 Several candidates can be the same person in `reidentify` (a track that broke more than
@@ -255,10 +270,10 @@ time in different places (at least 5 common instants, more than 0.5 m apart;
 `temporal.apart_*`) can both be marked as the reference's person: the reviewer judges
 images, and a track can be wrong. The screen says what the answer contradicts and takes
 it (`contradicts` in the stored answer). A re-identification "same" joins two tracks across
-time; it is applied where identities are linked (`Constraints.across_time`), where each
+time; it is applied where tracks are linked (`Constraints.across_time`), where each
 track's positions are known - not as a must-link of the association, which groups
 detections before any position exists and would merge two people into one track on two
-contradicting answers. The solver then does not put one identity in two
+contradicting answers. The solver then does not put one linked track in two
 places: of the human links that would do so, it applies what fits and *holds* the rest
 (`Links.conflicts`, `solve/identity.py`) - either link alone is true to the images judged;
 only together they are impossible. Each held link is an `identity_conflict` unknown. Its
@@ -270,7 +285,7 @@ comparison. The answers:
 
 | Answer | Recorded | Effect |
 |---|---|---|
-| B is A's person there, C is not | `same(A, B there)`, `different(A, C there)`, and `different(C where it was judged, C there)` | C was A's person where it was judged and is not there: it changes person in between. The last constraint makes the solver separate C between the two (or, inside one tracklet piece, raises the continuity question); the held link then fits |
+| B is A's person there, C is not | `same(A, B there)`, `different(A, C there)`, and `different(C where it was judged, C there)` | C was A's person where it was judged and is not there: it changes person in between. The last constraint makes the solver separate C between the two (or, inside one tracklet, raises the continuity question); the held link then fits |
 | C is, B is not | `same(A, C there)`, `different(A, B there)` | A's own track changes person between that moment and A |
 | neither | both `different`s, and the one inside C | both tracks are separated from A at that time |
 | both | `same` to both and `same` between the two (`despite_apart`) | one person tracked twice with positions that disagree: said on images of one instant, so the link is applied |
@@ -299,12 +314,12 @@ and closes nothing; a link proposed after the coverage recovery still comes firs
 
 **Which frame of a track a question shows** (`solve/view_choice.py`,
 `RECIPE["task_images"]`, `experiments/images/REPORT.md`). A group shows one detection per
-camera, picked where the question is: a track's start or end, the middle of a piece, just
+camera, picked where the question is: a track's start or end, the middle of a tracklet, just
 before or after a crossing. Those are the moments with the worst views; 41% of the images
 shown were clear views although 68% of all tracked detections are. The detection is
-therefore exchanged for the nearest clear view of the *same piece of the same camera's
-tracklet* within the time the rule may choose in (0.4 s away in the median). Cameras and
-pieces stay what the question chose, so a wrong grouping is still shown; single-detection
+therefore exchanged for the nearest clear view of the *same tracklet of the same camera's
+raw tracklet* within the time the rule may choose in (0.4 s away in the median). Cameras and
+tracklets stay what the question chose, so a wrong grouping is still shown; single-detection
 problems (a mixed pose, a sliver) are shown less often, which is intended: questions about
 tracks find those by chance only. A question is still recognised by the nearest frames
 (its subject and its closure), so the change re-asks nothing. One question in five keeps
@@ -316,7 +331,7 @@ candidate in many questions and every question shows the same few images of it. 
 therefore pre-set on the same image in every other open question, marked "you said so in
 #N" and undoable (`tasks/carry.py`; "someone else" only next to at least one image it was
 said about). At the next round the answer is applied: an image flagged "someone else" may
-not share a track with the rest of its group (cannot-link in the association), so its piece
+not share a track with the rest of its group (cannot-link in the association), so its tracklet
 leaves the track; an image left out as "unsure" is not shown again where the track has
 another one.
 
@@ -333,13 +348,13 @@ unclear (nothing recorded), not a person, two people in one pose (`not_person` f
 detection; for the tracklet when every crop is marked not a person). Marked crops are on
 neither side of a switch.
 
-The piece is the part of the camera's tracklet the solver handles as a unit; the
+The tracklet is the part of the camera's raw tracklet the solver handles as a unit; the
 single-camera tracker may have followed the same box for longer. When, after the solve,
-at least 5 detections of that tracker's tracklet within 15 s of the flagged image are
+at least 5 detections of that raw tracklet within 15 s of the flagged image are
 still in the track, a `tracklet_purity` unknown asks a `continuity` question on that
 stretch, with the flagged image marked among the crops (`stages/solve.py: left_behind`;
 felix dry run: 4 of 23 flagged images, 9 to 78 detections each). "The track changes person
-at crop n" cuts the tracklet there and keeps each side together; "all one person" joins
+at crop n" cuts the raw tracklet there and keeps each side together; "all one person" joins
 the neighbours to the flagged image, and they leave the track with it. Detections beyond a
 cut a person already confirmed are not asked about again.
 
@@ -362,8 +377,8 @@ would close `pose_quality`.
 
 0. **Independent tracker** (`stages/autofit.py`, `solve/pipeline.with_external_units`).
    Autofit tracks detections frame by frame in 3D with its learned human prior, so it does
-   not inherit single-camera tracker switches. Every 2D tracklet is cut where Autofit's raw
-   track id changes, and pieces that one Autofit track holds together for at least five
+   not inherit single-camera tracker switches. Every raw tracklet is cut where Autofit's raw
+   track id changes, and tracklets that one Autofit track holds together for at least five
    instants are linked - below human evidence, and only if the solver's own geometry does
    not contradict the pair or put two simultaneous detections of one camera together.
    Autofit's merged (global) ids are not used and its merger is not run.
@@ -375,20 +390,20 @@ would close `pose_quality`.
    changes. Three things are passed. Detections a reviewer rejected (not a person, two
    people in one pose) or reported as a bad pose are left out of its input. Detections that
    show one person get a group label: the judged detection and its *safe range*, the
-   stretch of its single-camera tracklet around it in which its box overlaps no other box
+   stretch of its raw tracklet around it in which its box overlaps no other box
    by more than `safe_overlap` of its area and no gap exceeds `max_gap_frames`, never across
    a cut a reviewer confirmed. Pairs of groups a reviewer called different people
    ("different", a confirmed cut) are then never put into one track. Nothing is forced
-   into a track, and re-identification across a gap gives no hint (it joins identities, not
+   into a track, and re-identification across a gap gives no hint (it joins linked tracks, not
    detections). Because a tracker carries its state on, the detections around a
    correction come out right more often too.
 
    The recording is tracked twice, first frame to last and last to first, each with the
    same hints. The passes are not reconciled with each other: both are evidence. A
    detection's evidence id is the pair (forward track, backward track)
-   (`autofit_hints.combine`), so a 2D tracklet is cut wherever EITHER pass changes person
-   and pieces are linked only where BOTH hold them together. A detection one pass did not
-   track has no id and stays with the piece it is in. The passes fail in different places
+   (`autofit_hints.combine`), so a raw tracklet is cut wherever EITHER pass changes person
+   and tracklets are linked only where BOTH hold them together. A detection one pass did not
+   track has no id and stays with the tracklet it is in. The passes fail in different places
    (a tracker is confused after a crossing, and "after" is the other side in the other
    direction), which is what makes the second pass worth its time.
 1. **Pair evidence** (`solve/evidence.py`). For every pair of simultaneous detections in
@@ -396,7 +411,7 @@ would close `pose_quality`.
    accept units (`u <= 1`: 5 px / .025 box height; `u <= 2`: review gate). Samples that are
    behind a camera, below the floor, above the cameras or outside the room count as
    contradicting. Residual histograms are pooled per (tracklet, tracklet, 2 s window).
-2. **Agglomeration** (`solve/cluster.py`). Atoms (tracklet pieces) merge along *supported*
+2. **Agglomeration** (`solve/cluster.py`). Atoms (tracklets) merge along *supported*
    edges (80% of samples within the review gate) when: no same-camera overlap, no
    contradicted pair, no human `different`; the *pooled* evidence between the two components
    is supported (N-view consistency); and no competing atom is comparably good. Competitors
@@ -406,10 +421,10 @@ would close `pose_quality`.
    at which one camera shows both groups, when the two detections show one pose there (a double
    detection; `pipeline.one_pose_test`). A `same` that would join over a `different`, or over
    two different poses of one camera, is held and reported (`Solution.blocked`), never forced;
-   the identity step (item 6) joins the two tracks of such an answer unless a `different` or
-   the measured positions stand against it, and a single-camera piece joined that way carries
-   the identity (`stages/solve.identified`).
-3. **Consensus switch detection** (`refine_cuts`). A tracklet piece supported by component
+   the linking step (item 6) joins the two tracks of such an answer unless a `different` or
+   the measured positions stand against it, and a single-camera tracklet joined that way carries
+   the linked track (`stages/solve.identified`).
+3. **Consensus switch detection** (`refine_cuts`). A tracklet supported by component
    X for a sustained run of windows and by a different component Y for another run is cut
    between the runs; a run contradicted by its own component is detached. (A single pair
    flipping is *not* a switch: two people on one epipolar line stay consistent for seconds.)
@@ -419,10 +434,10 @@ would close `pose_quality`.
    at the same place at the same time merge (unless one camera shows both - then it is a
    pose-ownership question, and its answer is applied here: "one person" merges the two,
    "two people" keeps them apart for good); a component that ends where and when another begins is merged
-   (tracker hand-off); single-camera pieces and untracked detections attach to the person
-   whose *projected* 3D pose they match, by voting over the piece's lifetime, including the
+   (tracker hand-off); single-camera tracklets and untracked detections attach to the person
+   whose *projected* 3D pose they match, by voting over the tracklet's lifetime, including the
    pose measured up to 1 s earlier or later for a person who stays put.
-6. **Identity** (`solve/identity.py`): components link across gaps when the continuation is
+6. **Linking** (`solve/identity.py`): components link across gaps when the continuation is
    unique in both directions within walking reach and at most 1.5 m away
    (`temporal.auto_max_distance_m`), or when the person is measured again at
    the same spot (0.4 m) within 60 s and nobody else was measured within 1 m in between;
@@ -433,19 +448,19 @@ would close `pose_quality`.
    estimated offset must be the best-agreeing frame shift; blocks that disagree are the only
    alignment unknowns.
 9. **Swap check** (`solve/swap_check.py`). Geometry cannot see two people exchanging
-   tracks where they meet. For every pair of identities and every step between instants at
+   tracks where they meet. For every pair of linked tracks and every step between instants at
    which both are measured, keeping the labels is compared with exchanging them (summed
    movement, on 5-frame medians). A step where exchanging is clearly cheaper is an
    *exchange of places* (flagged); a step where neither is clearly cheaper - the two are
    within reach, or one was unmeasured for a while - is a *crossing*, tested with evidence
    that does not come from the 3D tracker: heading through the crossing, 3D body
-   proportions before and after, single-camera tracklets in views where the two stay apart,
+   proportions before and after, raw tracklets in views where the two stay apart,
    and appearance (`appearance.py`: fast-reid embeddings of up to six crops per camera
    before and after, computed only for the moments the other cues did not verify). Two cues
    for "stay" and none for "swap" verify a crossing; otherwise a person compares before and
-   after. The question shows one identity before the moment and both after it. Its answer
+   after. The question shows one linked track before the moment and both after it. Its answer
    settles the moment: two tracks can only have exchanged people if neither kept its person,
-   so one identity that a person compared before and after the moment (a `same` with one side
+   so one linked track that a person compared before and after the moment (a `same` with one side
    before and the other after) verifies it - for an exchange of places too, where continuity
    says "swapped" and the person who saw the images says no. A confirmed swap cuts and re-joins
    the tracks; on the re-labelled tracks the same answer holds the person together across the
@@ -463,34 +478,34 @@ would close `pose_quality`.
    hint never enters a position. Passes repeat until one accepts nothing.
 11. **Autofit lap** (`autofit_refresh.py`). A recovered pose that does not coincide with a
    kept detection is a new detection. Autofit gets these as ordinary detections - without
-   identities; it associates them itself - and tracks again; the solve then works from
-   longer independent tracks and the recovery from fewer, longer identities. The recover
+   linked tracks; it associates them itself - and tracks again; the solve then works from
+   longer independent tracks and the recovery from fewer, longer linked tracks. The recover
    stage asks for the lap only when it is worth about a round of compute: enough
    detections Autofit has not seen (count and share of its input), the previous lap
-   removed identities, and the round's laps are not used up. The detections accumulate
+   removed linked tracks, and the round's laps are not used up. The detections accumulate
    across laps (valid for one alignment and calibration), so Autofit's input never
    shrinks.
 12. **Identity lap** (`stages/recover.py: consider_relink`, `pipeline.identify`). The
    recovery measures positions before a track's first and after its last measured
    position. Two tracks that were too far apart in time or space for the linking rule of
    item 6 can then be a unique continuation of each other. After a recovery that does not
-   warrant an Autofit lap, the recover stage runs the linking rule on the identities with
+   warrant an Autofit lap, the recover stage runs the linking rule on the linked tracks with
    and without the recovered positions; if the recovered positions add a link, it asks for
    an identity lap. The solve then reuses its association (`solve_state/`, valid for the
    hash of what the association reads), adds the recovered positions to the person-frames
-   the identity step summarises and keeps every link it accepted on the measured positions.
+   the linking step summarises and keeps every link it accepted on the measured positions.
    What it does with the additional links is `RECIPE["relink"]["apply"]`:
    * `False` (current): they are **proposals**. The earlier track is shown as the first
      candidate of the later track's re-identification question, with the gap and distance
-     measured from the recovered positions; identities are unchanged.
+     measured from the recovered positions; linked tracks are unchanged.
    * `True`: they are accepted (`after_recovery` in `solve.json`); the recovery that
      follows starts from its previous result - positions are tied to components, not
-     identity numbers - and looks again only around the joined people, where the gap
+     linked-track numbers - and looks again only around the joined people, where the gap
      between the two tracks is now inside one track. Laps repeat while they join tracks.
    Proposals only, because on the felix hour two of the eight links join two different
    people (decision log, 2026-11-19).
-7. **Unknowns** (`stages/solve.py`): free pieces with hypotheses → `association`; free
-   pieces without → `unassigned` (short ones are grouped into one policy question per
+7. **Unknowns** (`stages/solve.py`): free tracklets with hypotheses → `association`; free
+   tracklets without → `unassigned` (short ones are grouped into one policy question per
    camera); unexplained starts → `identity_link`; co-located duplicates → `pose_ownership`.
 
 ## 5. Keeping what humans teach
@@ -506,7 +521,7 @@ would close `pose_quality`.
   it through the input hash.
 * The recording's own ReID model (`reid_finetune/`, `data-engine reid-finetune DATASET`, an
   explicit GPU job): a copy of fast-reid fine-tuned on what the engine knows about the
-  recording - detections of one identity are the same person, identities that coexist or
+  recording - detections of one linked track are the same person, linked tracks that coexist or
   that a reviewer called different are different people, everything else is unknown and never
   a negative. It sees each person with the other people's bodies blanked (drawn from their
   skeletons). Where a workspace has one, it orders the candidates of re-identification
@@ -520,23 +535,23 @@ would close `pose_quality`.
 * Coverage: recovery stops where the frames at the frontier of what is known do not yield
   an accepted pose; poses that triangulate but fail the acceptance gate are recorded
   (`recover_rejected.npz`) and not shown to a person; recovered positions feed back into
-  identity (item 12) but not into association: they do not let the solve attach more
-  detections (only the detection directly under a recovered pose takes the identity, at
-  publication), and a recovered pose that lies on another identity's detection is counted,
+  linking (item 12) but not into association: they do not let the solve attach more
+  detections (only the detection directly under a recovered pose takes the linked track, at
+  publication), and a recovered pose that lies on another linked track's detection is counted,
   not used (`experiments/coverage/REPORT.md` section 10). A track followed
   beyond its end has no measured pose on the far side to anchor it: nothing but frame-to-
-  frame continuity and the absence of another measured identity ties a 30 s extension to
+  frame continuity and the absence of another measured linked track ties a 30 s extension to
   the same person (the nine longest on felix were viewed and are the same person).
 * Autofit lap: the recovered detections reach the solver only through Autofit's track ids
   on the raw detections around them. They are not solver rows, so the single-camera
   tracker does not see them and the solve does not triangulate from them (their positions
   come from the recover stage). Making them first-class detections of the store would
   touch every row-indexed artifact; not done. Autofit's own assignment of each recovered
-  pose (`extra_raw`) is written but not yet used to cross-check the recovery's identity.
+  pose (`extra_raw`) is written but not yet used to cross-check the recovery's linked track.
 * Autofit replay: detections reported as bad poses are left out of the tracker's input. A bad
   pose may still help to localise a person seen by two cameras; its wrong projections may
   equally confuse the tracker. Not measured; open.
-* Identity links are decided by physics alone: "the only track that begins within reach of
+* Track links are decided by physics alone: "the only track that begins within reach of
   where this one ended" is taken for the same person. It fails when the earlier person is
   still there but no longer tracked and somebody else's track begins nearby. The 1.5 m cap
   removes the cases seen on felix beyond 3.5 m; one wrong link was seen at 0.12 m (two
@@ -551,12 +566,12 @@ would close `pose_quality`.
   used for a round (a wider window multiplies the candidates of every question).
 * After the question about a contradiction is answered "one of them", the other track is
   separated between the moment it is not the person and the images at which it was judged
-  to be: by the solver's own evidence where the two lie in different tracklet pieces (not at
+  to be: by the solver's own evidence where the two lie in different tracklets (not at
   a place a person confirmed), by a continuity question where they lie in one. "Both"
-  leaves an identity with two positions at those instants (one of them wrong); which one is
+  leaves a linked track with two positions at those instants (one of them wrong); which one is
   used in the 3D track is not decided by anything yet.
 * A verdict "group A is not group B" can contradict the single-camera tracker in the same
-  way a flag on an image can: an image of A lies in a tracklet whose neighbouring detections
+  way a flag on an image can: an image of A lies in a raw tracklet whose neighbouring detections
   are in B's track (felix dry run: 14 cases). It is not asked about yet; unlike a flag on
   one image, "all one person" would there contradict the verdict itself.
 * The ranking's motion model uses round numbers and its appearance curve was fitted on
@@ -567,32 +582,32 @@ would close `pose_quality`.
   one statement as wrong; where two are wrong (both tracks hold two people) the second shows up as a new
   contradiction. After "this track holds two people" the "same" stays held until that track is separated:
   by a continuity question where both detections lie in one single-camera tracklet, by the next association
-  where they lie in different pieces. Where neither happens the pair stays listed (not asked) and the two
+  where they lie in different tracklets. Where neither happens the pair stays listed (not asked) and the two
   constraints stay in `answer_check`. Where both answers name the same detection of a track, the two answers
   together already imply that the other track holds two people; the engine does not conclude that by itself
   (one of the answers may be the wrong one) - it asks.
 * The double-detection rule applies to a person's "same" only. For machine links one camera at one instant
-  is still one person, so the first answer about one of two overlapping pieces of a camera frees the other
-  piece, which is then asked about. Letting machine links pass a double detection would save those
+  is still one person, so the first answer about one of two overlapping tracklets of a camera frees the other
+  tracklet, which is then asked about. Letting machine links pass a double detection would save those
   questions; not measured. The 5% tolerance is publication's: on golden no pair of two different people with
   overlapping boxes in one frame is within 10% (15,326 pairs, closest 11%), on felix 5 of the 33 overlaps
   behind answers the association holds are within 5%, 15 within 10%, 26 within 20% (two boxes of different
-  extent around one person give slightly different skeletons). A piece outside the tolerance is joined by
-  the identity step only: it carries the identity, its detections do not add rays to the 3D track, and at
-  the shared instants the identity has two detections in that camera (publication splits such tracklets);
+  extent around one person give slightly different skeletons). A tracklet outside the tolerance is joined by
+  the linking step only: it carries the linked track, its detections do not add rays to the 3D track, and at
+  the shared instants the linked track has two detections in that camera (publication splits such tracklets);
   nothing asks whether both are the person.
 * A swap moment is asked again when its extent grew beyond the detections a person compared (the tracks
-  changed since the answer): one identity must have been compared before AND after the whole moment.
+  changed since the answer): one linked track must have been compared before AND after the whole moment.
 * Re-identification shows four candidates at a time: "none of these" with further candidates held back
   keeps the question open, and the next four are asked as the same question again (most of the repeated
   re-identification questions on felix).
 * Swap check: its body and appearance thresholds were fitted on one recording, and its
   recall is known only for injected swaps. A swap of two people who pass within about
-  0.3 m with similar builds and similar clothes rests on the 2D tracklet cue or a person.
+  0.3 m with similar builds and similar clothes rests on the raw tracklet cue or a person.
   A confirmed swap cuts the track at the reviewed
   detection (within about 10 s of the swap), not at the exact frame.
 * Tracks that hand off with a short overlap (one person tracked twice for a moment) are
-  recognised and skipped by the swap check but are not yet offered to identity linking as
+  recognised and skipped by the swap check but are not yet offered to track linking as
   the obvious candidate (38 such cases on the felix hour).
 * A file boundary with a *gap* (frames missing between two files) or a re-encoded overlap
   is not measurable by pixel comparison. The geometric alignment check then reports the
@@ -603,19 +618,19 @@ would close `pose_quality`.
   but no generator yet; the CVAT pose-correction hand-off is not implemented.
 * Head first: the people range is wide (felix 14 to 240): the lower bound only uses what
   makes two tracks certainly two people, and nothing says yet that two tracks minutes apart
-  are different people. Head coverage counts an identity as unsettled while its own start is
+  are different people. Head coverage counts a linked track as unsettled while its own start is
   in question, however long it is (felix round 19: 20% settled, although 82% of the head is
-  in identities of 5 minutes or more). The gate, the round size and the round limit are first
+  in linked tracks of 5 minutes or more). The gate, the round size and the round limit are first
   values, not measured ones.
 * Triage rule: the class and its warm-up were found on one recording; an automatic "a
   person" loses the image flags a reviewer would have given (31 "someone else" in 75 triage
-  answers) and would have closed the one piece the reviewer could not judge ("unsure").
+  answers) and would have closed the one tracklet the reviewer could not judge ("unsure").
   Nothing but the audit can expose a wrong closure.
 * Appearance ReID was tested and is not reliable enough to decide (0.5-1% wrong in its best
-  case, `experiments/reid/REPORT.md`): identity across long gaps goes to a human. It orders
+  case, `experiments/reid/REPORT.md`): linking across long gaps goes to a human. It orders
   the candidates that person is shown (above), on clear views only.
 * People that only one camera can see (outside the 3D-covered floor) need a scope decision
-  per piece today; grouping them into one decision per camera region is implemented but only
+  per tracklet today; grouping them into one decision per camera region is implemented but only
   triggers where no 3D-tracked person ever appears in that part of the image.
 * Thresholds marked NEW in `config.RECIPE` are provisional and unvalidated on other rooms.
 * A person seen by only two cameras that lie on the same epipolar plane as another person
@@ -628,9 +643,9 @@ would close `pose_quality`.
   both channels under one camera id, the overlap check fails and the mount check was
   inconclusive. Ingest rebuilds such cameras from channel 0; with that, felix-6's layout
   verifies (15-frame overlap) and its mount check reads 0.85 px (unchanged).
-* **2026-11-18 - pairwise flip is not an identity switch.** Splitting tracklets where one
+* **2026-11-18 - pairwise flip is not an identity switch.** Splitting raw tracklets where one
   pair flipped between consistent and contradicted produced 65 "switches" in 40 s and
-  manufactured consistent-looking pieces. Replaced by consensus detection (2 events).
+  manufactured consistent-looking tracklets. Replaced by consensus detection (2 events).
 * **2026-11-18 - merges require pooled N-view support and physical plausibility**
   (ceiling and room bounds added to the golden floor veto).
 * **2026-11-18 - distortion model is not invertible in some image corners** (camera 0,
@@ -647,16 +662,16 @@ would close `pose_quality`.
   the same camera. Cost on the 40 s pilot: automatic 3D coverage of detections fell from
   74% to 62% and association questions rose from 17 to 39 - the price of not guessing.
 * **2026-11-18 - bridge short dropouts in place.** Cutting every tracker gap over 1 s
-  doubled the number of pieces. A gap of up to 5 s is now bridged when the box reappears
+  doubled the number of tracklets. A gap of up to 5 s is now bridged when the box reappears
   in place (IoU >= .5) and nothing else overlaps the old box.
 * **Known limit - switch inside a window.** Consensus switch detection works on 2 s
   windows; a switch inside a window can leave up to about 2 s of 2D detections on the
   wrong track (their 3D joints are still gated per frame). Kept as a strict expected
   failure in `tests/test_solve_cluster.py`.
 * **2026-11-18 - Autofit raw tracks become the association backbone.** On the golden bench
-  the geometry-on-tracklets solver assigned 1,246 observations to the wrong person, 1,016 of
-  them inside 2D tracklets that contained two people (74 of 808 tracklets). Autofit alone
-  made 192. Cutting tracklets at Autofit id changes and linking on shared Autofit tracks
+  the geometry-on-raw-tracklets solver assigned 1,246 observations to the wrong person, 1,016 of
+  them inside raw tracklets that contained two people (74 of 808 raw tracklets). Autofit alone
+  made 192. Cutting raw tracklets at Autofit id changes and linking on shared Autofit tracks
   (geometry may veto) gives 94 wrong observations, coverage 89% -> 97% and questions
   194 -> 87. Autofit global ids and "different tracks" as negative evidence were rejected.
 * **2026-11-18 - adopted on the bench:** pose reach of 1 s, hand-off merge, same-spot link
@@ -713,15 +728,15 @@ would close `pose_quality`.
   flagged while apart; at crossings 0 of 86 swaps verified, 3 of 86 takeovers verified
   (all three at moments the check had flagged on the real data, i.e. where the real
   track already looks swapped). Embeddings are computed only for unverified moments.
-* **2026-11-19 - a detection under a recovered pose takes the identity.** 37% of the
+* **2026-11-19 - a detection under a recovered pose takes the linked track.** 37% of the
   recovered pose views on golden coincide with a detection the detector had made: 1,043
   the track's own single-view detection (the two pose readings agree to 0.6% of the box
-  height at the median), 215 belonging to no identity. Where labelled, those unassigned
+  height at the median), 215 belonging to no linked track. Where labelled, those unassigned
   detections are the track's golden person 50 of 52 times - the same rate as recovery
   itself - so at publication an unassigned detection whose own keypoints show the same
-  pose (median joint distance <= 5% of box height) takes the track's identity, with the
+  pose (median joint distance <= 5% of box height) takes the track's linked track, with the
   recover provenance as its tracklet provenance (206 on golden). Detections of another
-  identity under a recovered pose (24) are left alone and counted.
+  linked track under a recovered pose (24) are left alone and counted.
 * **2026-11-19 - the pass limit is a safety bound.** With a limit of 40 passes felix was
   still recovering about 30 positions per pass (two tracks being followed 1 s per pass
   beyond their ends). The limit is now 400 and the summary says when it is hit.
@@ -729,19 +744,19 @@ would close `pose_quality`.
   Experiment on golden (`experiments/autofit/augmented.py`): 2,240 recovered poses that are
   not kept detections (0.7% of Autofit's input) took Autofit from 45 to 39 track ids over
   the 17 labelled people (labelled detections on a track that is mostly someone else:
-  0.32% -> 0.29%) and the bench solve from 31 to 27 identities, impure observations
-  84 -> 50, identity questions 17 -> 15. In the engine the lap ran end to end on golden:
-  33 -> 29 identities; recovered poses on another golden person 9 of 422 -> 2 of 416
+  0.32% -> 0.29%) and the bench solve from 31 to 27 linked tracks, impure observations
+  84 -> 50, link questions 17 -> 15. In the engine the lap ran end to end on golden:
+  33 -> 29 linked tracks; recovered poses on another golden person 9 of 422 -> 2 of 416
   checkable views; the second recovery found 23 new detections and correctly declined a
   further lap. Positions did not increase on golden (79,558 -> 79,552 measured, 1,125 ->
   1,108 recovered): the gain there is consolidation and purity, not coverage. Autofit is
   cheap here (2.5 min golden, 13 min per felix hour, CPU); the cost of a lap is the solve
   and recovery that follow, hence the conditions in `RECIPE["autofit_refresh"]`.
 * **2026-11-19 - the lap on the felix hour; share threshold 0.1% -> 0.5%.** Lap 1: 83,262
-  new detections (5.9% of Autofit's input), Autofit track ids 550 -> 394, identities
+  new detections (5.9% of Autofit's input), Autofit track ids 550 -> 394, linked tracks
   317 -> 270, identity-link questions 226 -> 193, about an hour (Autofit 12 min, solve
   11, recovery 40). Lap 2: 4,172 new detections (0.28%), Autofit track ids unchanged,
-  identities 270 -> 279, identity-link 193 -> 197, 66 min. The rule had let lap 2 run
+  linked tracks 270 -> 279, identity-link 193 -> 197, 66 min. The rule had let lap 2 run
   because lap 1 paid; it could only have been stopped by its size. `min_new_share` is now
   0.5%: it keeps golden's lap (0.7%) and felix lap 1 and drops felix lap 2. Positions
   barely move in any lap (felix 408,991 -> 408,748 in total); the lap buys consolidation.
@@ -790,14 +805,14 @@ would close `pose_quality`.
   Autofit track in 19 of 19). Now the answers are an input (section 4, item 0), passed
   through an interface of Autofit made for it (`trackers/assignment_hints.py`), not by
   overriding its costs from outside. How far a statement about one detection may be spread
-  was measured: a whole single-camera tracklet is not trustworthy (of 162 judged pairs
-  inside one tracklet called different people it would join all), the stretch in which the
+  was measured: a whole raw tracklet is not trustworthy (of 162 judged pairs
+  inside one raw tracklet called different people it would join all), the stretch in which the
   box overlaps no other box joins 7. Nothing is forced into a track ("bind" was tried and
   adds nothing).
   Measured in the solve on answers it was not given (`experiments/autofit/REPLAY.md`
   section 5): the hints make no difference beyond the spread between tracker runs - the
   solver applies the answers itself - and the backward pass makes a large one: held-out
-  "different" pairs in separate identities 62-69% -> 90-96% on felix, wrongly grouped
+  "different" pairs in separate linked tracks 62-69% -> 90-96% on felix, wrongly grouped
   observations 63 -> 44 on golden, for about 50% more open questions on felix (fragments
   where the passes disagree) and 20% more fragments on golden. Both are on: correctness
   first, and the hints cost minutes. Reading the two passes more gently (each on its own, a
@@ -814,7 +829,7 @@ would close `pose_quality`.
   candidates as the same person when the engine tracked them apart at the same time. The
   reviewer's point: both can show the reference's person, and then it is a track that is
   wrong. The refusal also hid that the solver had no check of its own - a human `same` was
-  joined unconditionally, so two such answers would have produced an identity in two
+  joined unconditionally, so two such answers would have produced a linked track in two
   places. Now the answer is taken with a note, the conflicting join is held
   (`temporal.apart_min_common`, `apart_m`: the numbers the screen's refusal used), and a
   question about the moment of the conflict follows (`identity_conflict`). Which of two
@@ -822,8 +837,8 @@ would close `pose_quality`.
   solver's order): each alone agrees with the images that were judged.
   A full solve of felix with simulated contradicting answers showed where they really went
   wrong: re-identification "same" answers were must-links of the association, which merged
-  the two tracks (seen by different cameras, so nothing blocked it) before the identity
-  step could hold anything. They are applied at the identity step only now. Cross-view,
+  the two tracks (seen by different cameras, so nothing blocked it) before the linking
+  step could hold anything. They are applied at the linking step only now. Cross-view,
   swap and continuity answers stay must-links of the association: they are statements
   about detections of one moment or one tracklet.
 * **2026-11-21 - a strip takes several switches and marks on single crops (answer model 5).**
@@ -831,30 +846,30 @@ would close `pose_quality`.
   or two changes in a row, and a crop that was a mixed pose or not a person could only be
   called unclear. Non-neighbouring runs are left unrelated unless the person says who it
   is: "different from the run before" does not say "different from the run before that".
-* **2026-11-20 - questions show the clearest frame of the same piece; a control share keeps
+* **2026-11-20 - questions show the clearest frame of the same tracklet; a control share keeps
   the nearest.** The reviewer found many images hard (slivers, cut or overlapped poses) and
   asked whether easier images would hide the problems being caught. Measured on the 720
   images of 84 answered tasks (`experiments/images/REPORT.md`): 62% of the unclear images had
-  a clear view of the same piece 0.4 s away; three quarters or more of the unclear images
+  a clear view of the same tracklet 0.4 s away; three quarters or more of the unclear images
   drew no flag (the reviewer tired of flagging part-way through, so single-image flags of
   this batch are undercounts; exhaustive from the next answers on); of 31 "someone else"
   flags, 20
   were on images the rule leaves alone and 10 of the other 11 could be checked: the exchanged
   frame leaves the track with the flagged one every time;
   the single-detection flags that would be lost reach under 0.1% of such detections anyway.
-  Adopted in the narrowest form (same camera, same piece) for re-identification, cross-view,
+  Adopted in the narrowest form (same camera, same tracklet) for re-identification, cross-view,
   triage and swap questions, with 20% of the questions as a control. The broader choice
-  made for re-identification candidates the day before (any piece of the camera, cameras
+  made for re-identification candidates the day before (any tracklet of the camera, cameras
   with clear views first) is withdrawn: it would have hidden at least 2 of the 31.
-* **2026-11-20 - neighbours of a flagged image; human cuts land on the right piece.** A
-  "someone else" flag takes the image's piece out of its track; the rest of the
-  single-camera tracklet around it could stay. It is now asked about (continuity question,
+* **2026-11-20 - neighbours of a flagged image; human cuts land on the right tracklet.** A
+  "someone else" flag takes the image's tracklet out of its track; the rest of the
+  raw tracklet around it could stay. It is now asked about (continuity question,
   above). The answer "breaks here" records, besides the cut, that each side is one person
-  (`same` per side): the screen shows the answer that way, and without it the pieces between
+  (`same` per side): the screen shows the answer that way, and without it the tracklets between
   the flagged image and the cut were bound to nothing. Found on the way and fixed
-  (`pipeline.unit_cuts`): a human cut names the tracker's tracklet, but the solver's pieces
+  (`pipeline.unit_cuts`): a human cut names the raw tracklet, but the solver's tracklets
   are renumbered when Autofit evidence is used, so the cut was applied to an unrelated
-  piece and the intended one stayed whole. No cut had been applied in a real round yet
+  tracklet and the intended one stayed whole. No cut had been applied in a real round yet
   (felix: 2 waiting from swap checks).
 * **2026-11-19 - the comparison images of a swap check can be flagged (answer model 4).**
   The "other person before" images were display only; a mixed pose or another person among
@@ -866,7 +881,7 @@ would close `pose_quality`.
   rule forced a false "different". "Both" asks one follow-up about the other track before the
   moment, because joining it without that answer would assume its earlier part is the same
   person. Also fixed: a triage answered "unsure" was asked again with the same images.
-* **2026-11-19 - identity after the recovery (identity lap); links through recovered
+* **2026-11-19 - linking after the recovery (identity lap); links through recovered
   positions are proposals.** The recovery moves track ends (felix: 78 ends and 115 starts,
   median 0.6 s, at most 67 s), which made the linking rule accept 8 more links on the felix
   hour and none on golden. The lap that applies them costs about 2 minutes on felix because
@@ -875,33 +890,33 @@ would close `pose_quality`.
   of the eight join two different people, so `relink.apply` is `False`: the links are the
   first candidate of the re-identification question. Using the recovered positions in the
   swap check was evaluated and not adopted (`experiments/switches/REPORT.md` 3c).
-* **2026-11-19 - automatic identity links capped at 1.5 m (`temporal.auto_max_distance_m`).**
+* **2026-11-19 - automatic track links capped at 1.5 m (`temporal.auto_max_distance_m`).**
   Found while viewing the links above: of the links the solve had made on measured
   positions on the felix hour (115; 18 beyond 2 m), six of the seven viewed beyond 3.5 m
   join two different people; the three viewed up to 0.41 m are right. The rule ("the only
   track that begins within reach") assumes the earlier person left; in a busy room they
   are often still there, untracked. Golden's ten links are right and span at most 1.39 m,
   so the bench never exercised the long range. With the cap felix has 95 links (farthest
-  1.26 m), 299 identities instead of 279 and 203 open re-identification questions instead
+  1.26 m), 299 linked tracks instead of 279 and 203 open re-identification questions instead
   of 197; the six links still proposed through recovered positions are the six that looked
-  right. Golden is unchanged (29 identities, 10 links). Felix links between 0.41 and
+  right. Golden is unchanged (29 linked tracks, 10 links). Felix links between 0.41 and
   1.26 m were not viewed, and no independent cue checks a link.
 * **2026-11-19 - hand-offs singled out by the 2D trackers.** 38 track endings on the felix
   hour had another track born at the same spot within a few frames - one person tracked
-  twice - that neither the hand-off merge nor identity linking joined: in a crowd the
+  twice - that neither the hand-off merge nor track linking joined: in a crowd the
   pairing is not unique by position, and the rule compared 1 s endpoint medians, which are
   about a metre apart for someone walking. The rule now also merges when the positions at
-  the hand-off (last / first three frames) are within 20 in and single-camera tracklets in
+  the hand-off (last / first three frames) are within 20 in and raw tracklets in
   at least two cameras continue from the ending component into the starting one and into no
-  other candidate (`refine.handoff_tracklets`). Golden bench: identities 32 -> 31, questions
+  other candidate (`refine.handoff_tracklets`). Golden bench: linked tracks 32 -> 31, questions
   78 -> 77, wrongly assigned observations unchanged (84); the second golden case is blocked
   by a same-camera clash and stays a question. (The earlier, rejected `external_rebirth`
   option accepted one camera and no 3D proximity.)
 * **2026-11-18 - rejected on the bench:** limb-length veto (no gain), single-camera identity
   bridge (no effect), duplicate recognition (no fewer questions), keeping tracklets across
-  Autofit track re-creation (one more mixed identity), "only candidate" identity
+  Autofit track re-creation (one more mixed linked track), "only candidate" identity
   elimination (unsafe: about 400 wrongly assigned observations), ReID decisions (0.5-1%
-  wrong), Autofit global ids for identity (2-4 wrong links). All remain as off-by-default
+  wrong), Autofit global ids for linking (2-4 wrong links). All remain as off-by-default
   options with their measurements in `experiments/RESULTS.md`.
 * **2026-11-19 - calibration is stored with the dataset, in data_management.** A recording
   can have its own calibration (`data_management/data/calibrations/<dataset>/`, per-camera
@@ -948,7 +963,7 @@ would close `pose_quality`.
   head detections at stake and a class, and while the head is not settled the round is filled
   with head questions by stake, with 10% for the rest (section 3). New recipe sections `head`
   (what a head question is: 100 head detections at stake and half of the stake; swaps between
-  identities of 60 s or more) and `task_phases` (150 tasks a round, 10% tail share, gate 80%,
+  linked tracks of 60 s or more) and `task_phases` (150 tasks a round, 10% tail share, gate 80%,
   at most 6 rounds of answers in the head phase). Order and selection change no label, so
   these are not label thresholds; they are in the recipe to be recorded with every tasks run.
   Replayed on the stored rounds of felix (`experiments/task_creation/replay_phases.py`): round
@@ -963,25 +978,25 @@ would close `pose_quality`.
 * **2026-11-22 - no expected number of people; a range and a coverage that need none.** The
   study measured the head against "the 30 largest identities". The owner: the count cannot be
   given - a group leaving and another arriving, staff and passers-by can be 60 people in an
-  hour. So the solve estimates a range from its own tracks (at most the identities, at least a
+  hour. So the solve estimates a range from its own tracks (at most the linked tracks, at least a
   minimum path cover of "could be the same person"; felix round 18: 14 to 271, round 19: 14 to
-  240) and coverage is the share of head detections in settled identities (round 18: 14.1%,
-  round 19: 20.5%; 82.3% and 74.5% in identities with an open head question). The "K largest
+  240) and coverage is the share of head detections in settled linked tracks (round 18: 14.1%,
+  round 19: 20.5%; 82.3% and 74.5% in linked tracks with an open head question). The "K largest
   identities" figure is still written for K at both ends of the range, for comparison only.
-  A coverage by duration (head in identities of 5 minutes or more: 82%) was not used for the
+  A coverage by duration (head in linked tracks of 5 minutes or more: 82%) was not used for the
   gate: it would call a recording settled whose long tracks all still have open questions.
 * **2026-11-22 - single-camera triage is closed by a machine rule with an audit.** 74 of 74
-  decided triage answers on felix were "a person" (20 of them about pieces cut by the border).
+  decided triage answers on felix were "a person" (20 of them about tracklets cut by the border).
   The owner accepts a low failure rate of automatic decisions and prefers ones a later
   inconsistency would expose; this class has no such net, hence the audit (section 3). Chosen:
   warm-up 60 (bound 4.9%, what the study reported when the rule was accepted; felix has 74),
-  audit share 10% (owner), no closure above 20% border-cut detections (the answered pieces are
+  audit share 10% (owner), no closure above 20% border-cut detections (the answered tracklets are
   bimodal: 55 of 75 at most 20% cut, 17 more than half), an audit answered "unsure" fails like
   one answered "not a person", and only an operator resumes a suspended rule. New recipe
   section `triage_rule`; a new table `adoptions`; closures are `ledger_only` constraints that
   the input hashes leave out. Replayed on felix (`replay_triage.py`): in answer order the rule
   would have started after the 61st answer and decided 11 of the remaining 14 itself (all 11
-  "a person"; 3 border-cut pieces stay with the reviewer); of the 146 unassigned unknowns open
+  "a person"; 3 border-cut tracklets stay with the reviewer); of the 146 unassigned unknowns open
   after round 19 it would close 90 and leave 15 border-cut, 9 audits, 25 already answered and
   7 policy questions.
 * **2026-11-22 - a cross-camera match with one candidate by pose is pre-selected, not closed.**
@@ -1082,7 +1097,7 @@ would close `pose_quality`.
   person). A verdict can be taken back until a round has applied it. A pending Build-people join that was taken
   back is superseded whichever of the two the round applies first (`inconsistency.settle`, called by
   `apply_task_answer`). A "same" recorded across a gap carries task type `reidentify` (`origin_task_type:
-  inconsistency`): `stages/solve.py` and `autofit_hints.py` tell a join of identities by the task type.
+  inconsistency`): `stages/solve.py` and `autofit_hints.py` tell a join of linked tracks by the task type.
   Before the round, `review.marks` gives Build people what can take effect at once (pairs kept apart, crops not
   shown); a "different" taken back stands until the round (`pending_withdrawn` names those rows for
   `cluster.state_of`, which this change did not touch). Who: everybody who may see the dataset sees the list; the
@@ -1148,10 +1163,10 @@ would close `pose_quality`.
   joins 69 -> 15 (8 between groups measured 1.3 to 16 m apart - real contradictions; 7 held by the three
   contradicting "different" answers); people 55 -> 44 groups; training negatives 2,869 -> 2,766. The solve is
   unchanged. *Proposed, not adopted* (a `temporal` change): link components measured within 0.5 m at 5+ common
-  instants as "tracked twice" (golden 3 of 3 right, felix 5 of 5 joined by the owner; golden identities 27 ->
+  instants as "tracked twice" (golden 3 of 3 right, felix 5 of 5 joined by the owner; golden linked tracks 27 ->
   24, impurity unchanged), fold such components into one 3D position, and let the solve's hold use the view
   test too.
-  *Not feedback.* `reid_finetune/sample.from_round` cuts an identity that a machine join holds together back
+  *Not feedback.* `reid_finetune/sample.from_round` cuts a linked track that a machine join holds together back
   into the parts people and geometry vouch for (components connected by the solve's non-machine links,
   `solve.json`); the parts are unknown to each other - not positives, not negatives. The rule's warm-up and audit
   count reviewers' answers only. A rule in `AGENTS.md`.
@@ -1178,7 +1193,7 @@ would close `pose_quality`.
   reviewer was shown the pair and left it undecided. The most alike pair of groups first, until none passes.
   The index now also holds the generic model's vectors of its crops (`solve/cluster_index.generic_vectors`).
   *A machine decision.* Recorded as `same(crops of the one, crops of the other)` with source
-  `machine:reid_join:v1`, keyed by detection keys; the solve takes it as an identity link of its own kind
+  `machine:reid_join:v1`, keyed by detection keys; the solve takes it as a track link of its own kind
   (`Constraints.machine_across`), made after every human answer and only where nothing stands against it - what
   a "different" or the measured positions contradict is not made, not asked about, reported
   (`Links.machine_held`) and withdrawn by the rule at the next round. `cluster.state_of` works the joins out on
@@ -1194,14 +1209,14 @@ would close `pose_quality`.
   owner called the same on a screen but could not join because other tracks of theirs overlap in time); 76 of
   the owner's 141 joins; a reviewer answering as the owner did needs 85 screens instead of 102 and rules in 95
   tiles instead of 212. golden, the engine-trained model: 3 joins of its 27 tracks, all right; the rule's own
-  procedure on finer units cut with the reference: 115 joins of a person's minutes and 243 of tracklets, none
-  wrong, no group mixing two people. The recording's model alone joins golden's persons 14 and 16 (tracklets);
+  procedure on finer units cut with the reference: 115 joins of a person's minutes and 243 of raw tracklets, none
+  wrong, no group mixing two people. The recording's model alone joins golden's persons 14 and 16 (raw tracklets);
   the generic model puts that pair at up to 0.68 - hence 0.75, not the 0.7 the check read off: on felix it costs
   no join, on golden's units 7%.
-  Real rounds on a golden copy with the rule on: its 3 joins recorded, the solve made 7 identity links from
-  them and held none, reference person 8 became one identity instead of four and nothing else changed; a
+  Real rounds on a golden copy with the rule on: its 3 joins recorded, the solve made 7 track links from
+  them and held none, reference person 8 became one linked track instead of four and nothing else changed; a
   reviewer's "different" between crops of that (by then single) track withdrew all three joins at the next
-  round's start, suspended the rule and gave the four identities back.
+  round's start, suspended the rule and gave the four linked tracks back.
   *Not proven.* The thresholds were read off the two recordings they are scored on; 17 and about 35 people, one
   site. By people the bound on wrong joins is a few percent, not a fraction of one. The warm-up, the audit and
   the suspension are what stands in for a third recording. On felix as it stands the rule would have nothing
@@ -1238,7 +1253,7 @@ would close `pose_quality`.
   recording to its end (within `gap_s`). A person that passes complete, pure, covered and solved but not whole is
   *settled within its time* (`status` "settled_in_span"): nothing is open between its first and last instant, but
   it is not known whether it is also someone seen before or after. Each person also has `ranges` along its
-  timeline - settled (a track no open question or suspicion is about, in the identity the solve has as this
+  timeline - settled (a track no open question or suspicion is about, in the linked track the solve has as this
   person), open (with the reasons) or a gap over `gap_s` - and `settled`, the settled stretches merged across
   brief misses. The person page draws the timeline over the whole recording (stretches before the first and
   after the last instant hatched: not seen, unchecked) and says so in words; the board marks such a lane with a
@@ -1248,17 +1263,17 @@ would close `pose_quality`.
   whole recording.
 * **2026-11-24 - when a person is done, and how complete each one is.** Before, "done" was two things that
   meant neither: Build people's "finished" (the last screen about a person added nothing - a step of the
-  workflow; the less alike pieces, the purity of the tracks and the gaps are not looked at) and the engine's
-  "settled" (no open identity question - it knows only what the solve chose to ask). The owner's definition
+  workflow; the less alike tracklets, the purity of the tracks and the gaps are not looked at) and the engine's
+  "settled" (no open linking question - it knows only what the solve chose to ask). The owner's definition
   (`tasks/done.py`, `RECIPE["done"]`): a person - a group of tracks as every answer has it now - is done when it
   is **complete** (no other track that could be this person is undecided, and no question about who it is is
   open), **pure** (no open question about the inside of its tracks, no suspected inconsistency on it),
   **covered** (no gap over 30 s in its timeline that nothing explains) and **solved** (the last solve has it as
-  one identity). Each check has an estimate: complete = clear views / (clear views + those it may be missing,
+  one linked track). Each check has an estimate: complete = clear views / (clear views + those it may be missing,
   each undecided track counted with its chance of being this person - the appearance score of the group means,
   calibrated by a logistic fit on the recording's own joined and ruled-out pairs); pure = the share of its clear
   views no open question or suspicion is about; covered = the share of its span outside open gaps; solved = the
-  share in its largest identity. A person's *estimated completeness* = complete x pure x covered (a round makes
+  share in its largest linked track. A person's *estimated completeness* = complete x pure x covered (a round makes
   it solved). The board, the dashboard and the worker's home page show the share of clear views in done people
   and the clear-view-weighted mean of the estimates; each lane shows a tick or its estimate; the person page
   lists, under each check, what is still open (the likeliest undecided tracks with their chance, the open
@@ -1267,7 +1282,7 @@ would close `pose_quality`.
   check (share of clear views passing): complete 44.4%, pure 11.4%, covered 33.2%, solved 5.2%; calibration on
   797 joined and 890 ruled-out pairs (joined median score 0.98, ruled out 0.08). *Not yet:* a gap's reason
   (left the calibrated space, not visible) needs the solve - until then every gap over 30 s is open; short
-  pieces outside the people index (tracks without enough clear crops) are not counted in complete.
+  tracklets outside the people index (tracks without enough clear crops) are not counted in complete.
 * **2026-11-24 - no head and tail phases.** The owner: the "head phase" was his thinking, not a concept with a
   specific meaning; it and every reference to it go. The task stage and the top-up have one rule: a budget per
   task type (`ROUND_BUDGET`), each type's questions in the ledger's order (largest label volume first),
@@ -1298,7 +1313,7 @@ would close `pose_quality`.
   question with a reference and candidates about whose very detections a person has already said "same" /
   "different", or whose reference was said to be no person; a contradiction one of whose two answers has been
   taken back. A question about the inside of one track (a continuity strip; a swap) is never closed by
-  identities. An open Build-people screen that an answer has overtaken (its person changed, a candidate was
+  linked tracks. An open Build-people screen that an answer has overtaken (its person changed, a candidate was
   ruled out or now overlaps it) is made again. Nothing is written as evidence: the question is answered by
   answers people gave; the round makes them durable as before.
   *Questions open.* As the queue empties, the open unknowns of the last solve that are not asked are opened by
@@ -1308,7 +1323,7 @@ would close `pose_quality`.
   A clash among the suspected inconsistencies that an open "two answers contradict each other" question asks is
   listed there only (`inconsistency._asked_elsewhere`), and comes back if that question closes unanswered.
   *A round on a signal* (`live.signal`, meta `round_signal`, on the dashboard with its reasons): people joined
-  since the last solve that it has as separate identities (head detections it would label differently, at
+  since the last solve that it has as separate linked tracks (head detections it would label differently, at
   least `min_head_share` 2% and `min_merges` 3), answers taken back that it still follows (`min_withdrawn` 1),
   starved questions (`min_starved` 5), open questions about people that changed (`min_touched_share` 25%), or
   answers waiting with nothing left to ask. The server starts a round for a dataset whose labeler finished a
@@ -1329,14 +1344,14 @@ would close `pose_quality`.
   it nor its question is closed between rounds again, the solve has the say. A closing the next solve does not
   undo becomes its own (`machine:solve`).
   *The settled share between rounds* (`live.head_measure`, the solve's definition from `solve/head.py`): head
-  detections in identities that no still-open identity question is about, on the people index (865,644 of the
+  detections in linked tracks that no still-open linking question is about, on the people index (865,644 of the
   solve's 867,694 head detections on felix; the same method gives 30.9% on what the solve left open, against its
   own 31.2%), reported as the solve's share moved by the change since; the dashboard shows both.
   *Measured on felix* (live, after the above): 146 unknowns resolved (134 identity links, 10 contradictions, 2
   held answers; 111 because the person as built has an earlier track, 30 answered and waiting, 5 every candidate
   ruled out); settled share 31.2% -> 84.3% (index 30.9% -> 84.0%); the
   top-up opened 86 questions held back (30 cross-camera matches, 27 re-identifications, 17
-  single-camera pieces, 6 swaps, 6 double poses): 150 open.
+  single-camera tracklets, 6 swaps, 6 double poses): 150 open.
   *Not done.* Further candidates for a starved question and the questions of geometry (continuity, swaps,
   cross-camera matches) still come only from a solve: the signal counts them. The people range and the other
   parts of the head measure are the solve's.
@@ -1346,7 +1361,7 @@ would close `pose_quality`.
   admin only for now; and there is no separate flag - **skipping a task sets it aside** (who and when is now
   kept with a skipped task), and the final check looks at what was set aside.
   *The board* (`/d/<id>/people`, `GET .../people`): the lane chart with a click through to each person, the
-  pieces left over, the pairs left undecided, open questions, answers waiting, and the tasks set aside; who
+  tracklets left over, the pairs left undecided, open questions, answers waiting, and the tasks set aside; who
   may work on the dataset now can reopen one from there and answer it.
   *A person's page* (`/d/<id>/people/<track>`, `tasks/review.py`): every track joined into the person, in
   time order, four crops of each (24 where the person is one track, as after a round). Two marks, both a
@@ -1379,7 +1394,7 @@ would close `pose_quality`.
   may be a key; evidence labels in `evidence_keys`, sentence values in `evidence_values`, the reasons of
   `cannot_both` in a list beside it, `cannot_both_keys`): Build people in full (title, why, evidence,
   captions), and the title, question, captions and outcome texts of the cross-camera match, the single-camera
-  piece, re-identification, the two-tracks-apart question, contradicting answers, the swap check, pose
+  tracklet, re-identification, the two-tracks-apart question, contradicting answers, the swap check, pose
   ownership and the continuity strip. A reader in English is always shown the task's own text; another
   language gets the key's words, and the task's text when a task carries no key - every task made before
   this, until the tasks stage refreshes it - or the words are missing. A task type's general question and
@@ -1434,26 +1449,26 @@ would close `pose_quality`.
   `tasks/cluster.overview`; else the open questions; else the undecided again; else "everything open is
   answered", waiting for the engine) with "Run next round" beside it as the operator's button, never the
   main one while work is open; *five numbers* (share of clear views in a finished person, main people
-  finished, pieces left over, questions open, answers waiting for the engine); *the people* (the lane chart);
+  finished, tracklets left over, questions open, answers waiting for the engine); *the people* (the lane chart);
   *the open tasks* (Build people and every question type that has some open, each with a count and a
   button). Everything else - the round's steps, earlier rounds, the pipeline, convergence, the unknowns
   table, every task count, the engine's settled measure and people range, the triage rule, coverage tiles,
   cameras, events - is unchanged under one "Engine details" disclosure, closed by default and remembered
   per browser; the steps of a round are shown on top while it runs, and a suspended rule or a stuck stage
   still raises a line in the top card. Felix: the page is 1,640 px tall closed, 7,230 px open (as before).
-  Words: "clear views" for head detections, "finished person" for a built lane, "pieces left over".
+  Words: "clear views" for head detections, "finished person" for a built lane, "tracklets left over".
 * **2026-11-22 - the head area shows the people as built so far.** The owner asked for a chart of the main
-  tracks, an indicator of the pieces left, and a head coverage that moves while people are built (the
+  tracks, an indicator of the tracklets left, and a head coverage that moves while people are built (the
   engine's "settled" share is measured by a solve, so it stood still: felix 31.2% all day).
   `tasks/cluster.overview` (in `/status` as `build_people`): the index's tracks grouped by what reviewers
   have said, including the Build people screens no round has applied yet. *Lanes:* every group tracked for
   five minutes or more in all, with the stretches it is tracked in, how many tracks were joined into it,
-  and whether it is built (the person's last screen added nothing). *Pieces:* the groups tracked for less,
+  and whether it is built (the person's last screen added nothing). *Tracklets:* the groups tracked for less,
   drawn as one faint row, and the solution's tracks without enough clear crops to be offered. *Head
   coverage* on the dashboard is now the share of head detections in built lanes - what a reviewer has
   gathered. It is not "settled": that stays below, named as the engine's measure at the last solve, and
   only a round changes it. Felix, after the owner's first pass (87 screens): 29 lanes, all built, 95.8% of
-  the head detections; 26 pieces with clear views (3.9%), 94 without (0.2%); 13 pairs left undecided.
+  the head detections; 26 tracklets with clear views (3.9%), 94 without (0.2%); 13 pairs left undecided.
   The head-phase box is gone from the dashboard (not needed, the owner); Build people is the first row of
   the human tasks table instead of a box in the head area (its screens are made on demand, so it shows
   "on demand" for open tasks).
@@ -1481,7 +1496,7 @@ would close `pose_quality`.
   absence of a flag there is not taken as approval of the track's grouping: a popup crop left alone is named
   by no constraint (`tasks/apply._cluster`, a test), and nothing may later treat a track as checked because
   its popup was open. What a verdict binds stays what it was: the crops always on screen (the person so far,
-  the track's two). A join is still identity-level - the track joins as the engine has it, on the engine's
+  the track's two). A join is still at the level of linked tracks - the track joins as the engine has it, on the engine's
   word, as after a re-identification answer; purity questions about it are raised as before.
   *The screen:* the popup is as large as the room under or over its tile allows, in one row or two (1680 x
   1050, 12 crops: 202 x 338 px each, before 90 x 178); under the tile, where the person so far stays in
@@ -1504,7 +1519,7 @@ would close `pose_quality`.
   browser instead of into the image, so that a crop does not depend on where its track stands on a screen.
 * **2026-11-22 - build people first: screens that gather one person's tracks.** The owner's decision: do
   this up front, to build the head as fast as possible, and because the people built are the corpus the
-  recording's ReID model is fine-tuned on next. Felix had 290 identities for an expected 20 to 30 people;
+  recording's ReID model is fine-tuned on next. Felix had 290 linked tracks for an expected 20 to 30 people;
   a re-identification question joins at most one track, under half of them joined any (55 of 120), and it
   only looks 120 s back.
   *The screen* (`tasks/cluster.py`, ui `cluster`): the anchor - the largest group of tracks that is not
@@ -1519,13 +1534,13 @@ would close `pose_quality`.
   ruled in joins at once** (in the generator's state; the labels change at the next round) and the next
   screen is about the same person, until a screen adds nothing - then the next person; **no engine round in
   between**: the server makes the next screen from the index and everything answered since
-  (`GET .../cluster/next`), so a person is built in one sitting; **joins are identity-level**: a cluster
-  "same" is applied where identities are linked, like a re-identification answer, never forced into the
+  (`GET .../cluster/next`), so a person is built in one sitting; **joins are at the level of linked tracks**: a cluster
+  "same" is applied where tracks are linked, like a re-identification answer, never forced into the
   association; a join between tracks that are tracked at the same time, or that a "different" stands
   against, is held by the solver and asked about (`identity_conflict`, `answer_conflict`) - the generator
   does not make it either. Reopening a screen withdraws the screens made after it.
   *Who takes part* (`solve/cluster_index.py`, written next to the solution after every solve, or by
-  `data-engine cluster-index`): an identity with at least `min_crops` (4) crops that pass the fine-tune's
+  `data-engine cluster-index`): a linked track with at least `min_crops` (4) crops that pass the fine-tune's
   gate on its grid; at most 24 are embedded, crops the store already holds first. Felix round 22: 196 of 290
   tracks, holding 865,644 of 867,694 head detections (99.8%); 3,795 crops, 718 of them cut anew; 2,409 of
   19,110 pairs of tracks coexist. Without a recording model there is no index and no screen. The embedder
@@ -1535,10 +1550,10 @@ would close `pose_quality`.
   shown like a candidate. Cluster members never coexist, so a wrong join here cannot show up later as one
   person in two places: the decoy is the only running check of the reviewer's care. Ruled in, it is
   recorded as said (marked `decoy`, counted in the stored answer) and the solver holds the join. It is a
-  signal, not a proof: of the 24 pairs of round-19 identities that felix's round-20 answers call the same,
+  signal, not a proof: of the 24 pairs of round-19 linked tracks that felix's round-20 answers call the same,
   7 are tracked at the same time (one person tracked twice).
   *Replay* (`experiments/cluster_build/REPORT.md`; the GPU was not available, so no model was trained for
-  it and everything ran on the CPU). Golden, engine identities cut into fragments of 20 to 120 s, the last
+  it and everything ran on the CPU). Golden, engine linked tracks cut into fragments of 20 to 120 s, the last
   300 s: 80 fragments of 14 people, 66 joins needed. An oracle reviewer, 8 candidates per screen, score
   `mean`: with fast-reid as it comes (no training: the lower bracket) 16 screens, 115 decisions, 65 of the
   66 joins, 98.9% of the detections gathered (4.1 joins per screen; 57% of the tracks offered are the
@@ -1552,19 +1567,19 @@ would close `pose_quality`.
   candidates of the larger one's first screen in 15 or 16, by any score (median place 3 to 5 of 114); of the
   69 called different, 3 are. The scores differ little: `mean` (cosine of the mean embeddings) is as good as the median or upper quartile of the crop pairs with a fine-tuned model and the cheapest; preferring pairs of one camera helps the untrained model (14 screens, 109 decisions, 100%) and not the fine-tuned one (15 screens). `mean` it is.
   *The corpus.* Nothing else is needed for the fine-tune to learn from the people built: after a round has
-  applied the answers, a built person is one identity (one class of `reid_finetune/sample.py`), every "out"
+  applied the answers, a built person is one linked track (one class of `reid_finetune/sample.py`), every "out"
   is a reviewer's "different" (a known negative), and flagged crops are left out. Retrain with
   `data-engine reid-finetune DATASET` (a GPU job, explicit); the next solve's index then uses that model.
   *Not decided here:* whether a screen may show more than one decoy or none when the most similar coexisting
   track looks like the anchor (it would be among the first 8 on a third of felix's first screens - often
-  the same person tracked twice); single-camera pieces take no part (they have no identity); the index is
+  the same person tracked twice); single-camera tracklets take no part (they have no linked track); the index is
   rebuilt by every solve, also the identity lap's.
 * **2026-11-22 - answers that contradict each other are a question.** A "same" that a "different" stands
   against was held and listed (`answer_conflict`) with nothing to answer; the owner asked for a task. The
-  solver reports the pair of tracks (the association and the identity step each, in both directions: 26
+  solver reports the pair of tracks (the association and the linking step each, in both directions: 26
   entries on felix round 21). `solve/contradiction.py` names the two ANSWERS from the constraint rows -
   A, B: detections of the held "same"; C, D: detections of the standing "different"; A and C lie in one
-  track, B and D in the other (a track: the identity, or the component of a piece without one) - one pair of
+  track, B and D in the other (a track: the linked track, or the component of a tracklet without one) - one pair of
   answers per pair of tracks, the oldest that is not explained: 26 entries -> 12 pairs of tracks, 10 asked.
   The question (`answer_conflict`, the decision screen with two captioned rows of images, one colour per
   track) offers the four statements of which one must be wrong: "A and B are different people" (the "same"
@@ -1579,8 +1594,8 @@ would close `pose_quality`.
   *explained* and not asked again (2 of the 12 pairs on felix were explained by earlier answers), listed as
   held until the track is separated. Rules that stay: a "different" is never joined over and never dropped by
   the engine; the engine draws no conclusion from two answers that share a detection, it asks.
-  In the head measure the question is a head question (a held join keeps both tracks open; both identities
-  count as unsettled: felix round 21, head detections in settled identities 34.2% -> 31.2%), so it is shown
+  In the head measure the question is a head question (a held join keeps both tracks open; both linked tracks
+  count as unsettled: felix round 21, head detections in settled linked tracks 34.2% -> 31.2%), so it is shown
   among the head questions by its stake. It is asked in every phase with a budget of its own (20 per round,
   like operator decisions): taken from the round's head questions, none of felix's 10 was created, because
   the 135 head tasks of the round were already open. Severity: the detections of the
@@ -1591,43 +1606,43 @@ would close `pose_quality`.
   ownership 8); the 26 repeated re-identifications follow "none of the four shown" or "unsure" and are how
   that question is meant to work. Causes, each reproduced on the round-19 state on a bench
   (`experiments/reasks`, nothing written to the workspace) and in a unit test:
-  (1) *Swap check.* The question asks about one identity, but a moment counted as confirmed by a person only
-  with a "same" across it for both identities, and never for an exchange of places: 14 crossings and 5
+  (1) *Swap check.* The question asks about one linked track, but a moment counted as confirmed by a person only
+  with a "same" across it for both linked tracks, and never for an exchange of places: 14 crossings and 5
   exchanges answered "stays" were still open. Two tracks can only have exchanged people if neither kept its
-  person, so one identity that a person compared before and after the moment settles it.
-  (2) *Cross-view.* A "same" between two groups of pieces that share a camera for 1 to 8 frames was dropped
-  by the association (40 piece pairs). The identity step joined the two tracks all the same, but a
-  single-camera piece never carried an identity and was listed as free again (12 questions). Such a piece
-  now carries the identity a person gave it (`identified`); where the shared frames show one pose - the
+  person, so one linked track that a person compared before and after the moment settles it.
+  (2) *Cross-view.* A "same" between two groups of tracklets that share a camera for 1 to 8 frames was dropped
+  by the association (40 tracklet pairs). The linking step joined the two tracks all the same, but a
+  single-camera tracklet never carried a linked track and was listed as free again (12 questions). Such a tracklet
+  now carries the linked track a person gave it (`identified`); where the shared frames show one pose - the
   detector reported the person twice while the single-camera tracker handed over - the association takes
-  the piece into the track (new `association.double_detection`, the 5% measure of publication; 5 of the 33
+  the tracklet into the track (new `association.double_detection`, the 5% measure of publication; 5 of the 33
   overlaps; on golden no two different people in one frame come within 10%).
   (3) *Pose ownership.* In every case that did not close, one of the two detections had no tracklet (it was
-  attached by projection), and answers reached the solver through pairs of pieces only. They now also act
+  attached by projection), and answers reached the solver through pairs of tracklets only. They now also act
   on the detections: "one person" merges the two tracks, "two people" closes the question, and a detection
   flagged "someone else" is not re-attached to that track (7 of the 11 violated flags).
   (4) *Triage.* An image flagged "someone else" came back as a triage of its own (4); the flag says it is a
   person.
   (5) *Closing answers* ("a real person seen by this camera only", "none of the tracked people", "nobody
-  tracked before") were recognised by the representative detections of the piece or track; when a solve cuts
-  the pieces differently those change. A question is closed now also when its piece holds a judged
-  detection, when a piece of its chain does, or when the track holds one near its start.
+  tracked before") were recognised by the representative detections of the tracklet or track; when a solve cuts
+  the tracklets differently those change. A question is closed now also when its tracklet holds a judged
+  detection, when a tracklet of its chain does, or when the track holds one near its start.
   Felix round 19, same Autofit evidence, code before -> after: answers that decided something and whose
   unknown is open all the same 40 -> 1 (a swap moment that grew beyond the detections compared); human
   constraints the solution does not honour 42 -> 13 of 690, none new - the 13 belong to answers that
   contradict each other, now listed (`answer_conflict`, 10; a new kind, no question yet); swap moments
-  verified 61 -> 80 of 84 (unverified 18 -> 4, flagged 5 -> 0); identities 231 -> 228 (two tracks of one
+  verified 61 -> 80 of 84 (unverified 18 -> 4, flagged 5 -> 0); linked tracks 231 -> 228 (two tracks of one
   person merged), detections in 3D tracks +245, person-frames with 3D -482 (0.13%: the merged tracks'
   frames count once). With the replayed Autofit tracks, which the next round will use: 26 -> 1 and 62 -> 14;
   with the 149 answers that wait applied as well: 38 -> 3 (two re-identifications whose reference lies in
   several tracks, one continuity answer), 98 -> 29 of 1,100, and open triage questions 223 -> 155: the replay
-  cuts the pieces differently, and an answered piece is now recognised by the judged detection it holds, not
+  cuts the tracklets differently, and an answered tracklet is now recognised by the judged detection it holds, not
   only by its representative detections (5). No constraint is violated that was honoured before, in any of
   the three comparisons.
   Golden bench unchanged (no human constraints there: coverage 97.0%, 60 wrongly grouped observations, 31
-  identities, 76 questions). After every solve `answer_check` counts both measures (solve.json, log, stage
+  linked tracks, 76 questions). After every solve `answer_check` counts both measures (solve.json, log, stage
   metrics and message). Not done: a question for `answer_conflict` (done since, see above); the double-detection rule for machine
-  links (the first answer about one of two overlapping pieces still frees the other, which is then asked).
+  links (the first answer about one of two overlapping tracklets still frees the other, which is then asked).
 * **2026-11-24 - new datasets are detected with RF-DETR 2XL at native resolution (+ ViTPose-H); a workspace keeps
   the detector of its detections; RF-DETR has its own score thresholds.** The owner, on the comparison below:
   "Let's officially switch detections over to rf-detr 2xl w/ native resolution and vitpose-h".
@@ -1675,7 +1690,7 @@ would close `pose_quality`.
   *Thresholds reverted* (owner, on the comparison): `RECIPE["detector_scores"]` is empty, so the post-filter, BoT-SORT
   and Autofit keep their YOLO-scale values, and an empty section is no stage's input (`EMPTY_MEANS_ABSENT`).
   Golden @refix, same RF-DETR detections, scored against the golden reference, A = YOLO-scale, B = the values
-  matched by false positives: without human answers B was better (29 against 53 identities for 17 people, purity
+  matched by false positives: without human answers B was better (29 against 53 linked tracks for 17 people, purity
   99.83 / 99.81%, cross-camera pair recall 92.8 / 89.4%, open unknowns 89 / 160, coverage 96.1 / 97.5%); with the
   reference's identities as answers B mixed people (purity 97.96 / 99.90%, recall 87.7 / 95.9%, wrong pairs 1,426 /
   201, answers not honoured 24 / 4); the floor alone (C) and the trackers alone (D) degraded too. The engine's path

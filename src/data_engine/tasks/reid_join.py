@@ -25,7 +25,7 @@ keeps checking it:
   made) - never a pair a reviewer was shown and left undecided, never a track of a join that was withdrawn.
   The most alike pair of groups first, until none passes.
 * **What it records.** What a reviewer's "in" on a Build-people screen records - ``same(crops of the one, crops of
-  the other)``, joining identities across time, not detections - with source ``machine:reid_join:v<version>``,
+  the other)``, joining linked tracks across time, not detections - with source ``machine:reid_join:v<version>``,
   never ``human``; the evidence is the detection keys of the crops compared and the two similarities.
 * **Warm-up.** Nothing is joined before reviewers themselves have joined ``warmup`` pairs the rule would have
   joined, in a row and without ruling one out, on THIS recording.
@@ -318,9 +318,9 @@ def joins(db, active_only: bool = True) -> list[dict]:
     return [c for c in db.constraints("same", active_only=active_only) if is_join(c)]
 
 
-def _positions(index, identities) -> list[int]:
+def _positions(index, linked_tracks) -> list[int]:
     position = index.position()
-    return [position[int(i)] for i in identities or [] if int(i) in position]
+    return [position[int(i)] for i in linked_tracks or [] if int(i) in position]
 
 
 def judged(index, task: dict, found: Sims, settings: dict, dataset_id: str) -> list[dict]:

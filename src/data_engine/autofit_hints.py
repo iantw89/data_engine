@@ -13,13 +13,13 @@ The hints are three things:
   one pose) and reported bad poses. (Whether a bad pose should stay in, to keep a track alive with two
   cameras, is an open question; they are left out.)
 * ``group``  a label on detections that show one person: the judged detection and its **safe range** - the
-  stretch of its single-camera tracklet around it in which the box overlaps no other box (by more than
+  stretch of its single-camera raw tracklet around it in which the box overlaps no other box (by more than
   ``safe_overlap`` of its area) and no gap exceeds ``max_gap_frames``, never across a cut a person
-  confirmed. A whole tracklet is not safe: of 162 judged pairs inside one tracklet that reviewers called
+  confirmed. A whole raw tracklet is not safe: of 162 judged pairs inside one raw tracklet that reviewers called
   different people, a whole-tracklet group would hold all 162, a safe range 7.
 * ``different``  pairs of groups a reviewer called different people ("different", a confirmed cut).
-  Detections a reviewer called the same person at one moment or along one tracklet share a group.
-  Re-identification across a gap joins identities, not detections, and gives no hint.
+  Detections a reviewer called the same person at one moment or along one raw tracklet share a group.
+  Re-identification across a gap joins linked tracks, not detections, and gives no hint.
 
 Nothing is forced: the tracker only never puts groups declared different into one track.
 """
@@ -51,19 +51,19 @@ def _rows(scene: Scene, keys) -> list[tuple[object, int]]:
 
 
 class SafeRanges:
-    """Rows of every tracker tracklet in time order, and the safe range around a detection."""
+    """Rows of every tracker raw tracklet in time order, and the safe range around a detection."""
 
     def __init__(self, scene: Scene, recipe: dict):
         self.scene, self.recipe = scene, recipe
         self.rows: dict[tuple[int, int], np.ndarray] = {}
         self._overlap: dict[int, dict[int, float]] = defaultdict(dict)
         for camera in scene.cameras:
-            ok = np.flatnonzero((camera.tracklet >= 0) & (camera.t >= 0))
-            order = ok[np.lexsort((camera.t[ok], camera.tracklet[ok]))]
+            ok = np.flatnonzero((camera.raw_tracklet >= 0) & (camera.t >= 0))
+            order = ok[np.lexsort((camera.t[ok], camera.raw_tracklet[ok]))]
             if not len(order):
                 continue
-            for part in np.split(order, np.flatnonzero(np.diff(camera.tracklet[order])) + 1):
-                self.rows[(camera.index, int(camera.tracklet[part[0]]))] = part
+            for part in np.split(order, np.flatnonzero(np.diff(camera.raw_tracklet[order])) + 1):
+                self.rows[(camera.index, int(camera.raw_tracklet[part[0]]))] = part
 
     def _clear(self, camera, rows: np.ndarray) -> np.ndarray:
         cache = self._overlap[camera.index]
@@ -77,10 +77,10 @@ class SafeRanges:
         return np.array([cache[int(row)] for row in rows]) <= float(self.recipe["safe_overlap"])
 
     def around(self, camera, row: int, cuts=()) -> np.ndarray:
-        tracklet = int(camera.tracklet[row])
-        if tracklet < 0 or camera.t[row] < 0:
+        raw_tracklet = int(camera.raw_tracklet[row])
+        if raw_tracklet < 0 or camera.t[row] < 0:
             return np.array([row])
-        rows = self.rows[(camera.index, tracklet)]
+        rows = self.rows[(camera.index, raw_tracklet)]
         times = camera.t[rows]
         lo, hi = 0, len(rows) - 1
         window = int(camera.t[row]) // WINDOW
@@ -115,17 +115,17 @@ def build(scene: Scene, constraints: list[dict], recipe: dict) -> tuple[dict[str
     for c in constraints:
         if c["kind"] == "split" and c["b"]:
             for camera, row in _rows(scene, c["b"][:1]):
-                if camera.tracklet[row] >= 0 and camera.t[row] >= 0:
-                    cuts[(camera.index, int(camera.tracklet[row]))].append(int(camera.t[row]) // WINDOW)
+                if camera.raw_tracklet[row] >= 0 and camera.t[row] >= 0:
+                    cuts[(camera.index, int(camera.raw_tracklet[row]))].append(int(camera.t[row]) // WINDOW)
     drop = {camera.camera: np.zeros(len(camera.kept), bool) for camera in scene.cameras}
     dropped = Counter()
     for c in constraints:
         if c["kind"] == "not_person":
             for camera, row in _rows(scene, c["a"]):
-                if (c.get("detail") or {}).get("scope") == "detection" or camera.tracklet[row] < 0:
+                if (c.get("detail") or {}).get("scope") == "detection" or camera.raw_tracklet[row] < 0:
                     drop[camera.camera][row] = True
                 else:
-                    drop[camera.camera][camera.tracklet == camera.tracklet[row]] = True
+                    drop[camera.camera][camera.raw_tracklet == camera.raw_tracklet[row]] = True
                 dropped[(c.get("detail") or {}).get("problem") or "not_person"] += 1
         elif c["kind"] == "bad_pose":
             for camera, row in _rows(scene, c["a"]):
@@ -141,7 +141,7 @@ def build(scene: Scene, constraints: list[dict], recipe: dict) -> tuple[dict[str
         return x
 
     def group_of(camera, row: int) -> int:
-        reach = ranges.around(camera, row, cuts.get((camera.index, int(camera.tracklet[row])), ()))
+        reach = ranges.around(camera, row, cuts.get((camera.index, int(camera.raw_tracklet[row])), ()))
         held = group[camera.camera][reach]
         labels = {find(int(g)) for g in held[held >= 0]}
         if labels:
@@ -165,7 +165,7 @@ def build(scene: Scene, constraints: list[dict], recipe: dict) -> tuple[dict[str
         if c["kind"] in ("different", "split"):
             different.update((x, y) for x in a for y in b)
         elif (c.get("detail") or {}).get("task_type") != "reidentify":
-            for x in a + b:  # one person at one moment or along one tracklet
+            for x in a + b:  # one person at one moment or along one raw tracklet
                 parent[find(x)] = find(a[0])
     for name in group:
         labelled = group[name] >= 0
@@ -201,9 +201,9 @@ def empty(arrays: dict[str, np.ndarray]) -> bool:
 
 def combine(forward: list[np.ndarray], backward: list[np.ndarray]) -> list[np.ndarray]:
     """One evidence id per detection from a forward and a backward pass (per camera, per raw row): two
-    detections share an id only when BOTH passes have them in one track, so a 2D tracklet is cut wherever
+    detections share an id only when BOTH passes have them in one track, so a 2D raw tracklet is cut wherever
     either pass changes person. A detection one of the passes did not track gets no id (it stays with the
-    piece it is in). The ids mean the same in every camera.
+    tracklet it is in). The ids mean the same in every camera.
 
     On the golden reference this removes about 40% of the forward pass's wrongly grouped observations
     (183 -> 105): the passes are about equally good and fail in different places."""

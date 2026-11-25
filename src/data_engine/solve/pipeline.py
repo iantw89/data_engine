@@ -1,4 +1,4 @@
-"""The solve stage's algorithm: association -> 3D -> refinement fixpoint -> identity -> unknowns."""
+"""The solve stage's algorithm: association -> 3D -> refinement fixpoint -> linked track -> unknowns."""
 
 from __future__ import annotations
 
@@ -24,14 +24,14 @@ class Constraints:
     not_person: list[tuple[int, int]] = field(default_factory=list)  # rows a human rejected
     bad_pose: list[tuple[int, int]] = field(default_factory=list)  # rows whose keypoints a human reported as wrong
     demoted: list[tuple[int, int]] = field(default_factory=list)  # of two poses of one person, the worse one
-    cuts: dict[int, list[int]] = field(default_factory=dict)  # tracklet -> window cuts (human splits)
+    cuts: dict[int, list[int]] = field(default_factory=dict)  # raw tracklet -> window cuts (human splits)
     # 'same' pairs that join two tracks across time (re-identification answers). They are in ``same`` too, but
-    # are applied where identities are linked, not where detections are grouped into tracks: there the solver
+    # are applied where linked tracks are linked, not where detections are grouped into tracks: there the solver
     # knows where each track is and can hold a join that would put one person in two places. Forced into the
     # grouping, two such answers that contradict each other merge two people into one track.
     across_time: list[tuple[list[tuple[int, int]], list[tuple[int, int]]]] = field(default_factory=list)
     # Joins of two tracks across time made by an audited machine rule (``tasks/reid_join.py``), with the id of
-    # the constraint each comes from. NOT in ``same``: they are applied after every human answer, where identities
+    # the constraint each comes from. NOT in ``same``: they are applied after every human answer, where linked tracks
     # are linked, and only where nothing stands against them - a join that a person's "different" or the measured
     # positions contradict is not made and not asked about; it is reported (``Links.machine_held``) and the rule
     # withdraws it.
@@ -44,7 +44,7 @@ class Constraints:
     # shows), as (image rows, rows of the rest). They are in ``different`` too.
     flagged: list[tuple[list[tuple[int, int]], list[tuple[int, int]]]] = field(default_factory=list)
     # Track ids from an independent tracker, per camera per raw row (-1 = none). Used to cut 2D
-    # tracklets where that tracker changes person and to propose links (see ``with_external_units``).
+    # raw tracklets where that tracker changes person and to propose links (see ``with_external_units``).
     external: list[np.ndarray] | None = None
     external_min_common: int = 5
 
@@ -70,7 +70,7 @@ class Solved:
     frames: PersonFrames  # 3D per (component, t)
     summaries: list[ComponentSummary | None]
     links: Links
-    identity_of_label: np.ndarray  # component -> identity (-1 for components without identity)
+    linked_track_of_label: np.ndarray  # component -> linked track (-1 for components without linked track)
     duplicates: list[tuple[int, int, int]]
     log: list[dict]
     timings: dict[str, float]
@@ -87,18 +87,18 @@ def _atom_pairs(endpoint_pairs, row_atom) -> list[tuple[int, int]]:
 
 
 def with_external_units(scene: Scene, external: list[np.ndarray], *, rebirth: bool = False) -> tuple[Scene, dict]:
-    """Cut 2D tracklets where the independent tracker says the person changed.
+    """Cut 2D raw tracklets where the independent tracker says the person changed.
 
     A single-camera tracker can slide from one person to a neighbour without any gap; a
     detection-level 3D tracker rarely makes the same mistake at the same moment. The result
-    is a copy of the scene whose ``tracklet`` ids are the pieces ("units") both trackers
-    accept: a 2D tracklet is split at the first detection that carries a different external
+    is a copy of the scene whose ``raw_tracklet`` ids are the tracklets ("units") both trackers
+    accept: a 2D raw tracklet is split at the first detection that carries a different external
     id than the previous labelled detection - if those two external tracks coexist in time.
     Two tracks alive at the same moment are two different people. A track that ended before
     the other was born is the 3D tracker losing and re-creating its track for whoever the
-    2D tracklet is following; with ``rebirth`` such changes are not cut. (Off by default: on the
-    golden bench it removed 1 identity fragment of 32 and added one mixed identity.)
-    Detections without an external id stay with the piece they are in.
+    2D raw tracklet is following; with ``rebirth`` such changes are not cut. (Off by default: on the
+    golden bench it removed 1 linked-track fragment of 32 and added one mixed linked track.)
+    Detections without an external id stay with the tracklet they are in.
     """
     import copy
 
@@ -124,15 +124,15 @@ def with_external_units(scene: Scene, external: list[np.ndarray], *, rebirth: bo
     stats = {"tracklet_cuts": 0, "rebirths_kept_together": 0}
     for camera in scene.cameras:
         updated = copy.copy(camera)
-        updated.source_tracklet = camera.tracklet  # the single-camera tracker's own tracklets, before the cuts
-        unit = np.full(len(camera.tracklet), -1, dtype=np.int32)
-        rows = np.flatnonzero(camera.tracklet >= 0)
-        order = rows[np.lexsort((camera.detections.frame_of_row[rows], camera.tracklet[rows]))]
+        updated.source_raw_tracklet = camera.raw_tracklet  # the single-camera tracker's own raw tracklets, before the cuts
+        unit = np.full(len(camera.raw_tracklet), -1, dtype=np.int32)
+        rows = np.flatnonzero(camera.raw_tracklet >= 0)
+        order = rows[np.lexsort((camera.detections.frame_of_row[rows], camera.raw_tracklet[rows]))]
         ids = external[camera.index][order]
-        tracklets = camera.tracklet[order]
+        raw_tracklets = camera.raw_tracklet[order]
         boundary = np.ones(len(order), dtype=bool)
         if len(order):
-            boundary[1:] = tracklets[1:] != tracklets[:-1]
+            boundary[1:] = raw_tracklets[1:] != raw_tracklets[:-1]
             previous = -1
             for i in range(len(order)):
                 if boundary[i]:
@@ -150,16 +150,16 @@ def with_external_units(scene: Scene, external: list[np.ndarray], *, rebirth: bo
                     previous = current
             unit[order] = next_unit + np.cumsum(boundary) - 1
             next_unit += int(boundary.sum())
-        updated.tracklet = unit
+        updated.raw_tracklet = unit
         result.cameras.append(updated)
     return result, stats
 
 
 def external_links(external: list[np.ndarray], atom_rows, atom_camera, atom_t, min_common: int) -> list[tuple[int, int]]:
-    """Pairs of pieces from different cameras that one external track holds together for >= min_common instants.
+    """Pairs of tracklets from different cameras that one external track holds together for >= min_common instants.
 
-    A piece may carry several external ids in sequence (re-created tracks); each id links the
-    piece with the pieces of other cameras that carry the same id at the same instants.
+    A tracklet may carry several external ids in sequence (re-created tracks); each id links the
+    tracklet with the tracklets of other cameras that carry the same id at the same instants.
     """
     by_track: dict[int, list[tuple[int, np.ndarray]]] = {}
     for atom, rows in enumerate(atom_rows):
@@ -178,7 +178,7 @@ def external_links(external: list[np.ndarray], atom_rows, atom_camera, atom_t, m
 
 
 def one_pose_test(scene: Scene, atom_rows: list[np.ndarray], atom_camera: np.ndarray, recipe: dict):
-    """``one_pose(atom, atom) -> bool``: do two pieces of one camera show ONE pose at every instant they share?
+    """``one_pose(atom, atom) -> bool``: do two tracklets of one camera show ONE pose at every instant they share?
 
     The detector sometimes reports a person twice in a frame (two boxes of different extent around the same
     skeleton), typically for a few frames while the single-camera tracker hands over from one box to the
@@ -210,32 +210,32 @@ def one_pose_test(scene: Scene, atom_rows: list[np.ndarray], atom_camera: np.nda
 
 
 def unit_cuts(scene: Scene, cuts: dict[int, list[int]], window: int = 20) -> dict[int, list[int]]:
-    """Human cuts, which name the single-camera tracker's tracklets, for the tracklets of ``scene``.
+    """Human cuts, which name the single-camera tracker's raw tracklets, for the raw tracklets of ``scene``.
 
-    The unit scene renumbers the tracklets (each is a piece of one of the tracker's). A cut of the tracker's
-    tracklet at a window belongs to the unit that has detections on both sides of it; applied under the
+    The unit scene renumbers the raw tracklets (each is a tracklet of one of the tracker's). A cut of the tracker's
+    raw tracklet at a window belongs to the unit that has detections on both sides of it; applied under the
     tracker's number it would cut an unrelated unit and leave the intended one whole."""
     if not cuts:
         return {}
     result: dict[int, list[int]] = {}
     for camera in scene.cameras:
-        source = getattr(camera, "source_tracklet", None)
+        source = getattr(camera, "source_raw_tracklet", None)
         if source is None:
-            return {int(tracklet): list(windows) for tracklet, windows in cuts.items()}  # not a unit scene
-        for tracklet, windows in cuts.items():
-            rows = np.flatnonzero((source == int(tracklet)) & (camera.t >= 0))
+            return {int(raw_tracklet): list(windows) for raw_tracklet, windows in cuts.items()}  # not a unit scene
+        for raw_tracklet, windows in cuts.items():
+            rows = np.flatnonzero((source == int(raw_tracklet)) & (camera.t >= 0))
             if not len(rows):
                 continue
-            at, unit = camera.t[rows] // window, camera.tracklet[rows]
+            at, unit = camera.t[rows] // window, camera.raw_tracklet[rows]
             for cut in sorted(set(int(w) for w in windows)):
-                for piece in np.unique(unit[at >= cut]):
-                    if piece >= 0 and (at[unit == piece] < cut).any():
-                        result.setdefault(int(piece), []).append(cut)
+                for tracklet in np.unique(unit[at >= cut]):
+                    if tracklet >= 0 and (at[unit == tracklet] < cut).any():
+                        result.setdefault(int(tracklet), []).append(cut)
     return result
 
 
 def unit_scene(scene: Scene, recipe: dict, constraints: Constraints) -> tuple[Scene, dict | None]:
-    """The scene the solver works on: 2D tracklets cut where the independent tracker changes person."""
+    """The scene the solver works on: 2D raw tracklets cut where the independent tracker changes person."""
     if constraints.external is None:
         return scene, None
     return with_external_units(scene, constraints.external,
@@ -286,7 +286,7 @@ def associate_and_refine(scene: Scene, recipe: dict, constraints: Constraints, *
                             forbidden=set(_atom_pairs(constraints.different, row_atom)),
                             duplicates=set(_atom_pairs(constraints.duplicate, row_atom)),
                             # the same answers on the detections themselves: one of them can be a detection
-                            # without a tracklet, which no pair of pieces stands for
+                            # without a raw tracklet, which no pair of tracklets stands for
                             said_duplicate=list(constraints.duplicate), said_different=list(constraints.different))
     for c, r in constraints.not_person:
         labels.label[c][r] = -1
@@ -306,7 +306,7 @@ def associate_and_refine(scene: Scene, recipe: dict, constraints: Constraints, *
         handoffs = []
         if recipe.get("refine", {}).get("merge_handoffs"):
             handoffs = recover.merge_handoffs(scene, labels, frames,
-                                              tracklet_support=int(recipe["refine"].get("handoff_tracklets", 0)))
+                                              raw_tracklet_support=int(recipe["refine"].get("handoff_tracklets", 0)))
             if handoffs:
                 frames, duplicates = triangulate_labels(scene, labels.label, recipe)
         attached = recover.projection_attach(
@@ -352,13 +352,13 @@ def frames_with_recovered(frames: PersonFrames, recovered: dict, n_labels: int) 
 
 def identify(scene: Scene, associated: Associated, recipe: dict, constraints: Constraints, *,
              recovered: dict | None = None, log=print) -> Solved:
-    """Identity across gaps. ``recovered``: positions the coverage recovery measured for these components
+    """Linking across gaps. ``recovered``: positions the coverage recovery measured for these components
     (``component``, ``t``, ``root``); they move where and when a track is first and last known, which can make
     the unique continuation of a track decidable. Links accepted on the measured positions alone are kept.
 
     The links only the recovered positions make decidable are applied when ``recipe["relink"]["apply"]`` is
     set; otherwise they are proposals (``links_proposed_after_recovery`` in the identity event) and the
-    identities are those of the measured positions.
+    linked tracks are those of the measured positions.
     """
     association, labels, frames = associated.association, associated.labels, associated.frames
     duplicates, events, timings = associated.duplicates, list(associated.events), dict(associated.timings)
@@ -432,7 +432,7 @@ def identify(scene: Scene, associated: Associated, recipe: dict, constraints: Co
             f"({len(measured_links.accepted)} on measured positions)")
     timings["identity"] = time.time() - started
     events.append(event)
-    return Solved(scene, association, labels, frames, summaries, links, links.identity, duplicates, events, timings)
+    return Solved(scene, association, labels, frames, summaries, links, links.linked_track, duplicates, events, timings)
 
 
 def coverage_metrics(solved: Solved) -> dict:
@@ -448,7 +448,7 @@ def coverage_metrics(solved: Solved) -> dict:
         k = camera.kept
         kept += int(k.sum())
         on_timeline += int((k & (camera.t >= 0)).sum())
-        tracked += int((k & (camera.tracklet >= 0)).sum())
+        tracked += int((k & (camera.raw_tracklet >= 0)).sum())
         in_multi += int((k & (lab >= 0) & multi[np.clip(lab, 0, None)]).sum())
     views = (frames.rows >= 0).sum(axis=1)
     measured = np.isfinite(frames.root[:, 0])
@@ -456,13 +456,13 @@ def coverage_metrics(solved: Solved) -> dict:
     joints = np.isfinite(frames.xyz[:, :, 0])
     residual = frames.residual[joints]
     eligible = [s for s in solved.summaries if s is not None and s.n_measured >= 5]
-    identities = {int(solved.identity_of_label[s.label]) for s in eligible}
+    linked_tracks = {int(solved.linked_track_of_label[s.label]) for s in eligible}
     return {
         "detections_kept": kept, "detections_on_timeline": on_timeline, "detections_tracked": tracked,
         "detections_in_3d_tracks": in_multi,
         "share_detections_in_3d_tracks": round(in_multi / max(1, on_timeline), 4),
         "components_multi_camera": int(multi.sum()), "components_with_3d": len(eligible),
-        "identities": len(identities),
+        "identities": len(linked_tracks),
         "person_frames": int(multi_frames.sum()), "person_frames_with_3d_root": int((measured & multi_frames).sum()),
         "share_person_frames_with_3d": round(float((measured & multi_frames).sum() / max(1, multi_frames.sum())), 4),
         "joints_measured_3d": int(joints.sum()),

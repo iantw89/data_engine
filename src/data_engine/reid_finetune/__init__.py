@@ -8,10 +8,10 @@ than the general model does.
 
 What it learns from (no label is invented, ``sample.py``):
 
-* **same** - two clear detections of one identity of the engine's current solution;
-* **different** - two identities the engine measures at the same instant (two tracks that coexist are two
-  people), and pairs of identities a reviewer called different;
-* **unknown** - everything else (two identities that never coexist may be one person whose track broke): never
+* **same** - two clear detections of one linked track of the engine's current solution;
+* **different** - two linked tracks the engine measures at the same instant (two tracks that coexist are two
+  people), and pairs of linked tracks a reviewer called different;
+* **unknown** - everything else (two linked tracks that never coexist may be one person whose track broke): never
   used as "different".
 
 What it is used for: orders and guesses only (the order of the candidates in a re-identification question). It

@@ -1,4 +1,4 @@
-"""Did two tracked people exchange identities when they came close?
+"""Did two tracked people exchange linked tracks when they came close?
 
 The association backbone is a detection-level 3D tracker (Autofit) cross-checked by two-view
 geometry. Both are geometric, so neither can see the one error geometry allows: two people
@@ -7,7 +7,7 @@ on the other person while that person's own track ends (a *takeover*).
 
 Where can that have happened? A track is a sequence of measured 3D positions. While two
 people are measured continuously and stay apart, exchanging their labels would make both
-tracks jump by their separation between two frames. So for every pair of identities and
+tracks jump by their separation between two frames. So for every pair of linked tracks and
 every step between consecutive instants at which both are measured, this module compares
 
     stay = |A2 - A1| + |B2 - B1|        swap = |A2 - B1| + |B2 - A1|        (metres)
@@ -23,31 +23,31 @@ Crossings are tested with evidence that does not come from the 3D tracker:
 
 * ``heading``    - do both keep their velocity through the crossing, or each take the other's;
 * ``body``       - limb lengths and torso size measured in 3D before and after;
-* ``tracklet``   - single-camera BoT-SORT tracklets that span the crossing in a camera where
+* ``tracklet``   - single-camera BoT-SORT raw tracklets that span the crossing in a camera where
   the two people stay apart in the image: a 2D tracker has no reason to fail there, so a
-  tracklet that changes identity contradicts the 3D tracker;
+  raw tracklet that changes linked track contradicts the 3D tracker;
 * ``appearance`` - ReID embeddings before and after, when the workspace has them.
 
 A crossing is ``flagged`` when two cues say swap, or one does and none says stay;
 ``verified`` when at least two cues say stay and none says swap; ``unverified`` otherwise.
 Flagged and unverified crossings become review questions; nothing is relabelled here.
 
-A person's answer outranks the cues (``human_verified``). The question shows one identity just before the
+A person's answer outranks the cues (``human_verified``). The question shows one linked track just before the
 moment and both just after. Whatever is answered, the answer is recorded on the detections shown, and after
-the next solve one of the two identities of the moment is held together across it by a human "same":
+the next solve one of the two linked tracks of the moment is held together across it by a human "same":
 
-* "stays" - the identity that was asked about;
-* "swapped" - the track is cut and re-joined, and the person asked about now carries one identity through
+* "stays" - the linked track that was asked about;
+* "swapped" - the track is cut and re-joined, and the person asked about now carries one linked track through
   the moment (the same "same", on re-labelled tracks);
-* "both" (one person tracked twice afterwards) - the identity asked about, as for "stays".
+* "both" (one person tracked twice afterwards) - the linked track asked about, as for "stays".
 
-Two tracks can only have exchanged people if neither of them kept its person. So one identity that a person
+Two tracks can only have exchanged people if neither of them kept its person. So one linked track that a person
 compared before and after the moment, and found the same, settles the moment for the pair, for crossings and
 for exchanges of places alike (there the continuity of the 3D positions says "swapped" and the person, who saw the images, says
 "no"). What the answer does not say - whether the other track changed person - is not a question about this
 pair of tracks. "Neither" cuts the track and marks the reference as judged (``undeterminable``).
 
-Two identities that sit on the same spot for their whole common life are one person tracked
+Two linked tracks that sit on the same spot for their whole common life are one person tracked
 twice (a duplicate-pose problem with its own unknown kind), not a swap risk; they are counted
 and skipped. A track that *ends* within reach of another that continues is checked like a
 crossing, one-sided (the survivor may now be following the person whose track ended).
@@ -110,22 +110,22 @@ class Index:
     window: int
 
     @staticmethod
-    def build(scene: Scene, row_identity: list[np.ndarray], tr_identity: np.ndarray, tr_t: np.ndarray,
+    def build(scene: Scene, row_linked_track: list[np.ndarray], tr_linked_track: np.ndarray, tr_t: np.ndarray,
               tr_root: np.ndarray, tr_xyz: np.ndarray, *, window: int = 100) -> "Index":
-        ok = (tr_identity >= 0) & np.isfinite(tr_root).all(axis=1)
-        ident, t, root, xyz = tr_identity[ok], tr_t[ok], tr_root[ok], tr_xyz[ok]
+        ok = (tr_linked_track >= 0) & np.isfinite(tr_root).all(axis=1)
+        ident, t, root, xyz = tr_linked_track[ok], tr_t[ok], tr_root[ok], tr_xyz[ok]
         order = np.lexsort((t, ident))
         ident, t, root, xyz = ident[order], t[order], root[order], xyz[order]
-        # one entry per (identity, t): an identity made of two components at one instant keeps the first
+        # one entry per (linked track, t): a linked track made of two components at one instant keeps the first
         first = np.concatenate(([True], (ident[1:] != ident[:-1]) | (t[1:] != t[:-1]))) if len(t) else np.zeros(0, bool)
         ident, t, root, xyz = ident[first], t[first], root[first], xyz[first]
         cams, rows, times, who = [], [], [], []
         for camera in scene.cameras:
-            use = np.flatnonzero((row_identity[camera.index] >= 0) & (camera.t >= 0))
+            use = np.flatnonzero((row_linked_track[camera.index] >= 0) & (camera.t >= 0))
             cams.append(np.full(len(use), camera.index))
             rows.append(use)
             times.append(camera.t[use])
-            who.append(row_identity[camera.index][use])
+            who.append(row_linked_track[camera.index][use])
         cams, rows, times, who = (np.concatenate(x) if x else np.zeros(0, np.int64) for x in (cams, rows, times, who))
         order = np.lexsort((times, who))
         index = Index(scene, ident, t, root, xyz, _spans(ident), cams[order], rows[order], times[order], who[order],
@@ -177,7 +177,7 @@ class Index:
 
 
 def candidate_pairs(index: Index, radius_m: float) -> list[tuple[int, int]]:
-    """Pairs of identities measured within ``radius_m`` of each other at some instant."""
+    """Pairs of linked tracks measured within ``radius_m`` of each other at some instant."""
     order = np.argsort(index.tr_t, kind="stable")
     ident, t, root = index.tr_ident[order], index.tr_t[order], index.tr_root[order]
     if not len(t):
@@ -207,7 +207,7 @@ def _side_medians(root: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
 
 
 def pair_steps(index: Index, a: int, b: int, recipe: dict) -> dict:
-    """Classify every step between consecutive instants at which both identities are measured.
+    """Classify every step between consecutive instants at which both linked tracks are measured.
 
     Returns {"duplicate": bool, "median_distance_m": float, "crossings": [(s, e, kind, margin_m, distance_m)]}
     where kind is "exchange" (the tracks swapped places) or "crossing" (continuity cannot decide).
@@ -253,7 +253,7 @@ def pair_steps(index: Index, a: int, b: int, recipe: dict) -> dict:
 
 def endings_near(index: Index, total: int, recipe: dict, duplicates: set[tuple[int, int]],
                  min_frames: int = 10) -> tuple[list[dict], int]:
-    """A track that ends within reach of another identity that continues (the takeover pattern).
+    """A track that ends within reach of another linked track that continues (the takeover pattern).
 
     The survivor must be an established, separate track: measured for ``established_frames`` in the
     window before the ending. A survivor born just before, at the same spot, is the same person
@@ -358,8 +358,8 @@ def _iou(a: np.ndarray, b: np.ndarray) -> float:
     return float(width * height / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - width * height))
 
 
-def cue_tracklet(index: Index, a: int, b: int, s: int, e: int, *, separated_iou: float = 0.05) -> dict:
-    """2D tracklets with detections of {a, b} both before ``s`` and after ``e``: do they keep one identity?
+def cue_raw_tracklet(index: Index, a: int, b: int, s: int, e: int, *, separated_iou: float = 0.05) -> dict:
+    """2D raw tracklets with detections of {a, b} both before ``s`` and after ``e``: do they keep one linked track?
     Counted only in cameras where the two people's boxes never overlap around the moment."""
     out = {"contradict": 0, "agree": 0, "cameras_separated": 0, "contradicting": []}
     data = {who: index.rows(who, s - index.window, e + index.window) for who in (a, b)}
@@ -373,8 +373,8 @@ def cue_tracklet(index: Index, a: int, b: int, s: int, e: int, *, separated_iou:
         rows, who, when = np.concatenate(rows), np.concatenate(who), np.concatenate(when)
         if not len(rows):
             continue
-        tracklet = camera.tracklet[rows]
-        if not (tracklet >= 0).any():
+        raw_tracklet = camera.raw_tracklet[rows]
+        if not (raw_tracklet >= 0).any():
             continue
         near = (when >= s - 10) & (when <= e + 10)
         rows_a, rows_b = rows[near & (who == a)], rows[near & (who == b)]
@@ -390,8 +390,8 @@ def cue_tracklet(index: Index, a: int, b: int, s: int, e: int, *, separated_iou:
         if not separated:
             continue
         out["cameras_separated"] += 1
-        for number in np.unique(tracklet[tracklet >= 0]):
-            mine = tracklet == number
+        for number in np.unique(raw_tracklet[raw_tracklet >= 0]):
+            mine = raw_tracklet == number
             before, after = mine & (when < s), mine & (when > e)
             if before.sum() < 2 or after.sum() < 2:
                 continue
@@ -440,7 +440,7 @@ def cue_appearance(index: Index, embeddings, a: int, b: int, s: int, e: int) -> 
 
 
 def judge(cues: dict, recipe: dict, *, exchange: bool = False) -> dict:
-    """``cues``: heading, body, appearance (floats, NaN = unavailable), tracklet {contradict, agree}."""
+    """``cues``: heading, body, appearance (floats, NaN = unavailable), raw tracklet {contradict, agree}."""
     flag, stay = recipe["flag"], recipe["stay"]
     causes, stays, available = [], [], 0
     for name in ("heading", "body", "appearance"):
@@ -452,8 +452,8 @@ def judge(cues: dict, recipe: dict, *, exchange: bool = False) -> dict:
             causes.append(name)
         elif value < stay[name]:
             stays.append(name)
-    tracklet = cues.get("tracklet") or {}
-    contradict, agree = int(tracklet.get("contradict", 0)), int(tracklet.get("agree", 0))
+    raw_tracklet = cues.get("tracklet") or {}
+    contradict, agree = int(raw_tracklet.get("contradict", 0)), int(raw_tracklet.get("agree", 0))
     if contradict + agree > 0:
         available += 1
         if contradict >= recipe["tracklet_contradictions"] and contradict > agree:
@@ -472,13 +472,13 @@ def judge(cues: dict, recipe: dict, *, exchange: bool = False) -> dict:
 
 
 def _human_verified(index: Index, who: int, s: int, e: int, same_rows: list[tuple[list, list]],
-                    row_identity: list[np.ndarray]) -> bool:
+                    row_linked_track: list[np.ndarray]) -> bool:
     """A person said two detections are the same person, one before and one after this moment, and both carry
-    this identity: the identity did not change hands here."""
+    this linked track: the linked track did not change hands here."""
     for first, second in same_rows:
         times = []
         for camera_index, row in list(first) + list(second):
-            if row_identity[camera_index][row] == who:
+            if row_linked_track[camera_index][row] == who:
                 times.append(int(index.scene.cameras[camera_index].t[row]))
         if times and min(times) < s and max(times) > e:
             return True
@@ -486,16 +486,16 @@ def _human_verified(index: Index, who: int, s: int, e: int, same_rows: list[tupl
 
 
 def _compared_across(index: Index, who: int, s: int, e: int, same_rows: list[tuple[list, list]],
-                     row_identity: list[np.ndarray]) -> bool:
-    """A person compared this identity before the moment with this identity after it and said "same": one
-    side of the answer lies wholly before the moment, the other wholly after, and both carry the identity.
+                     row_linked_track: list[np.ndarray]) -> bool:
+    """A person compared this linked track before the moment with this linked track after it and said "same": one
+    side of the answer lies wholly before the moment, the other wholly after, and both carry the linked track.
     That is the swap question's own answer (reference before, candidate after), and a re-identification across
-    the moment; an answer about detections spread over one single-camera piece is not such a comparison."""
+    the moment; an answer about detections spread over one single-camera tracklet is not such a comparison."""
     for first, second in same_rows:
         sides = []
         for rows in (first, second):
             sides.append([int(index.scene.cameras[camera_index].t[row]) for camera_index, row in rows
-                          if row_identity[camera_index][row] == who])
+                          if row_linked_track[camera_index][row] == who])
         before, after = sides
         # The moment is the steps from instant s to instant e: a detection AT s is still "before", one at e "after".
         if before and after and ((max(before) <= s and min(after) >= e) or (max(after) <= s and min(before) >= e)):
@@ -504,27 +504,27 @@ def _compared_across(index: Index, who: int, s: int, e: int, same_rows: list[tup
 
 
 def human_verified(index: Index, entry: dict, same_rows: list[tuple[list, list]],
-                   row_identity: list[np.ndarray]) -> list[int]:
-    """The identities of a moment that a person's "same" holds together across it (empty: nobody answered).
+                   row_linked_track: list[np.ndarray]) -> list[int]:
+    """The linked tracks of a moment that a person's "same" holds together across it (empty: nobody answered).
 
-    One identity that a person compared before and after the moment is enough to settle it (module
+    One linked track that a person compared before and after the moment is enough to settle it (module
     docstring): the two tracks did not exchange people if one of them kept its person. As before, the moment
     is also settled when every party is spanned by some "same" of a person (``_human_verified``): both
-    identities of a crossing, the survivor of an ending (the track that ended has no "after")."""
+    linked tracks of a crossing, the survivor of an ending (the track that ended has no "after")."""
     s, e = entry["t"]
     parties = [entry["a"]] if entry["kind"] == "ending" else [entry["a"], entry["b"]]
-    compared = [who for who in parties if _compared_across(index, who, s, e, same_rows, row_identity)]
+    compared = [who for who in parties if _compared_across(index, who, s, e, same_rows, row_linked_track)]
     if compared:
         return compared
-    spanned = [who for who in parties if _human_verified(index, who, s, e, same_rows, row_identity)]
+    spanned = [who for who in parties if _human_verified(index, who, s, e, same_rows, row_linked_track)]
     return spanned if len(spanned) == len(parties) and entry["kind"] != "exchange" else []
 
 
 def _keys(index: Index, who: int, lo: int, hi: int, *, nearest_to: int, count: int = 3,
           prefer: list[int] | None = None, clear: dict | None = None, reach: int = 40) -> list[str]:
-    """Up to ``count`` detections of an identity in [lo, hi], one per camera, nearest to ``nearest_to``;
+    """Up to ``count`` detections of a linked track in [lo, hi], one per camera, nearest to ``nearest_to``;
     cameras in ``prefer`` first, then larger boxes. With ``clear`` (the clear-view rule) each is exchanged for
-    the nearest clear view of the same single-camera tracklet within ``reach`` frames (``view_choice``)."""
+    the nearest clear view of the same single-camera raw tracklet within ``reach`` frames (``view_choice``)."""
     from . import view_choice
 
     cams, rows, times = index.rows(who, lo, hi)
@@ -539,7 +539,7 @@ def _keys(index: Index, who: int, lo: int, hi: int, *, nearest_to: int, count: i
         shown = int(rows[pick])
         if clear is not None:
             near = mine[np.abs(times[mine] - times[pick]) <= reach]
-            pool = rows[near][camera.tracklet[rows[near]] == camera.tracklet[shown]]
+            pool = rows[near][camera.raw_tracklet[rows[near]] == camera.raw_tracklet[shown]]
             dataset = index.scene.workspace.dataset.cameras[camera.camera]
             shown = view_choice.clearer(camera, shown, pool, (int(dataset.width), int(dataset.height)),
                                         index.scene.joint_peak, clear, t=nearest_to)
@@ -551,22 +551,22 @@ def evaluate(index: Index, moment: dict, recipe: dict, embeddings=None) -> dict:
     """Cues and verdict for one moment {"kind", "a", "b", "t": (s, e)}."""
     a, b = moment["a"], moment["b"]
     s, e = moment["t"]
-    tracklet = cue_tracklet(index, a, b, s, e)
+    raw_tracklet = cue_raw_tracklet(index, a, b, s, e)
     cues = {"heading": cue_heading(index, a, b, s, e), "body": cue_body(index, a, b, s, e),
-            "appearance": cue_appearance(index, embeddings, a, b, s, e), "tracklet": tracklet}
+            "appearance": cue_appearance(index, embeddings, a, b, s, e), "tracklet": raw_tracklet}
     verdict = judge(cues, recipe, exchange=moment["kind"] == "exchange")
     return {"kind": moment["kind"], "a": a, "b": b, "t": [int(s), int(e)],
             "min_distance_m": moment.get("min_distance_m"), "continuity_margin_m": moment.get("margin_m"),
             "cues": {"heading_mps": _round(cues["heading"]), "body": _round(cues["body"]),
                      "appearance": _round(cues["appearance"]),
-                     "tracklets_contradicting": tracklet["contradict"], "tracklets_agreeing": tracklet["agree"],
-                     "cameras_separated": tracklet["cameras_separated"],
-                     "contradicting_tracklets": tracklet["contradicting"]},
+                     "tracklets_contradicting": raw_tracklet["contradict"], "tracklets_agreeing": raw_tracklet["agree"],
+                     "cameras_separated": raw_tracklet["cameras_separated"],
+                     "contradicting_tracklets": raw_tracklet["contradicting"]},
             **verdict}
 
 
 def moments(index: Index, total: int, recipe: dict) -> tuple[list[dict], dict]:
-    """Every moment at which two identities could have exchanged people, and what was skipped."""
+    """Every moment at which two linked tracks could have exchanged people, and what was skipped."""
     found, duplicates = [], set()
     pairs = candidate_pairs(index, recipe["radius_m"])
     for a, b in pairs:
@@ -582,7 +582,7 @@ def moments(index: Index, total: int, recipe: dict) -> tuple[list[dict], dict]:
 
 
 def appearance_rows(index: Index, wanted: list[dict], *, per_window: int = 6, min_height: float = 48.0) -> dict[int, np.ndarray]:
-    """Detections whose appearance the moments need: for both identities, before and after, up to
+    """Detections whose appearance the moments need: for both linked tracks, before and after, up to
     ``per_window`` evenly spaced detections per camera with a box at least ``min_height`` px tall."""
     rows_of: dict[int, list] = {}
     for moment in wanted:
@@ -600,21 +600,21 @@ def appearance_rows(index: Index, wanted: list[dict], *, per_window: int = 6, mi
     return {camera: np.unique(np.concatenate(parts)) for camera, parts in rows_of.items() if parts}
 
 
-def check(scene: Scene, row_identity: list[np.ndarray], tr_identity: np.ndarray, tr_t: np.ndarray,
+def check(scene: Scene, row_linked_track: list[np.ndarray], tr_linked_track: np.ndarray, tr_t: np.ndarray,
           tr_root: np.ndarray, tr_xyz: np.ndarray, recipe: dict, *, embeddings=None,
           same_rows: list[tuple[list, list]] | None = None, embed=None, embed_all: bool = False,
           images: tuple[dict, dict] | None = None) -> dict:
     """Find and test every moment at which two tracks could have exchanged people.
 
-    ``scene`` must carry the single-camera tracker's own tracklets (not pieces cut by the 3D tracker).
+    ``scene`` must carry the single-camera tracker's own raw tracklets (not tracklets cut by the 3D tracker).
     ``embed(rows per camera index) -> embeddings`` (``appearance.embedder``) adds the appearance cue: it is
     asked only for the detections around moments the other cues did not verify (all moments with
     ``embed_all``).
-    Returns {"entries": [...], "summary": {...}}; an entry has the two identities, the sync span, the cue
+    Returns {"entries": [...], "summary": {...}}; an entry has the two linked tracks, the sync span, the cue
     values, the verdict and, unless verified, the detection keys a reviewer needs.
     """
     window = int(recipe["window_frames"])
-    index = Index.build(scene, row_identity, tr_identity, tr_t, tr_root, tr_xyz, window=window)
+    index = Index.build(scene, row_linked_track, tr_linked_track, tr_t, tr_root, tr_xyz, window=window)
     found, skipped = moments(index, scene.T, recipe)
     if embed is not None and embeddings is None:
         first = [evaluate(index, moment, recipe, None) for moment in found]
@@ -629,16 +629,16 @@ def check(scene: Scene, row_identity: list[np.ndarray], tr_identity: np.ndarray,
         a, b = entry["a"], entry["b"]
         s, e = entry["t"]
         if entry["status"] != "verified" and same_rows:
-            held = human_verified(index, entry, same_rows, row_identity)
+            held = human_verified(index, entry, same_rows, row_linked_track)
             if held:
                 # What the cues said stays in the entry (``machine_status``, the cue lists): a person answered.
                 entry.update(machine_status=entry["status"], status="verified", human_same=held,
                              stay_cues=entry["stay_cues"] + ["human"])
         if entry["status"] != "verified":
-            # Reviewer evidence: the reference is identity a just before; candidates are a and b just after.
+            # Reviewer evidence: the reference is linked track a just before; candidates are a and b just after.
             prefer = [index.scene.camera_index(c["camera"]) for c in entry["cues"]["contradicting_tracklets"]]
             # The question is recognised by the frames nearest to the moment (``anchor_keys``); what is shown
-            # are clearer frames of the same tracklets (``images``: the choice recipe and the clear-view rule).
+            # are clearer frames of the same raw tracklets (``images``: the choice recipe and the clear-view rule).
             anchor = _keys(index, a, s - window, s - 1, nearest_to=s - 1, prefer=prefer)
             clear = None
             if images is not None and anchor:

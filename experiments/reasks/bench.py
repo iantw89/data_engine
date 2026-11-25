@@ -170,7 +170,7 @@ def row_identity(solved) -> list[np.ndarray]:
     for camera in solved.scene.cameras:
         component = solved.labels.label[camera.index]
         out.append(np.where((component >= 0) & multi[np.clip(component, 0, None)],
-                            solved.identity_of_label[np.clip(component, 0, None)], -1).astype(np.int32))
+                            solved.linked_track_of_label[np.clip(component, 0, None)], -1).astype(np.int32))
     return out
 
 
@@ -209,7 +209,7 @@ def dump(bench: SimpleNamespace, result: SimpleNamespace, path: Path) -> dict:
     solved = result.solved
     blocked = [entry for entry in solved.association.solution.blocked if entry.get("source") == "human"]
     out = {"label": [np.asarray(label) for label in solved.labels.label],
-           "identity_of_label": np.asarray(solved.identity_of_label),
+           "identity_of_label": np.asarray(solved.linked_track_of_label),
            "multi": multi_camera(solved.scene, solved.labels),
            "unknowns": result.unknowns, "swap_summary": result.swaps["summary"],
            "swap_entries": [{k: entry.get(k) for k in ("kind", "status", "a", "b", "t", "machine_status", "human_same",

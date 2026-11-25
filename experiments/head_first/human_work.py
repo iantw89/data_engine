@@ -58,7 +58,7 @@ class StakeFinder:
             out = np.full(len(self.table["t"]), -1, np.int64)
             for camera in self.scene.cameras:
                 sel = np.flatnonzero(self.table["cam"] == camera.index)
-                out[sel] = camera.tracklet[self.table["row"][sel]]
+                out[sel] = camera.raw_tracklet[self.table["row"][sel]]
             self._tracklet = out
         return self._tracklet
 

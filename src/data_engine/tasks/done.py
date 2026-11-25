@@ -15,8 +15,8 @@ applied or not). Owner, 2026-11-24: a person is done when it is
 ``covered``   its timeline has no gap longer than ``gap_s`` that nothing explains. Until the solve gives each gap
               its reason (left the calibrated space, not visible), every such gap is open. *Estimate*: the share of
               its span (first to last instant) outside open gaps (a shorter gap is a brief miss, not missing).
-``solved``    the last solve has it as one identity (no join waits for a round). *Estimate*: the share of its
-              clear views in its largest identity - what the solve labels as this person already.
+``solved``    the last solve has it as one linked track (no join waits for a round). *Estimate*: the share of its
+              clear views in its largest linked track - what the solve labels as this person already.
 
 ``whole``     it is seen from the start of the recording to its end (within ``gap_s``). Owner, 2026-11-24: someone
               who leaves the cameras' view (another room) and comes back minutes later - perhaps in other clothes -
@@ -27,7 +27,7 @@ applied or not). Owner, 2026-11-24: a person is done when it is
 ``done`` = all five. A person that passes the first four but not ``whole`` is *settled within its time*
 (``status`` "settled_in_span"): nothing is open between its first and last instant, but whether it is also
 someone seen before or after is not known. ``ranges`` tells, along its timeline, which stretches are settled (a
-track no question is about, in the identity the solve has as this person) and which are open or gaps;
+track no question is about, in the linked track the solve has as this person) and which are open or gaps;
 ``settled`` merges the settled stretches across brief misses. The *estimated completeness* of a person is the
 product of the complete, pure and covered estimates (a round makes ``solved`` true by itself; ``whole`` is not
 a matter of being right). Over a recording: the share of clear views in done people, in people settled within

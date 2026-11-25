@@ -111,7 +111,7 @@ def evaluate(scene, reference, solved) -> dict:
         lab = solved.labels.label[camera.index]
         in_track = (lab >= 0) & multi[np.clip(lab, 0, None)]
         components.append(np.where(in_track, lab, -1))
-        identities.append(np.where(in_track, solved.identity_of_label[np.clip(lab, 0, None)], -1))
+        identities.append(np.where(in_track, solved.linked_track_of_label[np.clip(lab, 0, None)], -1))
     by_component = evaluation.score(scene, reference, components)
     by_identity = evaluation.score(scene, reference, identities)
     pairs = evaluation.cross_camera_pairs(scene, reference, components)

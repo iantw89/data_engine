@@ -1,4 +1,4 @@
-"""Identity across time: link components that are the same person before and after a gap.
+"""Linking across time: link components that are the same person before and after a gap.
 
 A component is one person observed continuously (by any mix of cameras). When a person is
 lost by every camera - occluded, out of view - a new component starts when they are seen
@@ -13,7 +13,7 @@ again. Linking uses physics before appearance:
   from every other open end, so the pass is repeated until nothing changes - the same
   elimination recursion as in association.
 
-Everything else is left open and reported with its remaining candidates. No identity is
+Everything else is left open and reported with its remaining candidates. No linked track is
 assigned by default and "new person" is never assumed.
 """
 
@@ -87,11 +87,11 @@ def measured_apart(first: tuple[np.ndarray, np.ndarray], second: tuple[np.ndarra
 
 @dataclass
 class Links:
-    identity: np.ndarray  # (n_labels,) identity id per component (dense, by first appearance)
+    linked_track: np.ndarray  # (n_labels,) linked track id per component (dense, by first appearance)
     accepted: list[dict]
     open_ends: list[dict] = field(default_factory=list)  # unexplained starts/ends with candidates
     # Human "same" answers that were NOT applied, because together with the links already made they would put
-    # two tracks that are measured at the same time in different places into one identity:
+    # two tracks that are measured at the same time in different places into one linked track:
     # {"from", "to" (the components the answer joins), "x", "y" (the two tracks apart), "seconds", "distance_m",
     # "t", "span_t"}. One person cannot be in two places; which track is wrong is a question, not a guess.
     # Also held, as {"from", "to", "kind": "different"}: a "same" between tracks of which a person said, about
@@ -111,7 +111,7 @@ def link_components(summaries: list[ComponentSummary | None], recipe: dict, *, T
     """``keep``: links accepted by an earlier call on less information (records with "from", "to"); they are
     applied first, with their original record, so that more information only adds links.
 
-    A human link is applied unless it would make one identity of two tracks that are measured apart at the
+    A human link is applied unless it would make one linked track of two tracks that are measured apart at the
     same time (``Links.conflicts``; needs ``frames``). ``together``: pairs of components a person confirmed as
     one person on images of that very time - one person tracked twice with positions that disagree."""
     temporal = recipe["temporal"]
@@ -197,7 +197,7 @@ def link_components(summaries: list[ComponentSummary | None], recipe: dict, *, T
                                        for x in chain(a) for y in chain(b))
 
     # A person's answer joins whatever it names - also a track with too few 3D positions to be linked by motion.
-    # Such a track takes no part in the machine's linking below, but it belongs to the identity.
+    # Such a track takes no part in the machine's linking below, but it belongs to the linked track.
     for label in sorted({int(label) for pair in list(must_link) + [pair[:2] for pair in machine_link] for label in pair}):
         if label not in chains and 0 <= label < n and summaries[label] is not None and find(label) == label:
             chains[label] = [summaries[label]]
@@ -359,26 +359,26 @@ def link_components(summaries: list[ComponentSummary | None], recipe: dict, *, T
     first_seen: dict[int, int] = {}
     for summary in sorted((s for s in summaries if s is not None), key=lambda s: s.t_first):
         first_seen.setdefault(int(roots[summary.label]), len(first_seen))
-    identity = np.array([first_seen.get(int(r), -1) for r in roots], dtype=np.int32)
-    return Links(identity, accepted, open_ends, conflicts, machine_held)
+    linked_track = np.array([first_seen.get(int(r), -1) for r in roots], dtype=np.int32)
+    return Links(linked_track, accepted, open_ends, conflicts, machine_held)
 
 
-def links_between_identities(identity: np.ndarray, t: np.ndarray, rows: np.ndarray, root: np.ndarray,
+def links_between_linked_tracks(linked_track: np.ndarray, t: np.ndarray, rows: np.ndarray, root: np.ndarray,
                              recovered: dict, recipe: dict, *, T: int) -> list[dict]:
-    """Which identities would the linking rule join once the recovered positions are known?
+    """Which linked tracks would the linking rule join once the recovered positions are known?
 
-    The rule is run on whole identities (each as one track), with the measured positions and again with the
+    The rule is run on whole linked tracks (each as one track), with the measured positions and again with the
     recovered ones added (``recovered``: ``identity``, ``t``, ``root``); returned are the links only the
-    second run accepts, as {"from", "to", "gap_s", "distance_m", "source"} with identity ids. This is the
-    recover stage's cheap test of whether asking the solve to decide identity again can change anything; the
+    second run accepts, as {"from", "to", "gap_s", "distance_m", "source"} with linked track ids. This is the
+    recover stage's cheap test of whether asking the solve to decide the linked tracks again can change anything; the
     solve itself links components and knows the human constraints, so it has the last word.
     """
-    ids = np.unique(identity[identity >= 0])
+    ids = np.unique(linked_track[linked_track >= 0])
     index = {int(who): position for position, who in enumerate(ids)}
-    use = identity >= 0
+    use = linked_track >= 0
 
     def run(with_recovered: bool) -> set[tuple[int, int]]:
-        label = np.array([index[int(who)] for who in identity[use]], np.int64)
+        label = np.array([index[int(who)] for who in linked_track[use]], np.int64)
         times, members, roots = t[use].astype(np.int64), rows[use], root[use].astype(np.float64)
         if with_recovered:
             known = np.array([int(who) in index for who in recovered["identity"]], bool)

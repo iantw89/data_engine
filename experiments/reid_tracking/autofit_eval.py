@@ -140,11 +140,11 @@ def score_all() -> list[dict]:
             # C: tracklets cut wherever the Autofit id changes
             pieces = mixed = impure = cuts = 0
             for camera in scene.cameras:
-                use = (camera.tracklet >= 0) & (raw[camera.index] >= 0) & window(camera, scope)
-                key = camera.tracklet[use].astype(np.int64) * 100_000 + raw[camera.index][use]
+                use = (camera.raw_tracklet >= 0) & (raw[camera.index] >= 0) & window(camera, scope)
+                key = camera.raw_tracklet[use].astype(np.int64) * 100_000 + raw[camera.index][use]
                 person = reference.person[camera.index][use]
                 pieces += len(np.unique(key))
-                cuts += len(np.unique(key)) - len(np.unique(camera.tracklet[use]))
+                cuts += len(np.unique(key)) - len(np.unique(camera.raw_tracklet[use]))
                 order = np.argsort(key, kind="stable")
                 key, person = key[order], person[order]
                 for block in np.split(person, np.flatnonzero(np.diff(key)) + 1):

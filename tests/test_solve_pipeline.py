@@ -2,7 +2,7 @@
 
 Covers 3D quality (inch-level, NaN where unmeasured, nothing invented for single-camera frames),
 human constraints (``Constraints``), the 3D-first refinement (merge_colocated / projection_attach),
-and identity linking across a gap. Ground truth comes from the simulation.
+and linking across a gap. Ground truth comes from the simulation.
 """
 
 import numpy as np
@@ -37,9 +37,9 @@ def label_of(solved, sim, pid, cam, t):
 
 
 def ground_truth_labels(sim):
-    """Labels = simulated person, atoms = tracklets (bypasses association to set up recover.py cases exactly)."""
+    """Labels = simulated person, atoms = raw tracklets (bypasses association to set up recover.py cases exactly)."""
     label = [np.where(c.kept, sim.gt[c.index], -1).astype(np.int32) for c in sim.scene.cameras]
-    atom = [c.tracklet.copy() for c in sim.scene.cameras]
+    atom = [c.raw_tracklet.copy() for c in sim.scene.cameras]
     return recover.Labels(label, atom)
 
 
@@ -143,7 +143,7 @@ def test_different_keeps_two_detections_the_machine_would_merge_apart():
         assert not ({0, 1} <= component), "no component may hold both atoms of the cannot-link pair"
 
 
-def test_same_joins_pieces_the_machine_left_apart():
+def test_same_joins_tracklets_the_machine_left_apart():
     sim = SceneBuilder(T, seed=1)
     p = sim.add_person(stationary((-100, -50), T))
     sim.see(p, ["0"]), sim.see(p, ["1"], 10, 16)  # only 6 shared frames: below the 10-sample minimum
@@ -222,19 +222,19 @@ def test_not_person_rows_are_not_re_attached_by_projection():
     assert (solved.labels.label[3][rows] == -1).all()
 
 
-def test_human_cuts_split_a_tracklet_in_solve():
+def test_human_cuts_split_a_raw_tracklet_in_solve():
     n = 120
     sim = SceneBuilder(n, seed=1)
     p = sim.add_person(stationary((-100, -50), n))
     q = sim.add_person(stationary((150, 0), n, phase0=2))
     sim.see(p, ["1", "2"]), sim.see(q, ["3", "5"])
     sim.see(p, ["0"], 0, 60), sim.see(q, ["0"], 60, n)
-    sim.tracklet("0", [(p, 0, 60), (q, 60, n)])
+    sim.raw_tracklet("0", [(p, 0, 60), (q, 60, n)])
     scene = sim.build()
-    tracklet = scene.tracklet_of(p, "0")
-    solved = solve(scene.scene, RECIPE, constraints=Constraints(cuts={tracklet: [3]}), **quiet)
+    raw_tracklet = scene.raw_tracklet_of(p, "0")
+    solved = solve(scene.scene, RECIPE, constraints=Constraints(cuts={raw_tracklet: [3]}), **quiet)
     assert_pure(scene, solved.labels.label)
-    assert solved.association.atoms.count == len(scene.tracklet_ids) + 1
+    assert solved.association.atoms.count == len(scene.raw_tracklet_ids) + 1
     assert scene.report(solved.labels.label)["fragments"] == {0: 1, 1: 1}
 
 
@@ -352,8 +352,8 @@ def test_projection_attach_refuses_when_two_people_projections_both_match():
     assert (labels.label[3] == before).all()
 
 
-def test_projection_attach_never_puts_two_simultaneous_camera_pieces_in_one_person():
-    """P and a near-identical duplicate pose D are both free pieces of camera 0: at most one may join P's view set."""
+def test_projection_attach_never_puts_two_simultaneous_camera_tracklets_in_one_person():
+    """P and a near-identical duplicate pose D are both free tracklets of camera 0: at most one may join P's view set."""
     sim = SceneBuilder(T, seed=1)
     p = sim.add_person(stationary((-100, -50), T))
     d = sim.add_person(stationary((-100, -49), T, phase0=0.1))
@@ -372,10 +372,10 @@ def test_projection_attach_never_puts_two_simultaneous_camera_pieces_in_one_pers
 
 
 def test_full_solve_attaches_short_fragments_that_pairwise_evidence_cannot_link():
-    """Pieces shorter than min_shared_frames (10) cannot be linked pairwise; 3D-first refinement attaches them."""
+    """Tracklets shorter than min_shared_frames (10) cannot be linked pairwise; 3D-first refinement attaches them."""
     sim = SceneBuilder(T, seed=1)
     p = sim.add_person(walking((-100, -50), (50, 50), T))
-    sim.see(p, ["0"], fragment=6)  # camera 0 is cut into 6-frame tracklets
+    sim.see(p, ["0"], fragment=6)  # camera 0 is cut into 6-frame raw tracklets
     sim.see(p, ["1", "2", "3"])
     scene = sim.build()
     association = associate(scene.scene, RECIPE)
@@ -386,7 +386,7 @@ def test_full_solve_attaches_short_fragments_that_pairwise_evidence_cannot_link(
     assert sum(e.get("atoms_attached", 0) for e in solved.log) >= 1
 
 
-# --------------------------------------------------------------------------- identity across a gap (end to end)
+# --------------------------------------------------------------------------- linking across a gap (end to end)
 
 
 def gap_scene(second_person=None, gap=(30, 50), n=80):
@@ -401,12 +401,12 @@ def gap_scene(second_person=None, gap=(30, 50), n=80):
     return sim.build(), people
 
 
-def test_person_lost_by_every_camera_for_two_seconds_gets_one_identity():
+def test_person_lost_by_every_camera_for_two_seconds_gets_one_linked_track():
     scene, [p] = gap_scene()
     solved = solve(scene.scene, RECIPE, **quiet)
     first, second = label_of(solved, scene, p, "0", 10), label_of(solved, scene, p, "0", 70)
     assert first != second, "two components: the person was lost in between"
-    assert solved.identity_of_label[first] == solved.identity_of_label[second] >= 0
+    assert solved.linked_track_of_label[first] == solved.linked_track_of_label[second] >= 0
     assert [(l["from"], l["to"], l["source"]) for l in solved.links.accepted] == [
         (first, second, "machine:unique_motion_continuity")]
     assert not solved.links.open_ends
@@ -417,7 +417,7 @@ def test_two_people_within_the_automatic_radius_are_not_linked_across_the_gap():
     solved = solve(scene.scene, RECIPE, **quiet)
     assert_pure(scene, solved.labels.label)
     assert not solved.links.accepted, "four candidates inside 0.75 m: nothing may be linked automatically"
-    ids = {solved.identity_of_label[label_of(solved, scene, pid, "0", t)] for pid in (p, q) for t in (10, 70)}
+    ids = {solved.linked_track_of_label[label_of(solved, scene, pid, "0", t)] for pid in (p, q) for t in (10, 70)}
     assert len(ids) == 4
     starts = [e for e in solved.links.open_ends if e["end"] == "start"]
     assert len(starts) == 2 and all(len(e["candidates"]) == 2 for e in starts)

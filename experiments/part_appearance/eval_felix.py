@@ -89,13 +89,13 @@ class Felix:
         if gate == "shown":
             return np.array([row])
         camera = self.scene.cameras[camera_index]
-        t0, tracklet, atom = int(camera.t[row]), int(camera.tracklet[row]), int(self.atom[camera_index][row])
+        t0, tracklet, atom = int(camera.t[row]), int(camera.raw_tracklet[row]), int(self.atom[camera_index][row])
         if t0 < 0 or tracklet < 0:
             return np.array([row])
         order = self._order[camera_index]
         lo, hi = np.searchsorted(camera.t[order], [t0 - (0 if side == "after" else reach), t0 + (0 if side == "before" else reach) + 1])
         rows = order[lo:hi]
-        rows = rows[(camera.tracklet[rows] == tracklet) & (self.atom[camera_index][rows] == atom)]
+        rows = rows[(camera.raw_tracklet[rows] == tracklet) & (self.atom[camera_index][rows] == atom)]
         quality = link_ranking.view_quality(camera, rows, self.sizes[camera_index], self.scene.joint_peak, 4.0)
         g = GATES[gate]
         if g["border_px"] < 0:
@@ -273,9 +273,9 @@ def continuity() -> None:
         camera = felix.scene.cameras[camera_index]
         crop_rows = np.array([f[1] for f in found])
         out = set(answer.get("unclear") or []) | set(answer.get("not_person") or []) | set(answer.get("mixed") or [])
-        ids = set(int(x) for x in camera.tracklet[crop_rows]) - {-1}
+        ids = set(int(x) for x in camera.raw_tracklet[crop_rows]) - {-1}
         order = felix._order[camera_index]
-        dense = order[np.isin(camera.tracklet[order], sorted(ids))]
+        dense = order[np.isin(camera.raw_tracklet[order], sorted(ids))]
         frames = camera.detections.frame_of_row
 
         def between(i: int, j: int) -> np.ndarray:
@@ -345,11 +345,11 @@ def continuity() -> None:
             camera = felix.scene.cameras[camera_index]
             # score the whole tracklet neighbourhood once, then read the interval's boundaries
             order = felix._order[camera_index]
-            ids = set(int(x) for x in camera.tracklet[rows]) - {-1}
+            ids = set(int(x) for x in camera.raw_tracklet[rows]) - {-1}
             key = (name, camera_index, tuple(sorted(ids)), task)
             if key not in cache:
                 frames = camera.detections.frame_of_row
-                dense = order[np.isin(camera.tracklet[order], sorted(ids))]
+                dense = order[np.isin(camera.raw_tracklet[order], sorted(ids))]
                 total = np.zeros(len(dense))
                 for scorer, weight in zip(used, weights):
                     total = total + weight * np.nan_to_num(change.boundary_scores(scorer, camera_index, dense, 8), nan=0.0)
@@ -375,7 +375,7 @@ def pairs() -> None:
                 if ra is None or rb is None or ra[0] != rb[0] or ra[1] == rb[1]:
                     continue
                 camera = felix.scene.cameras[ra[0]]
-                if camera.tracklet[ra[1]] < 0 or camera.tracklet[ra[1]] != camera.tracklet[rb[1]]:
+                if camera.raw_tracklet[ra[1]] < 0 or camera.raw_tracklet[ra[1]] != camera.raw_tracklet[rb[1]]:
                     continue
                 pair = (ra[0], min(ra[1], rb[1]), max(ra[1], rb[1]))
                 if pair in seen:

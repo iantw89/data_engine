@@ -60,7 +60,7 @@ class Ctx:
         self.T = sc.T
         self.boxes = [c.detections.boxes for c in sc.cameras]
         self.kps = [c.detections.keypoints for c in sc.cameras]
-        self.track = [c.tracklet for c in sc.cameras]
+        self.track = [c.raw_tracklet for c in sc.cameras]
         self.t_of = [c.t for c in sc.cameras]
         with np.load(self.ws.path("evidence", "autofit", "labels.npz")) as d:
             self.raw = [d[f"raw_{c.camera}"] for c in sc.cameras]

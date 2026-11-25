@@ -10,11 +10,11 @@ from data_engine.solve import coverage
 RECIPE_COVERAGE = RECIPE["coverage"]
 
 
-def track(times, start=(0.0, 0.0, 36.0), step=(1.0, 0.0, 0.0), identity=3):
+def track(times, start=(0.0, 0.0, 36.0), step=(1.0, 0.0, 0.0), linked_track=3):
     times = np.asarray(times)
     root = np.asarray(start)[None] + times[:, None] * np.asarray(step)[None]
     xyz = np.repeat(root[:, None, :], 17, axis=1) + np.arange(17)[None, :, None] * 0.5
-    return np.full(len(times), identity), times, root.astype(np.float32), xyz.astype(np.float32)
+    return np.full(len(times), linked_track), times, root.astype(np.float32), xyz.astype(np.float32)
 
 
 def test_missing_instants_inside_and_just_beyond_a_track():
@@ -112,10 +112,10 @@ def test_missing_inside_tracks_counts_only_between_first_and_last_position():
 
 def test_a_recovered_pose_becomes_the_hint_for_its_neighbours():
     """What the recursion relies on: adding a position moves the reach."""
-    identity, t, root, xyz = track([10])
-    presence = coverage.build_presence(identity, t, root, xyz)
+    linked_track, t, root, xyz = track([10])
+    presence = coverage.build_presence(linked_track, t, root, xyz)
     assert coverage.make_hint(presence, 3, 45, reach=30) is None  # 35 frames away: out of reach
-    identity, t, root, xyz = track([10, 40])  # a pass recovered t=40
-    presence = coverage.build_presence(identity, t, root, xyz)
+    linked_track, t, root, xyz = track([10, 40])  # a pass recovered t=40
+    presence = coverage.build_presence(linked_track, t, root, xyz)
     hint = coverage.make_hint(presence, 3, 45, reach=30)
     assert hint is not None and hint.distance == 5 and coverage.HINT_KINDS[hint.kind] == "held_from_before"

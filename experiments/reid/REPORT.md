@@ -7,14 +7,14 @@ in this folder. Embeddings: `C:\data_engine_data\_scratch\reid\{golden_osnet,gol
 = the last 300 s; thresholds chosen on train and frozen.
 
 **Verdict.** Not safe to decide anything automatically on this footage. Useful for ranking
-the candidates shown to a human in "identity across a gap" questions.
+the candidates shown to a human in "linking across a gap" questions.
 
 | Use case | OSNet x1_0 (Market-1501) rank-1 | fast-reid SBS R50-NL (MSMT17) rank-1 |
 |---|---|---|
-| Identity across a gap, multi-camera gallery | 61% | 76% |
-| Identity across a gap, same-camera gallery | 78% | 87% (held-out 90%) |
+| Linking across a gap, multi-camera gallery | 61% | 76% |
+| Linking across a gap, same-camera gallery | 78% | 87% (held-out 90%) |
 | Rival tie-break across cameras (median 10 candidates) | 44% | 63% |
-| Single-camera pieces | 43% | 70% (30 cases) |
+| Single-camera tracklets | 43% | 70% (30 cases) |
 
 Frozen "zero wrong on train" rules, fast-reid, held-out:
 

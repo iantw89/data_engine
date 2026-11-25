@@ -70,7 +70,7 @@ export async function renderRunner(root, id) {
   const chips = h('div', { class: 'chips', 'aria-live': 'polite' });
   const stage = h('div', { class: 'task-stage' });
   const keybar = h('div', { class: 'keybar', 'aria-label': tr('runner.keysAria') });
-  // Time slider: all images move together, each along the single-camera tracklet of its person.
+  // Time slider: all images move together, each along the raw tracklet of its person.
   const SHIFT_MAX = 100;
   const shiftInput = h('input', { type: 'range', min: -SHIFT_MAX, max: SHIFT_MAX, step: 1, value: 0, id: 'time-shift',
     'aria-label': tr('runner.shift.aria'), oninput: () => setShift(Number(shiftInput.value)), onchange: () => shiftInput.blur() });
@@ -227,7 +227,7 @@ export async function renderRunner(root, id) {
   // ---------------------------------------------------------------- show a task
   function show(task, restoreAnswer) {
     ctx.current = task; ctx.figures.clear(); closeLightbox();
-    // The slider follows tracklets: offered where an image shows a detection (not for frame pickers).
+    // The slider follows raw tracklets: offered where an image shows a detection (not for frame pickers).
     shiftBox.hidden = false; setShift(0);
     shiftBox.hidden = task.ui === 'frame_picker' || !allPanels(task).some((p) => (p.highlight || []).length);
     const builder = BUILDERS[task.ui] || buildUnknown;
@@ -544,8 +544,8 @@ export function panelFigure(ctx, panel, o = {}) {
   }
   fig.setFull = (value) => { if (value === full) return; full = value; roomBtn.setAttribute('aria-pressed', String(full)); fig.classList.toggle('room', full); load(); };
   if (full) fig.classList.add('room');
-  // Time slider: this image ``k`` steps (0.1 s) earlier or later, following the single-camera tracklet of the
-  // panel's detection. Where the tracklet has no detection the frame is shown at the spot it is tracked
+  // Time slider: this image ``k`` steps (0.1 s) earlier or later, following the raw tracklet of the
+  // panel's detection. Where the raw tracklet has no detection the frame is shown at the spot it is tracked
   // nearest in time, without a skeleton, and marked "not tracked".
   fig.setShift = async (k, quick = false) => {
     shift = k;

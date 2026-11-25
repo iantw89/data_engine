@@ -1,7 +1,7 @@
 """Appearance re-identification (ReID): embedding extraction plus pure helpers and a decision rule.
 
 Embeddings are advisory evidence for unknowns the geometry cannot decide (identity across a gap,
-rival tie-breaks). Nothing here changes identities by itself; ``decide_best`` is the calibrated
+rival tie-breaks). Nothing here changes linked tracks by itself; ``decide_best`` is the calibrated
 accept rule the experiments in ``experiments/reid`` evaluate against the golden reference.
 
 Model: official OSNet x1_0 (Market-1501) from deep-person-reid, loaded with plain torch from a

@@ -61,7 +61,7 @@ def tracklet_audit(ctx, sol, maj, ix, near_m=1.5):
     res = Counter()
     examples = []
     for c in ctx.scene.cameras:
-        ident, trk, t = sol.ident[c.index], c.tracklet, c.t
+        ident, trk, t = sol.ident[c.index], c.raw_tracklet, c.t
         rows = np.flatnonzero((trk >= 0) & (ident >= 0) & (t >= 0))
         order = rows[np.lexsort((t[rows], trk[rows]))]
         starts = np.flatnonzero(np.concatenate(([True], trk[order][1:] != trk[order][:-1])))

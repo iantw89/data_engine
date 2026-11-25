@@ -38,7 +38,7 @@ def test_a_track_that_others_could_still_be_is_not_complete(workspace):
     assert 0 < complete["estimate"] < 1 and not person.done
 
 
-def test_a_person_with_every_piece_decided_and_nothing_open_is_done_but_for_the_solve(workspace):
+def test_a_person_with_every_tracklet_decided_and_nothing_open_is_done_but_for_the_solve(workspace):
     index = cluster.load_index(workspace)
     join_p(workspace, index)
     person, found = person_of(workspace, P10)

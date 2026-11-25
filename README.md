@@ -10,7 +10,7 @@ and repeats until nothing is unknown.
 provide data ─► ingest ─► 2D detection ─► calibration check ─► time alignment ─► 2D tracklets ─► Autofit 3D tracking
                                                                                      │
         ┌────────────────────────────── every round ───────────────────────────────┐ │
-        │  3D association + identity + swap check ─► coverage recovery ─► human     │◄┘
+        │  3D association + linking + swap check ─► coverage recovery ─► human      │◄┘
         │            ▲                              tasks ─► answers ─► constraints │
         │            └──────────────────────────────────────────────────────────┘   │
         └────────────────────────────────────────────────────────────────────────────┘
@@ -49,15 +49,15 @@ After answering, press **Run next round** (or `data-engine run <dataset>` again)
 
 **Which questions are open.** Each task type has a budget of open questions, largest label volume first;
 what does not fit waits in the ledger and opens as the queue empties. The dashboard ("Settled people") shows
-how far the clear views of people seen by two or more cameras lie in settled identities, at the last solve and
+how far the clear views of people seen by two or more cameras lie in settled linked tracks, at the last solve and
 now, and how many people the tracks could be (a range estimated from the tracks; nobody enters a number). A cross-camera match whose only candidate has strong pose evidence
 opens with that candidate pre-selected as "same" and says why: check the images and press
 Enter, or change the answer.
 
 In a task, the **Time** slider (keys `,` `.` one step of 0.1 s, `<` `>` one second, `;` back) moves
-every image earlier or later, up to 10 s, each along the single-camera tracklet of its person:
+every image earlier or later, up to 10 s, each along the raw tracklet of its person:
 what happened before and after the moment in question, e.g. someone walking into or out of an
-occlusion. Where the tracklet has no detection the frame is shown at the spot it is tracked
+occlusion. Where the raw tracklet has no detection the frame is shown at the spot it is tracked
 nearest in time, without a skeleton, marked "not tracked". The slider only changes what is shown;
 answers are about the images of the moment itself.
 
@@ -179,7 +179,7 @@ Every stage reports the **complete set of things it could not decide** (the *unk
 ledger*). A dataset is complete when no unknown is open: each one is resolved by a machine
 rule, resolved by a human answer, or explicitly marked *undeterminable* (occluded, out of
 view, too little evidence to measure). One machine rule rests on the reviewers' own answers:
-after 60 triage answers "a person" in a row on a recording, single-camera pieces are closed
+after 60 triage answers "a person" in a row on a recording, single-camera tracklets are closed
 as "a person seen by one camera, identity unknown" - recorded as `machine:triage_rule`, never
 as a human answer; a tenth stays asked as an audit, and an audit answered anything else
 suspends the rule and re-opens what it closed (shown as an alert on the dashboard). The engine never interpolates, extrapolates or

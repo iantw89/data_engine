@@ -60,7 +60,7 @@ def make_workspace(tmp_path: Path, *, drift: bool = False, name: str = "unit_202
         dataset.cameras[camera] = Camera(camera, str(index), 2048, 1536, 10.0, [Part(f"{camera}.mp4", 0, NATIVE_FRAMES)])
     dataset.save(root / "dataset.json")
 
-    kept, identity, atom, source = {}, {}, {}, {}
+    kept, linked_track, atom, source = {}, {}, {}, {}
     for camera in CAMERAS:
         rows = 2 * NATIVE_FRAMES
         (root / "detections/raw" / camera).mkdir(parents=True, exist_ok=True)
@@ -91,7 +91,7 @@ def make_workspace(tmp_path: Path, *, drift: bool = False, name: str = "unit_202
                 src[a] = 4 if at[a] < 0 else 1
                 if f < 4:
                     k[b] = False
-        kept[camera], identity[camera], atom[camera], source[camera] = k, ident, at, src
+        kept[camera], linked_track[camera], atom[camera], source[camera] = k, ident, at, src
         np.savez_compressed(root / "tracklets" / f"{camera}.npz", kept=k, tracklet=np.full(rows, -1, np.int32),
                             tracker=np.full(rows, -1, np.int32))
 
@@ -117,11 +117,11 @@ def make_workspace(tmp_path: Path, *, drift: bool = False, name: str = "unit_202
         "stage": "detect", "config": {"detect": {"imgsz": 1280}}, "code": NO_COMMIT,
         "inputs": {"yolo_onnx": "yolo.onnx", "yolo_sha256": "y" * 64, "dataset_json_sha256": "ignored"}}), encoding="utf-8")
 
-    # solution: identity 0 = person A seen by all cameras at every frame; person B has no identity
+    # solution: linked track 0 = person A seen by all cameras at every frame; person B has no linked track
     arrays = {"cameras": np.array(CAMERAS), "component_identity": np.array([0], np.int32)}
     for camera in CAMERAS:
-        arrays[f"identity_{camera}"] = identity[camera]
-        arrays[f"component_{camera}"] = np.where(identity[camera] >= 0, 0, -1).astype(np.int32)
+        arrays[f"identity_{camera}"] = linked_track[camera]
+        arrays[f"component_{camera}"] = np.where(linked_track[camera] >= 0, 0, -1).astype(np.int32)
         arrays[f"atom_{camera}"] = atom[camera]
         arrays[f"source_{camera}"] = source[camera]
     np.savez_compressed(root / "rounds/r001/solution.npz", **arrays)
@@ -266,24 +266,24 @@ def test_drifting_alignment_is_rederived_from_the_sync_table(tmp_path):
 # --------------------------------------------------------------------------- tracklet ids
 
 
-def test_raw_tracklet_ids_pieces_runs_and_singles():
+def test_tracklet_ids_per_row_tracklets_runs_and_singles():
     frame = np.array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9], np.int64)
     atom = np.array([4, 4, -1, -1, -1, -1, -1, -1, 7, -1], np.int64)
-    identity = np.array([0, 0, 2, 2, 2, 2, 3, 3, 3, -1], np.int64)
+    linked_track = np.array([0, 0, 2, 2, 2, 2, 3, 3, 3, -1], np.int64)
     kept = np.ones(10, bool)
     kept[5] = False
-    ids, stats = pm.raw_tracklet_ids(frame, kept, atom, identity)
+    ids, stats = pm.tracklet_ids_per_row(frame, kept, atom, linked_track)
     assert ids[0] == ids[1] == 4 and ids[8] == 7 and ids[5] == -1
-    assert ids[2] == ids[3] == ids[4] and ids[2] > 7  # one run of identity 2 (frame 5 not kept; broken run is fine)
-    assert ids[6] == ids[7] != ids[2]  # identity 3, frames 6-7 consecutive
+    assert ids[2] == ids[3] == ids[4] and ids[2] > 7  # one run of linked track 2 (frame 5 not kept; broken run is fine)
+    assert ids[6] == ids[7] != ids[2]  # linked track 3, frames 6-7 consecutive
     assert ids[9] not in (ids[2], ids[6]) and ids[9] > 7
     assert stats["identity_runs"] == 2 and stats["single_detections"] == 1
     assert len(set(ids[ids >= 0])) == len(set(ids[ids >= 0].tolist()))
 
 
-def test_duplicate_row_of_a_piece_in_one_frame_is_split():
+def test_duplicate_row_of_a_tracklet_in_one_frame_is_split():
     frame = np.array([0, 0, 1], np.int64)
-    ids, stats = pm.raw_tracklet_ids(frame, np.ones(3, bool), np.array([1, 1, 1]), np.array([-1, -1, -1]))
+    ids, stats = pm.tracklet_ids_per_row(frame, np.ones(3, bool), np.array([1, 1, 1]), np.array([-1, -1, -1]))
     assert stats["duplicate_in_frame_split"] == 1
     assert len({(int(i), int(f)) for i, f in zip(ids, frame)}) == 3
 
@@ -296,7 +296,7 @@ def test_camera_tracklets_dense_ids_frames_and_values(tmp_path):
     mask = np.zeros(NATIVE_FRAMES, bool)
     mask[[0, 5, 10]] = True
     payload, dense, stats = pm.build_camera_tracklets(
-        "c1", DATASET, detections, solved.kept["c1"], solved.atom["c1"], solved.identity["c1"], mask, (2048, 1536), "pos", "trk")
+        "c1", DATASET, detections, solved.kept["c1"], solved.atom["c1"], solved.linked_track["c1"], mask, (2048, 1536), "pos", "trk")
     assert [f["frame"] for f in payload["frames"]] == [0, 5, 10] and payload["frame_range"] == [0, 10]
     ids = {d["tracklet_id"] for f in payload["frames"] for d in f["detections"]}
     assert ids == set(range(len(ids))) and stats["tracklets"] == len(ids)  # dense, camera-local, from 0
@@ -320,7 +320,7 @@ def test_nonfinite_keypoints_become_absent_joints(tmp_path):
     detections = load_camera(root / "detections/raw", "c0", NATIVE_FRAMES)
     detections.keypoints[0, 3] = np.nan
     payload, _, stats = pm.build_camera_tracklets(
-        "c0", DATASET, detections, solved.kept["c0"], solved.atom["c0"], solved.identity["c0"], None, None, "p", "t")
+        "c0", DATASET, detections, solved.kept["c0"], solved.atom["c0"], solved.linked_track["c0"], None, None, "p", "t")
     assert stats["nonfinite_values"] == 1
     json.dumps(payload, allow_nan=False)
     assert "image_size" not in payload
@@ -570,7 +570,7 @@ def test_drafts_validate_and_publish_into_a_temp_store(drafted, tmp_path):
 
 
 def add_recovered(root: Path, native: np.ndarray, *, t: int = 5, stale: bool = False) -> None:
-    """One recovered position of identity 0 at sync index ``t`` (unmeasured in the fixture), read in c0 and c1.
+    """One recovered position of linked track 0 at sync index ``t`` (unmeasured in the fixture), read in c0 and c1.
 
     The c0 pose is at a place of its own; the c1 pose sits on a raw detection that is already published.
     """
@@ -624,7 +624,7 @@ def test_recovered_positions_and_their_2d_poses_are_published(tmp_path, monkeypa
         assert pm.check_drafts(drafts)["ok"]
 
 
-def test_unassigned_detection_under_a_recovered_pose_takes_the_identity(tmp_path, monkeypatch):
+def test_unassigned_detection_under_a_recovered_pose_takes_the_linked_track(tmp_path, monkeypatch):
     root, _, native = make_workspace(tmp_path)
     monkeypatch.setattr(pm, "code_identity", lambda: dict(GOOD_CODE))
     add_recovered(root, native)
@@ -644,12 +644,12 @@ def test_unassigned_detection_under_a_recovered_pose_takes_the_identity(tmp_path
     assert not [d for d in detections if "/R" in d["source_id"]]
     tracks = json.loads((tmp_path / "adopt/three_d_tracks/tracks.json").read_text(encoding="utf-8"))["tracks"]
     track = next(t for t in tracks if t["track_id"] == 0)
-    # it joins the run of this identity's other detections around it (one tracklet per run of consecutive frames)
+    # it joins the run of this linked track's other detections around it (one tracklet per run of consecutive frames)
     member = next(m for m in track["members"] if m["camera"] == "c1" and m["tracklet_id"] == adopted["tracklet_id"])
     assert member["frame_range"][0] <= frame <= member["frame_range"][1]
 
 
-def test_a_detection_is_not_adopted_when_the_pose_differs_or_two_identities_claim_it():
+def test_a_detection_is_not_adopted_when_the_pose_differs_or_two_linked_tracks_claim_it():
     class Detections:
         boxes = np.array([[100, 100, 200, 400, 0.9]], np.float32)
         keypoints = np.stack([np.linspace(110, 190, 17), np.linspace(110, 390, 17), np.full(17, 0.8)], axis=1)[None]
@@ -657,23 +657,23 @@ def test_a_detection_is_not_adopted_when_the_pose_differs_or_two_identities_clai
         def rows(self, frame):
             return range(0, 1) if frame == 3 else range(0, 0)
 
-    def recovered(identities, shift=0.0):
-        count = len(identities)
+    def recovered(linked_tracks, shift=0.0):
+        count = len(linked_tracks)
         keypoints = np.repeat(Detections.keypoints[None], count, axis=0).astype(np.float64)
         keypoints[..., 0] += shift
-        return {"t": np.zeros(count, np.int64), "identity": np.array(identities), "pose_frame": np.full((count, 1), 3),
+        return {"t": np.zeros(count, np.int64), "identity": np.array(linked_tracks), "pose_frame": np.full((count, 1), 3),
                 "pose_box": np.repeat(np.array([[[100.0, 100, 200, 400]]]), count, axis=0), "pose_keypoints": keypoints}
 
     kept, published, nobody = np.ones(1, bool), np.ones(1, bool), np.array([-1])
-    one = pm.recovered_camera_detections(0, recovered([4]), Detections(), kept, None, published, identity=nobody)
+    one = pm.recovered_camera_detections(0, recovered([4]), Detections(), kept, None, published, linked_track=nobody)
     assert one["adopted_rows"].tolist() == [0] and one["adopted_identity"].tolist() == [4] and not len(one["frame"])
-    identity, atom = pm.adopt(nobody, np.array([9]), one)
-    assert identity.tolist() == [4] and atom.tolist() == [-1]
-    moved = pm.recovered_camera_detections(0, recovered([4], shift=40.0), Detections(), kept, None, published, identity=nobody)
+    linked_track, atom = pm.adopt(nobody, np.array([9]), one)
+    assert linked_track.tolist() == [4] and atom.tolist() == [-1]
+    moved = pm.recovered_camera_detections(0, recovered([4], shift=40.0), Detections(), kept, None, published, linked_track=nobody)
     assert moved["adopted"] == 0 and moved["coincide_unassigned_pose_differs"] == 1
-    two = pm.recovered_camera_detections(0, recovered([4, 5]), Detections(), kept, None, published, identity=nobody)
+    two = pm.recovered_camera_detections(0, recovered([4, 5]), Detections(), kept, None, published, linked_track=nobody)
     assert two["adopted"] == 0 and two["adoption_conflicts"] == 1
-    taken = pm.recovered_camera_detections(0, recovered([4]), Detections(), kept, None, published, identity=np.array([6]))
+    taken = pm.recovered_camera_detections(0, recovered([4]), Detections(), kept, None, published, linked_track=np.array([6]))
     assert taken["adopted"] == 0 and taken["coincide_with_other_identity"] == 1
 
 

@@ -287,7 +287,7 @@ carried over by overlap, which nothing does today. For felix and golden that arg
 
 * XL (2XL: section 11). RF-DETR's keypoint model (preview, Apache-2.0) was not tried.
 * The detect pipeline's frames per second with RF-DETR; a whole recording through the engine with either new
-  detector (tracks, identities, recovery load, human questions) - the window counts are the nearest measure.
+  detector (tracks, linked tracks, recovery load, human questions) - the window counts are the nearest measure.
 * RF-DETR at 1280 stopped at its 40-epoch cap while still improving slowly; no 4:3 model; one seed per run.
 * The operating score of each variant is matched on 129 validation images; a different matching (for instance by
   boxes per frame on real video) moves every row a little.

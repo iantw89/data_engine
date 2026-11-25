@@ -23,7 +23,7 @@ Two things can follow a recovery, both as a lap of the round (``StageResult.reru
 * enough recovered poses that are detections Autofit has not seen: Autofit, the solve and the recovery
   run again (``autofit_refresh.py``);
 * otherwise, recovered positions that let the identity rule link tracks it could not link before: the
-  solve decides identity again on its kept association, and this stage then starts from its previous
+  solve decides the linked tracks again on its kept association, and this stage then starts from its previous
   result (``load_seed``) and looks only around the tracks that were joined.
 """
 
@@ -41,7 +41,7 @@ from .. import autofit_refresh, pose_model
 from ..config import RECIPE
 from ..engine import Context, StageResult
 from ..solve import coverage
-from ..solve.identity import links_between_identities
+from ..solve.identity import links_between_linked_tracks
 from ..solve.scene import load_scene
 from ..workspace import file_sha256, stable_hash
 from .ingest import WORKERS, WorkerSession, log_tail
@@ -197,8 +197,8 @@ def recipe_signature(model_sha: str) -> str:
     return stable_hash({"coverage": RECIPE["coverage"], "geometry": RECIPE["geometry"], "model": model_sha})
 
 
-def load_rejected(path: Path, identity_of_component: np.ndarray) -> dict:
-    """The still-missing instants of an earlier recovery as ``recover_iteratively`` keeps them, with today's identities."""
+def load_rejected(path: Path, linked_track_of_component: np.ndarray) -> dict:
+    """The still-missing instants of an earlier recovery as ``recover_iteratively`` keeps them, with today's linked tracks."""
     if not path.is_file():
         return {}
     with np.load(path) as data:
@@ -207,9 +207,9 @@ def load_rejected(path: Path, identity_of_component: np.ndarray) -> dict:
         stored = {name: data[name] for name in data.files}
     reasons, out = [str(reason) for reason in stored["reasons"]], {}
     component = stored["component"].astype(np.int64)
-    known = (component >= 0) & (component < len(identity_of_component))
-    identity = np.where(known, identity_of_component[np.clip(component, 0, len(identity_of_component) - 1)], -1)
-    for index in np.flatnonzero(identity >= 0):
+    known = (component >= 0) & (component < len(linked_track_of_component))
+    linked_track = np.where(known, linked_track_of_component[np.clip(component, 0, len(linked_track_of_component) - 1)], -1)
+    for index in np.flatnonzero(linked_track >= 0):
         record = {"reason": reasons[int(stored["reason"][index])], "hint_kind": int(stored["hint_kind"][index]),
                   "hint_frames": int(stored["hint_frames"][index])}
         if np.isfinite(stored["root"][index]).all():
@@ -218,16 +218,16 @@ def load_rejected(path: Path, identity_of_component: np.ndarray) -> dict:
             record["failed"] = [part for part in str(stored["failed"][index]).split("; ") if part]
         if str(stored["tier_tried"][index]):
             record["tier_tried"] = str(stored["tier_tried"][index])
-        out[(int(identity[index]), int(stored["t"][index]))] = record
+        out[(int(linked_track[index]), int(stored["t"][index]))] = record
     return out
 
 
 def load_seed(workspace_root: Path, tracks: dict, measured_sha: str, recipe_sha: str, cameras: int) -> dict | None:
     """The previous recovery, if it can be continued: it started from exactly these measured person-frames,
-    under the same recipe, and today's identities only join identities of then (never split one).
+    under the same recipe, and today's linked tracks only join linked tracks of then (never split one).
 
-    Returns its arrays with today's identities, its still-missing instants, and ``changed``: the identities
-    that are several identities of then - the only people for whom anything is different now.
+    Returns its arrays with today's linked tracks, its still-missing instants, and ``changed``: the linked tracks
+    that are several linked tracks of then - the only people for whom anything is different now.
     """
     found = sorted(glob.glob(str(workspace_root / "rounds" / "*" / "tracks3d_recovered.npz")))
     if not found:
@@ -246,13 +246,13 @@ def load_seed(workspace_root: Path, tracks: dict, measured_sha: str, recipe_sha:
     for component, then in old["source_component_identity"]:
         today = int(now[component])
         if today < 0 or became.setdefault(int(then), today) != today:
-            return None  # a component lost its identity, or an identity of then is split now
+            return None  # a component lost its linked track, or a linked track of then is split now
         joined.setdefault(today, set()).add(int(then))
     changed = {today for today, parts in joined.items() if len(parts) > 1}
     component = old["component"].astype(np.int64)
-    identity = np.where(component >= 0, now[np.clip(component, 0, size - 1)], -1)
+    linked_track = np.where(component >= 0, now[np.clip(component, 0, size - 1)], -1)
     used = ((old["used"][:, None, :] >> np.arange(cameras, dtype=np.uint8)[None, :, None]) & 1).astype(bool)
-    arrays = {"identity": identity, "t": old["t"].astype(np.int64), "xyz": old["xyz"].astype(np.float64), "used": used,
+    arrays = {"identity": linked_track, "t": old["t"].astype(np.int64), "xyz": old["xyz"].astype(np.float64), "used": used,
               "residual": np.where(used, old["residual"][:, None, :].astype(np.float64), np.nan),
               "root": old["root"].astype(np.float64), "tier": old["tier"], "pass": old["pass"],
               "hint_kind": old["hint_kind"], "hint_frames": old["hint_frames"],
@@ -261,8 +261,8 @@ def load_seed(workspace_root: Path, tracks: dict, measured_sha: str, recipe_sha:
     # One position per person and instant: a measured one wins, then the first recovered one.
     measured = (tracks["identity"] >= 0) & np.isfinite(tracks["root"]).all(axis=1)
     taken = set(zip(tracks["identity"][measured].tolist(), tracks["t"][measured].tolist()))
-    keep = np.zeros(len(identity), bool)
-    for index, key in enumerate(zip(identity.tolist(), arrays["t"].tolist())):
+    keep = np.zeros(len(linked_track), bool)
+    for index, key in enumerate(zip(linked_track.tolist(), arrays["t"].tolist())):
         if key[0] >= 0 and key not in taken:
             taken.add(key)
             keep[index] = True
@@ -282,7 +282,7 @@ def save_recovered(directory: Path, scene, arrays: dict, tracks_sha: str, tracks
     np.savez_compressed(
         directory / "tracks3d_recovered.npz",
         # the component of the person's nearest person-frame: ties a position to the association, so that it
-        # survives identities being renumbered or joined
+        # survives linked tracks being renumbered or joined
         component=coverage.nearest_component(tracks["identity"], tracks["t"], tracks["component"],
                                              arrays["identity"], arrays["t"]).astype(np.int32),
         source_measured_sha256=np.array(signatures["measured"]), recipe_sha256=np.array(signatures["recipe"]),
@@ -330,7 +330,7 @@ def save_rejected(directory: Path, rejected: dict, tracks: dict) -> dict:
 HISTORY_KEY = "autofit_refresh_history"
 
 
-def consider_autofit_refresh(context: Context, scene, arrays: dict, identities: int) -> dict:
+def consider_autofit_refresh(context: Context, scene, arrays: dict, linked_tracks: int) -> dict:
     """Should Autofit run again with the recovered poses as detections (``autofit_refresh.decide``)?
 
     When yes, the detections Autofit will get are written to ``evidence/autofit/extra.npz`` and the lap is
@@ -353,17 +353,17 @@ def consider_autofit_refresh(context: Context, scene, arrays: dict, identities: 
         # this recovery follows the solve of the last lap: it shows what the lap achieved
         used = json.loads((evidence / "inputs.json").read_text(encoding="utf-8")) if (evidence / "inputs.json").is_file() else {}
         if (evidence / "extra.npz").is_file() and used.get("extra_detections") == file_sha256(evidence / "extra.npz"):
-            history[-1]["identities_after"] = int(identities)
+            history[-1]["identities_after"] = int(linked_tracks)
             history[-1]["autofit_seconds"] = meta.get("tracking_wall_s")
     laps = sum(1 for lap in history if lap["round"] == context.round)
-    decision = autofit_refresh.decide(new=added, fed=int(meta.get("detections_fed", 0)), identities=identities,
+    decision = autofit_refresh.decide(new=added, fed=int(meta.get("detections_fed", 0)), linked_tracks=linked_tracks,
                                       history=history, laps_this_round=laps, recipe=RECIPE["autofit_refresh"])
     decision["detections_autofit_has"] = int(len(known["frame"]))
     decision["autofit_seconds_last_run"] = meta.get("tracking_wall_s")
     if decision["refresh"]:
         autofit_refresh.save(evidence / "extra.npz", union, signature)
         history.append({"round": context.round, "new": added, "total": int(len(union["frame"])),
-                        "identities_before": int(identities), "identities_after": None})
+                        "identities_before": int(linked_tracks), "identities_after": None})
     context.db.set_meta(HISTORY_KEY, history)
     decision["history"] = history
     return decision
@@ -373,10 +373,10 @@ RELINK_KEY = "relink_history"
 
 
 def consider_relink(context: Context, directory: Path, tracks: dict, arrays: dict, positions_sha: str, total: int) -> dict:
-    """Should the solve decide identity again, now that these positions are known?
+    """Should the solve decide the linked tracks again, now that these positions are known?
 
     Yes when the solve has not seen exactly these recovered positions and the linking rule, run on today's
-    identities, accepts at least one link with them that it does not accept without them.
+    linked tracks, accepts at least one link with them that it does not accept without them.
     """
     rules = RECIPE["relink"]
     if not rules.get("enabled", True):
@@ -391,7 +391,7 @@ def consider_relink(context: Context, directory: Path, tracks: dict, arrays: dic
         return {"relink": False, "reason": "the identity step has already used exactly these recovered positions"}
     history = list(context.db.get_meta(RELINK_KEY, []))
     laps = sum(1 for lap in history if lap["round"] == context.round)
-    links = links_between_identities(tracks["identity"].astype(np.int64), tracks["t"].astype(np.int64), tracks["rows"],
+    links = links_between_linked_tracks(tracks["identity"].astype(np.int64), tracks["t"].astype(np.int64), tracks["rows"],
                                      tracks["root"], arrays, RECIPE, T=total)
     facts = {"links_expected": len(links), "links": links[:50], "laps_this_round": laps}
     if not links:
@@ -439,7 +439,7 @@ def run(context: Context) -> StageResult:
         result = coverage.recover_iteratively(
             scene, tracks["identity"].astype(np.int64), tracks["t"].astype(np.int64), tracks["root"], tracks["xyz"],
             reader, geometry, recipe, log=reader.note, seed=seed["arrays"] if seed else None,
-            seed_rejected=seed["rejected"] if seed else None, only_identities=seed["changed"] if seed else None, pool=pool)
+            seed_rejected=seed["rejected"] if seed else None, only_linked_tracks=seed["changed"] if seed else None, pool=pool)
     except WorkerFailed as exc:
         reader.save()
         return StageResult(status="failed", inputs=inputs, message=str(exc))
@@ -466,8 +466,8 @@ def run(context: Context) -> StageResult:
                "people_looked_at_again": len(seed["changed"]) if seed else None,
                "crops_read_now": reader.read_now, "decode": reader.decode,
                "worker_seconds": round(reader.worker_seconds, 1), "seconds": round(time.time() - started, 1)}
-    solved_identity = tracks["identity"][tracks["identity"] >= 0]
-    refresh = consider_autofit_refresh(context, scene, arrays, int(len(np.unique(solved_identity))))
+    solved_linked_track = tracks["identity"][tracks["identity"] >= 0]
+    refresh = consider_autofit_refresh(context, scene, arrays, int(len(np.unique(solved_linked_track))))
     summary["autofit_refresh"] = refresh
     context.log(("another Autofit lap: " if refresh["refresh"] else "no Autofit lap: ") + refresh["reason"])
     relink = {"relink": False, "reason": "an Autofit lap comes first"} if refresh["refresh"] else \

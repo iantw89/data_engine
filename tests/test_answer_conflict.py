@@ -127,7 +127,7 @@ def test_the_question_shows_the_four_groups_and_offers_the_four_statements(works
     assert [[p["label"] for p in group["panels"]] for group in payload["panel_groups"]] == [["A", "A", "B"], ["C", "D", "D"]]
     colors = {p["label"]: p["color"] for p in payload["panels"]}
     assert colors["A"] == colors["C"] != colors["B"] == colors["D"], "one colour per track"
-    assert "track 3" in payload["question"] and "a single-camera piece" in payload["question"]
+    assert "track 3" in payload["question"] and "a single-camera tracklet" in payload["question"]
     assert sorted(payload["reference_keys"]) == sorted(A + B + C + D)
     with pytest.raises(AnswerError):
         validate_answer("decision", payload, {"choice": "both"})
@@ -223,9 +223,9 @@ def solved_with_answers(workspace, scene):
     return solved, stage.answer_conflicts(workspace.db.constraints(), scene.scene, solved, unknowns["answer_conflict"])
 
 
-def identity_at(solved, scene, who, camera, t):
+def linked_track_at(solved, scene, who, camera, t):
     c, r = scene.endpoint(who, camera, t)
-    return int(solved.identity_of_label[int(solved.labels.label[c][r])])
+    return int(solved.linked_track_of_label[int(solved.labels.label[c][r])])
 
 
 @pytest.mark.skipif(not HAVE_CALIBRATION, reason="standard calibration not available")
@@ -237,16 +237,16 @@ def test_the_answer_ends_the_contradiction(workspace, context, choice):
     detail = unknown["detail"]
     assert detail["groups"] == groups and detail["shared"] == {"first": False, "second": False}
     assert unknown["subject"] == "answer_conflict:" + "|".join(group[0] for group in groups.values())
-    assert identity_at(solved, scene, later, "0", 210) != identity_at(solved, scene, first, "0", 90), "the 'same' is held"
+    assert linked_track_at(solved, scene, later, "0", 210) != linked_track_at(solved, scene, first, "0", 90), "the 'same' is held"
     task_type, payload = stage_tasks.contradiction_task(context, unknown)
     apply_task_answer(workspace, answered(workspace, task_type, payload, choice), 2)
     solved, conflicts = solved_with_answers(workspace, scene)
     assert not [u for u in conflicts if not u["detail"].get("not_askable")], "it is not asked again"
-    one = identity_at(solved, scene, later, "0", 210) == identity_at(solved, scene, first, "0", 90)
+    one = linked_track_at(solved, scene, later, "0", 210) == linked_track_at(solved, scene, first, "0", 90)
     if choice == "same_wrong":
         assert not one and not conflicts
     elif choice == "different_wrong":
         assert one and not conflicts
-        assert identity_at(solved, scene, later, "2", 250) == identity_at(solved, scene, first, "1", 50)
+        assert linked_track_at(solved, scene, later, "2", 250) == linked_track_at(solved, scene, first, "1", 50)
     else:  # the later track holds two people: A's detection and C's are kept apart
-        assert identity_at(solved, scene, later, "0", 210) != identity_at(solved, scene, later, "2", 250) or conflicts
+        assert linked_track_at(solved, scene, later, "0", 210) != linked_track_at(solved, scene, later, "2", 250) or conflicts

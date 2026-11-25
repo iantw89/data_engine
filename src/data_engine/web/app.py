@@ -852,12 +852,12 @@ def create_app(site: Site | None = None) -> FastAPI:
     @app.get("/api/datasets/{dataset_id}/panel_timeline")
     def panel_timeline_route(dataset_id: str, spec: str, seconds: float = Query(10.0, ge=0.0, le=30.0),
                              step: float = Query(0.1, ge=0.02, le=5.0), _workspace: Workspace = WS, _scope: access.Scope = SC) -> dict:
-        """The frames around a panel along the single-camera tracklet of its person (the time slider)."""
+        """The frames around a panel along the single-camera raw tracklet of its person (the time slider)."""
         parsed = _panel_spec(spec)
         try:
             return panel_timeline(registry.get(dataset_id), parsed, seconds=seconds, step=step)
         except Exception:
-            return {"steps": []}  # no detections or tracklets to follow: the image stays as it is
+            return {"steps": []}  # no detections or raw tracklets to follow: the image stays as it is
 
     # ------------------------------------------------------------------ unknowns / constraints
     @app.get("/api/datasets/{dataset_id}/unknowns")

@@ -80,7 +80,7 @@ def answers(payload: dict, mode: str, *, multiple: bool = False, more_candidates
 def preselected(detail: dict) -> dict | None:
     """Is this cross-camera match in the evidence class whose answer has always been "the candidate"
     (``RECIPE["preselect"]["cross_view"]``)? Exactly one candidate - one tracked person, and none held back -
-    found by projecting that person's 3D pose into the piece's camera, compared on at least ``min_frames``
+    found by projecting that person's 3D pose into the tracklet's camera, compared on at least ``min_frames``
     frames of which at least ``min_share`` match. Returns the class and its numbers, or None.
 
     This is the only place the class is tested. It answers nothing by itself: the screen shows the candidate
@@ -115,11 +115,11 @@ def association_task(context: Context, unknown: dict) -> tuple[str, dict]:
         "cross_view_match", f"Who is this in {detail['camera']} at {clock}?",
         "Geometry alone could not decide: more than one tracked person is consistent with this detection, "
         "or its only match is not confirmed by the person's other views.",
-        {"detections in this piece": detail["detections"], "candidates": len(merge_same_person(detail["candidates"]))}, seconds)
+        {"detections in this tracklet": detail["detections"], "candidates": len(merge_same_person(detail["candidates"]))}, seconds)
     payload["title_key"] = text_key("task.cross.title", camera=detail["camera"], clock=clock)
     payload["why_key"] = text_key("task.cross.why")
-    payload["evidence_keys"] = {"detections in this piece": "task.ev.detectionsInPiece", "candidates": "task.ev.candidates"}
-    payload["reference"] = {"id": "A", "caption": f"{detail['camera']} - the piece in question",
+    payload["evidence_keys"] = {"detections in this tracklet": "task.ev.detectionsInPiece", "candidates": "task.ev.candidates"}
+    payload["reference"] = {"id": "A", "caption": f"{detail['camera']} - the tracklet in question",
                             "caption_key": text_key("task.cross.ref", camera=detail["camera"]),
                             "panels": [panel(context, key, label="A") for key in detail["reference_keys"]]}
     payload["candidates"] = []
@@ -131,7 +131,7 @@ def association_task(context: Context, unknown: dict) -> tuple[str, dict]:
         payload["candidates"].append({
             "id": letter, "track": candidate["identity"],
             "caption": f"person {candidate['identity']} ({candidate['evidence']}; {facts}"
-                       + (f"; {more} more piece{'s' if more > 1 else ''} of this person's track" if more else "") + ")",
+                       + (f"; {more} more tracklet{'s' if more > 1 else ''} of this person's track" if more else "") + ")",
             "caption_key": text_key("task.cross.cand", id=candidate["identity"], evidence=candidate["evidence"], facts=facts,
                                more=text_key("task.cross.cand.more" if more > 1 else "task.cross.cand.more.1", n=more) if more else ""),
             "panels": [panel(context, key, label=letter, color=COLORS[index % len(COLORS)])
@@ -140,7 +140,7 @@ def association_task(context: Context, unknown: dict) -> tuple[str, dict]:
             **({"components": candidate["components"]} if "components" in candidate else {})})
     payload["reference_keys"] = detail["reference_keys"]
     answers(payload, "match", more_candidates=detail.get("more_candidates", 0),
-            same="{ref} is {ids}: this piece joins that person's track.",
+            same="{ref} is {ids}: this tracklet joins that person's track.",
             none_closed="{ref} is none of the tracked people shown: it stays a single-camera track of its own.",
             none_more="{ref} is none of these. The engine has {n} more candidate(s) and will ask about them next.")
     payload["texts"].update(same_key=text_key("task.cross.same"), none_closed_key=text_key("task.cross.noneClosed"),
@@ -168,8 +168,8 @@ def unassigned_task(context: Context, unknown: dict) -> tuple[str, dict]:
              "hint": "Not part of the labels (kept in the raw store); cannot be measured in 3D"},
             {"value": "single_view_tracks", "label": "Keep as single-camera tracks", "hotkey": "2",
              "hint": "Real people with 2D tracklets only; no 3D positions"},
-            {"value": "review_individually", "label": "Ask me about each piece", "hotkey": "3",
-             "hint": "Creates one triage question per piece"}]
+            {"value": "review_individually", "label": "Ask me about each tracklet", "hotkey": "3",
+             "hint": "Creates one triage question per tracklet"}]
         payload["policy"] = {"camera": detail["camera"], "kind": "outside_coverage"}
         payload["reference_keys"] = detail["reference_keys"]
         return "operator_decision", payload
@@ -190,21 +190,21 @@ def unassigned_task(context: Context, unknown: dict) -> tuple[str, dict]:
     seconds, clock = time_text(context, detail.get("t"))
     payload = base_payload(
         "detection_triage", f"Unassigned track in {detail['camera']} at {clock}", detail["why"],
-        {"detections in this piece": detail["detections"]}, seconds)
+        {"detections in this tracklet": detail["detections"]}, seconds)
     payload["title_key"] = text_key("task.triage.title", camera=detail["camera"], clock=clock)
-    payload["evidence_keys"] = {"detections in this piece": "task.ev.detectionsInPiece",
-                                "consecutive pieces at the same place": "task.ev.piecesSamePlace"}
+    payload["evidence_keys"] = {"detections in this tracklet": "task.ev.detectionsInPiece",
+                                "consecutive tracklets at the same place": "task.ev.piecesSamePlace"}
     payload["reference"] = {"id": "A", "caption": f"{detail['camera']} - seen by this camera only",
                             "caption_key": text_key("task.triage.ref", camera=detail["camera"]),
                             "panels": [panel(context, key, label="A") for key in detail["reference_keys"]]}
-    # the answer applies to every piece of the chain, not only the crops shown
+    # the answer applies to every tracklet of the chain, not only the crops shown
     payload.update({"candidates": [], "reference_keys": detail.get("member_keys") or detail["reference_keys"]})
     answers(payload, "person",
             person="A real person seen by this camera only: kept as a single-camera track, without 3D.",
             not_person="Not a person: these detections are taken out of every track (they stay in the raw store).")
     payload["texts"].update(person_key=text_key("task.triage.person"), not_person_key=text_key("task.triage.notPerson"))
     if detail.get("pieces", 1) > 1:
-        payload["evidence"]["consecutive pieces at the same place"] = detail["pieces"]
+        payload["evidence"]["consecutive tracklets at the same place"] = detail["pieces"]
     return "detection_triage", payload
 
 
@@ -364,7 +364,7 @@ def contradiction_task(context: Context, unknown: dict) -> tuple[str, dict]:
     said_different = ("a reviewer flagged an image as someone else" if detail["different"].get("flag") else
                       "the track was cut between them" if detail["different"]["kind"] == "split" else
                       "a reviewer said they are different people")
-    tracks = [f"track {n}" if n is not None else "a single-camera piece" for n in detail["tracks"]]
+    tracks = [f"track {n}" if n is not None else "a single-camera tracklet" for n in detail["tracks"]]
     same_key = text_key("task.conflict.said.duplicate" if detail["same"]["kind"] == "duplicate" else "task.conflict.said.same")
     different_key = text_key("task.conflict.why.flag" if detail["different"].get("flag") else
                         "task.conflict.why.split" if detail["different"]["kind"] == "split" else "task.conflict.why.said")
@@ -489,7 +489,7 @@ def ownership_task(context: Context, unknown: dict) -> tuple[str, dict]:
 
 
 def purity_task(context: Context, unknown: dict) -> tuple[str, dict]:
-    """A reviewer said two crops of one single-camera tracklet show different people: where does it change?"""
+    """A reviewer said two crops of one single-camera raw tracklet show different people: where does it change?"""
     detail = unknown["detail"]
     seconds, clock = time_text(context, detail.get("t"))
     facts = {"detections in between": detail["detections"]}

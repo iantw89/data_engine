@@ -1,11 +1,11 @@
 """What the "build a person" screens are made from: every track with clear crops, embedded by the recording's model.
 
-A *track* is an identity of a round's solution. It takes part when it has at least ``min_crops`` crops that pass
+A *track* is a linked track of a round's solution. It takes part when it has at least ``min_crops`` crops that pass
 the fine-tune's gate (``reid_finetune/sample.py``: joints found, little overlap, tall enough) on that sample's
 grid (every ``step_frames``-th sync frame). At most ``max_crops`` of them are kept, spread over the track's time -
 crops the crop store already holds first, so that little is decoded anew.
 
-The index holds, per track: its identity, when it is tracked, its detections and head detections
+The index holds, per track: its linked track, when it is tracked, its detections and head detections
 (``solve/head.py``), the sampled crops (camera, row, detection key, instant) with their embeddings, and what is
 known about two tracks at the same time:
 
@@ -50,8 +50,8 @@ class ClusterIndex:
     round: int
     weights_sha256: str
     cameras: list[str]
-    track: np.ndarray  # (T,) identity
-    first: np.ndarray  # (T,) first / last sync index the identity is tracked at
+    track: np.ndarray  # (T,) linked track
+    first: np.ndarray  # (T,) first / last sync index the linked track is tracked at
     last: np.ndarray
     detections: np.ndarray  # (T,)
     head: np.ndarray  # (T,) head detections (clear views seen by 2+ cameras)
@@ -71,7 +71,7 @@ class ClusterIndex:
     distance: np.ndarray | None = None  # (T, T) float32 metres between them at the common measured instants, or NaN
     heights: np.ndarray | None = None  # (T, T) float32 body heights between them in a view, or NaN
     _starts: np.ndarray | None = field(default=None, repr=False)
-    _identity: dict | None = field(default=None, repr=False)
+    _linked_track: dict | None = field(default=None, repr=False)
     _key_track: dict = field(default_factory=dict, repr=False)
     _position: dict = field(default_factory=dict, repr=False)
 
@@ -89,7 +89,7 @@ class ClusterIndex:
         return found[np.argsort(self.crop_t[found], kind="stable")]
 
     def position(self) -> dict[int, int]:
-        return {int(identity): k for k, identity in enumerate(self.track)}
+        return {int(linked_track): k for k, linked_track in enumerate(self.track)}
 
     def same_time(self) -> np.ndarray:
         """(T, T) bool: the two tracks are tracked at the same time - two people, or one person tracked twice."""
@@ -120,10 +120,10 @@ class ClusterIndex:
 
     def tracks_of_keys(self, workspace, keys) -> list[int]:
         """Positions in ``track`` of the tracks the detection keys lie in (by this round's solution), in the order
-        given, without repeats. Keys of other detections, of no identity or of a track not in the index: left out."""
-        if self._identity is None:
+        given, without repeats. Keys of other detections, of no linked track or of a track not in the index: left out."""
+        if self._linked_track is None:
             with np.load(Path(self.directory) / "solution.npz") as solution:
-                self._identity = {camera: solution[f"identity_{camera}"] for camera in self.cameras
+                self._linked_track = {camera: solution[f"identity_{camera}"] for camera in self.cameras
                                   if f"identity_{camera}" in solution.files}
             self._key_track = {}
             self._position = self.position()
@@ -133,7 +133,7 @@ class ClusterIndex:
                 try:
                     camera, _frame, _det = parse_det_key(key)
                     row = workspace.detections.camera(camera).row_of_key(key)
-                    self._key_track[key] = self._position.get(int(self._identity[camera][row]))
+                    self._key_track[key] = self._position.get(int(self._linked_track[camera][row]))
                 except (KeyError, ValueError, IndexError):
                     self._key_track[key] = None
             k = self._key_track[key]
@@ -229,14 +229,14 @@ def build(workspace, scene, round_dir: Path, *, recipe: dict | None = None, excl
         log("cluster index: the recording has no model of its own (data-engine reid-finetune): not built")
         return None
     with np.load(round_dir / "solution.npz") as solution:
-        identity_of = [solution[f"identity_{camera.camera}"].astype(np.int64) for camera in scene.cameras]
+        linked_track_of = [solution[f"identity_{camera.camera}"].astype(np.int64) for camera in scene.cameras]
     with np.load(round_dir / "tracks3d.npz") as tracks:
-        track_identity, track_t = tracks["identity"].astype(np.int64), tracks["t"].astype(np.int64)
+        track_linked_track, track_t = tracks["identity"].astype(np.int64), tracks["t"].astype(np.int64)
         track_root, track_rows = tracks["root"], tracks["rows"]
-    chosen = sample.choose(scene, identity_of, track_identity, track_t, {**RECIPE["reid_finetune"], "max_crops": 10 ** 9},
+    chosen = sample.choose(scene, linked_track_of, track_linked_track, track_t, {**RECIPE["reid_finetune"], "max_crops": 10 ** 9},
                            exclude=exclude, track_root=track_root, track_rows=track_rows)
     picked = chosen.picked
-    picked = picked[np.lexsort((picked[:, 0], picked[:, 3], picked[:, 2]))]  # by identity, instant, camera
+    picked = picked[np.lexsort((picked[:, 0], picked[:, 3], picked[:, 2]))]  # by linked track, instant, camera
     store = recording.CropStore(workspace.path("evidence", "reid_crops"))
     held = np.zeros(len(picked), bool)
     for camera in scene.cameras:
@@ -271,7 +271,7 @@ def build(workspace, scene, round_dir: Path, *, recipe: dict | None = None, excl
     generic = generic_vectors(workspace, scene, picked, log)
     view = head_module.View.from_round(scene, round_dir)
     measured = head_module.Index(view, head_module.table(view, RECIPE["link_ranking"]))
-    place = [measured.position[int(identity)] for identity in ids]
+    place = [measured.position[int(linked_track)] for linked_track in ids]
     where = np.searchsorted(chosen.ids, ids)
     index = ClusterIndex(
         round=_round_number(round_dir), weights_sha256=str(manifest.get("weights_sha256", "")),
@@ -315,10 +315,10 @@ def retime(workspace, scene, round_dir: Path, log: Callable[[str], None] = print
         return None
     meta = json.loads((round_dir / META).read_text(encoding="utf-8"))
     with np.load(round_dir / "tracks3d.npz") as tracks:
-        identity, t, root = tracks["identity"].astype(np.int64), tracks["t"].astype(np.int64), tracks["root"]
+        linked_track, t, root = tracks["identity"].astype(np.int64), tracks["t"].astype(np.int64), tracks["root"]
         rows = tracks["rows"] if scene is not None and "rows" in tracks.files else None
     temporal, settings = RECIPE["temporal"], RECIPE["reid_finetune"]
-    found = same_time.measure(scene, identity, t, rows, root, index.track, coexist_frames=int(settings["coexist_frames"]),
+    found = same_time.measure(scene, linked_track, t, rows, root, index.track, coexist_frames=int(settings["coexist_frames"]),
                               min_common=int(temporal["apart_min_common"]), apart_m=float(temporal["apart_m"]),
                               apart_heights=settings.get("apart_heights"))
     before = int(index.same_time().sum() // 2)

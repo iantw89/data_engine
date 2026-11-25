@@ -50,9 +50,9 @@ def main() -> None:
             _, last, _ = parse_det_key(keys[-1])
             cam = by_name[camera]
             row = cam.detections.row_of_key(keys[0])
-            ids = {int(cam.tracklet[cam.detections.row_of_key(key)]) for key in keys} - {-1}
+            ids = {int(cam.raw_tracklet[cam.detections.row_of_key(key)]) for key in keys} - {-1}
             frames = cam.detections.frame_of_row
-            rows = np.flatnonzero(np.isin(cam.tracklet, sorted(ids)) & (frames >= first - 20) & (frames <= last + 20))
+            rows = np.flatnonzero(np.isin(cam.raw_tracklet, sorted(ids)) & (frames >= first - 20) & (frames <= last + 20))
             wanted[cam.index].update(int(r) for r in rows)
     for a, b in db.execute("select a, b from constraints where source='human' and kind in ('same', 'different', 'split', 'bad_pose', 'not_person')"):
         for key in json.loads(a) + json.loads(b or "[]"):
@@ -68,12 +68,12 @@ def main() -> None:
             counts["judged keys not in the store"] += 1
             continue
         wanted[cam.index].add(int(row))
-        tracklet, t = int(cam.tracklet[row]), int(cam.t[row])
+        tracklet, t = int(cam.raw_tracklet[row]), int(cam.t[row])
         if tracklet < 0 or t < 0:
             continue
         lo, hi = np.searchsorted(cam.t[cam.order], [t - REACH, t + REACH + 1])
         near = cam.order[lo:hi]
-        near = near[(cam.tracklet[near] == tracklet) & ((cam.t[near] - t) % STRIDE == 0)]
+        near = near[(cam.raw_tracklet[near] == tracklet) & ((cam.t[near] - t) % STRIDE == 0)]
         wanted[cam.index].update(int(r) for r in near)
     counts["rows for judged detections and continuity stretches"] = sum(len(v) for v in wanted.values())
     np.savez(common.SCRATCH / "felix_rows_judged.npz", **{scene.cameras[i].camera: np.array(sorted(v), np.int64) for i, v in wanted.items()})

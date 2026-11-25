@@ -28,7 +28,7 @@ def _groups(workspace: Workspace, task: dict, round_number: int) -> tuple[int, b
 
     * someone else      different(image, rest of its group)
     * mixed             not_person(image, problem=mixed_pose), this detection only
-    * not a person      not_person(image): this detection - its whole tracklet when every image of its group is flagged
+    * not a person      not_person(image): this detection - its whole raw tracklet when every image of its group is flagged
     * unsure            nothing: the image is left out of the answer (too little visible to tell)
     * bad pose          bad_pose(image); does not change the verdict
     Verdicts bind the images that were not taken out. The question is closed (returns decided) when a
@@ -46,7 +46,7 @@ def _groups(workspace: Workspace, task: dict, round_number: int) -> tuple[int, b
         return (images.get(key) or {}).get("exclude")
 
     kept = {gid: [key for key in keys if not excluded(key)] for gid, keys in groups.items()}
-    # The reference answer can cover more detections than the crops shown (every piece of a chain).
+    # The reference answer can cover more detections than the crops shown (every tracklet of a chain).
     reference = [key for key in (payload.get("reference_keys") or groups.get(reference_id, [])) if not excluded(key)]
     created = 0
     for gid, keys in groups.items():
@@ -114,8 +114,8 @@ def _groups(workspace: Workspace, task: dict, round_number: int) -> tuple[int, b
             created, decided = created + 1, True
             same_as_reference.append(candidate_id)
         elif verdict == "different" and task["type"] == "swap_check" and candidate.get("continuation"):
-            # The track did not stay on this person: cut each camera's tracklet at the later detection
-            # (a 'split' also keeps the two sides apart) so the solver can re-link the pieces.
+            # The track did not stay on this person: cut each camera's raw tracklet at the later detection
+            # (a 'split' also keeps the two sides apart) so the solver can re-link the tracklets.
             for key in keys:
                 _add(workspace, "split", reference, [key], task, round_number, reason="identity swap confirmed")
                 created += 1
@@ -191,8 +191,8 @@ def _reference_candidates(workspace: Workspace, task: dict, round_number: int) -
             _add(workspace, "same", reference, keys, task, round_number)
             created, decided = created + 1, True
         elif verdict == "different" and task["type"] == "swap_check" and candidates[candidate_id].get("continuation"):
-            # The track did not stay on this person: cut each camera's tracklet at the later detection
-            # (a 'split' also keeps the two sides apart) so the solver can re-link the pieces.
+            # The track did not stay on this person: cut each camera's raw tracklet at the later detection
+            # (a 'split' also keeps the two sides apart) so the solver can re-link the tracklets.
             for key in keys:
                 _add(workspace, "split", reference, [key], task, round_number, reason="identity swap confirmed")
                 created += 1
@@ -217,13 +217,13 @@ def _reference_candidates(workspace: Workspace, task: dict, round_number: int) -
 
 
 def _strip(workspace: Workspace, task: dict, round_number: int) -> tuple[int, bool]:
-    """A time-ordered strip of crops of one single-camera tracklet.
+    """A time-ordered strip of crops of one single-camera raw tracklet.
 
     * a crop marked not a person / two people in one pose: not_person(that detection), as on any image;
       a crop marked unclear: nothing. Marked crops take no part in what follows;
     * "all one person": same(first, rest);
     * one or more switches: the crops between two switches show one person (same), neighbouring runs show
-      different people (split: the tracklet is cut at the first crop of the later run, and the two are kept
+      different people (split: the raw tracklet is cut at the first crop of the later run, and the two are kept
       apart). A later run can be said to show an earlier person again (same) or nobody seen before in the
       strip (different from every earlier one); when neither is said, nothing is recorded between runs that
       are not neighbours.
@@ -235,7 +235,7 @@ def _strip(workspace: Workspace, task: dict, round_number: int) -> tuple[int, bo
     not_person, mixed = set(answer.get("not_person") or []), set(answer.get("mixed") or [])
     out = set(answer.get("unclear") or []) | not_person | mixed
     created = 0
-    everything = bool(keys) and len(not_person) == len(keys)  # the whole strip is not a person: its tracklet
+    everything = bool(keys) and len(not_person) == len(keys)  # the whole strip is not a person: its raw tracklet
     for index in sorted(not_person | mixed):
         if index < len(keys):
             _add(workspace, "not_person", [keys[index]], None, task, round_number,
@@ -259,7 +259,7 @@ def _strip(workspace: Workspace, task: dict, round_number: int) -> tuple[int, bo
     decided = False
     for before, after in zip(segments, segments[1:]):
         if before["keys"] and after["keys"]:
-            # 'split' cuts the tracklet at the first crop of the later run and keeps the two runs apart.
+            # 'split' cuts the raw tracklet at the first crop of the later run and keeps the two runs apart.
             _add(workspace, "split", before["keys"], after["keys"], task, round_number, first_different=after["start"])
             created, decided = created + 1, True
     if not decided:
@@ -268,7 +268,7 @@ def _strip(workspace: Workspace, task: dict, round_number: int) -> tuple[int, bo
     for segment in segments:
         if not segment["keys"]:
             continue
-        # The screen shows a run as one person: its pieces stay together.
+        # The screen shows a run as one person: its tracklets stay together.
         if len(segment["keys"]) > 1:
             _add(workspace, "same", [segment["keys"][0]], segment["keys"][1:], task, round_number,
                  reason="one side of a confirmed break")
@@ -356,7 +356,7 @@ def _cluster(workspace: Workspace, task: dict, round_number: int) -> tuple[int, 
     """Build a person (``tasks/cluster.py``): tracks ruled in or out against the person so far.
 
     * in     same(the person's crops, the track's crops) - the crops always on screen, minus flagged ones. It joins
-             identities, as a re-identification answer does (``stages/solve.load_constraints``)
+             linked tracks, as a re-identification answer does (``stages/solve.load_constraints``)
     * out    different(the person's crops, the track's crops)
     * left   nothing: unknown is not negative
     A crop of a track's popup that is left unflagged says nothing: it is named by no constraint (there is a lot

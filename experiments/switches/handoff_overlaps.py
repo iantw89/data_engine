@@ -76,7 +76,7 @@ def main() -> None:
             mine = np.flatnonzero((row_identity[camera.index] == who) & (camera.t >= born) & (camera.t <= last))
             theirs = np.flatnonzero((row_identity[camera.index] == survivor) & (camera.t >= born) & (camera.t <= last))
             clash += len(np.intersect1d(camera.t[mine], camera.t[theirs]))
-        tracklet = swap_check.cue_tracklet(index, survivor, who, last, last)
+        tracklet = swap_check.cue_raw_tracklet(index, survivor, who, last, last)
         rows.append({"ending": who, "survivor": survivor, "t": last, "overlap_frames": last - born + 1, "common": int(len(common)),
                      "median_apart_m": round(float(np.median(apart)), 2) if len(apart) else None,
                      "max_apart_m": round(float(apart.max()), 2) if len(apart) else None,

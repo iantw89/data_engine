@@ -323,7 +323,7 @@ def task_types(user: dict, assignment: dict, all_types) -> list[str]:
 
     A labeler builds people first and nothing else (owner, 2026-11-23: the other questions are held until the people
     are built - most of them are withdrawn by the round that applies the people); then the questions the round
-    raised, with Build people for the pieces it left. A validator works at the final check and may do everything a
+    raised, with Build people for the tracklets it left. A validator works at the final check and may do everything a
     labeler does, and the adjudication types."""
     every = list(all_types)
     if user["role"] == "admin":

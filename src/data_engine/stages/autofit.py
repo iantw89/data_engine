@@ -1,10 +1,10 @@
 """Autofit stage: independent detection-level 3D tracking as evidence for the solver.
 
 Autofit (the user's geometry tracker with a learned human prior) associates detections
-frame by frame in 3D instead of trusting single-camera tracklets. On the golden set its raw
+frame by frame in 3D instead of trusting single-camera raw tracklets. On the golden set its raw
 tracks were purer and more complete than tracklet-level geometry alone, and the errors of
 single-camera trackers (sliding onto a neighbour) are exactly what it does not make. The
-solver therefore uses Autofit's raw track ids to cut 2D tracklets where Autofit changes
+solver therefore uses Autofit's raw track ids to cut 2D raw tracklets where Autofit changes
 person and to propose cross-camera links, which the solver's own geometry can veto
 (see ``solve.pipeline.with_external_units``). Global (merged) Autofit ids are NOT used:
 they made wrong links across gaps on the golden set.

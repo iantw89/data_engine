@@ -70,9 +70,9 @@ def neighbours(scene, person, atom, name: str) -> dict:
     for camera in scene.cameras:
         crowd = crowding(camera)
         who, piece = person[camera.index], atom[camera.index]
-        ok = np.flatnonzero((camera.tracklet >= 0) & (camera.t >= 0) & camera.kept)
-        order = ok[np.lexsort((camera.t[ok], camera.tracklet[ok]))]
-        for part in np.split(order, np.flatnonzero(np.diff(camera.tracklet[order])) + 1):
+        ok = np.flatnonzero((camera.raw_tracklet >= 0) & (camera.t >= 0) & camera.kept)
+        order = ok[np.lexsort((camera.t[ok], camera.raw_tracklet[ok]))]
+        for part in np.split(order, np.flatnonzero(np.diff(camera.raw_tracklet[order])) + 1):
             if len(part) < 2:
                 continue
             p, c, t, a = who[part], crowd[part], camera.t[part], piece[part]
@@ -118,7 +118,7 @@ def neighbours(scene, person, atom, name: str) -> dict:
             kp, kt, kc = p[known], t[known], c[known]
             changes = np.flatnonzero(kp[:-1] != kp[1:])
             if len(changes) >= 3:
-                alternating.append({"camera": camera.camera, "tracklet": int(camera.tracklet[part[0]]),
+                alternating.append({"camera": camera.camera, "tracklet": int(camera.raw_tracklet[part[0]]),
                                     "t": [int(kt[0]), int(kt[-1])], "detections": int(known.sum()),
                                     "changes": int(len(changes)), "people": int(len(set(kp.tolist()))),
                                     "t_changes": [int(kt[changes[0]]), int(kt[changes[-1] + 1])],

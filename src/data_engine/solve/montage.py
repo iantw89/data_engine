@@ -1,4 +1,4 @@
-"""Identity montage: one row per person, one column per camera, at one instant.
+"""Linked track montage: one row per person, one column per camera, at one instant.
 
 The quickest way to see whether cross-camera association is right: every crop in a row
 must show the same person.
@@ -35,29 +35,29 @@ def crop(scene: Scene, camera_index: int, row: int, *, height: int = 240, pad: f
     return cv2.resize(patch, (width, height), interpolation=cv2.INTER_AREA)
 
 
-def identity_montage(scene: Scene, row_identity: list[np.ndarray], t: int, *, identities: list[int] | None = None,
+def linked_track_montage(scene: Scene, row_linked_track: list[np.ndarray], t: int, *, linked_tracks: list[int] | None = None,
                      height: int = 240, cell: int = 300) -> np.ndarray:
     cameras = scene.cameras
     present: dict[int, dict[int, int]] = {}
     for camera in cameras:
         for row in camera.rows_at(t):
-            identity = int(row_identity[camera.index][row])
-            if identity >= 0:
-                present.setdefault(identity, {})[camera.index] = int(row)
-    order = identities if identities is not None else sorted(present)
+            linked_track = int(row_linked_track[camera.index][row])
+            if linked_track >= 0:
+                present.setdefault(linked_track, {})[camera.index] = int(row)
+    order = linked_tracks if linked_tracks is not None else sorted(present)
     rows = []
     header = np.zeros((40, 90 + cell * len(cameras), 3), np.uint8)
     for camera in cameras:
         cv2.putText(header, camera.camera, (100 + cell * camera.index, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.8,
                     (255, 255, 255), 2)
     rows.append(header)
-    for identity in order:
-        if identity not in present:
+    for linked_track in order:
+        if linked_track not in present:
             continue
         strip = np.zeros((height, 90 + cell * len(cameras), 3), np.uint8)
-        cv2.putText(strip, str(identity), (8, height // 2), cv2.FONT_HERSHEY_SIMPLEX, 1.1, colour(identity), 3)
-        for camera_index, row in present[identity].items():
-            patch = crop(scene, camera_index, row, height=height, tint=colour(identity))
+        cv2.putText(strip, str(linked_track), (8, height // 2), cv2.FONT_HERSHEY_SIMPLEX, 1.1, colour(linked_track), 3)
+        for camera_index, row in present[linked_track].items():
+            patch = crop(scene, camera_index, row, height=height, tint=colour(linked_track))
             x = 90 + cell * camera_index
             strip[:, x:x + min(cell, patch.shape[1])] = patch[:, :cell]
         rows.append(strip)

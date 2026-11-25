@@ -1,15 +1,15 @@
-"""Solve stage: association, 3D tracks and identity, with the unknowns that remain.
+"""Solve stage: association, 3D tracks and linked track, with the unknowns that remain.
 
-Inputs: tracklets, alignment sync table, calibration, and every active human constraint.
+Inputs: raw tracklets, alignment sync table, calibration, and every active human constraint.
 Outputs (``rounds/rNNN/``):
     solution.npz   per camera: ``identity_<cam>``, ``component_<cam>``, ``source_<cam>`` per raw row
-    tracks3d.npz   one row per (identity component, sync index): xyz (17x3), root, views, residual
+    tracks3d.npz   one row per (linked track component, sync index): xyz (17x3), root, views, residual
     solve.json     log of what was merged/attached/linked and why
 
-Unknown subjects are built from detection keys, so they stay stable when tracklets,
-components or identities are renumbered by a later round.
+Unknown subjects are built from detection keys, so they stay stable when raw tracklets,
+components or linked tracks are renumbered by a later round.
 
-The stage has an expensive part (association and 3D positions) and a cheap one (identity across gaps, the
+The stage has an expensive part (association and 3D positions) and a cheap one (linking across gaps, the
 swap check, the unknowns). The expensive part is kept in ``solve_state/`` with the hash of everything it
 depends on; when the stage runs again with those inputs unchanged - the lap the recover stage asks for
 after it measured positions beyond track ends - only the cheap part runs, now with the recovered positions.
@@ -38,7 +38,7 @@ from ..workspace import stable_hash
 # it whenever associate_and_refine would group differently on the same inputs (the key hashes inputs, not code).
 # 2: re-identification answers no longer join detections (commit 351e98c); states kept before that still had them.
 # 3: a person's "same" joins across a double detection, a "duplicate" / "different" about a detection without a
-#    tracklet takes effect, and held answers carry the pieces that clash (2026-11-22).
+#    raw tracklet takes effect, and held answers carry the tracklets that clash (2026-11-22).
 STATE_VERSION = 3
 ASSOCIATION_RECIPE = ("geometry", "association", "refine")  # what associate_and_refine and the alignment check read
 
@@ -47,7 +47,7 @@ def association_key(context: Context, step: int) -> str:
     """Hash of everything the association depends on: the stage's inputs as the engine sees them."""
     from ..engine import STAGE, Engine
 
-    # Only the recipe sections the association reads: a change to the identity or swap-check rules leaves it valid.
+    # Only the recipe sections the association reads: a change to the linked track or swap-check rules leaves it valid.
     return stable_hash({"inputs": Engine(context.workspace).input_hash(STAGE["solve"], ASSOCIATION_RECIPE),
                         "step": step, "version": STATE_VERSION})
 
@@ -86,24 +86,24 @@ def multi_camera(scene: Scene, labels: recover.Labels) -> np.ndarray:
 
 
 def identified(scene: Scene, solved: Solved) -> np.ndarray:
-    """Per component: does it carry its identity in the solution?
+    """Per component: does it carry its linked track in the solution?
 
     A component seen by two cameras does (a 3D track). So does a component a person's answer joined to such
-    a track's identity (``Links.accepted``, source "human"): a single-camera piece a reviewer assigned. The
-    association may have been unable to take the piece into the track itself - the track already has a
+    a track's linked track (``Links.accepted``, source "human"): a single-camera tracklet a reviewer assigned. The
+    association may have been unable to take the tracklet into the track itself - the track already has a
     detection of that camera at some of its instants - but who it shows was said by a person, and the
-    identity step joined it. Without this the piece stayed without identity, counted as free, and was asked
+    identity step joined it. Without this the tracklet stayed without linked track, counted as free, and was asked
     about again in every round. It has no 3D positions of its own (one view cannot measure them)."""
     multi = multi_camera(scene, solved.labels)
-    identity = solved.identity_of_label
-    known = min(len(multi), len(identity))
-    tracked = {int(identity[label]) for label in np.flatnonzero(multi[:known]) if identity[label] >= 0}
+    linked_track = solved.linked_track_of_label
+    known = min(len(multi), len(linked_track))
+    tracked = {int(linked_track[label]) for label in np.flatnonzero(multi[:known]) if linked_track[label] >= 0}
     result = multi.copy()
     for link in solved.links.accepted:
         if link.get("source") != "human":
             continue
         for label in (int(link["from"]), int(link["to"])):
-            if 0 <= label < known and int(identity[label]) in tracked:
+            if 0 <= label < known and int(linked_track[label]) in tracked:
                 result[label] = True
     return result
 
@@ -140,11 +140,11 @@ def swap_unknowns(context: Context, scene: Scene, solved: Solved, constraints: C
     multi = np.zeros(solved.labels.next_label() + 1, dtype=bool)
     for label, cameras in cams.items():
         multi[label] = len(cameras) >= 2
-    row_identity = []
+    row_linked_track = []
     for camera in scene.cameras:
         label = solved.labels.label[camera.index]
-        row_identity.append(np.where((label >= 0) & multi[np.clip(label, 0, None)],
-                                     solved.identity_of_label[np.clip(label, 0, None)], -1).astype(np.int64))
+        row_linked_track.append(np.where((label >= 0) & multi[np.clip(label, 0, None)],
+                                     solved.linked_track_of_label[np.clip(label, 0, None)], -1).astype(np.int64))
     frames = solved.frames
     keep = multi[frames.label]
     from .. import appearance
@@ -154,18 +154,18 @@ def swap_unknowns(context: Context, scene: Scene, solved: Solved, constraints: C
     except Exception as exc:  # the cue is optional: never fail the solve over it
         context.log(f"appearance cue unavailable ({exc})", level="warning")
         embed = None
-    tr_identity = solved.identity_of_label[frames.label[keep]].astype(np.int64)
+    tr_linked_track = solved.linked_track_of_label[frames.label[keep]].astype(np.int64)
     tr_t, tr_root, tr_xyz = frames.t[keep], frames.root[keep], frames.xyz[keep]
     added = 0
     if recovered is not None and RECIPE["swap_check"].get("use_recovered"):
         component = recovered["component"]
         use = (component >= 0) & (component < len(multi)) & multi[np.clip(component, 0, len(multi) - 1)]
         added = int(use.sum())
-        tr_identity = np.concatenate([tr_identity, solved.identity_of_label[component[use]].astype(np.int64)])
+        tr_linked_track = np.concatenate([tr_linked_track, solved.linked_track_of_label[component[use]].astype(np.int64)])
         tr_t = np.concatenate([tr_t, recovered["t"][use].astype(tr_t.dtype)])
         tr_root = np.concatenate([tr_root, recovered["root"][use].astype(tr_root.dtype)])
         tr_xyz = np.concatenate([tr_xyz, recovered["xyz"][use].astype(tr_xyz.dtype)])
-    result = swap_check.check(scene, row_identity, tr_identity, tr_t, tr_root, tr_xyz, RECIPE["swap_check"],
+    result = swap_check.check(scene, row_linked_track, tr_linked_track, tr_t, tr_root, tr_xyz, RECIPE["swap_check"],
                               same_rows=constraints.same, embed=embed,
                               images=(RECIPE["task_images"], RECIPE["link_ranking"]))
     result["summary"]["recovered_positions_used"] = added
@@ -193,7 +193,7 @@ def swap_unknowns(context: Context, scene: Scene, solved: Solved, constraints: C
             "cues for a swap: " + ", ".join(entry["swap_cues"]) if entry["swap_cues"] else "",
             "cues against: " + ", ".join(entry["stay_cues"]) if entry["stay_cues"] else "",
             "" if entry["swap_cues"] or entry["stay_cues"] else "no independent cue could decide"]))
-        # The subject is the identity's reference detection before the moment. One identity can meet two
+        # The subject is the linked track's reference detection before the moment. One linked track can meet two
         # others within the same seconds: those are separate questions, told apart by the other party.
         subject = f"identity_swap:{anchor[0]}"
         if subject in subjects:
@@ -234,8 +234,8 @@ def _file_boundaries(scene, camera) -> list[tuple[int, str]]:
     return out
 
 
-MIN_TASK_DETECTIONS = 30  # a free piece shorter than 3 s is not worth an individual question
-MIN_IDENTITY_DETECTIONS = 150  # a 3D track this small (a few seconds) is asked about as a group
+MIN_TASK_DETECTIONS = 30  # a free tracklet shorter than 3 s is not worth an individual question
+MIN_LINKED_TRACK_DETECTIONS = 150  # a 3D track this small (a few seconds) is asked about as a group
 
 
 def _iou(a, b) -> float:
@@ -249,7 +249,7 @@ def _iou(a, b) -> float:
 
 def autofit_evidence(scene: Scene, forward: Path, backward: Path | None = None) -> list[np.ndarray]:
     """Autofit's track id per raw detection row, per camera. With a backward pass, an id is shared only by
-    detections that BOTH passes have in one track (``autofit_hints.combine``): a tracklet is cut where either
+    detections that BOTH passes have in one track (``autofit_hints.combine``): a raw tracklet is cut where either
     pass changes person."""
     from ..autofit_hints import combine
 
@@ -287,9 +287,9 @@ def load_constraints(context: Context, scene: Scene) -> tuple[Constraints, dict]
     constraints = Constraints()
     used = {"same": 0, "different": 0, "duplicate": 0, "not_person": 0, "split": 0, "undeterminable": 0, "bad_pose": 0}
     resolved_keys: set[str] = set()
-    # The same keys by what the answer closed: a single-camera piece ("a real person seen by this camera only",
+    # The same keys by what the answer closed: a single-camera tracklet ("a real person seen by this camera only",
     # "none of the tracked people") or the start of a track ("nobody tracked before"). ``extract_unknowns`` closes
-    # those questions also when the pieces were cut differently since (it looks for the judged detection).
+    # those questions also when the tracklets were cut differently since (it looks for the judged detection).
     closed: dict[str, set[str]] = {"piece": set(), "start": set()}
     for row in context.db.constraints():
         kind = row["kind"]
@@ -302,7 +302,7 @@ def load_constraints(context: Context, scene: Scene) -> tuple[Constraints, dict]
         elif kind == "same" and a and b:
             constraints.same.append((a, b))
             if row["detail"].get("task_type") in ("reidentify", "cluster", "person_review", "inconsistency"):
-                # joins identities, not detections (a cluster answer rules whole tracks in: tasks/cluster.py; a
+                # joins linked tracks, not detections (a cluster answer rules whole tracks in: tasks/cluster.py; a
                 # verdict on an inconsistency is about two tracks, whose crops are not of one moment). Also where
                 # the two tracks are tracked at the same time: "one person tracked twice" is an identity link
                 # that the identity step makes unless they are measured apart - the detections named are not
@@ -316,7 +316,7 @@ def load_constraints(context: Context, scene: Scene) -> tuple[Constraints, dict]
                 constraints.flagged.append((a, b))
                 if row["detail"].get("task_type") == "detection_triage":
                     # "Someone else" is a clean detection of another person. Said in a triage ("is this a real
-                    # person, seen by this camera only?") it answers the same question for that image's piece:
+                    # person, seen by this camera only?") it answers the same question for that image's tracklet:
                     # it is not asked again as a triage of its own.
                     resolved_keys.update(row["a"])
                     closed["piece"].update(row["a"])
@@ -331,21 +331,21 @@ def load_constraints(context: Context, scene: Scene) -> tuple[Constraints, dict]
             # One image was flagged (mixed pose, or not a person next to good crops of the same track).
             constraints.not_person.extend(a)
         elif kind == "not_person" and a:
-            # The human judged the piece from sample crops: reject the whole tracklet of each sample.
+            # The human judged the tracklet from sample crops: reject the whole raw tracklet of each sample.
             for camera_index, sample in a:
                 camera = scene.cameras[camera_index]
-                tracklet = int(camera.tracklet[sample])
-                members = np.flatnonzero(camera.tracklet == tracklet) if tracklet >= 0 else [sample]
+                raw_tracklet = int(camera.raw_tracklet[sample])
+                members = np.flatnonzero(camera.raw_tracklet == raw_tracklet) if raw_tracklet >= 0 else [sample]
                 constraints.not_person.extend((camera_index, int(member)) for member in members)
         elif kind == "bad_pose" and a:
             constraints.bad_pose.extend(a)
         elif kind == "split" and b:
-            # Cut the tracklet of the first "after" detection at that detection's window.
+            # Cut the raw tracklet of the first "after" detection at that detection's window.
             camera_index, first = b[0]
             camera = scene.cameras[camera_index]
-            tracklet, t = int(camera.tracklet[first]), int(camera.t[first])
-            if tracklet >= 0 and t >= 0:
-                constraints.cuts.setdefault(tracklet, []).append(t // WINDOW)
+            raw_tracklet, t = int(camera.raw_tracklet[first]), int(camera.t[first])
+            if raw_tracklet >= 0 and t >= 0:
+                constraints.cuts.setdefault(raw_tracklet, []).append(t // WINDOW)
             if a:
                 constraints.different.append((a, b))
         elif kind == "undeterminable":
@@ -363,8 +363,8 @@ def load_constraints(context: Context, scene: Scene) -> tuple[Constraints, dict]
 
 def representative_keys(scene: Scene, camera_index: int, rows: np.ndarray, count: int = 3, *,
                         clear: dict | None = None, reach: int = 15) -> list[str]:
-    """Evenly spaced detections of a piece, as detection keys. With ``clear`` (the clear-view rule), each is
-    exchanged for the nearest clear view of the piece within ``reach`` frames, where there is one."""
+    """Evenly spaced detections of a tracklet, as detection keys. With ``clear`` (the clear-view rule), each is
+    exchanged for the nearest clear view of the tracklet within ``reach`` frames, where there is one."""
     camera = scene.cameras[camera_index]
     rows = rows[camera.t[rows] >= 0]
     if not len(rows):
@@ -394,8 +394,8 @@ def component_keys_at(scene: Scene, labels: recover.Labels, label: int, t: int, 
     ``avoid``: detections a person could not judge ("unsure": too little visible); another detection of the
     camera within the tolerance is taken instead where there is one. ``clear`` (the clear-view rule of
     ``RECIPE["link_ranking"]``): the detection of each camera is exchanged for the nearest clear view of the
-    same piece of that camera's tracklet within the tolerance (``solve/view_choice.py``). Which cameras are
-    shown, and which piece of each, does not depend on it."""
+    same tracklet of that camera's raw tracklet within the tolerance (``solve/view_choice.py``). Which cameras are
+    shown, and which tracklet of each, does not depend on it."""
     options = []
     sizes = image_sizes(scene) if clear is not None else None
     atoms = getattr(labels, "atom", None)
@@ -413,8 +413,8 @@ def component_keys_at(scene: Scene, labels: recover.Labels, label: int, t: int, 
         box = camera.detections.boxes[nearest]
         shown = int(nearest)
         if clear is not None:
-            piece = rows if atoms is None else rows[atoms[camera.index][rows] == atoms[camera.index][nearest]]
-            shown = view_choice.clearer(camera, shown, piece, sizes[camera.index], scene.joint_peak, clear, t=t)
+            tracklet = rows if atoms is None else rows[atoms[camera.index][rows] == atoms[camera.index][nearest]]
+            shown = view_choice.clearer(camera, shown, tracklet, sizes[camera.index], scene.joint_peak, clear, t=t)
         options.append((float((box[2] - box[0]) * (box[3] - box[1])), camera.detections.key(shown)))
     return [key for _, key in sorted(options, reverse=True)[:count]]
 
@@ -550,7 +550,7 @@ def apply_image_answers(scene: Scene, constraints: Constraints) -> None:
     """What reviewers said about single detections, applied to the scene the solver works on.
 
     * bad pose: the keypoints are wrong, so they give no rays - the detection keeps its place in its
-      tracklet and its identity, but takes no part in triangulation or in cross-camera geometry;
+      raw tracklet and its linked track, but takes no part in triangulation or in cross-camera geometry;
     * the worse pose of a duplicate never wins the camera's slot of that person and instant.
     """
     for camera_index, row in constraints.bad_pose:
@@ -571,52 +571,52 @@ LEFT_BEHIND = {"reach_frames": 150, "min_detections": 5}  # which questions are 
 
 
 def left_behind(solved: Solved, constraints: Constraints, seen: set | None = None) -> list[dict]:
-    """A person said a detection is not the person of a track ("someone else"), and its piece left that track -
-    but other detections of the same single-camera tracklet, right next to it, are still in the track.
+    """A person said a detection is not the person of a track ("someone else"), and its tracklet left that track -
+    but other detections of the same single-camera raw tracklet, right next to it, are still in the track.
 
     The single-camera tracker followed one box through all of them. Either it changed person on the way
-    (where is a continuity question; its answer cuts the tracklet), or all of them show the flagged
-    detection's person and belong out of the track with it. Looked at: the tracker's own tracklet (not the
-    solver's pieces of it), ``reach_frames`` around the detection, and never across a cut a person already
-    confirmed - beyond it the tracklet is known to show somebody else."""
-    scene, labels, identity = solved.scene, solved.labels, solved.identity_of_label
+    (where is a continuity question; its answer cuts the raw tracklet), or all of them show the flagged
+    detection's person and belong out of the track with it. Looked at: the tracker's own raw tracklet (not the
+    solver's tracklets of it), ``reach_frames`` around the detection, and never across a cut a person already
+    confirmed - beyond it the raw tracklet is known to show somebody else."""
+    scene, labels, linked_track = solved.scene, solved.labels, solved.linked_track_of_label
     seen = set() if seen is None else seen
     reach, minimum = LEFT_BEHIND["reach_frames"], LEFT_BEHIND["min_detections"]
     found = []
 
-    def identities(rows) -> set[int]:
+    def linked_tracks(rows) -> set[int]:
         result = set()
         for camera_index, row in rows:
             label = int(labels.label[camera_index][row])
             if label >= 0:
-                result.add(int(identity[label]))
+                result.add(int(linked_track[label]))
         return result
 
-    # Only flags on single images. A verdict "group A is not group B" whose images share a tracklet with the
+    # Only flags on single images. A verdict "group A is not group B" whose images share a raw tracklet with the
     # other track is a contradiction too, but a different question (which of the two statements gives way).
     for said, track_rows in constraints.flagged:
-        track = identities(track_rows)
+        track = linked_tracks(track_rows)
         if not track:
             continue
         for camera_index, row in said:
             camera = scene.cameras[camera_index]
-            source = getattr(camera, "source_tracklet", camera.tracklet)
-            tracklet, t = int(source[row]), int(camera.t[row])
-            if tracklet < 0 or t < 0 or (camera_index, tracklet) in seen or identities([(camera_index, row)]) & track:
-                continue  # (still in the track: its piece could not be separated; the rule above asks)
-            rows = np.flatnonzero((source == tracklet) & (camera.t >= 0))
+            source = getattr(camera, "source_raw_tracklet", camera.raw_tracklet)
+            raw_tracklet, t = int(source[row]), int(camera.t[row])
+            if raw_tracklet < 0 or t < 0 or (camera_index, raw_tracklet) in seen or linked_tracks([(camera_index, row)]) & track:
+                continue  # (still in the track: its tracklet could not be separated; the rule above asks)
+            rows = np.flatnonzero((source == raw_tracklet) & (camera.t >= 0))
             lo, hi = t - reach, t + reach
-            for cut in constraints.cuts.get(tracklet, []):  # a confirmed change of person bounds the search
+            for cut in constraints.cuts.get(raw_tracklet, []):  # a confirmed change of person bounds the search
                 if cut * WINDOW > t:
                     hi = min(hi, cut * WINDOW - 1)
                 else:
                     lo = max(lo, cut * WINDOW)
             rows = rows[(camera.t[rows] >= lo) & (camera.t[rows] <= hi)]
             label = labels.label[camera_index][rows]
-            still = rows[(label >= 0) & np.isin(identity[np.clip(label, 0, None)], sorted(track))]
+            still = rows[(label >= 0) & np.isin(linked_track[np.clip(label, 0, None)], sorted(track))]
             if len(still) < minimum:
                 continue
-            seen.add((camera_index, tracklet))
+            seen.add((camera_index, raw_tracklet))
             first_t, last_t = min(t, int(camera.t[still].min())), max(t, int(camera.t[still].max()))
             span = rows[(camera.t[rows] >= first_t) & (camera.t[rows] <= last_t)]
             span = span[np.argsort(camera.t[span], kind="stable")]
@@ -644,10 +644,10 @@ def left_behind(solved: Solved, constraints: Constraints, seen: set | None = Non
 def human_unknowns(solved: Solved, constraints: Constraints) -> dict[str, list[dict]]:
     """Questions that follow from what reviewers flagged on single images.
 
-    tracklet_purity   a person said two detections are different people, and both lie in one piece of a
-                      single-camera tracklet: the tracklet changes person somewhere between them. Where is a
-                      continuity question; its answer cuts the tracklet. Also (``left_behind``): the flagged
-                      detection's piece left the track, but its neighbours in the same tracklet did not.
+    tracklet_purity   a person said two detections are different people, and both lie in one tracklet of a
+                      single-camera raw tracklet: the raw tracklet changes person somewhere between them. Where is a
+                      continuity question; its answer cuts the raw tracklet. Also (``left_behind``): the flagged
+                      detection's tracklet left the track, but its neighbours in the same raw tracklet did not.
     pose_quality      a person reported a pose as wrong: open until it is corrected.
     """
     scene, labels = solved.scene, solved.labels
@@ -695,31 +695,31 @@ def held_answers(solved: Solved, resolved_keys: set[str] = frozenset()) -> dict:
     """A person's "same" that neither the association (``Solution.blocked``, source "human") nor the identity
     step could apply, as the unknowns that say what stands in its way - instead of the question the person
     already answered. (Most answers the association holds are applied by the identity step: the two tracks
-    become one identity, ``identified``.)
+    become one linked track, ``identified``.)
 
-    * The two groups of pieces show one camera at the same instants with poses that differ: one person
+    * The two groups of tracklets show one camera at the same instants with poses that differ: one person
       detected twice, or two people? A ``pose_ownership`` unknown about that pair of detections. "One person"
       lets the join through (a confirmed duplicate may share instants); "two people" keeps the two apart.
     * A person's "different" stands between the two groups: two answers contradict each other as the
-      engine has the pieces. The "different" stands, the "same" is held: an ``answer_conflict`` unknown.
+      engine has the tracklets. The "different" stands, the "same" is held: an ``answer_conflict`` unknown.
 
-    Returns {"pose_ownership": [...], "answer_conflict": [...], "atoms": pieces whose answer is held}."""
+    Returns {"pose_ownership": [...], "answer_conflict": [...], "atoms": tracklets whose answer is held}."""
     scene, labels, association = solved.scene, solved.labels, solved.association
     found = {"pose_ownership": [], "answer_conflict": [], "atoms": set()}
     subjects = set()
-    carries, identity = identified(scene, solved), solved.identity_of_label
+    carries, linked_track = identified(scene, solved), solved.linked_track_of_label
 
-    def piece(atom: int) -> tuple[int, np.ndarray]:
+    def tracklet(atom: int) -> tuple[int, np.ndarray]:
         camera_index = int(association.atom_camera[atom])
         rows = association.atom_rows[atom]
         return camera_index, rows[scene.cameras[camera_index].t[rows] >= 0]
 
     def label_of(atom: int) -> int:
-        camera_index, rows = piece(atom)
+        camera_index, rows = tracklet(atom)
         return int(labels.label[camera_index][rows[0]]) if len(rows) else -1
 
     def shared(pair) -> np.ndarray:
-        (camera_index, rows_a), (_, rows_b) = piece(int(pair[0])), piece(int(pair[1]))
+        (camera_index, rows_a), (_, rows_b) = tracklet(int(pair[0])), tracklet(int(pair[1]))
         t = scene.cameras[camera_index].t
         return np.intersect1d(t[rows_a], t[rows_b])
 
@@ -730,20 +730,20 @@ def held_answers(solved: Solved, resolved_keys: set[str] = frozenset()) -> dict:
         if label_of(a) >= 0 and label_of(a) == label_of(b):
             continue  # joined after all by a later step
         if min(label_of(a), label_of(b)) >= 0 and carries[label_of(a)] and carries[label_of(b)] \
-                and identity[label_of(a)] == identity[label_of(b)] >= 0:
+                and linked_track[label_of(a)] == linked_track[label_of(b)] >= 0:
             continue  # the identity step joined the two tracks: the answer took effect, nothing is in its way
-        (camera_a, rows_a), (camera_b, rows_b) = piece(a), piece(b)
+        (camera_a, rows_a), (camera_b, rows_b) = tracklet(a), tracklet(b)
         if not len(rows_a) or not len(rows_b):
             continue
         found["atoms"].update((a, b))
         if entry["reason"].endswith("same_camera_overlap") and entry.get("clash"):
-            # The pair of pieces that shares the most instants stands for the clash; one question per pair.
+            # The pair of tracklets that shares the most instants stands for the clash; one question per pair.
             first, second = max(entry["clash"], key=lambda pair: len(shared(pair)))
             instants = shared((first, second))
             if not len(instants):
                 continue
             found["atoms"].update((int(first), int(second)))
-            (camera_index, rows_first), (_, rows_second) = piece(int(first)), piece(int(second))
+            (camera_index, rows_first), (_, rows_second) = tracklet(int(first)), tracklet(int(second))
             camera = scene.cameras[camera_index]
             t = int(instants[len(instants) // 2])
             keys = [camera.detections.key(int(rows[camera.t[rows] == t][0])) for rows in (rows_first, rows_second)]
@@ -795,16 +795,16 @@ ANSWERS = {"cross_view_match": ("association",), "reidentify": ("identity_link",
 
 def track_lookup(scene: Scene, solved: Solved):
     """(of_key, of_label): the track a detection key / a component lies in, as the solution has it - ("identity",
-    n) where the component carries an identity, ("component", n) for a single-camera piece without one, None for
+    n) where the component carries a linked track, ("component", n) for a single-camera tracklet without one, None for
     a detection in no component (or not of this scene)."""
-    labels, identity = solved.labels, solved.identity_of_label
+    labels, linked_track = solved.labels, solved.linked_track_of_label
     carries = identified(scene, solved)
     index = {camera.camera: camera for camera in scene.cameras}
 
     def of_label(label: int):
         if label < 0:
             return None
-        return ("identity", int(identity[label])) if carries[label] and identity[label] >= 0 else ("component", int(label))
+        return ("identity", int(linked_track[label])) if carries[label] and linked_track[label] >= 0 else ("component", int(label))
 
     def of_key(key: str):
         try:
@@ -898,12 +898,12 @@ def answer_conflicts(rows: list[dict], scene: Scene, solved: Solved, reported: l
 def violated_constraints(rows: list[dict], scene: Scene, solved: Solved) -> dict:
     """Human constraints (database rows: id, kind, a, b, detail, task_id) that the solution does not honour.
 
-    A detection's person is its identity, or its component while that has no identity (a single-camera piece);
+    A detection's person is its linked track, or its component while that has no linked track (a single-camera tracklet);
     a detection in no component is not judged. ``same`` / ``duplicate``: the detections named are in more than
     one person. ``different`` / ``split``: a detection of one side shares a person with one of the other.
     ``not_person``: the detection is still in a track. Other kinds say nothing a solution could violate.
     {"checked", "violated", "by_kind", "items": [{"id", "kind", "task", "why"}]}"""
-    labels, identity = solved.labels, solved.identity_of_label
+    labels, linked_track = solved.labels, solved.linked_track_of_label
     multi = identified(scene, solved)
     index = {camera.camera: camera for camera in scene.cameras}
 
@@ -917,7 +917,7 @@ def violated_constraints(rows: list[dict], scene: Scene, solved: Solved) -> dict
                 continue
             label = int(labels.label[index[camera].index][row])
             if label >= 0:
-                found.add(("identity", int(identity[label])) if multi[label] and identity[label] >= 0 else ("component", label))
+                found.add(("identity", int(linked_track[label])) if multi[label] and linked_track[label] >= 0 else ("component", label))
         return found
 
     checked, items, by_kind = 0, [], {}
@@ -1033,11 +1033,11 @@ def answer_check(db, scene: Scene, solved: Solved, unknowns: dict[str, list[dict
 
 
 def merge_same_person(candidates: list[dict]) -> list[dict]:
-    """One candidate per track: components the solver joined into one identity are one person to a human.
+    """One candidate per track: components the solver joined into one linked track are one person to a human.
 
     Hypotheses are made per component, and a person whose track broke has several components under one
-    identity: offered separately they would show the same track twice, and a person could not say "same" to both
-    of a single-choice question. The first (best supported) entry stands for the identity; the images of the
+    linked track: offered separately they would show the same track twice, and a person could not say "same" to both
+    of a single-choice question. The first (best supported) entry stands for the linked track; the images of the
     others are added to it (an answer binds to every image shown) and their evidence is kept under ``merged``.
     Order and everything else is unchanged; nothing is dropped and no number is combined."""
     merged: dict[object, dict] = {}
@@ -1070,21 +1070,21 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
         return view_choice.rule(RECIPE["task_images"], RECIPE["link_ranking"], anchor)
     cams = recover.camera_counts(scene, labels)
     multi = {label for label, cameras in cams.items() if len(cameras) >= 2}
-    identity = solved.identity_of_label
-    assigned = multi | {int(label) for label in np.flatnonzero(identified(scene, solved))}  # incl. pieces a person assigned
+    linked_track = solved.linked_track_of_label
+    assigned = multi | {int(label) for label in np.flatnonzero(identified(scene, solved))}  # incl. tracklets a person assigned
     unknowns: dict[str, list[dict]] = {"association": [], "unassigned": [], "identity_link": [], "pose_ownership": [],
                                        "tracklet_purity": [], "coverage": []}
     # Answers the association could not apply (``held_answers``): each is its own unknown - about what stands
-    # in its way - and the piece it was given for is not asked about again.
+    # in its way - and the tracklet it was given for is not asked about again.
     held = held_answers(solved, resolved_keys)
     unknowns["pose_ownership"].extend(held["pose_ownership"])
     unknowns["answer_conflict"] = held["answer_conflict"]
     members = labels.members()
     # The detections a person's closing answer named ("a real person seen by this camera only", "none of the
     # candidates", "nobody tracked before"), as rows. A question is recognised by a few representative
-    # detections of its piece or track; when the pieces are cut differently in a later solve (other Autofit
-    # tracks, a new cut) those change, although the judged detection still lies in the piece. So a question is
-    # also closed when its piece - or, for a track's start, the track near its start - HOLDS a judged detection.
+    # detections of its tracklet or track; when the tracklets are cut differently in a later solve (other Autofit
+    # tracks, a new cut) those change, although the judged detection still lies in the tracklet. So a question is
+    # also closed when its tracklet - or, for a track's start, the track near its start - HOLDS a judged detection.
     cameras = {camera.camera: camera for camera in scene.cameras}
 
     def rows_of(keys) -> dict[int, np.ndarray]:
@@ -1134,10 +1134,10 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
                         "frames_compared": option["comparable"], "why_open": entry.get("reason", "competing matches")}
 
     short = {camera.camera: 0 for camera in scene.cameras}
-    # Where in each image do 3D-tracked people appear? A single-camera piece that stays in image
+    # Where in each image do 3D-tracked people appear? A single-camera tracklet that stays in image
     # cells no 3D-tracked person ever enters (a doorway into another room, a mirror, a desk
     # behind glass) cannot be measured in 3D at all: these are grouped into one scope decision
-    # per camera instead of one question per piece.
+    # per camera instead of one question per tracklet.
     grid_w, grid_h = 40, 30
     visited = []
     for camera in scene.cameras:
@@ -1171,7 +1171,7 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
         if (labels.duplicate_of[camera_index][rows] >= 0).mean() > 0.5:
             continue  # a second detection of an already tracked person: nothing to ask
         # ``keys``: the detections the question is anchored on (its closure is recognised by them);
-        # ``shown``: the clearer frames of the same piece a person is shown and answers about.
+        # ``shown``: the clearer frames of the same tracklet a person is shown and answers about.
         keys = representative_keys(scene, camera_index, rows)
         subject_key = camera.detections.key(int(rows[0]))
         clear = clear_for(subject_key)
@@ -1180,18 +1180,18 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
             continue
         closed = bool(resolved_keys & (set(keys) | set(shown))) or judged_in(camera_index, rows)
         if closed:
-            # Not asked about. It stays in the chain of pieces below: an answer covers the whole chain.
+            # Not asked about. It stays in the chain of tracklets below: an answer covers the whole chain.
             loose.setdefault(camera_index, []).append({
                 "rows": rows, "keys": keys, "shown": shown, "t0": int(camera.t[rows[0]]), "t1": int(camera.t[rows[-1]]),
                 "first_box": camera.detections.boxes[rows[0], :4], "last_box": camera.detections.boxes[rows[-1], :4],
                 "closed": True})
             continue
         middle = int(camera.t[rows[len(rows) // 2]])
-        # A person who a reviewer said this piece is NOT is no candidate any more.
+        # A person who a reviewer said this tracklet is NOT is no candidate any more.
         options = {label: info for label, info in hypotheses.get(atom, {}).items()
                    if not any((min(atom, other), max(atom, other)) in labels.forbidden for other in members.get(label, ()))}
         if options:
-            candidates = [{"component": int(label), "identity": int(identity[label]), **info,
+            candidates = [{"component": int(label), "identity": int(linked_track[label]), **info,
                            "keys": component_keys_at(scene, labels, label, middle, clear=clear)}
                           for label, info in sorted(options.items(), key=lambda kv: -kv[1].get("samples", kv[1].get("frames_matching", 0)))]
             candidates = merge_same_person([c for c in candidates if c["keys"]])
@@ -1219,36 +1219,36 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
         loose.setdefault(camera_index, []).append({
             "rows": rows, "keys": keys, "shown": shown, "t0": int(camera.t[rows[0]]), "t1": int(camera.t[rows[-1]]),
             "first_box": camera.detections.boxes[rows[0], :4], "last_box": camera.detections.boxes[rows[-1], :4]})
-    # Consecutive single-camera pieces of someone who stays in place (a tracker id change or a
-    # cut, the box reappearing where it was within 5 s) are one question, not one per piece.
-    for camera_index, pieces in loose.items():
+    # Consecutive single-camera tracklets of someone who stays in place (a tracker id change or a
+    # cut, the box reappearing where it was within 5 s) are one question, not one per tracklet.
+    for camera_index, tracklets in loose.items():
         camera = scene.cameras[camera_index]
-        pieces.sort(key=lambda piece: piece["t0"])
+        tracklets.sort(key=lambda tracklet: tracklet["t0"])
         chains: list[list[dict]] = []
-        for piece in pieces:
+        for tracklet in tracklets:
             for chain in chains:
                 tail = chain[-1]
-                if 0 <= piece["t0"] - tail["t1"] <= 50 and _iou(tail["last_box"], piece["first_box"]) >= 0.5:
-                    chain.append(piece)
+                if 0 <= tracklet["t0"] - tail["t1"] <= 50 and _iou(tail["last_box"], tracklet["first_box"]) >= 0.5:
+                    chain.append(tracklet)
                     break
             else:
-                chains.append([piece])
+                chains.append([tracklet])
         for chain in chains:
-            if any(piece.get("closed") for piece in chain):
-                continue  # a person answered for one piece of the chain: the same person staying in place
-            total = int(sum(len(piece["rows"]) for piece in chain))
+            if any(tracklet.get("closed") for tracklet in chain):
+                continue  # a person answered for one tracklet of the chain: the same person staying in place
+            total = int(sum(len(tracklet["rows"]) for tracklet in chain))
             if total < MIN_TASK_DETECTIONS:
                 short[camera.camera] += total
                 continue
-            largest = sorted(chain, key=lambda piece: -len(piece["rows"]))[:4]
+            largest = sorted(chain, key=lambda tracklet: -len(tracklet["rows"]))[:4]
             unknowns["unassigned"].append({
                 "subject": f"unassigned:{camera.detections.key(int(chain[0]['rows'][0]))}", "severity": float(total),
                 "detail": {"camera": camera.camera, "detections": total, "pieces": len(chain),
                            "t": int((chain[0]["t0"] + chain[-1]["t1"]) // 2), "span_t": [chain[0]["t0"], chain[-1]["t1"]],
-                           "reference_keys": [piece["shown"][len(piece["shown"]) // 2] for piece in
-                                              sorted(largest, key=lambda piece: piece["t0"])],
-                           # one key per piece: an answer covers the whole chain
-                           "member_keys": [piece["keys"][len(piece["keys"]) // 2] for piece in chain],
+                           "reference_keys": [tracklet["shown"][len(tracklet["shown"]) // 2] for tracklet in
+                                              sorted(largest, key=lambda tracklet: tracklet["t0"])],
+                           # one key per tracklet: an answer covers the whole chain
+                           "member_keys": [tracklet["keys"][len(tracklet["keys"]) // 2] for tracklet in chain],
                            "why": "seen by one camera only, with no geometric hypothesis linking it to a tracked person",
                            "resolve_by": "a human says whether it is a person (single-view track) or a false detection"}})
     for camera_name, group in outside.items():
@@ -1273,23 +1273,23 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
                                   "too short to ask about one by one",
                            "resolve_by": "an operator decision: leave them out of the tracks (undeterminable) or review a sample"}})
 
-    # Identity: components that start inside the recording without a predecessor.
+    # Identity links: components that start inside the recording without a predecessor.
     summaries = {s.label: s for s in solved.summaries if s is not None}
-    identity_size: dict[int, int] = {}
-    identity_span: dict[int, list[int]] = {}  # first and last sync index at which the identity has a detection
+    linked_track_size: dict[int, int] = {}
+    linked_track_span: dict[int, list[int]] = {}  # first and last sync index at which the linked track has a detection
     for summary in summaries.values():
-        who = int(identity[summary.label])
-        identity_size[who] = identity_size.get(who, 0) + summary.detections
-        span = identity_span.setdefault(who, [summary.t_first, summary.t_last])
+        who = int(linked_track[summary.label])
+        linked_track_size[who] = linked_track_size.get(who, 0) + summary.detections
+        span = linked_track_span.setdefault(who, [summary.t_first, summary.t_last])
         span[0], span[1] = min(span[0], summary.t_first), max(span[1], summary.t_last)
-    frame_identity = identity[solved.frames.label]
+    frame_linked_track = linked_track[solved.frames.label]
     frame_measured = np.isfinite(solved.frames.root[:, 0])
     tracks: dict[int, tuple[np.ndarray, np.ndarray]] = {}
 
     def track_of(who: int) -> tuple[np.ndarray, np.ndarray]:
-        """Measured positions of an identity: (sync indices, roots), one per instant."""
+        """Measured positions of a linked track: (sync indices, roots), one per instant."""
         if who not in tracks:
-            rows = np.flatnonzero(frame_measured & (frame_identity == who))
+            rows = np.flatnonzero(frame_measured & (frame_linked_track == who))
             times, first = np.unique(solved.frames.t[rows], return_index=True)
             tracks[who] = (times, solved.frames.root[rows][first].astype(np.float64))
         return tracks[who]
@@ -1319,8 +1319,8 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
             keys = component_keys_at(scene, labels, label, end["t"] + 5, count=3, tolerance=40, avoid=avoid, clear=clear)
         if resolved_keys & (set(anchor) | set(keys)) or judged_at_start(label, int(end["t"])):
             continue
-        size = identity_size.get(int(identity[label]), 0)
-        if size < MIN_IDENTITY_DETECTIONS and "policy:review_short_identities" not in resolved_keys:
+        size = linked_track_size.get(int(linked_track[label]), 0)
+        if size < MIN_LINKED_TRACK_DETECTIONS and "policy:review_short_identities" not in resolved_keys:
             brief["count"] += 1
             brief["detections"] += size
             brief["examples"].append((size, anchor[0]))
@@ -1336,9 +1336,9 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
             other_keys = component_keys_at(scene, labels, other.label, other.t_last - 5, count=3, tolerance=40,
                                            avoid=avoid, clear=clear)
             if other_keys:
-                candidates.append({"component": int(other.label), "identity": int(identity[other.label]),
+                candidates.append({"component": int(other.label), "identity": int(linked_track[other.label]),
                                    "gap_s": option["gap_s"], "distance_m": option["distance_m"], "keys": other_keys,
-                                   "tracked_t": identity_span.get(int(identity[other.label])),
+                                   "tracked_t": linked_track_span.get(int(linked_track[other.label])),
                                    **{name: option[name] for name in ("score", "motion", "appearance", "similarity",
                                                                       "compared", "speed_mps", "clear_views", "place",
                                                                       "ordered_by", "place_general", "similarity_general")
@@ -1353,11 +1353,11 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
                 candidates = [c for c in candidates if c["component"] != other.label]
                 candidates.insert(0, {**{name: scored[name] for name in ("appearance", "similarity", "compared", "clear_views")
                                          if name in scored},
-                                      "component": int(other.label), "identity": int(identity[other.label]),
+                                      "component": int(other.label), "identity": int(linked_track[other.label]),
                                       "gap_s": proposal["gap_s"], "distance_m": proposal["distance_m"],
                                       "keys": other_keys, "proposed_after_recovery": True,
                                       "rule": proposal["source"].split(":")[-1],
-                                      "tracked_t": identity_span.get(int(identity[other.label]))})
+                                      "tracked_t": linked_track_span.get(int(linked_track[other.label]))})
             else:
                 proposal = None
         candidates = candidates[:4]
@@ -1371,7 +1371,7 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
                     cannot_both.append({"components": [first["component"], second["component"]], **apart})
         unknowns["identity_link"].append({
             "subject": f"identity_link:{anchor[0]}", "severity": float(summaries[label].detections),
-            "detail": {"component": int(label), "identity": int(identity[label]), "t": int(end["t"]),
+            "detail": {"component": int(label), "identity": int(linked_track[label]), "t": int(end["t"]),
                        "image_choice": "clear" if clear else "nearest",
                        "reference_keys": keys, "candidates": candidates, "cannot_both": cannot_both,
                        "feasible_candidates": len(end["candidates"]),
@@ -1452,12 +1452,12 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
                        "distance_m": conflict["distance_m"], "reference_keys": reference_keys,
                        "said_same_keys": judged_y,
                        "candidates": [
-                           {"component": int(x), "identity": int(identity[x]), "keys": at[x], "state": "joined",
+                           {"component": int(x), "identity": int(linked_track[x]), "keys": at[x], "state": "joined",
                             "judged_keys": judged_x},
-                           {"component": int(y), "identity": int(identity[y]), "keys": at[y], "state": "held",
+                           {"component": int(y), "identity": int(linked_track[y]), "keys": at[y], "state": "held",
                             "judged_keys": judged_y}],
                        "image_choice": "clear" if clear else "nearest",
-                       "why": f"answers say people {int(identity[x])} and {int(identity[y])} are one person, but they are "
+                       "why": f"answers say people {int(linked_track[x])} and {int(linked_track[y])} are one person, but they are "
                               f"tracked at the same time for {conflict['seconds']} s, {conflict['distance_m']} m apart. "
                               "One person cannot be in two places: one of the two tracks shows somebody else at that "
                               "time, or both show this person and one of the positions is wrong. The join is held "
@@ -1469,9 +1469,9 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
             "subject": "identity_link:short", "severity": float(brief["detections"]),
             "detail": {"policy": "short_identities", "tracks": brief["count"], "detections": brief["detections"],
                        "reference_keys": [key for _, key in sorted(brief["examples"], reverse=True)[:4]],
-                       # one detection of every short track: which identities this group question is about
+                       # one detection of every short track: which linked tracks this group question is about
                        "member_keys": [key for _, key in brief["examples"]],
-                       "why": f"{brief['count']} short 3D tracks (under {MIN_IDENTITY_DETECTIONS} detections each) start "
+                       "why": f"{brief['count']} short 3D tracks (under {MIN_LINKED_TRACK_DETECTIONS} detections each) start "
                               "inside the recording without a unique continuation; each is a correct but brief track "
                               "whose person is not established",
                        "resolve_by": "one operator decision: leave them as separate short tracks, or review each"}})
@@ -1513,25 +1513,25 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
 def save_solution(context: Context, solved: Solved, notes: dict | None = None) -> dict[str, str]:
     scene = solved.scene
     directory = context.workspace.round_dir(context.round)
-    arrays = {"cameras": np.array([c.camera for c in scene.cameras]), "component_identity": solved.identity_of_label}
+    arrays = {"cameras": np.array([c.camera for c in scene.cameras]), "component_identity": solved.linked_track_of_label}
     multi = multi_camera(scene, solved.labels)
-    carries = identified(scene, solved)  # 3D tracks, and single-camera pieces a person assigned to one
+    carries = identified(scene, solved)  # 3D tracks, and single-camera tracklets a person assigned to one
     for camera in scene.cameras:
         component = solved.labels.label[camera.index]
-        identity = np.where((component >= 0) & carries[np.clip(component, 0, None)],
-                            solved.identity_of_label[np.clip(component, 0, None)], -1).astype(np.int32)
+        linked_track = np.where((component >= 0) & carries[np.clip(component, 0, None)],
+                            solved.linked_track_of_label[np.clip(component, 0, None)], -1).astype(np.int32)
         arrays[f"component_{camera.camera}"] = component
-        arrays[f"identity_{camera.camera}"] = identity
+        arrays[f"identity_{camera.camera}"] = linked_track
         arrays[f"source_{camera.camera}"] = solved.labels.source[camera.index]
-        arrays[f"atom_{camera.camera}"] = solved.labels.atom[camera.index]  # tracklet piece per row, -1 if none
+        arrays[f"atom_{camera.camera}"] = solved.labels.atom[camera.index]  # tracklet per row, -1 if none
         duplicate = solved.labels.duplicate_of[camera.index]
-        arrays[f"duplicate_of_{camera.camera}"] = np.where(  # identity this row is a second detection of
-            duplicate >= 0, solved.identity_of_label[np.clip(duplicate, 0, None)], -1).astype(np.int32)
+        arrays[f"duplicate_of_{camera.camera}"] = np.where(  # linked track this row is a second detection of
+            duplicate >= 0, solved.linked_track_of_label[np.clip(duplicate, 0, None)], -1).astype(np.int32)
     np.savez_compressed(directory / "solution.npz", **arrays)
     frames = solved.frames
     keep = multi[frames.label]
     np.savez_compressed(
-        directory / "tracks3d.npz", component=frames.label[keep], identity=solved.identity_of_label[frames.label[keep]],
+        directory / "tracks3d.npz", component=frames.label[keep], identity=solved.linked_track_of_label[frames.label[keep]],
         t=frames.t[keep], rows=frames.rows[keep], xyz=frames.xyz[keep], used=frames.used[keep],
         residual=frames.residual[keep], root=frames.root[keep], aligned_time=scene.aligned_time,
         native=scene.native, cameras=np.array([c.camera for c in scene.cameras]))
@@ -1545,7 +1545,7 @@ def save_solution(context: Context, solved: Solved, notes: dict | None = None) -
 
 def head_measure(context: Context, solved: Solved, unknowns: dict[str, list[dict]], constraints: Constraints) -> dict | None:
     """The head of this solution (``solve/head.py``): every unknown gets its head detections at stake and its
-    class, and the round's ``solve.json`` gets how far the head is settled and how many people the identities
+    class, and the round's ``solve.json`` gets how far the head is settled and how many people the linked tracks
     could be. It selects and orders questions and changes no label, so a failure here never fails the solve:
     the tasks stage then asks as it did before the measure existed."""
     from ..solve import head as head_module
@@ -1553,7 +1553,7 @@ def head_measure(context: Context, solved: Solved, unknowns: dict[str, list[dict
     try:
         frames = solved.frames
         keep = multi_camera(solved.scene, solved.labels)[frames.label]
-        tracks = (solved.identity_of_label[frames.label[keep]], frames.t[keep], frames.root[keep])
+        tracks = (solved.linked_track_of_label[frames.label[keep]], frames.t[keep], frames.root[keep])
         result = head_module.measure(head_module.View.from_solved(solved), unknowns, tracks, constraints.different, RECIPE)
     except Exception as exc:
         context.log(f"head measure unavailable ({type(exc).__name__}: {exc}); questions are asked without it", level="warning")
@@ -1684,7 +1684,7 @@ def run(context: Context) -> StageResult:
     alignment_summary = {v: verdicts.count(v) for v in set(verdicts)}
     context.log(f"alignment check by geometry: {alignment_summary}")
     # Identity swaps: every moment two tracks could have exchanged people, tested with cues that do
-    # not come from the 3D tracker. ``scene`` still has the 2D tracker's own tracklets (the solver
+    # not come from the 3D tracker. ``scene`` still has the 2D tracker's own raw tracklets (the solver
     # works on a copy cut at Autofit id changes).
     swaps = swap_unknowns(context, scene, solved, constraints, info["resolved_keys"], recovered)
     unknowns["identity_swap"] = swaps["unknowns"]

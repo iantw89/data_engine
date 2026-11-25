@@ -126,7 +126,7 @@ def test_mixed_and_not_a_person_reject_that_detection_only(workspace, context):
     assert ("same", REF[1:], [CAND_B[1]]) in kinds(rows)
 
 
-def test_a_group_flagged_not_a_person_throughout_rejects_its_tracklets(workspace, context):
+def test_a_group_flagged_not_a_person_throughout_rejects_its_raw_tracklets(workspace, context):
     answer = {"images": {key: {"exclude": "not_person"} for key in REF}, "candidates": {}}
     result, rows = applied(workspace, cross_view(context), answer)
     assert result["decided"] is True, "nothing is left of the reference: the flags are the whole answer"
@@ -206,7 +206,7 @@ def test_unsure_keeps_the_question_open_and_records_the_differents(workspace, co
     assert result == {"constraints": 1, "decided": False} and kinds(rows) == [("different", REF, CAND_B)]
 
 
-def test_a_single_camera_piece_that_is_no_tracked_person_stays_a_single_camera_track(workspace, context):
+def test_a_single_camera_tracklet_that_is_no_tracked_person_stays_a_single_camera_track(workspace, context):
     result, rows = applied(workspace, cross_view(context), {"candidates": {"B": "different", "C": "different"}})
     assert result["decided"] and rows[-1][0] == "undeterminable" and rows[-1][3]["reason"] == "none_of_candidates"
 
@@ -366,7 +366,7 @@ def test_a_bad_pose_gives_no_rays_but_keeps_its_place():
 
 
 @needs_calibration
-def test_two_crops_of_one_tracklet_marked_as_different_people_ask_where_it_changes():
+def test_two_crops_of_one_raw_tracklet_marked_as_different_people_ask_where_it_changes():
     scene, person = one_person()
     camera, early = scene.endpoint(person, "0", 5)
     _, late = scene.endpoint(person, "0", 70)

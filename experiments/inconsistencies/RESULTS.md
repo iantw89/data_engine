@@ -73,8 +73,8 @@ Every pair of indexed tracks that are not tracked at the same time, as if a pers
   then a man in a black shirt and green shorts; 1024 likewise - both are also in clashes), one holds a single crop of
   somebody else from another camera (4210), one is unclear (7282).
 * golden: none of the index's 26 tracks is raised, and none is mixed by the reference among its indexed crops: no
-  false alarm, nothing to find. At tracklet level (`experiments/reid_tracking/CHECK.md`) the same score found 10 of
-  12 mixed tracklets on the unseen half at 3 false alarms.
+  false alarm, nothing to find. At raw-tracklet level (`experiments/reid_tracking/CHECK.md`) the same score found 10 of
+  12 mixed raw tracklets on the unseen half at 3 false alarms.
 
 ### Crops unlike their track
 * felix, at 0.25: 20 crops. Eight of them the owner had already flagged "someone else" on other screens, without
@@ -133,7 +133,7 @@ edited. Until a round has applied it a verdict can be taken back (one's own; the
   could leave them out - it is being changed elsewhere and was not touched).
 * A "same" recorded between tracks that are not tracked at the same time is a join across a gap: it carries the
   task type `reidentify` (and `origin_task_type: inconsistency`), which is how `stages/solve.py` and
-  `autofit_hints.py` tell a join of identities from a join of detections.
+  `autofit_hints.py` tell a join of linked tracks from a join of detections.
 * A pending Build-people join that is taken back has no constraint yet: whichever of the two a round applies
   first, the join is superseded by the verdict's "different" (`inconsistency.settle`).
 * The existing `answer_conflict` questions (ten are open on felix) stay as they are: the solve raises them after a

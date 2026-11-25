@@ -80,7 +80,7 @@ result = {"workspace": which, "run": name, "passes": 2 if backward else 1, "seco
           "share_person_frames_with_3d": coverage["share_person_frames_with_3d"],
           "identity_links": coverage["identity_links"],
           "open": {kind: len(items) for kind, items in unknowns.items() if items}}
-identity = [np.where(solved.labels.label[c.index] >= 0, solved.identity_of_label[np.clip(solved.labels.label[c.index], 0, None)], -1)
+identity = [np.where(solved.labels.label[c.index] >= 0, solved.linked_track_of_label[np.clip(solved.labels.label[c.index], 0, None)], -1)
             for c in scene.cameras]
 if which == "golden":
     reference = load_reference(scene, STORE, WORKSPACES[which].split("@")[0])

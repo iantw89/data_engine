@@ -30,8 +30,8 @@ class StubDetections:
 CONTEXT = SimpleNamespace(workspace=SimpleNamespace(detections=StubDetections()), round=1)
 
 
-def by_pose(identity=1, component=4, matching=34, compared=41, keys=("1/10/0",)):
-    return {"component": component, "identity": identity, "evidence": "projected 3D pose", "frames_matching": matching,
+def by_pose(linked_track=1, component=4, matching=34, compared=41, keys=("1/10/0",)):
+    return {"component": component, "identity": linked_track, "evidence": "projected 3D pose", "frames_matching": matching,
             "frames_compared": compared, "keys": list(keys)}
 
 
@@ -50,7 +50,7 @@ def test_the_class_is_one_candidate_by_projected_pose_with_enough_matching_frame
 
 
 @pytest.mark.parametrize("candidates, more, why", [
-    ([by_pose(), by_pose(identity=2, component=5, keys=("2/10/0",))], 0, "two candidates"),
+    ([by_pose(), by_pose(linked_track=2, component=5, keys=("2/10/0",))], 0, "two candidates"),
     ([by_pose()], 1, "a candidate is held back"),
     ([by_pose(compared=9, matching=9)], 0, "too few frames compared"),
     ([by_pose(compared=40, matching=19)], 0, "under half of the frames match"),
@@ -62,7 +62,7 @@ def test_what_is_not_in_the_class(candidates, more, why):
     assert stage_tasks.preselected(detail(candidates, more)) is None, why
 
 
-def test_two_pieces_of_one_tracked_person_are_one_candidate():
+def test_two_tracklets_of_one_tracked_person_are_one_candidate():
     one_person = [by_pose(), by_pose(component=9, matching=3, compared=4, keys=("2/11/0",))]
     assert stage_tasks.preselected(detail(one_person)) is not None
 

@@ -87,7 +87,7 @@ answer takes effect at the next round. Of 58 image flags in re-identification an
 on an image flagged before; carrying the flag (`tasks/carry.py`) pre-sets those.
 
 Solving in memory with the answers applied: all 30 "someone else" flags (23 distinct images)
-take the image out of the track it was shown in; in 19 of 23 nothing of that camera's tracklet
-within 15 s stays in the track, in 4 between 9 and 78 detections of neighbouring pieces stay
+take the image out of the track it was shown in; in 19 of 23 nothing of that camera's raw tracklet
+within 15 s stays in the track, in 4 between 9 and 78 detections of neighbouring tracklets stay
 (not known whether rightly). Open questions after the dry run: 178 identity links (202
 before), 90 associations (108) - without the coverage recovery, so only roughly comparable.

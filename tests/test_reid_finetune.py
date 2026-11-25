@@ -1,6 +1,6 @@
 """The recording-specific ReID model (reid_finetune/): what it is trained on and what it is shown. No GPU needed.
 
-It learns only what the engine knows (same identity; identities that coexist or that a reviewer called different),
+It learns only what the engine knows (same linked track; linked tracks that coexist or that a reviewer called different),
 and it sees each person with the other people's bodies blanked.
 """
 from __future__ import annotations
@@ -134,58 +134,58 @@ def test_detections_a_reviewer_reported_on_are_not_learnt_from():
 
 # --------------------------------------------------------------------------- what it is trained on
 def recording():
-    """Identity 0 and 1 are seen together (apart in the image); identity 2 appears after both have gone."""
-    entries, identity = [], []
+    """Linked track 0 and 1 are seen together (apart in the image); linked track 2 appears after both have gone."""
+    entries, linked_track = [], []
     for t in (0, 30, 60):
         entries += [(t, *standing(x=400)), (t, *standing(x=1200))]
-        identity += [0, 1]
+        linked_track += [0, 1]
     entries.append((75, *standing(x=400)))  # not on a sampled frame
-    identity.append(0)
+    linked_track.append(0)
     for t in (90, 120):
         entries.append((t, *standing(x=800)))
-        identity.append(2)
+        linked_track.append(2)
     scene = scene_of([camera_of(entries)])
-    identity = np.array(identity)
-    return scene, [identity], identity, np.array([entry[0] for entry in entries])
+    linked_track = np.array(linked_track)
+    return scene, [linked_track], linked_track, np.array([entry[0] for entry in entries])
 
 
-def test_same_is_one_identity_different_is_coexistence_and_the_rest_is_unknown():
-    scene, identity_of, track_identity, track_t = recording()
+def test_same_is_one_linked_track_different_is_coexistence_and_the_rest_is_unknown():
+    scene, linked_track_of, track_linked_track, track_t = recording()
     recipe = {**FINETUNE, "coexist_frames": 3}
-    chosen = sample.choose(scene, identity_of, track_identity, track_t, recipe)
+    chosen = sample.choose(scene, linked_track_of, track_linked_track, track_t, recipe)
     assert chosen.ids.tolist() == [0, 1, 2]
     assert chosen.picked[:, 3].tolist() == [0, 0, 30, 30, 60, 60, 90, 120], "every 30th sync frame"
     assert chosen.label.tolist() == [0, 1, 0, 1, 0, 1, 2, 2]
     assert chosen.different.tolist() == [[False, True, False], [True, False, False], [False, False, False]], \
         "0 and 1 coexist; 2 never coexists with anyone: unknown, never a negative"
-    assert sample.choose(scene, identity_of, track_identity, track_t, {**recipe, "coexist_frames": 4}).different.sum() == 0
+    assert sample.choose(scene, linked_track_of, track_linked_track, track_t, {**recipe, "coexist_frames": 4}).different.sum() == 0
 
 
-def test_a_reviewers_different_makes_two_identities_known_negatives():
-    scene, identity_of, track_identity, track_t = recording()
-    human = [([(0, 0)], [(0, 7)])]  # a detection of identity 0 and one of identity 2
-    chosen = sample.choose(scene, identity_of, track_identity, track_t, FINETUNE, human_different=human)
+def test_a_reviewers_different_makes_two_linked_tracks_known_negatives():
+    scene, linked_track_of, track_linked_track, track_t = recording()
+    human = [([(0, 0)], [(0, 7)])]  # a detection of linked track 0 and one of linked track 2
+    chosen = sample.choose(scene, linked_track_of, track_linked_track, track_t, FINETUNE, human_different=human)
     assert chosen.different[0, 2] and chosen.different[2, 0] and not chosen.different[1, 2]
-    same_person = [([(0, 0)], [(0, 2)])]  # both of identity 0: the solution has the last word, nothing changes
-    assert not sample.choose(scene, identity_of, track_identity, track_t, FINETUNE, human_different=same_person).different[0, 0]
+    same_person = [([(0, 0)], [(0, 2)])]  # both of linked track 0: the solution has the last word, nothing changes
+    assert not sample.choose(scene, linked_track_of, track_linked_track, track_t, FINETUNE, human_different=same_person).different[0, 0]
 
 
 def test_unclear_excluded_and_unidentified_detections_are_not_trained_on():
-    scene, identity_of, track_identity, track_t = recording()
-    chosen = sample.choose(scene, identity_of, track_identity, track_t, FINETUNE, exclude={0: np.array([0, 2])})
+    scene, linked_track_of, track_linked_track, track_t = recording()
+    chosen = sample.choose(scene, linked_track_of, track_linked_track, track_t, FINETUNE, exclude={0: np.array([0, 2])})
     assert 0 not in chosen.picked[:, 1] and 2 not in chosen.picked[:, 1]
-    identity_of[0][7] = -1  # a detection without identity
-    assert 7 not in sample.choose(scene, identity_of, track_identity, track_t, FINETUNE).picked[:, 1]
+    linked_track_of[0][7] = -1  # a detection without linked track
+    assert 7 not in sample.choose(scene, linked_track_of, track_linked_track, track_t, FINETUNE).picked[:, 1]
     # two people whose boxes overlap: the label of either crop is not trusted
     close = scene_of([camera_of([(0, *standing(x=400)), (0, *standing(x=430))])])
     assert len(sample.choose(close, [np.array([0, 1])], np.array([0, 1]), np.array([0, 0]), FINETUNE).picked) == 0
-    part = sample.choose(scene, identity_of, track_identity, track_t, FINETUNE, t_range=(0, 60))
+    part = sample.choose(scene, linked_track_of, track_linked_track, track_t, FINETUNE, t_range=(0, 60))
     assert part.picked[:, 3].max() == 30 and part.ids.tolist() == [0, 1]
 
 
 def test_the_sample_is_bounded():
-    scene, identity_of, track_identity, track_t = recording()
-    chosen = sample.choose(scene, identity_of, track_identity, track_t, {**FINETUNE, "max_crops": 4})
+    scene, linked_track_of, track_linked_track, track_t = recording()
+    chosen = sample.choose(scene, linked_track_of, track_linked_track, track_t, {**FINETUNE, "max_crops": 4})
     assert len(chosen.picked) == 4
 
 

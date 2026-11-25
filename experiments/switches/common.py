@@ -103,10 +103,10 @@ def bench_variant(name: str) -> Sol:
     for camera in scene.cameras:
         comp = solved.labels.label[camera.index]
         ok = (comp >= 0) & multi[np.clip(comp, 0, None)]
-        ident.append(np.where(ok, solved.identity_of_label[np.clip(comp, 0, None)], -1).astype(np.int64))
+        ident.append(np.where(ok, solved.linked_track_of_label[np.clip(comp, 0, None)], -1).astype(np.int64))
     f = solved.frames
-    keep = multi[f.label] & (solved.identity_of_label[f.label] >= 0)
-    sol = Sol(name, ident, solved.identity_of_label[f.label[keep]], f.t[keep], f.root[keep], f.xyz[keep], f.rows[keep])
+    keep = multi[f.label] & (solved.linked_track_of_label[f.label] >= 0)
+    sol = Sol(name, ident, solved.linked_track_of_label[f.label[keep]], f.t[keep], f.root[keep], f.xyz[keep], f.rows[keep])
     _save(sol, path)
     return sol
 

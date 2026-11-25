@@ -1,7 +1,7 @@
 // The words of the task screens (runner.js), English and Spanish, as key: [English, Spanish].
 // The English is what the screens said before there were translations; an English reader must see no change.
 // The Spanish is a first draft by the developer for a Spanish-speaking validator to correct: plain, short,
-// informal. Vocabulary shared with i18n.js: persona, pista (track), fragmento (piece), recorte (crop),
+// informal. Vocabulary shared with i18n.js: persona, pista (track), tracklet (tracklet, left untranslated), pista enlazada (linked track), recorte (crop),
 // grabación (recording), "No estoy seguro" (unsure), formar personas (build people); the computer is "el
 // ordenador". Keys of the keyboard keep their letters in every language.
 // {name} is filled in by the caller. A key ending in ".1" is the form for exactly one (trn in runner.js).
@@ -16,7 +16,7 @@ const WORDS = {
   "runner.keysAria": ["Keyboard shortcuts", "Atajos de teclado"],
   "runner.shift.aria": ["Move all images earlier or later in time", "Mover todas las imágenes a antes o después en el tiempo"],
   "runner.shift.back": ["Back to the moment of the question (;)", "Volver al momento de la pregunta (;)"],
-  "runner.shift.title": ["Move every image earlier or later, following the tracklet of its person. Keys: , and . one step (0.1 s), < and > one second, ; back.", "Mueve cada imagen a antes o después, siguiendo a su persona. Teclas: , y . un paso (0,1 s), < y > un segundo, ; para volver."],
+  "runner.shift.title": ["Move every image earlier or later, following the raw tracklet of its person. Keys: , and . one step (0.1 s), < and > one second, ; back.", "Mueve cada imagen a antes o después, siguiendo a su persona. Teclas: , y . un paso (0,1 s), < y > un segundo, ; para volver."],
   "runner.shift.label": ["Time", "Tiempo"],
   "runner.taskType": ["Task type", "Tipo de tarea"],
   "runner.room.title": ["Show the whole frame with the box (C)", "Mostrar la imagen completa con el recuadro (C)"],
@@ -87,7 +87,7 @@ const WORDS = {
   "runner.help.undo": ["Reopen the previous task (answer prefilled)", "Reabrir la tarea anterior (con su respuesta ya puesta)"],
   "runner.help.room": ["Toggle room view (whole frame with the box) for all images", "Activar o quitar la vista de la sala (imagen completa con el recuadro) en todas las imágenes"],
   "runner.help.lens": ["Toggle hover magnifier", "Activar o quitar la lupa"],
-  "runner.help.shift": ["All images 0.1 s earlier / later, each along the tracklet of its person (< / > one second, ; back to the moment)", "Todas las imágenes 0,1 s antes / después, cada una siguiendo a su persona (< / > un segundo, ; volver al momento)"],
+  "runner.help.shift": ["All images 0.1 s earlier / later, each along the raw tracklet of its person (< / > one second, ; back to the moment)", "Todas las imágenes 0,1 s antes / después, cada una siguiendo a su persona (< / > un segundo, ; volver al momento)"],
   "runner.help.notes": ["Focus notes (Esc leaves)", "Escribir notas (Esc para salir)"],
   "runner.help.help": ["This help", "Esta ayuda"],
   "runner.help.title": ["Keyboard", "Teclado"],
@@ -366,9 +366,9 @@ const WORDS = {
   "cluster.cannotBoth": ["they are seen apart at the same time: two people", "se ven en sitios distintos al mismo tiempo: dos personas"],
   "cluster.sameTime": ["tracked at the same time as this person, not seen apart: may be this person tracked twice", "seguida al mismo tiempo que esta persona, sin verse en otro sitio: puede ser esta misma persona seguida dos veces"],
   // ---- texts the server writes into the other tasks (stages/tasks.py: text_key)
-  "task.ev.detectionsInPiece": ["detections in this piece", "detecciones en este fragmento"],
+  "task.ev.detectionsInPiece": ["detections in this tracklet", "detecciones en este tracklet"],
   "task.ev.candidates": ["candidates", "candidatos"],
-  "task.ev.piecesSamePlace": ["consecutive pieces at the same place", "fragmentos seguidos en el mismo sitio"],
+  "task.ev.piecesSamePlace": ["consecutive tracklets at the same place", "tracklets seguidos en el mismo sitio"],
   "task.ev.earlierPeople": ["earlier people who could have reached this spot", "personas anteriores que pudieron llegar a este sitio"],
   "task.ev.shownFirst": ["shown first", "se muestran primero"],
   "task.ev.shownFirst.value": ["the likeliest: by distance for the time passed, and by appearance where both tracks have clear views", "las más probables: por la distancia para el tiempo pasado, y por el aspecto cuando las dos pistas tienen vistas claras"],
@@ -383,11 +383,11 @@ const WORDS = {
   "task.preselect.why": ["the only candidate, found by projecting this person's 3D pose into the camera: {matching} of {compared} frames match (the class: at least {frames} frames compared, at least {share} matching). Reviewers have confirmed every question of this class so far (92 of 92 on the first recording)", "el único candidato, encontrado proyectando la pose 3D de esta persona en la cámara: coinciden {matching} de {compared} fotogramas (la clase: al menos {frames} fotogramas comparados, al menos {share} coincidentes). Hasta ahora los revisores han confirmado todas las preguntas de esta clase (92 de 92 en la primera grabación)"],
   "task.cross.title": ["Who is this in {camera} at {clock}?", "¿Quién es en {camera} a las {clock}?"],
   "task.cross.why": ["Geometry alone could not decide: more than one tracked person is consistent with this detection, or its only match is not confirmed by the person's other views.", "La geometría sola no pudo decidir: más de una persona seguida es compatible con esta detección, o su única coincidencia no está confirmada por las otras vistas de la persona."],
-  "task.cross.ref": ["{camera} - the piece in question", "{camera} - el fragmento en cuestión"],
+  "task.cross.ref": ["{camera} - the tracklet in question", "{camera} - el tracklet en cuestión"],
   "task.cross.cand": ["person {id} ({evidence}; {facts}{more})", "persona {id} ({evidence}; {facts}{more})"],
-  "task.cross.cand.more": ["; {n} more pieces of this person's track", "; {n} fragmentos más de la pista de esta persona"],
-  "task.cross.cand.more.1": ["; {n} more piece of this person's track", "; {n} fragmento más de la pista de esta persona"],
-  "task.cross.same": ["{ref} is {ids}: this piece joins that person's track.", "{ref} es {ids}: este fragmento se une a la pista de esa persona."],
+  "task.cross.cand.more": ["; {n} more tracklets of this person's track", "; {n} tracklets más de la pista de esta persona"],
+  "task.cross.cand.more.1": ["; {n} more tracklet of this person's track", "; {n} tracklet más de la pista de esta persona"],
+  "task.cross.same": ["{ref} is {ids}: this tracklet joins that person's track.", "{ref} es {ids}: este tracklet se une a la pista de esa persona."],
   "task.cross.noneClosed": ["{ref} is none of the tracked people shown: it stays a single-camera track of its own.", "{ref} no es ninguna de las personas seguidas que se muestran: queda como una pista propia de una sola cámara."],
   "task.cross.noneMore": ["{ref} is none of these. The engine has {n} more candidate(s) and will ask about them next.", "{ref} no es ninguno de estos. El ordenador tiene {n} candidato(s) más y preguntará por ellos después."],
   "task.triage.title": ["Unassigned track in {camera} at {clock}", "Pista sin asignar en {camera} a las {clock}"],
@@ -426,7 +426,7 @@ const WORDS = {
   "task.conflict.why.split": ["the track was cut between them", "la pista se cortó entre ellas"],
   "task.conflict.why.said": ["a reviewer said they are different people", "un revisor dijo que son personas distintas"],
   "task.conflict.track": ["track {n}", "la pista {n}"],
-  "task.conflict.piece": ["a single-camera piece", "un fragmento de una sola cámara"],
+  "task.conflict.piece": ["a single-camera tracklet", "un tracklet de una sola cámara"],
   "task.conflict.question.both": ["A and B were said to be {same} in one answer and different people in another ({different}). Which is right?", "En una respuesta se dijo que A y B eran {same} y en otra que eran personas distintas ({different}). ¿Cuál es la correcta?"],
   "task.conflict.question": ["A and B were said to be {same}. {c} and {d} were said to be different people ({different}). But {together}, so these cannot all be true. Which one is wrong?", "Se dijo que A y B eran {same}. Se dijo que {c} y {d} eran personas distintas ({different}). Pero {together}, así que no todo puede ser cierto. ¿Qué está mal?"],
   "task.conflict.together": ["{one} and {other} are in one track ({track})", "{one} y {other} están en una misma pista ({track})"],

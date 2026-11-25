@@ -13,19 +13,19 @@ inputs. At the places the reviewer corrected, Autofit holds the wrong grouping (
 "someone else": same Autofit track as the rest of its group in 60 of 93 answers; confirmed
 swaps: one unbroken Autofit track in 19 of 19) and keeps supplying it as evidence.
 
-## 1. How far may a statement be spread along a single-camera tracklet?
+## 1. How far may a statement be spread along a raw tracklet?
 
 A tracker carries a correction forward only if it persists, so a statement about one detection
-has to cover a stretch. Judged pairs inside ONE tracker tracklet that the reviewer called
+has to cover a stretch. Judged pairs inside ONE raw tracklet that the reviewer called
 different people: 162.
 
 | Spread | Pairs wrongly put in one group |
 |---|---|
-| whole tracklet | 162 of 162 |
+| whole raw tracklet | 162 of 162 |
 | "safe range": while the box overlaps no other box by more than 0.2 and no gap exceeds 0.5 s | 7 of 162 (4%) |
 
 A safe range is 58 detections in the median (about 6 s); 20% of detections get none. Of 159
-same-tracklet pairs the reviewer called the same person, a safe range connects 22: the rule is
+same-raw-tracklet pairs the reviewer called the same person, a safe range connects 22: the rule is
 conservative.
 
 ## 2. Replays of the felix hour, hints from half of the answers, judged on the other half
@@ -41,14 +41,14 @@ pairs called the same that share a track.
 | hints on the judged detections only | 39 / 61 (64%) | 72 / 78 (92%) | 100% | 97% |
 | hints over safe ranges | 42 / 61 (69%) | 72 / 79 (91%) | 100% | 99% |
 | safe ranges + forced assignment (`bind`) | 68% | 92% | 95% | 100% |
-| hints over whole tracklets | 67% | 92% | 66% | 94% |
+| hints over whole raw tracklets | 67% | 92% | 66% | 94% |
 | backward, no hints | 48 / 64 (75%) | 74 / 75 (99%) | 64% | 100% |
 | backward, hints over safe ranges | 54 / 63 (86%) | 74 / 75 (99%) | 98% | 99% |
 
 * Corrections clean up their neighbourhood: answers never shown to the tracker come out right
   more often (53% -> 69% forward, 75% -> 86% backward).
 * Leaving rejected detections out changes nothing measurable by itself.
-* Whole-tracklet hints contradict themselves (in-sample 66%); safe ranges do not.
+* Whole-raw-tracklet hints contradict themselves (in-sample 66%); safe ranges do not.
 * Forcing assignments adds nothing over forbidding them here.
 * The backward pass looks better than the forward one on these answers, but the questions
   were raised where the forward pass (and the solve built on it) failed, so this comparison
@@ -89,25 +89,25 @@ pairwise and have no neighbourhood.
 
 In-memory solves on a copy of the engine database. Felix: the solve gets the answers of half A
 (as its own constraints, and as tracker hints where stated) and is judged on half B at the level
-of identities: 71 pairs called different people, 79 pairs called the same person at one moment.
+of linked tracks: 71 pairs called different people, 79 pairs called the same person at one moment.
 Golden: no answers, scored against the reference. Each cell: before / after the tracker fixes of
 section 6 (two different tracker outputs, so the pair also shows the spread between runs).
 
-| Felix, Autofit evidence | Different, in separate identities | Same, in one identity | Identities | Open: association / unassigned / identity link |
+| Felix, Autofit evidence | Different, in separate linked tracks | Same, in one linked track | Linked tracks | Open: association / unassigned / identity link |
 |---|---|---|---|---|
 | forward | 44 of 71 / 49 of 71 | 36 / 40 of 79 | 252 / 277 | 91, 165, 164 / 90, 179, 179 |
 | forward, hints | 54 of 70 / 47 of 70 | 39 / 39 | 266 / 266 | 93, 171, 180 / 93, 174, 175 |
 | both passes | 67 of 71 / 67 of 71 | 45 / 40 | 313 / 320 | 233, 239, 198 / 220, 247, 198 |
 | both passes, hints | 67 of 70 / 63 of 70 | 44 / 40 | 317 / 306 | 224, 239, 202 / 222, 246, 189 |
 
-| Golden, Autofit evidence | Wrongly grouped observations | Mixed identities | Identities (17 people) | Open: association / unassigned / identity link |
+| Golden, Autofit evidence | Wrongly grouped observations | Mixed linked tracks | Linked tracks (17 people) | Open: association / unassigned / identity link |
 |---|---|---|---|---|
 | forward | 51 / 63 | 4 / 4 | 255 / 251 | 12, 48, 15 / 12, 49, 15 |
 | both passes | 41 / 44 | 4 / 4 | 305 / 300 | 18, 51, 15 / 16, 50, 15 |
 
 * **The backward pass is what moves the solve.** Held-out "different" pairs that end in separate
-  identities: 62-69% with the forward pass, 90-96% with both; golden 19-30% fewer wrongly grouped
-  observations. The price is fragments where the passes disagree: 40 to 60 more identities to
+  linked tracks: 62-69% with the forward pass, 90-96% with both; golden 19-30% fewer wrongly grouped
+  observations. The price is fragments where the passes disagree: 40 to 60 more linked tracks to
   join and about 50% more open questions on felix (about 220 of 450), 20% more fragments and
   about 7 more questions on golden's ten minutes. (The held-out pairs are places where a solve
   built on the forward pass raised a question, so felix flatters the backward pass; golden does
@@ -121,7 +121,7 @@ section 6 (two different tracker outputs, so the pair also shows the spread betw
   a link needs one pass for it and the other not putting the two detections into two tracks at a
   shared instant, optionally with the backward pass cutting only between tracks that coexist:
   felix 20 to 60 fewer open questions of about 670 with the same held-out agreement (65 of 71),
-  golden 44 instead of 41 wrongly grouped observations and one more mixed identity. Not adopted;
+  golden 44 instead of 41 wrongly grouped observations and one more mixed linked track. Not adopted;
   the code was removed.
 
 ## 6. Two fixes of the tracker (Autofit `562091c`, `9366b03`; native `d3bee69`)

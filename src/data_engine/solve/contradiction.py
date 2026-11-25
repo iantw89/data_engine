@@ -13,10 +13,10 @@ per pair of tracks is asked at a time - the oldest pair of answers that is not e
 
 *Explained*: a person has already said that A and C (or B and D) are different people - the track holds two
 people. That is the answer to this contradiction; what is left is to separate the track, which other unknowns
-own (``tracklet_purity``, or the solver keeps the pieces apart at its next run). It is not asked again.
+own (``tracklet_purity``, or the solver keeps the tracklets apart at its next run). It is not asked again.
 
-A *track* here is a person as the solution has it: the identity a detection lies in, or its component while
-that has no identity (a single-camera piece). Pure: constraint rows and a lookup in, unknowns out.
+A *track* here is a person as the solution has it: the linked track a detection lies in, or its component while
+that has no linked track (a single-camera tracklet). Pure: constraint rows and a lookup in, unknowns out.
 """
 
 from __future__ import annotations

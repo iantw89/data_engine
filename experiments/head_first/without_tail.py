@@ -51,7 +51,7 @@ def quiet(*_, **__):
 def metrics(name, scene, units, associated, constraints, resolved, recovered, head_rows, table, lines):
     solved = identify(units, associated, RECIPE, constraints, recovered=recovered, log=quiet)
     unknowns = stage.extract_unknowns(solved, set(resolved), same=constraints.same)
-    identity = np.asarray(solved.identity_of_label)
+    identity = np.asarray(solved.linked_track_of_label)
     frames = solved.frames
     ident_f = identity[frames.label]
     order = np.argsort(ident_f, kind="stable")

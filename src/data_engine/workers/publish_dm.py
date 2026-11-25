@@ -147,7 +147,7 @@ class Solved:
     native: np.ndarray  # (T, C) int
     aligned_time: np.ndarray  # (T,)
     tracks: dict[str, np.ndarray]
-    identity: dict[str, np.ndarray]
+    linked_track: dict[str, np.ndarray]
     atom: dict[str, np.ndarray]
     source: dict[str, np.ndarray]
     kept: dict[str, np.ndarray]
@@ -196,26 +196,26 @@ def load_solved(root: Path) -> Solved:
                 or not np.allclose(sync["aligned_time"], tracks["aligned_time"]):
             raise PublishError("alignment/sync_table.npz differs from the sync table embedded in tracks3d.npz: the "
                                "solution is stale relative to the alignment; run the solve stage again")
-    identity, atom, source, kept = {}, {}, {}, {}
+    linked_track, atom, source, kept = {}, {}, {}, {}
     with np.load(directory / "solution.npz") as solution:
         if [str(c) for c in solution["cameras"]] != cameras:
             raise PublishError("solution.npz and tracks3d.npz list different cameras")
         for camera in cameras:
-            identity[camera] = solution[f"identity_{camera}"].astype(np.int64)
+            linked_track[camera] = solution[f"identity_{camera}"].astype(np.int64)
             atom[camera] = solution[f"atom_{camera}"].astype(np.int64) if f"atom_{camera}" in solution.files \
-                else np.full(len(identity[camera]), -1, np.int64)
+                else np.full(len(linked_track[camera]), -1, np.int64)
             source[camera] = solution[f"source_{camera}"]
     for camera in cameras:
-        with np.load(root / "tracklets" / f"{camera}.npz") as tracklets:
-            kept[camera] = tracklets["kept"].astype(bool)
-        if len(kept[camera]) != len(identity[camera]):
+        with np.load(root / "tracklets" / f"{camera}.npz") as raw_tracklets:
+            kept[camera] = raw_tracklets["kept"].astype(bool)
+        if len(kept[camera]) != len(linked_track[camera]):
             raise PublishError(f"{camera}: tracklets/ and solution.npz disagree on the number of detections")
     alignment = json.loads((root / "alignment" / "alignment.json").read_text(encoding="utf-8"))
     provenance_path = root / "alignment" / "provenance.json"
     provenance = json.loads(provenance_path.read_text(encoding="utf-8")) if provenance_path.is_file() else None
     calibration = root / "calibration" / "calibration.json"
     return Solved(root, round_number, directory, cameras, tracks["native"].astype(np.int64), tracks["aligned_time"],
-                  tracks, identity, atom, source, kept, alignment, provenance,
+                  tracks, linked_track, atom, source, kept, alignment, provenance,
                   calibration if calibration.is_file() else None,
                   {"solution.npz": sha256_file(directory / "solution.npz"),
                    "tracks3d.npz": sha256_file(directory / "tracks3d.npz"),
@@ -397,31 +397,31 @@ def build_alignment(engine_payload: dict, dataset: str, aligned: np.ndarray, nat
 # ---------------------------------------------------------------------------
 
 
-def raw_tracklet_ids(frame_of_row: np.ndarray, kept: np.ndarray, atom: np.ndarray, identity: np.ndarray
+def tracklet_ids_per_row(frame_of_row: np.ndarray, kept: np.ndarray, atom: np.ndarray, linked_track: np.ndarray
                      ) -> tuple[np.ndarray, dict]:
     """Camera-local tracklet id per kept row (-1 otherwise), independent of the published subset.
 
-    Rows of a piece (``atom`` >= 0) share its id. A kept row without piece gets a fresh id: one per run of
-    consecutive frames among its camera's rows attached to the same identity, or one per detection when it is
-    attached to no identity. If two rows of one id fall in the same frame the later ones get fresh ids.
+    Rows of a tracklet (``atom`` >= 0) share its id. A kept row without tracklet gets a fresh id: one per run of
+    consecutive frames among its camera's rows attached to the same linked track, or one per detection when it is
+    attached to no linked track. If two rows of one id fall in the same frame the later ones get fresh ids.
     """
     rows_total = len(kept)
     ids = np.full(rows_total, -1, dtype=np.int64)
-    piece = kept & (atom >= 0)
-    ids[piece] = atom[piece]
+    in_tracklet = kept & (atom >= 0)
+    ids[in_tracklet] = atom[in_tracklet]
     nxt = int(atom.max()) + 1 if rows_total and atom.max() >= 0 else 0
     runs = 0
-    attached = np.flatnonzero(kept & (atom < 0) & (identity >= 0))
+    attached = np.flatnonzero(kept & (atom < 0) & (linked_track >= 0))
     if len(attached):
-        attached = attached[np.lexsort((attached, frame_of_row[attached], identity[attached]))]
-        who, frame = identity[attached], frame_of_row[attached]
+        attached = attached[np.lexsort((attached, frame_of_row[attached], linked_track[attached]))]
+        who, frame = linked_track[attached], frame_of_row[attached]
         start = np.ones(len(attached), bool)
         start[1:] = (who[1:] != who[:-1]) | (frame[1:] != frame[:-1] + 1)
         run = np.cumsum(start) - 1
         ids[attached] = nxt + run
         runs = int(run[-1]) + 1
         nxt += runs
-    single = np.flatnonzero(kept & (atom < 0) & (identity < 0))
+    single = np.flatnonzero(kept & (atom < 0) & (linked_track < 0))
     ids[single] = nxt + np.arange(len(single))
     nxt += len(single)
     present = np.flatnonzero(ids >= 0)
@@ -433,7 +433,7 @@ def raw_tracklet_ids(frame_of_row: np.ndarray, kept: np.ndarray, atom: np.ndarra
         duplicates = order[same]
         ids[duplicates] = nxt + np.arange(len(duplicates))
         split = int(len(duplicates))
-    return ids, {"pieces": int(len(np.unique(atom[piece]))), "identity_runs": runs, "single_detections": int(len(single)),
+    return ids, {"pieces": int(len(np.unique(atom[in_tracklet]))), "identity_runs": runs, "single_detections": int(len(single)),
                  "duplicate_in_frame_split": split}
 
 
@@ -470,16 +470,16 @@ def same_pose(recovered_keypoints: np.ndarray, detection_keypoints: np.ndarray, 
 
 def recovered_camera_detections(column: int, recovered: dict | None, detections, kept: np.ndarray,
                                 frame_mask: np.ndarray | None, published: np.ndarray, *, overlap: float = 0.5,
-                                identity: np.ndarray | None = None) -> dict:
+                                linked_track: np.ndarray | None = None) -> dict:
     """The poses the recover stage read in one camera, as detections to publish.
 
     A recovered pose whose box overlaps a kept detection of the raw store in the same frame (IoU >= ``overlap``)
-    is not published a second time: that detection is already in the file. With ``identity`` (the solve's
-    identity of every raw row) the coinciding detection is looked at: when it belongs to no identity and its
+    is not published a second time: that detection is already in the file. With ``linked_track`` (the solve's
+    linked track of every raw row) the coinciding detection is looked at: when it belongs to no linked track and its
     own keypoints show the same pose, it is the detector's view of the recovered person and takes the track's
-    identity (``adopted_rows`` / ``adopted_identity``) - unless two identities claim it or the identity already
+    linked track (``adopted_rows`` / ``adopted_identity``) - unless two linked tracks claim it or the linked track already
     has a detection in that frame.
-    Returns frame, box, keypoints, score, identity (sorted by identity, frame), the adopted rows and counts.
+    Returns frame, box, keypoints, score, linked track (sorted by linked track, frame), the adopted rows and counts.
     """
     counts = {"read": 0, "already_a_detection": 0, "coincide_with_own_detection": 0, "coincide_with_other_identity": 0,
               "coincide_unassigned_pose_differs": 0, "adopted": 0, "adoption_conflicts": 0}
@@ -504,17 +504,17 @@ def recovered_camera_detections(column: int, recovered: dict | None, detections,
             keep.append(index)
             continue
         counts["already_a_detection"] += 1
-        if identity is None:
+        if linked_track is None:
             continue
         row, who = int(raw[int(np.argmax(overlaps))]), int(recovered["identity"][index])
-        owner = int(identity[row])
+        owner = int(linked_track[row])
         if owner == who:
             counts["coincide_with_own_detection"] += 1
         elif owner >= 0:
             counts["coincide_with_other_identity"] += 1
         elif not same_pose(recovered["pose_keypoints"][index, column], detections.keypoints[row], box):
             counts["coincide_unassigned_pose_differs"] += 1
-        elif (identity[raw] == who).any():  # the identity already has a detection in this frame
+        elif (linked_track[raw] == who).any():  # the linked track already has a detection in this frame
             counts["adoption_conflicts"] += 1
         else:
             claims.setdefault(row, set()).add(who)
@@ -534,33 +534,33 @@ def recovered_camera_detections(column: int, recovered: dict | None, detections,
             **adoption, **counts}
 
 
-def adopt(identity: np.ndarray, atom: np.ndarray, extra: dict) -> tuple[np.ndarray, np.ndarray]:
-    """Identity and piece of every raw row with the adopted detections applied: an adopted row gets the
-    track's identity and leaves its piece (it becomes a tracklet of its own run of frames)."""
+def adopt(linked_track: np.ndarray, atom: np.ndarray, extra: dict) -> tuple[np.ndarray, np.ndarray]:
+    """Linked track and tracklet of every raw row with the adopted detections applied: an adopted row gets the
+    track's linked track and leaves its tracklet (it becomes a tracklet of its own run of frames)."""
     if not len(extra["adopted_rows"]):
-        return identity, atom
-    identity, atom = identity.copy(), atom.copy()
-    identity[extra["adopted_rows"]] = extra["adopted_identity"]
+        return linked_track, atom
+    linked_track, atom = linked_track.copy(), atom.copy()
+    linked_track[extra["adopted_rows"]] = extra["adopted_identity"]
     atom[extra["adopted_rows"]] = -1
-    return identity, atom
+    return linked_track, atom
 
 
-def build_camera_tracklets(camera: str, dataset: str, detections, kept: np.ndarray, atom: np.ndarray, identity: np.ndarray,
+def build_camera_tracklets(camera: str, dataset: str, detections, kept: np.ndarray, atom: np.ndarray, linked_track: np.ndarray,
                            frame_mask: np.ndarray | None, image_size: tuple[int, int] | None,
                            position_provenance: str, tracklet_provenance: str, recovered: dict | None = None,
                            recovered_provenance: str | None = None) -> tuple[dict | None, np.ndarray, dict]:
     """One camera's two_d_tracklets file, the dense tracklet id of every raw row (-1 = unpublished) and counts.
 
     ``recovered`` (from :func:`recovered_camera_detections`) adds the poses read by the recover stage as
-    detections with their own provenance and tracklets (one per run of consecutive frames of an identity);
-    ``stats["recovered_members"]`` then lists (identity, tracklet id, first frame, last frame) for the 3D tracks.
-    Its ``adopted_rows`` are raw detections that take a track's identity because a recovered pose coincides
-    with them: pass ``identity`` and ``atom`` with those rows already set (:func:`adopt`); their tracklet
+    detections with their own provenance and tracklets (one per run of consecutive frames of a linked track);
+    ``stats["recovered_members"]`` then lists (linked track, tracklet id, first frame, last frame) for the 3D tracks.
+    Its ``adopted_rows`` are raw detections that take a track's linked track because a recovered pose coincides
+    with them: pass ``linked_track`` and ``atom`` with those rows already set (:func:`adopt`); their tracklet
     provenance is the recover stage's.
     """
     adopted_rows = set(recovered["adopted_rows"].tolist()) if recovered is not None else set()
     frame_of_row = detections.frame_of_row.astype(np.int64)
-    raw_ids, id_stats = raw_tracklet_ids(frame_of_row, kept, atom, identity)
+    raw_ids, id_stats = tracklet_ids_per_row(frame_of_row, kept, atom, linked_track)
     rows = np.flatnonzero(raw_ids >= 0)
     if frame_mask is not None:
         rows = rows[frame_mask[frame_of_row[rows]]]
@@ -607,7 +607,7 @@ def build_camera_tracklets(camera: str, dataset: str, detections, kept: np.ndarr
         detection = {"class": "person", "tracklet_id": int(tids[i]), "bbox": box_list[i], "keypoints": keypoint_list[i],
                      "score": score_list[i], "source_id": f"{camera}/{frame}/{row - int(start[frame])}"}
         if row in adopted_rows and recovered_provenance:
-            detection["tracklet_provenance"] = recovered_provenance  # the identity comes from the recovered pose
+            detection["tracklet_provenance"] = recovered_provenance  # the linked track comes from the recovered pose
         by_frame.setdefault(frame, []).append(detection)
     return _finish_camera(camera, dataset, by_frame, uniq, stats, dense, extra, recovered_provenance, image_size,
                           position_provenance, tracklet_provenance)
@@ -661,12 +661,12 @@ def _finish_camera(camera: str, dataset: str, by_frame: dict[int, list], uniq: n
 # ---------------------------------------------------------------------------
 
 
-def _members(identity: np.ndarray, dense: np.ndarray, frame_of_row: np.ndarray) -> dict[int, list[tuple[int, int, int]]]:
-    """identity -> [(tracklet_id, first frame, last frame)] over published rows attached to an identity."""
-    rows = np.flatnonzero((identity >= 0) & (dense >= 0))
+def _members(linked_track: np.ndarray, dense: np.ndarray, frame_of_row: np.ndarray) -> dict[int, list[tuple[int, int, int]]]:
+    """linked track -> [(tracklet_id, first frame, last frame)] over published rows attached to a linked track."""
+    rows = np.flatnonzero((linked_track >= 0) & (dense >= 0))
     if not len(rows):
         return {}
-    key = identity[rows] * (int(dense[rows].max()) + 1) + dense[rows]
+    key = linked_track[rows] * (int(dense[rows].max()) + 1) + dense[rows]
     uniq, inverse = np.unique(key, return_inverse=True)
     low = np.full(len(uniq), np.iinfo(np.int64).max)
     high = np.full(len(uniq), -1)
@@ -676,62 +676,62 @@ def _members(identity: np.ndarray, dense: np.ndarray, frame_of_row: np.ndarray) 
     first_row[inverse[::-1]] = rows[::-1]
     out: dict[int, list[tuple[int, int, int]]] = {}
     for i in range(len(uniq)):
-        out.setdefault(int(identity[first_row[i]]), []).append((int(dense[first_row[i]]), int(low[i]), int(high[i])))
+        out.setdefault(int(linked_track[first_row[i]]), []).append((int(dense[first_row[i]]), int(low[i]), int(high[i])))
     return out
 
 
 def build_tracks(dataset: str, solved: Solved, dense: dict[str, np.ndarray], frame_of_row: dict[str, np.ndarray],
                  aligned: np.ndarray, published: np.ndarray, provenance: str, calibration: dict | None,
                  recovered_members: dict[str, list[tuple[int, int, int, int]]] | None = None,
-                 identity_of: dict[str, np.ndarray] | None = None) -> tuple[dict, dict]:
-    """The three_d_tracks payload and its counts: one track per identity, positions at published sync indices.
+                 linked_track_of: dict[str, np.ndarray] | None = None) -> tuple[dict, dict]:
+    """The three_d_tracks payload and its counts: one track per linked track, positions at published sync indices.
 
-    ``recovered_members``: per camera the (identity, tracklet id, first frame, last frame) of recovered tracklets.
-    ``identity_of``: per camera the identity of every raw row as published (the solve's, plus adopted detections).
+    ``recovered_members``: per camera the (linked track, tracklet id, first frame, last frame) of recovered tracklets.
+    ``linked_track_of``: per camera the linked track of every raw row as published (the solve's, plus adopted detections).
     """
     members: dict[int, list[dict]] = {}
     for camera in solved.cameras:
-        row_identity = (identity_of or {}).get(camera, solved.identity[camera])
-        for identity, pieces in _members(row_identity, dense[camera], frame_of_row[camera]).items():
-            for tracklet, low, high in pieces:
-                members.setdefault(identity, []).append({"camera": camera, "tracklet_id": tracklet, "frame_range": [low, high]})
-        for identity, tracklet, low, high in (recovered_members or {}).get(camera, []):
-            members.setdefault(int(identity), []).append({"camera": camera, "tracklet_id": int(tracklet),
+        row_linked_track = (linked_track_of or {}).get(camera, solved.linked_track[camera])
+        for linked_track, tracklets in _members(row_linked_track, dense[camera], frame_of_row[camera]).items():
+            for tracklet, low, high in tracklets:
+                members.setdefault(linked_track, []).append({"camera": camera, "tracklet_id": tracklet, "frame_range": [low, high]})
+        for linked_track, tracklet, low, high in (recovered_members or {}).get(camera, []):
+            members.setdefault(int(linked_track), []).append({"camera": camera, "tracklet_id": int(tracklet),
                                                           "frame_range": [int(low), int(high)]})
     data = solved.tracks
-    t, identity = data["t"].astype(np.int64), data["identity"].astype(np.int64)
+    t, linked_track = data["t"].astype(np.int64), data["identity"].astype(np.int64)
     root, xyz = data["root"], data["xyz"]
     candidates = np.flatnonzero(published[t])
     measured_root = np.isfinite(root[candidates]).all(axis=1)
     joints = np.isfinite(xyz[candidates]).all(axis=2).sum(axis=1)
-    by_identity: dict[int, dict[int, int]] = {}
+    by_linked_track: dict[int, dict[int, int]] = {}
     duplicates = 0
     for position, row in enumerate(candidates):
         if not measured_root[position]:
             continue
-        slot = by_identity.setdefault(int(identity[row]), {})
+        slot = by_linked_track.setdefault(int(linked_track[row]), {})
         key = int(t[row])
-        if key in slot:  # two components of one identity at the same sync index: keep the better measured
+        if key in slot:  # two components of one linked track at the same sync index: keep the better measured
             duplicates += 1
             if joints[position] <= int(np.isfinite(xyz[slot[key]]).all(axis=1).sum()):
                 continue
         slot[key] = int(row)
     omitted_with_joints = int((~measured_root & (joints > 0)).sum())
     tracks, dropped, position_count = [], [], 0
-    for track_id in sorted(set(members) | set(by_identity)):
-        pieces = sorted(members.get(track_id, []), key=lambda m: (m["frame_range"][0], m["camera"], m["tracklet_id"]))
-        if not pieces:
+    for track_id in sorted(set(members) | set(by_linked_track)):
+        tracklets = sorted(members.get(track_id, []), key=lambda m: (m["frame_range"][0], m["camera"], m["tracklet_id"]))
+        if not tracklets:
             dropped.append(track_id)
             continue
         positions = []
-        for key, row in sorted(by_identity.get(track_id, {}).items(), key=lambda kv: int(aligned[kv[0]])):
+        for key, row in sorted(by_linked_track.get(track_id, {}).items(), key=lambda kv: int(aligned[kv[0]])):
             position = {"aligned_index": int(aligned[key]), "xyz": [round(float(v), 2) for v in root[row]]}
             joints_xyz = [None if not np.isfinite(p).all() else [round(float(v), 2) for v in p] for p in xyz[row]]
             if any(j is not None for j in joints_xyz):
                 position["keypoints"] = joints_xyz
             positions.append(position)
         position_count += len(positions)
-        track = {"track_id": int(track_id), "class": "person", "members": pieces, "provenance": provenance}
+        track = {"track_id": int(track_id), "class": "person", "members": tracklets, "provenance": provenance}
         if positions:
             track["positions"] = positions
         tracks.append(track)
@@ -1060,7 +1060,7 @@ def build_drafts(workspace: Path, dataset: str, tag: str, out: Path, *, stride: 
     total_published = in_3d = human_rows = kept_total = off_timeline = 0
     recovered_members: dict[str, list] = {}
     recovered_published = recovered_duplicates = recovered_adopted = 0
-    identity_of: dict[str, np.ndarray] = {}
+    linked_track_of: dict[str, np.ndarray] = {}
     coincide = {"coincide_with_own_detection": 0, "coincide_with_other_identity": 0, "coincide_unassigned_pose_differs": 0,
                 "adoption_conflicts": 0}
     for column, camera in enumerate(cameras):
@@ -1069,10 +1069,10 @@ def build_drafts(workspace: Path, dataset: str, tag: str, out: Path, *, stride: 
         mask = published_frame_mask(detections.frame_count, solved.native, column, published, stride)
         info = ds.cameras[camera]
         extra = recovered_camera_detections(column, recovered_2d, detections, solved.kept[camera], mask, published,
-                                            identity=solved.identity[camera])
-        identity_of[camera], atom = adopt(solved.identity[camera], solved.atom[camera], extra)
+                                            linked_track=solved.linked_track[camera])
+        linked_track_of[camera], atom = adopt(solved.linked_track[camera], solved.atom[camera], extra)
         payload, dense[camera], stats = build_camera_tracklets(
-            camera, dataset, detections, solved.kept[camera], atom, identity_of[camera], mask,
+            camera, dataset, detections, solved.kept[camera], atom, linked_track_of[camera], mask,
             (info.width, info.height), detect["name"], solve["name"], recovered=extra,
             recovered_provenance=recover["name"] if recover else None)
         recovered_members[camera] = stats.pop("recovered_members")
@@ -1091,7 +1091,7 @@ def build_drafts(workspace: Path, dataset: str, tag: str, out: Path, *, stride: 
         off_timeline += int((solved.kept[camera] & ~on_timeline[frame_of_row[camera]]).sum())
         published_rows = dense[camera] >= 0
         total_published += int(published_rows.sum()) + stats["recovered_detections"]
-        in_3d += int((published_rows & (identity_of[camera] >= 0)).sum()) + stats["recovered_detections"]
+        in_3d += int((published_rows & (linked_track_of[camera] >= 0)).sum()) + stats["recovered_detections"]
         human_rows += int((published_rows & (solved.source[camera] == 5)).sum())
         if payload is not None:
             sizes[f"two_d_tracklets/cameras/{camera}.json"] = write_json(
@@ -1100,7 +1100,7 @@ def build_drafts(workspace: Path, dataset: str, tag: str, out: Path, *, stride: 
         log(f"{camera}: {stats['published_detections']} detections, {stats.get('tracklets', 0)} tracklets")
 
     tracks_payload, track_stats = build_tracks(dataset, solved, dense, frame_of_row, aligned, published, solve["name"],
-                                               calibration, recovered_members, identity_of)
+                                               calibration, recovered_members, linked_track_of)
     sizes["three_d_tracks/tracks.json"] = write_json(out / "three_d_tracks" / "tracks.json", tracks_payload)
     stats = {"published_detections": total_published, "detections_in_3d_tracks": in_3d,
              "share_in_3d_tracks": in_3d / total_published if total_published else 0.0, "human_sourced_rows": human_rows,

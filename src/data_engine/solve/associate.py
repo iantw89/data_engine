@@ -8,7 +8,7 @@ from typing import Callable
 import numpy as np
 
 from . import cluster, evidence
-from .scene import Scene, tracklet_table
+from .scene import Scene, raw_tracklet_table
 
 
 @dataclass
@@ -19,7 +19,7 @@ class Association:
     atom_t: list[np.ndarray]  # sync indices per atom
     solution: cluster.Solution
     edges: cluster.Histograms  # pooled atom-pair evidence
-    cells: cluster.Histograms  # (tracklet, tracklet, window) evidence
+    cells: cluster.Histograms  # (raw tracklet, raw tracklet, window) evidence
     component: np.ndarray  # (A,) dense component id
     window: int
     passes: int
@@ -44,20 +44,20 @@ class Association:
 
 
 def build_atoms(table: dict[int, dict], cuts: dict[int, list[int]], window: int):
-    tracklets = np.array(sorted(table), dtype=np.int64)
-    atoms = cluster.make_atoms(tracklets, cuts)
+    raw_tracklets = np.array(sorted(table), dtype=np.int64)
+    atoms = cluster.make_atoms(raw_tracklets, cuts)
     atom_camera = np.empty(atoms.count, dtype=np.int16)
     atom_rows: list[np.ndarray] = [None] * atoms.count
     atom_t: list[np.ndarray] = [None] * atoms.count
-    for position, tid in enumerate(atoms.tracklets):
+    for position, tid in enumerate(atoms.raw_tracklets):
         entry = table[int(tid)]
         rows, t = entry["rows"], entry["t"]
-        tracklet_cuts = np.asarray(atoms.cuts.get(int(tid), []), dtype=np.int64)
-        piece = (np.searchsorted(tracklet_cuts, t // window, side="right") if len(tracklet_cuts)
+        raw_tracklet_cuts = np.asarray(atoms.cuts.get(int(tid), []), dtype=np.int64)
+        tracklet = (np.searchsorted(raw_tracklet_cuts, t // window, side="right") if len(raw_tracklet_cuts)
                  else np.zeros(len(t), dtype=np.int64))
-        for k in range(len(tracklet_cuts) + 1):
+        for k in range(len(raw_tracklet_cuts) + 1):
             atom = int(atoms.first_atom[position]) + k
-            mask = piece == k
+            mask = tracklet == k
             atom_camera[atom] = entry["camera"]
             atom_rows[atom], atom_t[atom] = rows[mask], t[mask]
     return atoms, atom_camera, atom_rows, atom_t
@@ -73,15 +73,15 @@ def associate(scene: Scene, recipe: dict, *, step: int = 1, window: int = 20, ma
     """Association to a fixpoint.
 
     Each pass builds atoms from the current cuts, pools evidence, grows components, then
-    looks for identity switches by consensus; new cuts trigger another pass. ``constraints``
+    looks for linked track switches by consensus; new cuts trigger another pass. ``constraints``
     maps human evidence onto the current atoms: ``(atom_rows, atom_camera) -> (must_link,
     cannot_link, duplicates[, evidence links[, one_pose]])`` as atom-index pairs (``one_pose``: the test of
     ``cluster.agglomerate``). ``cuts`` seeds human-confirmed splits.
     """
     association = recipe["association"]
     samples = samples if samples is not None else evidence.pair_samples(scene, recipe, step=step)
-    cells = cluster.tracklet_window_cells(scene, samples, window)
-    table = tracklet_table(scene)
+    cells = cluster.raw_tracklet_window_cells(scene, samples, window)
+    table = raw_tracklet_table(scene)
     cuts = {int(t): list(c) for t, c in (cuts or {}).items()}
     min_samples = max(3, association["min_shared_frames"] // step)
     events: list[dict] = []
@@ -94,7 +94,7 @@ def associate(scene: Scene, recipe: dict, *, step: int = 1, window: int = 20, ma
         mapped = constraints(atom_rows, atom_camera) if constraints else ([], [], [], [])
         must_link, cannot_link, duplicates = mapped[:3]
         evidence_links = mapped[3] if len(mapped) > 3 else []
-        one_pose = mapped[4] if len(mapped) > 4 else None  # do two pieces of one camera show one pose where they overlap
+        one_pose = mapped[4] if len(mapped) > 4 else None  # do two tracklets of one camera show one pose where they overlap
         components.duplicates = {(min(a, b), max(a, b)) for a, b in duplicates}
         solution = cluster.agglomerate(edges, components, min_samples=min_samples,
                                        margin=association["margin_f2"], must_link=must_link,
@@ -103,8 +103,8 @@ def associate(scene: Scene, recipe: dict, *, step: int = 1, window: int = 20, ma
         added, new_events = cluster.refine_cuts(cells, atoms, dense)
         if not added or iteration == max_passes:
             break
-        for tracklet, tracklet_cuts in added.items():
-            cuts[tracklet] = tracklet_cuts
+        for raw_tracklet, raw_tracklet_cuts in added.items():
+            cuts[raw_tracklet] = raw_tracklet_cuts
         events.extend({**event, "pass": iteration} for event in new_events)
     return Association(atoms, atom_camera, atom_rows, atom_t, solution, edges, cells, dense.astype(np.int32),
                        window, iteration, events)

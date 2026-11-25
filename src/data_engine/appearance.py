@@ -2,7 +2,7 @@
 
 Used as one cue of the swap check (``solve/swap_check.py``): do the people on two tracks look the
 same before and after they came close? Appearance was measured not to be reliable enough to decide
-identities on this footage (``experiments/reid/REPORT.md``); as a before/after comparison of two
+linked tracks on this footage (``experiments/reid/REPORT.md``); as a before/after comparison of two
 specific people around one moment it was the strongest cue at close range
 (``experiments/switches/REPORT.md``). It is optional: without the model, the weights or a GPU the
 swap check simply has one cue fewer.

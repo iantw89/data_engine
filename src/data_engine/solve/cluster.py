@@ -1,6 +1,6 @@
 """Cross-camera association: atoms -> components.
 
-Atoms are pieces of single-camera tracklets. Evidence between two atoms of different
+Atoms are tracklets of single-camera raw tracklets. Evidence between two atoms of different
 cameras is the pooled histogram of their simultaneous two-view residuals. Components are
 grown by constrained agglomeration:
 
@@ -21,7 +21,7 @@ whatever stays ambiguous is reported as an unknown, with its competing hypothese
 
 Two-view geometry cannot separate two people who stay on the same epipolar line, so a
 single pair that flips between consistent and inconsistent is NOT treated as an identity
-switch. Switches are detected by consensus instead (``refine_cuts``): a tracklet piece that
+switch. Switches are detected by consensus instead (``refine_cuts``): a tracklet that
 is consistent with one component for a sustained run of windows and with a different,
 incompatible component for another run is cut between the runs.
 """
@@ -85,19 +85,19 @@ def _group_sum(keys: list[np.ndarray], hist: np.ndarray) -> tuple[list[np.ndarra
     return [key[starts] for key in keys], np.add.reduceat(hist, starts, axis=0)
 
 
-def tracklet_window_cells(scene: Scene, samples: PairSamples, window: int) -> Histograms:
-    """Histogram cells per (tracklet a, tracklet b, window index)."""
-    tracklet_a = np.empty(len(samples), dtype=np.int64)
-    tracklet_b = np.empty(len(samples), dtype=np.int64)
+def raw_tracklet_window_cells(scene: Scene, samples: PairSamples, window: int) -> Histograms:
+    """Histogram cells per (raw tracklet a, raw tracklet b, window index)."""
+    raw_tracklet_a = np.empty(len(samples), dtype=np.int64)
+    raw_tracklet_b = np.empty(len(samples), dtype=np.int64)
     for camera in scene.cameras:
         mask = samples.cam_a == camera.index
-        tracklet_a[mask] = camera.tracklet[samples.row_a[mask]]
+        raw_tracklet_a[mask] = camera.raw_tracklet[samples.row_a[mask]]
         mask = samples.cam_b == camera.index
-        tracklet_b[mask] = camera.tracklet[samples.row_b[mask]]
-    valid = (tracklet_a >= 0) & (tracklet_b >= 0)
+        raw_tracklet_b[mask] = camera.raw_tracklet[samples.row_b[mask]]
+    valid = (raw_tracklet_a >= 0) & (raw_tracklet_b >= 0)
     bins = np.where(samples.plausible, np.searchsorted(EDGES, samples.u, side="left"), len(EDGES)).astype(np.int64)
-    low = np.minimum(tracklet_a, tracklet_b)[valid]
-    high = np.maximum(tracklet_a, tracklet_b)[valid]
+    low = np.minimum(raw_tracklet_a, raw_tracklet_b)[valid]
+    high = np.maximum(raw_tracklet_a, raw_tracklet_b)[valid]
     win = (samples.t[valid] // window).astype(np.int64)
     bins = bins[valid]
     order = np.lexsort((win, high, low))
@@ -126,35 +126,35 @@ def regroup(cells: Histograms, unit_a: np.ndarray, unit_b: np.ndarray) -> Histog
 
 @dataclass
 class Atoms:
-    """Tracklet pieces. ``cuts[tracklet]`` lists the window indices where a new piece starts."""
-    tracklets: np.ndarray  # sorted tracklet ids
+    """Tracklets. ``cuts[raw_tracklet]`` lists the window indices where a new tracklet starts."""
+    raw_tracklets: np.ndarray  # sorted raw tracklet ids
     cuts: dict[int, list[int]]
-    first_atom: np.ndarray  # atom id of each tracklet's first piece
+    first_atom: np.ndarray  # atom id of each raw tracklet's first tracklet
     count: int
-    tracklet_of_atom: np.ndarray
+    raw_tracklet_of_atom: np.ndarray
 
-    def atom_of(self, tracklet: np.ndarray, window: np.ndarray) -> np.ndarray:
-        position = np.clip(np.searchsorted(self.tracklets, tracklet), 0, len(self.tracklets) - 1)
-        known = self.tracklets[position] == tracklet
+    def atom_of(self, raw_tracklet: np.ndarray, window: np.ndarray) -> np.ndarray:
+        position = np.clip(np.searchsorted(self.raw_tracklets, raw_tracklet), 0, len(self.raw_tracklets) - 1)
+        known = self.raw_tracklets[position] == raw_tracklet
         atom = np.where(known, self.first_atom[position], -1).astype(np.int64)
         for tid, cuts in self.cuts.items():
-            mask = tracklet == tid
+            mask = raw_tracklet == tid
             if mask.any():
                 atom[mask] += np.searchsorted(np.asarray(cuts), window[mask], side="right")
         return atom
 
 
-def make_atoms(tracklets: np.ndarray, cuts: dict[int, list[int]]) -> Atoms:
-    tracklets = np.unique(tracklets)
+def make_atoms(raw_tracklets: np.ndarray, cuts: dict[int, list[int]]) -> Atoms:
+    raw_tracklets = np.unique(raw_tracklets)
     cuts = {int(t): sorted(set(int(w) for w in c)) for t, c in cuts.items() if len(c)}
-    pieces = np.array([1 + len(cuts.get(int(t), ())) for t in tracklets], dtype=np.int64)
-    first = np.concatenate(([0], np.cumsum(pieces)[:-1])) if len(pieces) else np.empty(0, np.int64)
-    return Atoms(tracklets, cuts, first, int(pieces.sum()), np.repeat(tracklets, pieces))
+    tracklets = np.array([1 + len(cuts.get(int(t), ())) for t in raw_tracklets], dtype=np.int64)
+    first = np.concatenate(([0], np.cumsum(tracklets)[:-1])) if len(tracklets) else np.empty(0, np.int64)
+    return Atoms(raw_tracklets, cuts, first, int(tracklets.sum()), np.repeat(raw_tracklets, tracklets))
 
 
 def refine_cuts(cells: Histograms, atoms: Atoms, component: np.ndarray, *, min_samples: int = 4,
                 support: float = 0.8, contradict: float = 0.5, run: int = 2) -> tuple[dict[int, list[int]], list[dict]]:
-    """Find identity switches by consensus and return additional cuts per tracklet.
+    """Find linked track switches by consensus and return additional cuts per raw tracklet.
 
     For each atom and window, the atom's residuals are pooled against every *component*
     (all of that component's atoms together). A component supports the atom in a window if
@@ -207,15 +207,15 @@ def refine_cuts(cells: Histograms, atoms: Atoms, component: np.ndarray, *, min_s
             else:
                 runs.append([label, w, w, 1])
         sustained = [r for r in runs if r[3] >= run]
-        tracklet = int(atoms.tracklet_of_atom[this])
+        raw_tracklet = int(atoms.raw_tracklet_of_atom[this])
         for before, after in zip(sustained, sustained[1:]):
             if before[0] != after[0]:
                 boundary = int(after[1])
                 # Cut after the last window of the old run and before the first of the new one:
-                # the windows in between (where the switch happened) become their own piece
+                # the windows in between (where the switch happened) become their own tracklet
                 # and stay unassigned rather than carrying the wrong person into either side.
-                new_cuts.setdefault(tracklet, set()).update({int(before[2]) + 1, boundary})
-                events.append({"tracklet": tracklet, "atom": this, "window": boundary, "kind": "switch",
+                new_cuts.setdefault(raw_tracklet, set()).update({int(before[2]) + 1, boundary})
+                events.append({"tracklet": raw_tracklet, "atom": this, "window": boundary, "kind": "switch",
                                "transition_from_window": int(before[2]) + 1,
                                "from_component": int(before[0]), "to_component": int(after[0])})
         # Sustained contradiction by the atom's own component: detach that stretch.
@@ -229,8 +229,8 @@ def refine_cuts(cells: Histograms, atoms: Atoms, component: np.ndarray, *, min_s
                 previous, count = w, count + 1
                 continue
             if count >= run:
-                new_cuts.setdefault(tracklet, set()).update({int(start), int(previous) + 1})
-                events.append({"tracklet": tracklet, "atom": this, "window": int(start), "kind": "detach",
+                new_cuts.setdefault(raw_tracklet, set()).update({int(start), int(previous) + 1})
+                events.append({"tracklet": raw_tracklet, "atom": this, "window": int(start), "kind": "detach",
                                "until_window": int(previous) + 1})
             start, previous, count = w, w, 1
     merged = {t: sorted(set(atoms.cuts.get(t, [])) | cuts) for t, cuts in new_cuts.items()}
@@ -246,7 +246,7 @@ class Components:
 
     Occupancy is kept as packed bitmaps over sync indices (one per component and camera), so
     "do these two components show the same camera at the same time" is one AND over a few
-    kilobytes regardless of how many pieces the components have.
+    kilobytes regardless of how many tracklets the components have.
     """
 
     def __init__(self, count: int, camera: np.ndarray, occupancy: list[np.ndarray]):
@@ -305,7 +305,7 @@ class Components:
                 continue
             if not self.duplicates:
                 return "same_camera_overlap"
-            # Human-confirmed duplicates may coexist in one camera: check piece by piece.
+            # Human-confirmed duplicates may coexist in one camera: check tracklet by tracklet.
             for a in self.by_camera[rx].get(camera, ()):
                 for b in self.by_camera[ry].get(camera, ()):
                     if (min(a, b), max(a, b)) not in self.duplicates and self.atoms_overlap(a, b):
@@ -313,7 +313,7 @@ class Components:
         return None
 
     def overlapping(self, x: int, y: int) -> list[tuple[int, int]]:
-        """What ``conflict`` calls a same-camera overlap, piece by piece: (atom of x's component, atom of y's)
+        """What ``conflict`` calls a same-camera overlap, tracklet by tracklet: (atom of x's component, atom of y's)
         of one camera with detections at a common instant, pairs known as duplicates excepted."""
         rx, ry = self.find(x), self.find(y)
         if rx == ry:
@@ -374,10 +374,10 @@ def agglomerate(edges: Histograms, components: Components, *, min_samples: int, 
     that would violate a cannot-link (then they are reported as blocked, never forced).
 
     A must-link between two groups that have detections of one camera at the same instants says that this
-    camera shows the person twice there. ``one_pose(atom, atom) -> bool`` measures it: when the two pieces
+    camera shows the person twice there. ``one_pose(atom, atom) -> bool`` measures it: when the two tracklets
     show one pose at every instant they share (a person detected twice while the single-camera tracker hands
     over from one box to the other), the link is applied and the pair is a duplicate from then on. When they
-    do not - or without the test - the link is held and reported in ``blocked`` with the pieces that clash
+    do not - or without the test - the link is held and reported in ``blocked`` with the tracklets that clash
     (``clash``): whether that is one person twice or two people is a pose-ownership question, not a reason
     to ask the answered question again.
     """

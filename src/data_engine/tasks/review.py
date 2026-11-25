@@ -73,12 +73,12 @@ def _spread(index: ClusterIndex, crops: np.ndarray, count: int) -> list[int]:
     return _pick(index, crops, count)
 
 
-def person(workspace, index: ClusterIndex, state, identity: int) -> dict | None:
-    """The person that the track ``identity`` belongs to: its tracks in time order with crops to look at."""
+def person(workspace, index: ClusterIndex, state, linked_track: int) -> dict | None:
+    """The person that the track ``linked_track`` belongs to: its tracks in time order with crops to look at."""
     from ..stages.tasks import panel
     from .cluster import HZ
 
-    position = index.position().get(int(identity))
+    position = index.position().get(int(linked_track))
     if position is None:
         return None
     members = sorted(state.members(position), key=lambda k: (int(index.first[k]), int(index.track[k])))
@@ -110,20 +110,20 @@ def person(workspace, index: ClusterIndex, state, identity: int) -> dict | None:
                       for task in _pending(workspace.db)]}
 
 
-def record(workspace, index: ClusterIndex, user: str, identity: int, remove_tracks=(), crops=(), shown=None) -> dict:
+def record(workspace, index: ClusterIndex, user: str, linked_track: int, remove_tracks=(), crops=(), shown=None) -> dict:
     """Take the marks of one visit to a person's page: tracks that are not this person, crops that are not this
-    person. ``shown``: {track identity: [keys of the crops the page showed of it]} - what the reviewer looked at;
+    person. ``shown``: {track linked track: [keys of the crops the page showed of it]} - what the reviewer looked at;
     a verdict binds those crops and nothing else."""
     from .cluster import state_of
 
     db = workspace.db
     state = state_of(workspace, index)
     where = index.position()
-    position = where.get(int(identity))
+    position = where.get(int(linked_track))
     if position is None:
         raise ReviewError("this person is not in the latest solution any more; open the page again")
     members = state.members(position)
-    identity_of = {k: int(index.track[k]) for k in members}
+    linked_track_of = {k: int(index.track[k]) for k in members}
     removing = sorted({where[int(t)] for t in remove_tracks if int(t) in where})
     if any(k not in members for k in removing) or len(removing) != len(set(int(t) for t in remove_tracks)):
         raise ReviewError("a track marked is not part of this person (the page is out of date: open it again)")
@@ -132,9 +132,9 @@ def record(workspace, index: ClusterIndex, user: str, identity: int, remove_trac
     shown = {int(track): [str(key) for key in keys] for track, keys in (shown or {}).items()}
     all_keys = {k: [index.crop_key[int(c)] for c in index.crops_of(k)] for k in members}
     for k in members:  # what the page showed must be crops of that track
-        if any(key not in all_keys[k] for key in shown.get(identity_of[k], [])):
+        if any(key not in all_keys[k] for key in shown.get(linked_track_of[k], [])):
             raise ReviewError("the page is out of date: open it again")
-    looked = {k: shown.get(identity_of[k]) or [] for k in members}
+    looked = {k: shown.get(linked_track_of[k]) or [] for k in members}
     rest = [k for k in members if k not in removing]
     key_track = {key: k for k in members for key in all_keys[k]}
     marked = []
@@ -146,8 +146,8 @@ def record(workspace, index: ClusterIndex, user: str, identity: int, remove_trac
             continue  # its whole track is taken out
         others = [other for other in looked[k] if other != key and other not in crops]
         if not others:
-            raise ReviewError(f"every crop shown of track {identity_of[k]} is marked: take the track out instead")
-        marked.append({"key": key, "track": identity_of[k], "others": others})
+            raise ReviewError(f"every crop shown of track {linked_track_of[k]} is marked: take the track out instead")
+        marked.append({"key": key, "track": linked_track_of[k], "others": others})
     if not removing and not marked:
         raise ReviewError("nothing is marked")
     person_shown = [key for k in rest for key in looked[k] if key not in crops]
@@ -156,8 +156,8 @@ def record(workspace, index: ClusterIndex, user: str, identity: int, remove_trac
     removed = []
     for k in removing:
         if not looked[k]:
-            raise ReviewError(f"no crop of track {identity_of[k]} was on the page")
-        removed.append({"track": identity_of[k], "keys": looked[k], "all": all_keys[k]})
+            raise ReviewError(f"no crop of track {linked_track_of[k]} was on the page")
+        removed.append({"track": linked_track_of[k], "keys": looked[k], "all": all_keys[k]})
     # Do the tracks that stay still hang together without the removed ones? Where they do not, the reviewer's word
     # keeps them together: the page showed them as one person and only the marked tracks were taken out.
     keep = []
@@ -166,15 +166,15 @@ def record(workspace, index: ClusterIndex, user: str, identity: int, remove_trac
         parts: dict[int, list[int]] = {}
         for k in rest:
             parts.setdefault(trial.find(k), []).append(k)
-        groups = sorted(parts.values(), key=lambda part: (-int(index.head[part].sum()), identity_of[part[0]]))
+        groups = sorted(parts.values(), key=lambda part: (-int(index.head[part].sum()), linked_track_of[part[0]]))
         for other in groups[1:]:
             a, b = groups[0][0], other[0]
             keep.append([looked[a] or all_keys[a][:CROPS_PER_TRACK], looked[b] or all_keys[b][:CROPS_PER_TRACK]])
     payload = {
-        "ui": UI, "title": f"Person review: track {min(identity_of.values())}",
+        "ui": UI, "title": f"Person review: track {min(linked_track_of.values())}",
         "question": "Which tracks or crops on this person's page are not this person?",
         "round": int(index.round),
-        "person": {"tracks": [identity_of[k] for k in rest], "keys": person_shown, "all": [key for k in rest for key in all_keys[k]]},
+        "person": {"tracks": [linked_track_of[k] for k in rest], "keys": person_shown, "all": [key for k in rest for key in all_keys[k]]},
         "removed": removed, "keep": keep, "crops": marked,
     }
     stamp = int(time.time() * 1000)
@@ -183,7 +183,7 @@ def record(workspace, index: ClusterIndex, user: str, identity: int, remove_trac
     if task_id is None:
         raise ReviewError("the same marks were just taken")
     db.answer_task(task_id, {"removed": [item["track"] for item in removed], "crops": [item["key"] for item in marked]}, user)
-    db.log(f"person review by {user}: track {min(identity_of.values())}: {len(removed)} tracks taken out, {len(marked)} crops marked",
+    db.log(f"person review by {user}: track {min(linked_track_of.values())}: {len(removed)} tracks taken out, {len(marked)} crops marked",
            stage="tasks")
     return db.task(task_id)
 

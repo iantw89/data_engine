@@ -16,7 +16,7 @@ first 10 minutes (reference = truth). Nothing was written to a workspace.
 * **Evidence classes generalise; situation clusters do not.** Three classes have one answer so far (section 3).
   Clusters of "same people / place / camera stretch" predict nothing the class does not, and for
   re-identification and swap checks adopting a neighbour's answer is wrong 20-50% of the time.
-* The owner's example (a tracklet hopping between the same few people) is real: about 1% of tracked detections
+* The owner's example (a raw tracklet hopping between the same few people) is real: about 1% of tracked detections
   carry 25% of reviewer time. One decision per scene is the right unit; it is a proposal, not yet measured.
 * A dynamic model is feasible in three levels. As the engine is wired today, every answer makes the whole chain
   stale; logically 51 answers need nothing, 79 identity only, 184 an association window, 137 the tracker input.
@@ -41,20 +41,20 @@ check 82 (56 min, 25 s), triage 75 (12 min, 4 s), pose ownership 38 (13 min, 7 s
 Round 19 has 58 open unknowns whose question was answered and applied (swap 19, identity link 14, association
 12, unassigned 7, pose ownership 6). Why, as far as traced:
 
-* Swap check: `_human_verified` needs a human "same" across the moment for both identities of a crossing; the
+* Swap check: `_human_verified` needs a human "same" across the moment for both linked tracks of a crossing; the
   question asks about one. Of 45 applied "stay" answers, 26 still have an unverified entry at the same moment in
   round 19; exchanges are excluded from human verification (9 of 9 stay flagged). Read from code and counts,
   not run.
-* Cross-view: 13 "same" constraints have the piece without identity in round 19 (e.g. constraint 341: joined to
-  identity 744 in round 18, alone again in round 19). The pieces are open because of `same_camera_overlap`.
+* Cross-view: 13 "same" constraints have the tracklet without linked track in round 19 (e.g. constraint 341: joined to
+  linked track 744 in round 18, alone again in round 19). The tracklets are open because of `same_camera_overlap`.
   Not traced further.
-* Pose ownership: 5 of 20 "duplicate" constraints leave two identities; "two people" never closes the unknown.
-* Human constraints the round-19 solution violates outright: 20 (11 "someone else" flags inside one identity,
+* Pose ownership: 5 of 20 "duplicate" constraints leave two linked tracks; "two people" never closes the unknown.
+* Human constraints the round-19 solution violates outright: 20 (11 "someone else" flags inside one linked track,
   5 duplicates, 3 same, 1 split) of 662.
 
 ### 2b. Situation clusters (`clusters.txt` B/C)
 
-Single linkage within a type. "People": share a round-19 identity; "place": reference within 1.5 m (or 150 px in
+Single linkage within a type. "People": share a round-19 linked track; "place": reference within 1.5 m (or 150 px in
 one camera); "camera": same reference camera. Answers after a cluster's first:
 
 | Definition | re-id | cross-view | swap | triage | pose own. | continuity |
@@ -89,37 +89,37 @@ no usable information beyond the class on this record.
 |---|---|---|---|---|---|
 | cross-view: one candidate, projected 3D pose, >= 10 frames, >= 50% matching | 92 (12 repeats) | first candidate | 0 | 4.0% | 6 of 15 other |
 | same class on golden, against the reference | 11 | first candidate right | 0 | with felix: 2.9% | - |
-| triage: single-camera piece | 74 | real person | 0 | 4.9% | - |
-| swap: crossing, no 2D tracklet contradicting, >= 0.3 m | 38 (17 repeats) | stay | 0 | 9.2% | 13 of 44 not stay |
+| triage: single-camera tracklet | 74 | real person | 0 | 4.9% | - |
+| swap: crossing, no raw tracklet contradicting, >= 0.3 m | 38 (17 repeats) | stay | 0 | 9.2% | 13 of 44 not stay |
 | pose ownership: both poses in 2+ frames | 22 | duplicate | 1 | 21.8% | one frame: 5 of 16 two people |
 | re-identification | 106 | - | 55 match / 51 none | no class found | - |
 
 Logical closure inside a batch: 1 of 422 re-identification verdicts was implied by earlier answers on the
-questions as shown (the question_order bench found 6 of 39 after re-deciding identity). The swap-check
+questions as shown (the question_order bench found 6 of 39 after re-deciding the linked tracks). The swap-check
 "implied" figures in `analysis.txt` 2 are trivial and should be ignored.
 
 ### 3c. How far one statement may be spread (golden, truth; `golden.txt`)
 
 | Unit | Detections | Not the unit's main person |
 |---|---|---|
-| solver piece | 60,023 | 12 (0.020%) |
+| solver tracklet | 60,023 | 12 (0.020%) |
 | clear run (overlap <= 0.2, gap <= 5 frames) | 46,976 | 32 (0.068%) |
-| whole 2D tracklet | 60,280 | 1,845 (3.06%) |
+| whole raw tracklet | 60,280 | 1,845 (3.06%) |
 
-Consecutive labelled detections of one piece are different people in 0 of 31,427 pairs without overlap, 1 of
-14,055 under 20%, 7 of 10,095 at 20-50%, 4 of 2,817 above 50%. Overlap is the risk factor; the piece is a safe
+Consecutive labelled detections of one tracklet are different people in 0 of 31,427 pairs without overlap, 1 of
+14,055 under 20%, 7 of 10,095 at 20-50%, 4 of 2,817 above 50%. Overlap is the risk factor; the tracklet is a safe
 unit.
 
 ### 3d. Would a wrong adoption be exposed (`detectability.txt`)
 
-* Swap: of 13 answers that were not "stay", 11 had a contradicting 2D tracklet and 12 had some swap cue; with no
+* Swap: of 13 answers that were not "stay", 11 had a contradicting raw tracklet and 12 had some swap cue; with no
   swap cue, 30 stay and 1 not (a "both": one person tracked twice). The cues are the net; the class without a
-  contradicting tracklet had 49 stay and 2 not.
+  contradicting raw tracklet had 49 stay and 2 not.
 * Cross-view: all 6 exceptions lie outside the class (two-view geometry, 2+ candidates, 0% matching). No wrong
   adoption exists inside it, so detectability inside is unmeasured.
 * Pose ownership: 5 of 6 "two people" are one-frame cases, outside the adoptable class.
 * "Someone else" flags (77, exhaustive period): 51 on boxes covered >= 20% by another person, 26 on clear views;
-  42 carried the group's identity, so the labelling itself gave no sign. Flag rate rises from 1.5% (no overlap)
+  42 carried the group's linked track, so the labelling itself gave no sign. Flag rate rises from 1.5% (no overlap)
   to 7.2% (over 60% covered).
 * Triage has no independent check (one camera): audit by sample only.
 
@@ -136,9 +136,9 @@ Proposals; only the audit arithmetic is replayed on the record.
   overlap), not a random one, plus a random share to keep the estimate unbiased. Not measured.
 * **Swap check.** Ask about both parties on one screen (A before and B before, against the two after), so one
   answer verifies the crossing. Removes the 32 repeats.
-* **Scene question for hopping tracklets.** One screen per scene: the interval, the cameras, the N people as the
-  3D tracks have them; "are these N the people here; is this tracklet unreliable during the interval". The
-  answer detaches the tracklet's detections in the interval for geometry to assign one by one. A 10-crop strip
+* **Scene question for hopping raw tracklets.** One screen per scene: the interval, the cameras, the N people as the
+  3D tracks have them; "are these N the people here; is this raw tracklet unreliable during the interval". The
+  answer detaches the raw tracklet's detections in the interval for geometry to assign one by one. A 10-crop strip
   with 5-7 switches (11 of 27 strips, 100-250 s each) cannot say where the unsampled detections between crops
   belong.
 * **On a contradiction.** Suspend the class, ask its nearest members by evidence, then look for the cause: a bad
@@ -147,20 +147,20 @@ Proposals; only the audit arithmetic is replayed on the record.
 
 ## 5. Root causes (`alternation.txt`)
 
-Alternating stretch: 3+ label changes at most 5 s apart in one 2D tracklet, with a label coming back.
+Alternating stretch: 3+ label changes at most 5 s apart in one raw tracklet, with a label coming back.
 
-* felix, round-19 identities (no truth): 249 stretches, 1,427 changes, 13,871 detections, 2,218 camera-seconds;
-  3-4 identities typical; felix-2 has 138, felix-5 50.
+* felix, round-19 linked tracks (no truth): 249 stretches, 1,427 changes, 13,871 detections, 2,218 camera-seconds;
+  3-4 linked tracks typical; felix-2 has 138, felix-5 50.
 * Answered questions with an image inside one (2 s margin): 90 of 461, 64.6 min: swap 32 of 82, re-identification
   24 of 120, triage 17 of 75, continuity 12 of 27, cross-view 5 of 109.
 * 28 scenes; 16 have questions, 7 have five or more; 92 questions, 76 beyond the first of a scene. Largest:
   2-36 s (13 questions), 540-642 s (12), 3510-3578 s (11), 3026-3087 s (10).
 * golden (truth): 5 true stretches, all in golden-2, 55 labelled detections; the solution labels 35 right, 17
-  without identity, 3 wrong. The solution's own labelling finds 2 of the 5 and 7 of its 9 are not true
+  without linked track, 3 wrong. The solution's own labelling finds 2 of the 5 and 7 of its 9 are not true
   stretches, so the detector over-reports. The felix count is an upper estimate.
 
 Not shown: that one scene decision would have removed those 76 questions. Many are re-identifications of
-fragments the hopping produces; whether detaching the tracklet removes the fragments needs a solve.
+fragments the hopping produces; whether detaching the raw tracklet removes the fragments needs a solve.
 
 ## 6. Dynamic model
 
@@ -201,7 +201,7 @@ answer on submit and refreshing open tasks. Unchanged: append-only human evidenc
    (0 of 103, bound 2.9%; exceptions seen only outside it) and triage "real person" (0 of 74, bound 4.9%; no
    net, so audit is the only protection, and never "one person"). Saving at warm-up 20: 65 and 49 answers,
    about 33 and 8 min; 22 and 6 such unknowns are open now.
-3. Swap "no contradicting tracklet, >= 0.3 m": adopt only after step 1, because 17 of its 38 answers are
+3. Swap "no contradicting raw tracklet, >= 0.3 m": adopt only after step 1, because 17 of its 38 answers are
    repeats; the cue net caught 11-12 of 13 real exceptions.
 4. Do not adopt: re-identification by any cluster, pose ownership (22 answers, 1 exception), swap outside the
    class, anything by situation cluster.
@@ -218,8 +218,8 @@ are not 1%; automatic answers lose image flags.
 * Detectability inside the adoptable classes is unmeasured (no wrong member exists). Injecting wrong attaches
   and counting how many geometry or a constraint check exposes would settle it.
 * The causes of the re-asks are read from code and counts, not confirmed by running the solver.
-* felix has no truth: "alternating stretch" uses round-19 identities, which fragment about 20-30 people into
-  about 270 identities; the golden check says the detector over-reports.
+* felix has no truth: "alternating stretch" uses round-19 linked tracks, which fragment about 20-30 people into
+  about 270 linked tracks; the golden check says the detector over-reports.
 * Windowed association cost is an assumption; it is not implemented.
 * The scene question and the two-party swap screen are untested designs.
 * Image flags before 2026-11-19 22:11 undercount; flag tables use later answers only.
