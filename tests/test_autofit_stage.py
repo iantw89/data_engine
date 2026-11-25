@@ -121,6 +121,7 @@ def test_tracker_settings_of_the_recipe_reach_both_trackers_and_are_an_input(sta
     a setting is written to a file both workers get, and other settings mean other tracks."""
     import json
 
+    monkeypatch.setitem(autofit.RECIPE, "detector_scores", {})  # RF-DETR's thresholds: the next test
     stage.native = (tmp_path / "run_native_worker.py", tmp_path / "weights.afw")
     stage.run()
     assert not any("--tracker-config" in command for command in stage.workers.commands)
@@ -142,3 +143,14 @@ def test_tracker_settings_of_the_recipe_reach_both_trackers_and_are_an_input(sta
     monkeypatch.setitem(autofit.RECIPE, "autofit_tracker", {"proximity_thresh": 12})
     with pytest.raises(ValueError, match="proximity_thresh"):
         stage.run()
+
+
+def test_rfdetr_score_thresholds_replace_autofits_own(stage, monkeypatch):
+    """RECIPE["detector_scores"]["autofit_tracker"]: Autofit's YOLO-scale thresholds, replaced by RF-DETR's."""
+    import json
+
+    monkeypatch.setitem(autofit.RECIPE, "detector_scores", {"autofit_tracker": {"track_high_thresh": 0.595}})
+    stage.run()
+    command = next(c for c in stage.workers.commands if "--tracker-config" in c)
+    written = json.loads(Path(command[command.index("--tracker-config") + 1]).read_text())
+    assert written == {k: float(v) for k, v in autofit.RECIPE["detector_scores"]["autofit_tracker"].items()}

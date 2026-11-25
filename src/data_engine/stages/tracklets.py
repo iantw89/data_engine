@@ -29,6 +29,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from .. import detector
 from ..config import RECIPE, load_site
 from ..engine import Context, StageResult
 from ..store import load_camera
@@ -165,6 +166,10 @@ def run(context: Context) -> StageResult:
     site = workspace.site
     dataset = workspace.dataset
     postfilter, tracking, policy_hash = adopted_policy(site.repo("cvat_labeling"))
+    # The policy's thresholds are on YOLO's score scale; RF-DETR's replace them (detector.py, adopted 2026-11-24
+    # with the switch to RF-DETR as RECIPE["detector_scores"]).
+    postfilter = {**postfilter, **detector.score_settings("postfilter")}
+    tracking = {**tracking, **detector.score_settings("tracklets")}
     splitting = {key: RECIPE["tracklets"][key] for key in (
         "split_gap_frames", "split_jump_heights", "bridge_gap_frames", "bridge_iou", "bridge_competitor_iou")}
     directory = workspace.path("tracklets")

@@ -27,6 +27,9 @@ if __name__ == "__main__":
     parser.add_argument("--batch", type=int, default=2)
     parser.add_argument("--accum", type=int, default=8)
     parser.add_argument("--epochs", type=int, default=60)
+    parser.add_argument("--data", default="data_coco", help="data set folder in scratch (data_coco_native: make_native.py's 2048x1536 images)")
+    parser.add_argument("--keep-aspect", action="store_true",
+                        help="train on the frames' own aspect (4:3): --resolution is then the SHORT side; see KEEP_ASPECT")
     parser.add_argument("--checkpointing", action="store_true", help="gradient checkpointing in the backbone (less GPU memory)")
     args = parser.parse_args()
     import rfdetr
@@ -39,9 +42,37 @@ if __name__ == "__main__":
     model = getattr(rfdetr, cls)(resolution=args.resolution, gradient_checkpointing=args.checkpointing)
     archives = sorted(out.glob("checkpoint_*.ckpt"), key=lambda path: int(path.stem.split("_")[1]))
     last = archives[-1] if archives else out / "none"
-    options = dict(dataset_dir=str(SCRATCH / "data_coco"), output_dir=str(out), epochs=args.epochs, batch_size=args.batch,
+    options = dict(dataset_dir=str(SCRATCH / args.data), output_dir=str(out), epochs=args.epochs, batch_size=args.batch,
                    grad_accum_steps=args.accum, early_stopping=True, early_stopping_patience=10, seed=0, num_workers=0,
                    tensorboard=False, run_test=False, checkpoint_interval=3, progress_bar=None)
+    if args.keep_aspect:
+        # KEEP_ASPECT. The package's default recipe makes every training image square twice over: the data transform
+        # (square_resize_div_64) and the per-batch multi-scale hook (F.interpolate to one int size). Off: the transform
+        # resizes the short side to a scale of the multi-scale set per sample and keeps the aspect; the batch is padded
+        # to the patch-and-window multiple. Its long-side cap (_COCO_MAX_SIZE, 1333 for COCO) is raised so that a 4:3
+        # frame at the largest scale (short side resolution + 5 x 40) is not shrunk.
+        import rfdetr.datasets.coco as coco_module
+        coco_module._COCO_MAX_SIZE = int((args.resolution + 5 * 40) * 4 / 3) + 40
+        options.update(square_resize_div_64=False, multi_scale="per-sample")
+        # NO PADDING. A 4:3 scale's long side is rarely a multiple of patch x windows (40), so the batch would be padded
+        # and the decoder's valid-size ratios come from the padding mask downsampled to the 20 px patch grid - rounded
+        # by up to a patch. A first run showed the consequence: boxes 1-3 px too far right, growing with x (validation
+        # mAP50:95 0.59 against 0.65 square, mAP50 level). So every training image is resized to the nearest multiples
+        # of 40 after the augmentation (aspect changes by at most ~1.5%); the targets are normalised, so they stay exact.
+        import torch.nn.functional as F
+
+        original_getitem = coco_module.CocoDetection.__getitem__
+
+        def getitem_div40(self, idx):
+            image, target = original_getitem(self, idx)
+            height, width = image.shape[-2:]
+            size = (max(40, round(height / 40) * 40), max(40, round(width / 40) * 40))
+            if size != (height, width):
+                image = F.interpolate(image[None], size=size, mode="bilinear", align_corners=False)[0]
+                target["size"] = torch.tensor(size)
+            return image, target
+
+        coco_module.CocoDetection.__getitem__ = getitem_div40
     if last.is_file():
         options["resume"] = str(last)
     (out / "command.json").write_text(json.dumps({**vars(args), "options": options, "rfdetr": getattr(rfdetr, "__version__", None),

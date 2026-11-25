@@ -1,6 +1,7 @@
-"""2D detection: dense YOLO + ViTPose over every native frame (``workers/detect_trt.py``, TensorRT).
+"""2D detection: RF-DETR 2XL person boxes at native resolution (``workers/detect_rfdetr_boxes.py``, PyTorch fp16),
+then ViTPose inside them (``workers/detect_rfdetr_pose.py``, TensorRT) over every native frame (detector.py).
 
-The worker is resumable (finished shards are skipped), so re-running the stage continues where
+The workers are resumable (finished shards are skipped), so re-running the stage continues where
 a previous run stopped; if every shard already exists the worker is not launched at all.
 The pose model is the workspace's (``pose_model.py``): the site's model for a dataset without detections, pinned
 with the first run, and the pinned one for every later run - a resumed detect never mixes two models.
@@ -11,8 +12,9 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 
-from .. import pose_model
+from .. import detector, pose_model
 from ..engine import Context, StageResult
 from ..store import load_camera
 from ..workers.detect_trt import pending_shards
@@ -32,12 +34,49 @@ def decoder_runs(workspace) -> list[dict]:
         return []
 
 
+def run_rfdetr(context: Context, inputs: dict, vitpose, pending_frames: int, out) -> StageResult | None:
+    """The RF-DETR detector: phase 1 boxes (interpreter with rfdetr), phase 2 ViTPose inside them (data_management).
+    Both phases are resumable; returns a failed StageResult, or None to continue with the coverage check."""
+    workspace, site = context.workspace, context.workspace.site
+    config = dict(site.values["models"]["rfdetr"])
+    boxes = workspace.path("detections", "rfdetr_boxes")
+    checkpoint = config["checkpoint"]
+    if not Path(checkpoint).is_file():
+        return StageResult(status="failed", message=f"model file missing: {checkpoint}", inputs=inputs)
+    inputs["rfdetr"] = {**config, "checkpoint_sha256": file_sha256(Path(checkpoint))}
+    context.log(f"{pending_frames} frames pending; RF-DETR boxes, then ViTPose (both resumable)")
+    started = time.time()
+    command = [config["interpreter"], WORKERS / "detect_rfdetr_boxes.py", "--dataset-json", workspace.dataset_json,
+               "--out", boxes, "--checkpoint", checkpoint, "--size", config["size"],
+               "--resolution", config["resolution"], "--floor", config["floor"],
+               "--progress", workspace.path("logs", "detect_progress.json")]
+    decode = str(site.values.get("throughput", {}).get("decode_rfdetr", "gpu"))
+    code = run_worker(context, [*command, "--decode", decode])
+    if code == 3 and decode == "gpu":
+        # the GPU decoder reported a damaged picture: the shards written before hold the CPU reader's frames; the
+        # rest is read on the CPU
+        context.log("the GPU decoder reported a damaged picture; reading the remaining frames on the CPU", level="warning")
+        code = run_worker(context, [*command, "--decode", "cpu"])
+    if code != 0:
+        return StageResult(status="failed", inputs=inputs, message=f"RF-DETR box worker exited with code {code}: {log_tail(context)}")
+    command = [site.interpreter("data_management"), WORKERS / "detect_rfdetr_pose.py", "--dataset-json",
+               workspace.dataset_json, "--boxes", boxes, "--out", out, "--vitpose", vitpose,
+               "--progress", workspace.path("logs", "detect_progress.json")]
+    code = run_worker(context, [*command, "--decode", decode])
+    if code == 3 and decode == "gpu":
+        context.log("the GPU decoder reported a damaged picture; ViTPose reads the remaining frames on the CPU", level="warning")
+        code = run_worker(context, [*command, "--decode", "cpu"])
+    if code != 0:
+        return StageResult(status="failed", inputs=inputs, message=f"ViTPose worker exited with code {code}: {log_tail(context)}")
+    inputs["wall_seconds_rfdetr"] = round(time.time() - started, 1)
+    return None
+
+
 def run(context: Context) -> StageResult:
     workspace = context.workspace
     site = workspace.site
     dataset = workspace.dataset
     out = workspace.detections_dir
-    yolo = site.model("yolo_onnx")
     vitpose, source = pose_model.choice(workspace)
 
     broken = {c: cam.issues for c, cam in sorted(dataset.cameras.items()) if cam.issues}
@@ -47,41 +86,25 @@ def run(context: Context) -> StageResult:
 
     pending = {c: pending_shards(cam, out) for c, cam in dataset.cameras.items()}
     pending_frames = sum(e - s for shards in pending.values() for s, e in shards)
-    inputs = {"yolo_onnx": str(yolo), "vitpose_onnx": str(vitpose), "vitpose_onnx_source": source,
+    inputs = {"detector": detector.NAME, "vitpose_onnx": str(vitpose), "vitpose_onnx_source": source,
               "dataset_json_sha256": file_sha256(workspace.dataset_json),
               "interpreter": str(site.interpreter("data_management")), "pending_frames_at_start": pending_frames}
     wall = 0.0
     if pending_frames:
-        if not yolo.is_file():
-            return StageResult(status="failed", message=f"model file missing: {yolo}", inputs=inputs)
         try:
             pose = pose_model.resolve(workspace)
         except pose_model.PoseModelUnavailable as exc:
             return StageResult(status="failed", message=str(exc), inputs=inputs)
         # the model is all of its bytes (weight files outside the .onnx too), and it is this workspace's from now on
-        inputs["yolo_onnx_sha256"], inputs["vitpose_onnx_sha256"], inputs["vitpose_onnx_files"] = file_sha256(yolo), pose.sha256, pose.files
+        inputs["vitpose_onnx_sha256"], inputs["vitpose_onnx_files"] = pose.sha256, pose.files
         pose_model.pin(workspace, pose, "detect")
-        decode = str(site.values.get("throughput", {}).get("decode", "cpu"))
-        command = [site.interpreter("data_management"), WORKERS / "detect_trt.py", "--dataset-json", workspace.dataset_json,
-                   "--out", out, "--yolo", yolo, "--vitpose", vitpose,
-                   "--progress", workspace.path("logs", "detect_progress.json"),
-                   "--record", workspace.path(*DECODER_RECORD)]
-        context.log(f"{pending_frames} frames pending; launching detector (resumable)")
         started = time.time()
-        code = run_worker(context, [*command, "--decode", decode])
-        if code == 3 and decode == "gpu":
-            # the GPU decoder reported a damaged picture: what was written before it is the same on either decoder;
-            # the rest is read by the CPU reader, whose frames are the reference
-            context.log("the GPU decoder reported a damaged picture; reading the remaining frames on the CPU", level="warning")
-            code = run_worker(context, [*command, "--decode", "cpu"])
+        failed = run_rfdetr(context, inputs, vitpose, pending_frames, out)
         wall = time.time() - started
-        if code != 0:
-            return StageResult(status="failed", inputs=inputs, metrics={"wall_seconds": round(wall, 1)},
-                               message=f"detect worker exited with code {code}: {log_tail(context)}")
+        if failed is not None:
+            return failed
     else:
         context.log("all detection shards already exist; worker not launched")
-        if yolo.is_file():
-            inputs["yolo_onnx_sha256"] = file_sha256(yolo)
         try:
             pose = pose_model.resolve(workspace)
             inputs["vitpose_onnx_sha256"], inputs["vitpose_onnx_files"] = pose.sha256, pose.files

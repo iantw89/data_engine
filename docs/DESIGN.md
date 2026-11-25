@@ -1628,3 +1628,63 @@ would close `pose_quality`.
   identities, 76 questions). After every solve `answer_check` counts both measures (solve.json, log, stage
   metrics and message). Not done: a question for `answer_conflict` (done since, see above); the double-detection rule for machine
   links (the first answer about one of two overlapping pieces still frees the other, which is then asked).
+* **2026-11-24 - new datasets are detected with RF-DETR 2XL at native resolution (+ ViTPose-H); a workspace keeps
+  the detector of its detections; RF-DETR has its own score thresholds.** The owner, on the comparison below:
+  "Let's officially switch detections over to rf-detr 2xl w/ native resolution and vitpose-h".
+  *The model* (`experiments/rfdetr/RESULTS.md` section 11): RF-DETR 2XLarge (rfdetr-plus, PML 1.0 licence; the
+  owner's use is personal, non-commercial experimentation) fine-tuned on curated v8's images decoded again at
+  2048x1536 and cut to the centred 2040x1520 crop - no resize, no padding (padding shifted boxes by 1-3 px).
+  Against YOLO retrained on the same images: felix windows, gaps of tracked people +9.9 points [+8.8, +11.0],
+  people recovery had to go back for +5.2 [+3.8, +6.7], people already detected level; golden, people the store
+  misses +5.3 [+1.5, +9.2], people it has +0.3; reviewed test recall 0.930 against 0.875. The same model
+  fine-tuned at 1280x960 is no better than RF-DETR Large on real frames: the resolution of the fine-tune is what
+  closes the gap. Cost: 14.2 ms a frame through TensorRT against 6.8 for YOLO (batch 8, fp16); the engine's
+  worker runs it in PyTorch fp16 at about 20 frames a second (golden @refix: 52 minutes for 42,700 frames,
+  boxes and ViTPose-H). Released as `C:\data_engine_data\_models\rfdetr\rfdetr-2xl-native-curated-v8-3492fe6f75d9`
+  (`checkpoint.pth`, `manifest.json`); interpreter `C:\data_engine_data\_envs\rfdetr` (rfdetr 1.12.1,
+  rfdetr-plus 1.3.0, torch 2.9.1+cu128).
+  *A workspace keeps its detector* (`detector.py`, as `pose_model.py` for the pose model): the first detect run
+  records workspace meta `detector`; a workspace with detections and no record is YOLO (felix, golden, every
+  workspace before today); `models.detector` (now `rfdetr`) is the detector of datasets without detections. The
+  RF-DETR path is two resumable workers (`detect_rfdetr_boxes.py`, the rfdetr interpreter; `detect_rfdetr_pose.py`,
+  ViTPose in data_management's), written for the golden reference fix; their output shards are YOLO's, so every
+  later stage reads them unchanged.
+  *Recipe change - score thresholds* (`RECIPE["detector_scores"]["rfdetr"]`). Scores of two architectures are
+  not on one scale; every gain above was measured at matched false positives. Each YOLO-scale threshold t is
+  replaced by the RF-DETR score with as many false positives per validation image (129 reviewed images) as the
+  production YOLO at t: post-filter floor 0.2 -> 0.392; BoT-SORT high / low / new 0.25 / 0.1 / 0.6 -> 0.428 /
+  0.318 / 0.703; Autofit's tracker (its botsort_3d.yaml: 0.45 / 0.1 / 0.7) -> 0.595 / 0.318 / 0.788. At YOLO's
+  own values RF-DETR makes 2.5 times the false positives (1.65 against 0.66 an image at 0.2) for 1.5% more people.
+  They replace the policy's values in the tracklets stage (after the check that RECIPE equals
+  `prelabel_policy.json`, which stays YOLO's) and Autofit's in the autofit stage; stage manifests record the
+  values used. They enter a stage's input hash only for a workspace whose detector replaces them, so no YOLO
+  workspace goes stale. The candidate floor of the raw store stays 0.15 (below every threshold). Golden @refix,
+  detected with RF-DETR before this entry and tracked with the YOLO-scale values, is stale from tracklets on.
+  *Not done*: a sweep of these thresholds on golden's tracks (they are matched on reviewed images, not tuned
+  on the solve); a whole new dataset through the engine with them; the detector in the labelling recipe of
+  cvat_labeling (still YOLO); TensorRT for the RF-DETR worker (2.1 times YOLO's time there; batch sizes other
+  than 8 not measured).
+* **2026-11-24 (later) - everything is RF-DETR; RF-DETR runs with the YOLO-scale thresholds; the detect workers
+  decode on the GPU.** The owner: "remove the yolo fallback. everything is rf-detr. even new rounds in felix."
+  The entry above is superseded where it says a workspace keeps YOLO: `detector.py` no longer chooses (no meta
+  `detector`, no `models.detector`, no `yolo_onnx`); the detect stage runs only the RF-DETR workers. Felix is
+  detected again with RF-DETR + ViTPose-H and its human work carried over by a one-time backfill (each YOLO
+  detection a record refers to matched to the RF-DETR detection of the same frame by box overlap and keypoint
+  agreement; constraints without a counterpart deactivated, never deleted; backup
+  `C:\data_engine_data\_backups\felix_before_rfdetr_20261124`).
+  *Thresholds reverted* (owner, on the comparison): `RECIPE["detector_scores"]` is empty, so the post-filter, BoT-SORT
+  and Autofit keep their YOLO-scale values, and an empty section is no stage's input (`EMPTY_MEANS_ABSENT`).
+  Golden @refix, same RF-DETR detections, scored against the golden reference, A = YOLO-scale, B = the values
+  matched by false positives: without human answers B was better (29 against 53 identities for 17 people, purity
+  99.83 / 99.81%, cross-camera pair recall 92.8 / 89.4%, open unknowns 89 / 160, coverage 96.1 / 97.5%); with the
+  reference's identities as answers B mixed people (purity 97.96 / 99.90%, recall 87.7 / 95.9%, wrong pairs 1,426 /
+  201, answers not honoured 24 / 4); the floor alone (C) and the trackers alone (D) degraded too. The engine's path
+  has answers, so A. Mechanism not found; one 10-minute recording; a finer sweep on golden and felix is open.
+  *GPU decoding*: both RF-DETR workers decode with NVDEC (`video_gpu`, the CPU reader's own frames) and prepare
+  frames on the GPU (RF-DETR: crop, BGR->RGB, scaling as a tensor into `predict`; ViTPose: the decoded frames are
+  its sources, no upload); a reported damaged picture makes the stage read the rest on the CPU (exit code 3).
+  Boxes identical to the CPU path on 480 felix frames (0.00 px). Felix boxes: 17.4 -> 28 frames a second (GPU busy
+  55% -> 86%). Nsight: SMs 84% active but issue slots 18% used and Tensor Cores 21% active - unfused elementwise
+  kernels (39% of kernel time) and sm80 kernels; TensorRT is the next step (14.2 ms a frame measured against about
+  28 ms), not yet in the worker (its builder through the TensorRT Python API ran out of memory; ONNX Runtime's
+  built it in 36 minutes with the GPU to itself).

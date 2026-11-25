@@ -40,7 +40,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import autofit_hints, autofit_refresh
+from .. import autofit_hints, autofit_refresh, detector
 from ..config import RECIPE
 from ..engine import Context, StageResult
 from ..solve.scene import load_scene
@@ -72,8 +72,9 @@ TRACKER_SETTINGS = ("track_high_thresh", "track_low_thresh", "new_track_thresh",
 
 
 def tracker_settings() -> dict:
-    """The recipe's tracker settings, checked. Empty: Autofit's own configuration."""
-    settings = dict(RECIPE.get("autofit_tracker") or {})
+    """The recipe's tracker settings, checked, with RF-DETR's score thresholds in place of Autofit's YOLO-scale ones
+    (detector.py). Empty: Autofit's own configuration."""
+    settings = {**(RECIPE.get("autofit_tracker") or {}), **detector.score_settings("autofit_tracker")}
     unknown = sorted(set(settings) - set(TRACKER_SETTINGS))
     if unknown:
         raise ValueError(f"RECIPE['autofit_tracker'] has settings the trackers do not take from outside: {unknown}")

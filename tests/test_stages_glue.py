@@ -74,15 +74,20 @@ def resolve_worker(**info):
 def env(tmp_path, monkeypatch):
     calibration_file = tmp_path / "standard.json"
     calibration_file.write_text(json.dumps(standard_calibration()), encoding="utf-8")
-    models = {name: tmp_path / f"{name}.onnx" for name in ("yolo_onnx", "vitpose_onnx")}
+    models = {name: tmp_path / f"{name}.onnx" for name in ("vitpose_onnx",)}
     for path in models.values():
         path.write_bytes(path.name.encode())
+    checkpoint = tmp_path / "rfdetr.pth"
+    checkpoint.write_bytes(b"rf-detr weights")
     site = Site({"data_root": str(tmp_path / "root"), "repos": {}, "interpreters": {"data_management": "dm-python"},
                  "video_root": "V:/videos", "calibration": str(calibration_file),
-                 "models": {k: str(v) for k, v in models.items()}})
+                 "models": {**{k: str(v) for k, v in models.items()},
+                            "rfdetr": {"checkpoint": str(checkpoint), "size": "2xlarge", "resolution": 1520,
+                                       "floor": 0.15, "interpreter": "rfdetr-python"}}})
     workspace = Workspace(DATASET_ID, site)
     fake = FakeSubprocess()
     fake.handlers["calibration_store_dm.py"] = resolve_worker()  # no dataset calibration: the site default
+    fake.handlers["detect_rfdetr_boxes.py"] = lambda args, stdout: 0  # phase 1; the pose worker (phase 2) writes the store
     monkeypatch.setattr(ingest, "subprocess", fake)  # stages share ingest.run_worker
     return types.SimpleNamespace(workspace=workspace, site=site, fake=fake, tmp=tmp_path, calibration_file=calibration_file,
                                  db=workspace.db)
@@ -171,17 +176,19 @@ def test_detect_runs_worker_and_verifies_coverage(env):
         for camera in ("c0", "c1"):
             write_shard(Path(args["--out"]), camera, 0, range(6), per_frame=2)
         return 0
-    env.fake.handlers["detect_trt.py"] = worker
+    env.fake.handlers["detect_rfdetr_pose.py"] = worker
     result = detect.run(context(env, "detect"))
     assert result.status == "done", result.message
-    command = env.fake.calls("detect_trt.py")[0]
-    assert Path(command[command.index("--yolo") + 1]).name == "yolo_onnx.onnx"
+    boxes = env.fake.calls("detect_rfdetr_boxes.py")[0]
+    assert boxes[0] == "rfdetr-python" and Path(boxes[boxes.index("--checkpoint") + 1]).name == "rfdetr.pth"
+    command = env.fake.calls("detect_rfdetr_pose.py")[0]
     assert Path(command[command.index("--progress") + 1]) == env.workspace.path("logs", "detect_progress.json")
     assert result.metrics["frames"] == 12 and result.metrics["detections"] == 24
     assert result.metrics["detections_per_frame"] == 2.0
     assert result.metrics["per_camera"]["c0"] == {"frames": 6, "covered": 6, "detections": 12, "detections_per_frame": 2.0}
     assert result.metrics["frames_processed"] == 12 and result.metrics["wall_seconds"] >= 0
-    assert result.inputs["yolo_onnx_sha256"] == file_sha256(env.site.model("yolo_onnx"))
+    assert result.inputs["detector"] == "rfdetr"
+    assert result.inputs["rfdetr"]["checkpoint_sha256"] == file_sha256(Path(env.site.values["models"]["rfdetr"]["checkpoint"]))
     assert result.outputs == {"detections": "detections/raw"}
 
 
@@ -189,9 +196,9 @@ def test_detect_skips_worker_when_every_shard_exists(env):
     install_dataset(env, make_dataset(("c0", "c1"), frames=6))
     for camera in ("c0", "c1"):
         write_shard(env.workspace.detections_dir, camera, 0, range(6))
-    env.fake.handlers["detect_trt.py"] = lambda a, o: pytest.fail("worker must not run")
+    env.fake.handlers["detect_rfdetr_pose.py"] = lambda a, o: pytest.fail("worker must not run")
     result = detect.run(context(env, "detect"))
-    assert result.status == "done" and env.fake.calls("detect_trt.py") == []
+    assert result.status == "done" and env.fake.calls("detect_rfdetr_pose.py") == []
     assert result.metrics["wall_seconds"] == 0 and "reused" in result.message
 
 
@@ -204,7 +211,7 @@ def test_detect_resumes_with_partial_shards(env):
         seen["called"] = True
         write_shard(Path(args["--out"]), "c1", 0, range(6))
         return 0
-    env.fake.handlers["detect_trt.py"] = worker
+    env.fake.handlers["detect_rfdetr_pose.py"] = worker
     result = detect.run(context(env, "detect"))
     assert seen and result.status == "done" and result.metrics["frames_processed"] == 6
 
@@ -216,14 +223,14 @@ def test_detect_fails_when_coverage_incomplete(env):
         write_shard(Path(args["--out"]), "c0", 0, range(6))
         write_shard(Path(args["--out"]), "c1", 0, range(4))
         return 0
-    env.fake.handlers["detect_trt.py"] = worker
+    env.fake.handlers["detect_rfdetr_pose.py"] = worker
     result = detect.run(context(env, "detect"))
     assert result.status == "failed" and "coverage below 100%" in result.message and "c1 4/6" in result.message
 
 
 def test_detect_fails_on_worker_error_and_missing_model(env):
     install_dataset(env, make_dataset(("c0",), frames=6))
-    env.fake.handlers["detect_trt.py"] = lambda a, o: 1
+    env.fake.handlers["detect_rfdetr_pose.py"] = lambda a, o: 1
     result = detect.run(context(env, "detect"))
     assert result.status == "failed" and "code 1" in result.message
     env.site.model("vitpose_onnx").unlink()
@@ -232,7 +239,7 @@ def test_detect_fails_on_worker_error_and_missing_model(env):
 
 def test_detect_blocked_by_unresolved_stream_layout(env):
     install_dataset(env, make_dataset(("c0", "c1"), c1={"issues": ["x"]}))
-    env.fake.handlers["detect_trt.py"] = lambda a, o: pytest.fail("worker must not run")
+    env.fake.handlers["detect_rfdetr_pose.py"] = lambda a, o: pytest.fail("worker must not run")
     result = detect.run(context(env, "detect"))
     assert result.status == "blocked" and "c1" in result.message
 
@@ -676,44 +683,3 @@ def test_cli_serve_imports_web_lazily(monkeypatch):
     assert calls == [("127.0.0.1", 8600), ("0.0.0.0", 9000)]
 
 
-def test_detect_reads_the_rest_on_the_cpu_when_the_gpu_decoder_reports_a_damaged_picture(env):
-    """With GPU decoding the worker stops (exit 3) at a damaged picture - the one case where its frames may differ
-    from the CPU reader's; the stage then runs it again decoding on the CPU, and the record says how each run decoded."""
-    import json
-
-    install_dataset(env, make_dataset(("c0", "c1"), frames=6))
-    env.site.values["throughput"] = {"decode": "gpu"}
-    asked = []
-
-    def worker(args, stdout):
-        asked.append(args["--decode"])
-        record = Path(args["--record"])
-        held = json.loads(record.read_text(encoding="utf-8")) if record.is_file() else {"runs": []}
-        if args["--decode"] == "gpu":  # one camera written, then a damaged picture
-            write_shard(Path(args["--out"]), "c0", 0, range(6))
-            held["runs"].append({"decode": "gpu", "frames": 6, "damaged_pictures_reported": 1})
-            record.parent.mkdir(parents=True, exist_ok=True)
-            record.write_text(json.dumps(held), encoding="utf-8")
-            return 3
-        write_shard(Path(args["--out"]), "c1", 0, range(6))
-        held["runs"].append({"decode": "cpu", "frames": 6, "damaged_pictures_reported": 0})
-        record.write_text(json.dumps(held), encoding="utf-8")
-        return 0
-    env.fake.handlers["detect_trt.py"] = worker
-    result = detect.run(context(env, "detect"))
-    assert result.status == "done", result.message
-    assert asked == ["gpu", "cpu"]
-    assert [run["decode"] for run in result.inputs["decode_runs"]] == ["gpu", "cpu"]
-    assert detect.decoder_runs(env.workspace) == result.inputs["decode_runs"]
-
-
-def test_detect_decodes_on_the_cpu_unless_the_site_says_otherwise(env):
-    install_dataset(env, make_dataset(("c0",), frames=6))
-
-    def worker(args, stdout):
-        assert args["--decode"] == "cpu"
-        write_shard(Path(args["--out"]), "c0", 0, range(6))
-        return 0
-    env.fake.handlers["detect_trt.py"] = worker
-    result = detect.run(context(env, "detect"))
-    assert result.status == "done" and result.inputs["decode_runs"] == []  # the fake worker wrote no record: CPU, as before

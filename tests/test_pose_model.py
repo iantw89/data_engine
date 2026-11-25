@@ -75,7 +75,7 @@ def test_detect_pins_the_model_and_a_switched_site_changes_new_datasets_only(env
     install_dataset(env, make_dataset(("c0",), frames=6))
     first = env.site.model("vitpose_onnx")
     seen = []
-    env.fake.handlers["detect_trt.py"] = detect_worker(seen)
+    env.fake.handlers["detect_rfdetr_pose.py"] = detect_worker(seen)
     assert pose_model.resolve(env.workspace).source == "site"
     result = detect.run(context(env, "detect"))
     assert result.status == "done" and seen == [str(first)]
@@ -92,11 +92,11 @@ def test_detect_pins_the_model_and_a_switched_site_changes_new_datasets_only(env
 def test_a_resumed_detect_reads_with_the_pinned_model(env, tmp_path):
     install_dataset(env, make_dataset(("c0",), frames=6))
     first = env.site.model("vitpose_onnx")
-    env.fake.handlers["detect_trt.py"] = lambda args, stdout: 1  # stopped before any shard
+    env.fake.handlers["detect_rfdetr_pose.py"] = lambda args, stdout: 1  # stopped before any shard
     assert detect.run(context(env, "detect")).status == "failed"
     switch_site_model(env, tmp_path)
     seen = []
-    env.fake.handlers["detect_trt.py"] = detect_worker(seen)
+    env.fake.handlers["detect_rfdetr_pose.py"] = detect_worker(seen)
     assert detect.run(context(env, "detect")).status == "done" and seen == [str(first)]
 
 
@@ -104,7 +104,7 @@ def test_a_new_dataset_gets_the_sites_model_with_all_of_its_files(env, tmp_path)
     install_dataset(env, make_dataset(("c0",), frames=6))
     new = switch_site_model(env, tmp_path)
     seen = []
-    env.fake.handlers["detect_trt.py"] = detect_worker(seen)
+    env.fake.handlers["detect_rfdetr_pose.py"] = detect_worker(seen)
     result = detect.run(context(env, "detect"))
     assert result.status == "done" and seen == [str(new)]
     assert result.inputs["vitpose_onnx_files"] == 2 and result.inputs["vitpose_onnx_sha256"] == pose_model.identity(new)[0] != file_sha256(new)
@@ -129,7 +129,7 @@ def test_a_workspace_from_before_the_pin_reads_with_the_legacy_model(env, tmp_pa
 def test_a_missing_or_changed_pinned_model_is_refused_not_replaced(env, tmp_path, monkeypatch):
     install_dataset(env, make_dataset(("c0",), frames=6))
     first = env.site.model("vitpose_onnx")
-    env.fake.handlers["detect_trt.py"] = detect_worker([])
+    env.fake.handlers["detect_rfdetr_pose.py"] = detect_worker([])
     assert detect.run(context(env, "detect")).status == "done"
     switch_site_model(env, tmp_path)
     solution = tmp_path / "solution"

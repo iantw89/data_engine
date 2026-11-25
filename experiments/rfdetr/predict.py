@@ -6,7 +6,8 @@
 Output ``<scratch>/predictions/NAME.json``: per image file name the boxes (xyxy, pixels of the 1280x960 image) and
 scores of class person, down to a low score (0.01) so that the whole recall / false-positive curve can be drawn.
 YOLO: Ultralytics as cvat_labeling's prelabelling runs it - NMS IoU 0.7 (the policy's ``image_inference``).
-RF-DETR: the package's own post-processing (no NMS; the top queries), person class only.
+RF-DETR: the package's own post-processing (no NMS; the top queries), person class only. ``--native`` feeds it the
+native 2048x1536 frame of each image (``make_native.py``) and scales its boxes back by 0.625.
 """
 from __future__ import annotations
 
@@ -54,6 +55,42 @@ def load_rfdetr(size: str, weights: str | None, resolution: int | None):
     return getattr(rfdetr, cls)(**options)
 
 
+MEAN_RGB = (124, 116, 104)  # ImageNet mean: zero after the model's normalisation, as the training batch's padding
+
+
+def crop_box(width: int, height: int, block: int = 40) -> tuple[int, int, int, int]:
+    """The centred crop whose sides are the largest multiples of ``block`` (2048x1536 -> 2040x1520 at x 4, y 8)."""
+    W, H = width // block * block, height // block * block
+    left, top = (width - W) // 2, (height - H) // 2
+    return left, top, left + W, top + H
+
+
+def rfdetr_detect(model, image, shape, pad: bool, threshold: float = FLOOR, crop: bool = False):
+    """One image through RF-DETR. ``crop``: no resize and no padding - the centred crop of ``crop_box`` is run at exactly
+    its size (padding would make the decoder read the image extent off a mask rounded to the patch grid). ``pad``: no
+    resize - padded right and bottom (mean colour) to the next multiple of patch x windows. Boxes are in the original
+    image's pixels."""
+    from PIL import Image
+
+    if crop:
+        block = model.model_config.patch_size * model.model_config.num_windows
+        width, height = image.size
+        left, top, right, bottom = crop_box(width, height, block)
+        detections = model.predict(image.crop((left, top, right, bottom)), threshold=threshold, shape=(bottom - top, right - left))
+        detections.xyxy = np.asarray(detections.xyxy) + np.array([left, top, left, top], np.float32)
+        return detections
+    if pad:
+        block = model.model_config.patch_size * model.model_config.num_windows
+        width, height = image.size
+        H, W = -(-height // block) * block, -(-width // block) * block
+        canvas = Image.new("RGB", (W, H), MEAN_RGB)
+        canvas.paste(image, (0, 0))
+        detections = model.predict(canvas, threshold=threshold, shape=(H, W))
+        detections.xyxy = np.clip(np.asarray(detections.xyxy), 0, [width, height, width, height])
+        return detections
+    return model.predict(image, threshold=threshold, shape=tuple(shape) if shape else None)
+
+
 def person_class(model, fine_tuned: bool) -> int:
     if fine_tuned:
         return -1  # one class: take everything
@@ -72,10 +109,12 @@ def run_rfdetr(args) -> dict:
     wanted = person_class(model, bool(args.weights))
     out, files = {}, images()
     started = time.time()
+    scale = 0.625 if args.native else 1.0
     for path in files:
-        detections = model.predict(Image.open(path).convert("RGB"), threshold=FLOOR, shape=tuple(args.shape) if args.shape else None)
+        source = common.SCRATCH / "native" / f"{Path(path).stem}.png" if args.native else path
+        detections = rfdetr_detect(model, Image.open(source).convert("RGB"), args.shape, args.pad, crop=args.crop)
         keep = np.ones(len(detections), bool) if wanted < 0 else detections.class_id == wanted
-        out[Path(path).name] = {"boxes": np.asarray(detections.xyxy)[keep].round(2).tolist(),
+        out[Path(path).name] = {"boxes": (np.asarray(detections.xyxy)[keep] * scale).round(2).tolist(),
                                 "scores": np.asarray(detections.confidence)[keep].round(5).tolist()}
     return {"images": out, "seconds": round(time.time() - started, 1), "person_class": wanted}
 
@@ -89,6 +128,9 @@ if __name__ == "__main__":
     parser.add_argument("--size", default="large")
     parser.add_argument("--resolution", type=int)
     parser.add_argument("--shape", type=int, nargs=2, help="RF-DETR: height width of the network input (default: square at its resolution)")
+    parser.add_argument("--pad", action="store_true", help="RF-DETR: no resize; pad to the next multiple of patch x windows")
+    parser.add_argument("--crop", action="store_true", help="RF-DETR: no resize, no padding; the centred crop to multiples of patch x windows")
+    parser.add_argument("--native", action="store_true", help="RF-DETR: read the 2048x1536 frames of make_native.py; boxes are scaled back to 1280x960")
     args = parser.parse_args()
     result = run_yolo(args) if args.kind == "yolo" else run_rfdetr(args)
     result["meta"] = {k: (str(v) if v is not None else None) for k, v in vars(args).items()}

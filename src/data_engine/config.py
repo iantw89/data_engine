@@ -66,13 +66,20 @@ SITE_DEFAULTS: dict[str, Any] = {
     "video_root": r"G:\My Drive\FitnessData\Reolink",
     "calibration": r"C:\cvat_labeling_data\20250505071549\pseudo3d_20261031\calibration\v5_tracks_ransac.json",
     "models": {
-        "yolo_onnx": str(GIT_ROOT / "data_management" / "models" / "yolov8x-pose-p6-curated-v6-1280.onnx"),
         # The pose refiner of datasets that have no detections yet. A workspace keeps the model its detections were
         # made with (pose_model.py); one from before that record reads with vitpose_onnx_legacy.
         # ViTPose+-H fine-tuned on curated v8 since 2026-11-23 (owner: "Let's use the larger model (huge). Machine
         # time is much less expensive than people time."; experiments/vitpose_h/REPORT.md section 9).
         "vitpose_onnx": r"C:\data_engine_data\_models\vitpose\vitpose-plus-huge-curated-v8-9daf041ffba4\model.onnx",
         "vitpose_onnx_legacy": str(GIT_ROOT / "data_management" / "models" / "vitpose-curated-v6.onnx"),
+        # The person detector (detector.py, stages/detect.py) of every workspace since 2026-11-24 (owner: "Let's
+        # officially switch detections over to rf-detr 2xl w/ native resolution and vitpose-h"; "everything is
+        # rf-detr"; experiments/rfdetr/RESULTS.md section 11): person boxes by the fine-tuned 2xlarge checkpoint on
+        # the frame's centred 2040x1520 crop (interpreter with ``rfdetr``), then ViTPose inside them. ``floor``:
+        # candidates kept in the raw store (below every score threshold of RECIPE["detector_scores"]).
+        "rfdetr": {"checkpoint": r"C:\data_engine_data\_models\rfdetr\rfdetr-2xl-native-curated-v8-3492fe6f75d9\checkpoint.pth",
+                   "size": "2xlarge", "resolution": 1520, "floor": 0.15,
+                   "interpreter": r"C:\data_engine_data\_envs\rfdetr\Scripts\python.exe"},
         "yolo_pt": str(GIT_ROOT / "cvat_labeling" / "finetuning" / "runs" / "curated_v7_al" / "weights" / "best.pt"),
         "reid_fastreid": str(GIT_ROOT / "fast-reid" / "pretrained_download" / "msmt_sbs_R50.pth"),
         # Ray-net weights for Autofit's native (C++) tracker: `native/tools/export_raynet_weights.py --output ...`
@@ -94,6 +101,14 @@ RECIPE: dict[str, Any] = {
         # The TensorRT path keeps candidates >= .15; the post-filter floor (.2) is above both.
         "imgsz": 1280, "candidate_floor": 0.15, "nms_iou": 0.7,
     },
+    # RF-DETR's own score thresholds, replacing the YOLO-scale values of these sections (which stay equal to
+    # cvat_labeling/prelabel_policy.json) wherever the engine uses them (detector.py). EMPTY since 2026-11-24 (owner,
+    # on the golden comparison): RF-DETR runs with the YOLO-scale values. The values matched by false positives per
+    # validation image (post-filter 0.392; BoT-SORT .428/.318/.703; Autofit .595/.318/.788) gave fewer fragments and
+    # questions without human answers, but with the reference's identities as answers they mixed people (golden
+    # @refix: purity 99.90% -> 97.96%, wrong cross-camera pairs 201 -> 1,426); docs/DESIGN.md decision log.
+    # An empty section is not an input of any stage (engine.EMPTY_MEANS_ABSENT).
+    "detector_scores": {},
     "postfilter": {
         # Adopted 2026-11-09 (detection_postprocess.keep_indices).
         "score_floor": 0.2, "pair_iou": 0.3, "pair_containment": 0.6,

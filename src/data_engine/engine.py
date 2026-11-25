@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from . import detector
 from .config import RECIPE, recipe_hash
 from .taxonomy import KINDS, TASK_TYPES
 from .workspace import Workspace, file_sha256, stable_hash
@@ -81,17 +82,17 @@ class Stage:
 STAGES: list[Stage] = [
     Stage("ingest", "Ingest", "Resolve camera files into verified frame sequences; map cameras to calibration.",
           "ingest", owns=("stream_layout",)),
-    Stage("detect", "2D detection", "Fine-tuned YOLO + ViTPose on every native frame (TensorRT).",
+    Stage("detect", "2D detection", "RF-DETR 2XL person boxes at native resolution + ViTPose-H on every native frame.",
           "detect", requires=("ingest",), recipe=("detect",)),
     Stage("calibration", "Calibration check", "Check each camera's view against the calibration capture (mount shift).",
           "calibration", requires=("ingest",), constraints=("calibration",), owns=("calibration",)),
     Stage("align", "Time alignment", "Per-camera time offsets from pose motion (and audio) over the whole recording.",
           "align", requires=("detect", "calibration"), constraints=("alignment",), owns=("alignment",)),
     Stage("tracklets", "2D tracklets", "Post-filter detections and build over-split single-camera tracklets (BoT-SORT).",
-          "tracklets", requires=("detect",), recipe=("postfilter", "tracklets"), constraints=("split", "not_person")),
+          "tracklets", requires=("detect",), recipe=("postfilter", "tracklets", "detector_scores"), constraints=("split", "not_person")),
     Stage("autofit", "Autofit 3D tracking",
           "Independent detection-level 3D tracking (Autofit, CPU): evidence that cuts and links 2D tracklets.",
-          "autofit", requires=("tracklets", "align", "calibration"), recipe=("autofit_replay", "autofit_tracker"),
+          "autofit", requires=("tracklets", "align", "calibration"), recipe=("autofit_replay", "autofit_tracker", "detector_scores"),
           # Reviewer answers are hints for the tracker: new answers make its tracks out of date.
           constraints=("same", "different", "split", "not_person", "duplicate", "bad_pose")),
     Stage("solve", "3D association and identity",
@@ -120,7 +121,7 @@ MAX_LAPS = 10  # hard bound on laps per round, whatever the stages ask for
 RERUN_KEY = "rerun_requested"  # stages asked to run again; persisted so an interrupted round resumes the lap
 
 
-EMPTY_MEANS_ABSENT = ("autofit_tracker",)  # recipe sections that do not enter a stage's input hash while empty
+EMPTY_MEANS_ABSENT = ("autofit_tracker", "detector_scores")  # recipe sections that do not enter a stage's input hash while empty
 
 
 class Engine:
@@ -208,7 +209,8 @@ class Engine:
             return StageResult(status="failed", message=f"could not record unknowns: {exc}")
         manifest = self.workspace.write_manifest(
             stage.name, round_number, status=result.status,
-            config={section: RECIPE[section] for section in stage.recipe}, inputs=result.inputs,
+            # the values the stage used: RF-DETR's score thresholds in place of the recipe's YOLO-scale ones (detector.py)
+            config={section: detector.effective(section) for section in stage.recipe}, inputs=result.inputs,
             outputs=result.outputs, notes=result.message)
         metrics = {**result.metrics, "_output_hash": result.output_hash} if result.output_hash else result.metrics
         self.db.finish_stage(run_id, result.status, metrics=metrics, message=result.message, manifest=manifest)

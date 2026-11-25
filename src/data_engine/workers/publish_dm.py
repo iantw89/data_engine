@@ -835,14 +835,26 @@ def detect_provenance(root: Path, code: dict) -> dict:
     inputs = (manifest or {}).get("inputs", {})
     models = {key: inputs[key] for key in sorted(inputs) if key.endswith("_sha256") and not key.startswith("dataset")}
     paths = {key: inputs[key] for key in ("yolo_onnx", "vitpose_onnx") if key in inputs}
+    if "rfdetr" in inputs:
+        paths["rfdetr_checkpoint"] = inputs["rfdetr"].get("checkpoint")
+        description = ("Per-frame 2D person detections and COCO17 keypoints of the Data Engine detect stage: RF-DETR 2XL "
+                       "(fine-tuned on curated v8 at native resolution) boxes on the frame's centred 2040x1520 crop with "
+                       "ViTPose keypoints, on every native frame. Box scores are RF-DETR's (not YOLO's scale); keypoint "
+                       "confidence is the raw ViTPose heatmap peak. Positions are measured, not corrected.")
+        steps = ["data-engine run <workspace>   (detect stage: workers/detect_rfdetr_boxes.py --dataset-json <dataset.json> "
+                 "--out <detections/rfdetr_boxes> --checkpoint <rfdetr checkpoint>, then workers/detect_rfdetr_pose.py "
+                 "--boxes <detections/rfdetr_boxes> --out <detections/raw> --vitpose <vitpose onnx>)"]
+    else:  # detections made before 2026-11-24
+        description = ("Per-frame 2D person detections and COCO17 keypoints of the Data Engine detect stage: YOLOv8x-pose-p6 "
+                       "(curated v6, 1280) boxes with ViTPose (curated v6) keypoints, run with TensorRT on every native "
+                       "frame. Keypoint confidence is the raw ViTPose heatmap peak. Positions are measured, not corrected.")
+        steps = ["data-engine run <workspace>   (detect stage: python src/data_engine/workers/detect_trt.py "
+                 "--dataset-json <dataset.json> --out <detections/raw> --yolo <yolo onnx> --vitpose <vitpose onnx>)"]
     body = {
         "kind": "machine",
-        "description": ("Per-frame 2D person detections and COCO17 keypoints of the Data Engine detect stage: YOLOv8x-pose-p6 "
-                        "(curated v6, 1280) boxes with ViTPose (curated v6) keypoints, run with TensorRT on every native "
-                        "frame. Keypoint confidence is the raw ViTPose heatmap peak. Positions are measured, not corrected."),
+        "description": description,
         "reproduction": {
-            "steps": ["data-engine run <workspace>   (detect stage: python src/data_engine/workers/detect_trt.py "
-                      "--dataset-json <dataset.json> --out <detections/raw> --yolo <yolo onnx> --vitpose <vitpose onnx>)"],
+            "steps": steps,
             "code": code,
             "config": {"detect": config, "models_sha256": models, "model_paths": paths,
                        "detect_manifest": (manifest or {}).get("_file"),
