@@ -1,4 +1,4 @@
-// Words of the pages a labeler or a validator sees, in English and Spanish. The admin's pages (the engine's
+// Words of the pages a labeler or a validator sees, in English and Spanish. The admin sees them in their own language too; the admin's own pages (the engine's
 // dashboard, users) are English only. t('key', {n: 3}) fills {n}; a key missing in Spanish falls back to English.
 // The Spanish is a first draft by the developer: a Spanish-speaking validator is expected to correct it.
 

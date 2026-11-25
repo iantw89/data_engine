@@ -19,11 +19,11 @@ function userMenu(user) {
     location.assign('/login');
   } }, t('menu.signOut'));
   document.getElementById('usermenu').replaceChildren(...[
-    admin ? h('a', { class: 'menu-link', href: '/' }, 'Datasets') : h('a', { class: 'menu-link', href: '/' }, t('menu.myWork')),
-    admin ? h('a', { class: 'menu-link', href: '/users' }, 'Users') : null,
+    admin ? h('a', { class: 'menu-link', href: '/' }, t('menu.datasets')) : h('a', { class: 'menu-link', href: '/' }, t('menu.myWork')),
+    admin ? h('a', { class: 'menu-link', href: '/users' }, t('menu.users')) : null,
     h('a', { class: 'menu-link', href: '/help' }, t('menu.help')),
     h('span', { class: 'menu-user', title: user.role }, user.display || user.name),
-    admin ? null : language, signOut].filter(Boolean));
+    language, signOut].filter(Boolean));
 }
 
 async function boot() {
@@ -36,7 +36,7 @@ async function boot() {
       user = { name: 'reviewer', display: 'restart the server to sign in', role: 'admin', language: 'en' };
     }
     setMe(user);
-    setLanguage(user.role === 'admin' ? 'en' : user.language);  // the admin's pages are English
+    setLanguage(user.language);  // the admin's own pages (dashboard, users) are still English only; every shared page follows this
     userMenu(user);
     const admin = user.role === 'admin';
     if ((match = path.match(/^\/d\/([^/]+)\/people\/(\d+)$/))) {
