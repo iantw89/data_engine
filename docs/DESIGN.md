@@ -1754,3 +1754,17 @@ would close `pose_quality`.
   resources (`WinError 1450`) and hung the golden solve. A failed or stuck pool (600 s per block) is abandoned and
   the rest runs serially. 252 -> 88 s per call on felix 12-22 (measured with 20,000-label blocks); felix's solve
   stage 19 minutes after the re-pose.
+* **2026-11-25 - a Build people flag asks about its track at once; "one person or two?" asked once per pair.**
+  *Build people flags* (`continuity.after_screen`): a crop flagged out of its group on a Build
+  people screen raises the same continuity question as a crop marked on a person's page (`around_marked`, its
+  thresholds), with that group's linked tracks as the person (the person so far, or the candidate's tracks), when
+  the screen is answered - before, the flag only hid the crop on later screens and waited for the round. Every
+  flag that takes a crop out asks, "mixed" and "unsure" too (owner: they are where the tracker most often changes
+  person); a bad pose alone does not. `asked_live` names the screen;
+  answering the screen again withdraws the questions it no longer asks, reopening it withdraws them all. A screen of
+  an older index asks nothing. *Next (owner, 2026-11-25)*: once a strip is answered "break", try to associate the
+  cut-off piece by machine first, and ask a cross-camera question only when every option conflicts or is ambiguous.
+  *"One person or two?" once* (`solve.ownership_order`): the subject took the two poses in the order the pair was
+  reached, so the same pair reached the other way round was a second question with A and B flipped (golden @refix:
+  tasks 319/320, 346/347). The poses are now in key order, and the refused-merge path skips a pair a held answer
+  already asks about.

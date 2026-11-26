@@ -641,6 +641,14 @@ def left_behind(solved: Solved, constraints: Constraints, seen: set | None = Non
     return found
 
 
+def ownership_order(keys: list[str], components: list) -> tuple[list[str], list]:
+    """The two poses of a "one person or two?" question in one order, whichever way the pair was reached: the
+    subject is the same question both ways (it was asked twice, A and B flipped; owner, 2026-11-25)."""
+    if keys[1] < keys[0]:
+        return [keys[1], keys[0]], [components[1], components[0]]
+    return list(keys), list(components)
+
+
 def human_unknowns(solved: Solved, constraints: Constraints) -> dict[str, list[dict]]:
     """Questions that follow from what reviewers flagged on single images.
 
@@ -747,6 +755,7 @@ def held_answers(solved: Solved, resolved_keys: set[str] = frozenset()) -> dict:
             camera = scene.cameras[camera_index]
             t = int(instants[len(instants) // 2])
             keys = [camera.detections.key(int(rows[camera.t[rows] == t][0])) for rows in (rows_first, rows_second)]
+            keys, components = ownership_order(keys, [label_of(int(first)), label_of(int(second))])
             subject = f"pose_ownership:{keys[0]}|{keys[1]}"
             if subject in subjects or resolved_keys & set(keys):
                 continue
@@ -754,7 +763,7 @@ def held_answers(solved: Solved, resolved_keys: set[str] = frozenset()) -> dict:
             found["pose_ownership"].append({
                 "subject": subject, "severity": float(len(instants)),
                 "detail": {"camera": camera.camera, "t": t, "keys": keys, "frames_shared": int(len(instants)),
-                           "components": [label_of(int(first)), label_of(int(second))], "median_distance_in": None,
+                           "components": components, "median_distance_in": None,
                            "held_answer": True,
                            "why": "a reviewer said two pieces of track are one person, but this camera shows both "
                                   f"at the same time ({len(instants)} frame{'s' if len(instants) != 1 else ''}) with "
@@ -1499,10 +1508,14 @@ def extract_unknowns(solved: Solved, resolved_keys: set[str], *, ranked: dict[in
                 key_b = camera.detections.key(int(rows_b[camera.t[rows_b] == t][0]))
                 if resolved_keys & {key_a, key_b}:
                     break
+                keys, components = ownership_order([key_a, key_b], [int(a), int(b)])
+                subject = f"pose_ownership:{keys[0]}|{keys[1]}"
+                if any(held["subject"] == subject for held in unknowns["pose_ownership"]):
+                    break  # the same two poses, already asked (from a held answer)
                 unknowns["pose_ownership"].append({
-                    "subject": f"pose_ownership:{key_a}|{key_b}", "severity": float(len(shared)),
-                    "detail": {"camera": camera.camera, "t": t, "keys": [key_a, key_b],
-                               "components": [int(a), int(b)], "frames_shared": int(len(shared)),
+                    "subject": subject, "severity": float(len(shared)),
+                    "detail": {"camera": camera.camera, "t": t, "keys": keys,
+                               "components": components, "frames_shared": int(len(shared)),
                                "median_distance_in": refused["median_in"],
                                "why": "two tracked people are measured at the same place while one camera shows two poses",
                                "resolve_by": "a human says whether the two poses are one person (duplicate) or two"}})

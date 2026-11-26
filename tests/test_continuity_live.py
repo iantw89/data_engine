@@ -100,3 +100,46 @@ def test_a_tracklet_running_through_the_change_of_a_track_that_looks_like_two_pe
     assert strip["span_frames"][0] < 100 <= strip["span_frames"][1]
     assert continuity.through(ws, index, 5, {"c": 400}) == [], "no detection of the track around that moment"
     assert continuity.through(ws, index, 6, {"c": 100}) == [], "another track"
+
+
+def test_a_build_people_flag_asks_about_its_track_now_and_goes_with_the_answer(workspace, monkeypatch):  # noqa: F811
+    from test_cluster import answer
+    from data_engine.tasks import cluster
+
+    monkeypatch.setattr(stage_tasks, "panel", lambda context, key, label="", **more: {"highlight": [key], "label": label})
+    screen = cluster.open_or_next(workspace)
+    payload = screen["payload"]
+    reference, candidate = payload["reference"], payload["candidates"][0]
+    ref_crop, cand_crop = reference["panels"][0]["highlight"][0], candidate["keys"][0]
+    calls = []
+
+    def around(ws, index, marked, person_tracks, **_):
+        calls.append((list(marked), set(person_tracks)))
+        key = marked[0]
+        return [{"camera": "0", "keys": [key, "0/9/9"], "flagged_keys": [key], "detections": 12, "left_in_track": 11,
+                 "span_frames": [0, 30], "t": 15, "why": "test", "subject": f"tracklet_purity:{key}|0/9/9"}]
+
+    monkeypatch.setattr(continuity, "around_marked", around)
+    index = cluster.load_index(workspace)
+    values = {str(c["id"]): "unsure" for c in payload["candidates"]}
+    task = answer(workspace, screen, values, images={ref_crop: {"exclude": "other_person"}, cand_crop: {"exclude": None, "bad_pose": True}})
+    asked = continuity.after_screen(workspace, index, task, user="vera")
+    assert calls == [([ref_crop], set(reference["tracks"]))], "a flag out of the group asks, with its group's tracks; a bad pose does not"
+    [opened] = [workspace.db.task(i) for i in asked]
+    assert opened["type"] == "continuity" and opened["payload"]["asked_live"] == {"from": "cluster", "screen": task["id"], "by": "vera"}
+
+    # answered again without the flag: the question goes; a candidate's 'mixed' asks about the candidate's tracks
+    calls.clear()
+    task = answer(workspace, task, values, images={cand_crop: {"exclude": "mixed"}})
+    again = continuity.after_screen(workspace, index, task, user="vera")
+    assert workspace.db.task(opened["id"])["status"] == "superseded"
+    assert calls == [([cand_crop], set(candidate["tracks"]))] and len(again) == 1
+    assert continuity.withdraw_screen(workspace, task["id"]) == 1, "reopening the screen takes its questions back"
+
+
+def test_one_person_or_two_is_one_question_whichever_way_the_pair_is_reached():
+    from data_engine.stages.solve import ownership_order
+
+    one = ownership_order(["golden-3/900/5", "golden-3/900/10"], [7, 3])
+    other = ownership_order(["golden-3/900/10", "golden-3/900/5"], [3, 7])
+    assert one == other == (["golden-3/900/10", "golden-3/900/5"], [3, 7])

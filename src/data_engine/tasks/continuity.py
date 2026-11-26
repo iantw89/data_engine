@@ -1,11 +1,13 @@
 """Continuity questions asked at once, from a page, instead of at the next round.
 
 The solve asks "one person all the way?" about a single-camera raw tracklet when reviewers' answers say it holds
-two people (``stages/solve.human_unknowns``). Two pages see that earlier and could not ask it until a round ran:
+two people (``stages/solve.human_unknowns``). Three pages see that earlier and could not ask it until a round ran:
 
 * a person's page (``tasks/review.py``): a crop marked "not this person" whose raw tracklet keeps other
   detections in the person next to it. Taking the crop out says nothing about its neighbours; whether the tracker
   changed person there is the question (owner, 2026-11-25).
+* a Build people screen (``tasks/cluster.py``): a crop flagged out of its group (``SCREEN_FLAGS``) whose raw tracklet
+  keeps detections in its group's person next to it - the same question as on a person's page (``after_screen``).
 * a suspected inconsistency (``tasks/inconsistency.py``) between two groups of tracks, where one raw tracklet has
   detections in both groups: the tracker may have followed two people under one box, and the inconsistency is its
   symptom. The verdict "a tracklet here holds two people" opens the question (owner, 2026-11-25).
@@ -201,3 +203,48 @@ def asked_for(db, item_id: str) -> list[int]:
     """Continuity tasks opened from a suspected inconsistency that are not answered and applied yet."""
     return [task["id"] for status in ("open", "answered") for task in db.tasks(status=status, task_type="continuity")
             if (task["payload"].get("asked_live") or {}).get("item") == item_id]
+
+
+# every flag on a Build people screen that takes a crop out of its group: "mixed" (two people in one pose) and
+# "unsure" are where the tracker is most likely to change person too (owner, 2026-11-25); a bad pose alone says
+# nothing about who it is
+SCREEN_FLAGS = ("other_person", "not_person", "mixed", "unsure")
+
+
+def after_screen(workspace, index, task: dict, *, user: str) -> list[int]:
+    """Strips for the crops flagged "someone else", "not a person", "mixed" or "unsure" on an answered Build people screen
+    (``tasks/cluster.py``), opened now, with ``asked_live`` naming the screen. Per group of the screen (the person so
+    far, each candidate) the person is that group's linked tracks: a flagged crop whose single-camera track keeps
+    detections in them asks whether the track changes person there (``around_marked``). Open questions this screen
+    opened before and does not ask now (an answer changed) are withdrawn. A screen of another index than ``index``
+    asks nothing: its tracks are not this index's."""
+    from .cluster import shown_groups
+
+    payload, answer = task["payload"], task.get("answer") or {}
+    if int((payload.get("cluster") or {}).get("round", -1)) != int(index.round):
+        return []
+    images = (answer.get("images") or {}) if task["status"] == "answered" else {}
+    tracks_of = {str((payload.get("reference") or {}).get("id", "A")): (payload.get("reference") or {}).get("tracks") or []}
+    tracks_of.update({str(c["id"]): c.get("tracks") or [] for c in payload.get("candidates") or []})
+    asked = []
+    for gid, part in shown_groups(payload).items():
+        marked = [key for key in part["judged"] + part["more"]
+                  if (images.get(key) or {}).get("exclude") in SCREEN_FLAGS]
+        if not marked or not tracks_of.get(gid):
+            continue
+        for strip in around_marked(workspace, index, marked, {int(t) for t in tracks_of[gid]}):
+            tid = open_task(workspace, strip, user=user, origin={"from": "cluster", "screen": int(task["id"])})
+            if tid not in asked:
+                asked.append(tid)
+    withdraw_screen(workspace, int(task["id"]), keep=asked)
+    return asked
+
+
+def withdraw_screen(workspace, screen_id: int, keep=()) -> int:
+    """Withdraw the open continuity questions a Build people screen opened (it was reopened or answered again)."""
+    withdrawn = 0
+    for opened in workspace.db.tasks(status="open", task_type="continuity"):
+        if (opened["payload"].get("asked_live") or {}).get("screen") == screen_id and opened["id"] not in keep:
+            workspace.db.set_task_status(opened["id"], "superseded")
+            withdrawn += 1
+    return withdrawn

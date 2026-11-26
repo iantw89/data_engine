@@ -475,8 +475,28 @@ def create_app(site: Site | None = None) -> FastAPI:
         except AnswerError as exc:
             raise HTTPException(422, str(exc)) from exc
         db.answer_task(task_id, cleaned, scope.user["name"])  # who answered is who is signed in
+        asked = []
+        if task["type"] == "cluster":  # its flags can ask about their tracks now (tasks/continuity.after_screen)
+            asked = _ask_continuity_after_screen(dataset_id, workspace, db.task(task_id), scope.user["name"])
         refresh_live(dataset_id)
-        return {"task": _task_detail(workspace, db.task(task_id)), "remaining_by_type": _open_by_type(workspace, scope)}
+        return {"task": _task_detail(workspace, db.task(task_id)), "remaining_by_type": _open_by_type(workspace, scope),
+                "continuity": asked if scope.offered("continuity") else []}
+
+    def _ask_continuity_after_screen(dataset_id: str, workspace: Workspace, task: dict, user: str) -> list[int]:
+        """Crops flagged out of their group on a Build people screen (any flag but a bad pose) whose single-camera track keeps
+        detections in the person: whether that track changes person is asked now (``tasks/continuity.after_screen``),
+        not at the next round."""
+        from ..tasks import cluster, continuity
+
+        try:
+            index = cluster.load_index(workspace)
+            if index is None:
+                return []
+            return continuity.after_screen(_cluster_workspace(dataset_id, workspace), index, task, user=user)
+        except Exception as exc:  # the answer is recorded; the question then comes with the next round
+            workspace.db.log(f"continuity question after Build people screen {task['id']} not opened: {exc}",
+                             stage="tasks", level="warning")
+            return []
 
     @app.post("/api/datasets/{dataset_id}/tasks/{task_id}/skip")
     def skip_task(dataset_id: str, task_id: int, workspace: Workspace = WS, scope: access.Scope = SC) -> dict:
@@ -509,6 +529,9 @@ def create_app(site: Site | None = None) -> FastAPI:
         if cursor.rowcount:
             db.log(f"task {task_id} reopened by {scope.user['name']} (was {task['status']})", stage="tasks")
             if task["type"] == "cluster":
+                from ..tasks import continuity
+
+                continuity.withdraw_screen(workspace, task_id)  # its flags' questions go with its answer
                 # The screens made after it were made from its answer: they are withdrawn and made again.
                 for later in db.tasks(status="open", task_type="cluster"):
                     if later["id"] != task_id:
