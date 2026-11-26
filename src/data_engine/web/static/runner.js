@@ -477,14 +477,31 @@ function skeletonBoxes(overlay) {
   }).filter(Boolean);
 }
 
-// An SVG skeleton layer kept exactly over ``img`` (same offset parent). load() fetches the geometry, ready()
-// reveals it once the image is shown, over() says whether a client point is on a skeleton (box + margin).
+// The picture as drawn inside ``img``: images use object-fit: contain, so when CSS gives the element another
+// aspect than the picture (width: 100% with a max-height, min-height on a wide crop) the picture is
+// letterboxed and centred in it. Offsets are from the element's border box; sizes in CSS pixels.
+function pictureRect(img) {
+  const w = img.clientWidth, h = img.clientHeight, nw = img.naturalWidth, nh = img.naturalHeight;
+  if (!nw || !nh || !w || !h) return { x: 0, y: 0, width: w, height: h };
+  const s = Math.min(w / nw, h / nh), width = nw * s, height = nh * s;
+  return { x: img.clientLeft + (w - width) / 2, y: img.clientTop + (h - height) / 2, width, height };
+}
+
+// The picture's rectangle in client coordinates (pictureRect moved to the element's place on screen).
+function pictureClientRect(img) {
+  const r = img.getBoundingClientRect(), p = pictureRect(img);
+  return { left: r.left + p.x, top: r.top + p.y, width: p.width, height: p.height };
+}
+
+// An SVG skeleton layer kept exactly over the picture in ``img`` (same offset parent). load() fetches the geometry,
+// ready() reveals it once the image is shown, over() says whether a client point is on a skeleton (box + margin).
 function skeletonLayer(img) {
   const svg = svgEl('svg', { class: 'skel pending', 'aria-hidden': 'true', preserveAspectRatio: 'none' });
   const layer = { svg, overlay: { skeletons: [] }, boxes: [], hidden: false, token: 0 };
   layer.place = () => {
-    svg.style.left = `${img.offsetLeft}px`; svg.style.top = `${img.offsetTop}px`;
-    svg.style.width = `${img.offsetWidth}px`; svg.style.height = `${img.offsetHeight}px`;
+    const p = pictureRect(img);
+    svg.style.left = `${img.offsetLeft + p.x}px`; svg.style.top = `${img.offsetTop + p.y}px`;
+    svg.style.width = `${p.width}px`; svg.style.height = `${p.height}px`;
   };
   if (window.ResizeObserver) new ResizeObserver(layer.place).observe(img);
   layer.load = (url) => {
@@ -499,7 +516,7 @@ function skeletonLayer(img) {
   layer.ready = () => { layer.place(); svg.classList.remove('pending'); };
   layer.setHidden = (value) => { layer.hidden = value; svg.classList.toggle('hidden', value); };
   layer.over = (clientX, clientY, pad = 14) => {
-    const r = img.getBoundingClientRect();
+    const r = pictureClientRect(img);
     const x = clientX - r.left, y = clientY - r.top;
     if (x < 0 || y < 0 || x > r.width || y > r.height) return false;
     return layer.boxes.some(([x0, y0, x1, y1]) => x >= x0 * r.width - pad && x <= x1 * r.width + pad && y >= y0 * r.height - pad && y <= y1 * r.height + pad);
@@ -572,7 +589,7 @@ export function panelFigure(ctx, panel, o = {}) {
   };
 
   fig.addEventListener('mousemove', (e) => {
-    const r = img.getBoundingClientRect();
+    const r = pictureClientRect(img);  // the magnifier follows the picture, not its letterboxed element
     const x = e.clientX - r.left, y = e.clientY - r.top;
     const inside = x >= 0 && y >= 0 && x <= r.width && y <= r.height && !e.target.closest('.fig-btn');
     // Room view: hide the skeleton only while the cursor is over it. Crops keep it; their magnifier is bare.
