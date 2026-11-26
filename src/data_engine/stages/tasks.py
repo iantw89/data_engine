@@ -139,7 +139,9 @@ def association_task(context: Context, unknown: dict) -> tuple[str, dict]:
             "keys": candidate["keys"], "component": candidate["component"],
             **({"components": candidate["components"]} if "components" in candidate else {})})
     payload["reference_keys"] = detail["reference_keys"]
-    answers(payload, "match", more_candidates=detail.get("more_candidates", 0),
+    # Several candidates can be this person (owner, 2026-11-25): two tracks at the same time are not two people
+    # unless seen apart, and a candidate group can hold a wrong image that, taken out, leaves the same person.
+    answers(payload, "match", multiple=True, more_candidates=detail.get("more_candidates", 0),
             same="{ref} is {ids}: this tracklet joins that person's track.",
             none_closed="{ref} is none of the tracked people shown: it stays a single-camera track of its own.",
             none_more="{ref} is none of these. The engine has {n} more candidate(s) and will ask about them next.")

@@ -471,7 +471,7 @@ def create_app(site: Site | None = None) -> FastAPI:
         if task["status"] not in ("open", "answered"):
             raise HTTPException(409, f"task {task_id} is '{task['status']}' and can no longer be answered")
         try:
-            cleaned = validate_answer(_task_ui(task), task["payload"], body.get("answer"))
+            cleaned = validate_answer(_task_ui(task), task["payload"], body.get("answer"), task["type"])
         except AnswerError as exc:
             raise HTTPException(422, str(exc)) from exc
         db.answer_task(task_id, cleaned, scope.user["name"])  # who answered is who is signed in

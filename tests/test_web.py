@@ -136,8 +136,9 @@ def test_answer_reference_candidates_rules(env):
     task = ids["rc"]
     incomplete = answer(client, task, {"reference_ok": True, "candidates": {"B": "same"}})
     assert incomplete.status_code == 422 and "missing: C" in incomplete.json()["detail"]
+    # a cross-camera match takes several "same" (2026-11-25), also when its payload still says single choice
     both = answer(client, task, {"reference_ok": True, "candidates": {"B": "same", "C": "same"}})
-    assert both.status_code == 422 and "only one" in both.json()["detail"]
+    assert both.status_code == 200, both.text
     ghost = answer(client, task, {"reference_ok": True, "candidates": {"B": "same", "C": "different", "Z": "same"}})
     assert ghost.status_code == 422
     none_and_same = answer(client, task, {"reference_ok": True, "candidates": {"B": "same", "C": "different"},

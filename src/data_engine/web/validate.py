@@ -436,7 +436,15 @@ VALIDATORS = {"strip": _strip, "reference_candidates": _reference_candidates, "d
               "frame_picker": _frame_picker, "cvat": _cvat, "cluster": _cluster}
 
 
-def validate_answer(ui: str, payload: dict, answer: Any) -> dict:
+# Task types whose candidates can all be the reference's person, whatever an older payload says: a cross-camera
+# match was single-choice until 2026-11-25 (one person tracked twice in a camera, or a candidate group with a wrong
+# image that once taken out shows the same person as another candidate). Open tasks built before then follow it too.
+SEVERAL_SAME = ("cross_view_match",)
+
+
+def validate_answer(ui: str, payload: dict, answer: Any, task_type: str | None = None) -> dict:
+    if task_type in SEVERAL_SAME:
+        payload = {**payload, "multiple": True, "single_choice": False}
     if ui not in VALIDATORS:
         raise AnswerError(f"unknown ui kind '{ui}'")
     if not isinstance(answer, dict):

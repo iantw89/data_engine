@@ -490,13 +490,18 @@ def test_reidentify_lets_several_earlier_tracks_be_the_same_person(workspace, co
         ("same", REF, CAND_B), ("same", REF, CAND_C), ("different", REF, ["4/9/0"])]
 
 
-def test_cross_camera_match_still_takes_one_candidate(context):
-    from data_engine.web.validate import AnswerError, validate_answer
+def test_cross_camera_match_takes_several_candidates(context):
+    """Tracked at the same instant is not two people: one person can be tracked twice in a camera, and a
+    candidate group can hold a wrong image that, once taken out, leaves the same person as another candidate."""
+    from data_engine.web.validate import validate_answer
 
     _, payload = association(context)
-    assert payload["single_choice"] is True  # its candidates are people tracked at the same instant
-    with pytest.raises(AnswerError, match="only one"):
-        validate_answer(payload["ui"], payload, {"reference_ok": True, "candidates": {"B": "same", "C": "same"}})
+    assert payload["single_choice"] is False and payload["multiple"] is True
+    answer = {"reference_ok": True, "candidates": {"B": "same", "C": "same"}}
+    assert validate_answer(payload["ui"], payload, answer)["candidates"] == answer["candidates"]
+    # a task built before this, still open, says single choice: its type decides
+    payload.update(multiple=False, single_choice=True)
+    assert validate_answer(payload["ui"], payload, answer, "cross_view_match")["candidates"] == answer["candidates"]
 
 
 def test_open_tasks_follow_the_current_solve_and_answered_ones_do_not(workspace, context):

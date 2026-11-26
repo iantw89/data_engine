@@ -824,7 +824,8 @@ function buildReference(ctx, task, sizes) {
   const mode = p.mode || (task.type === 'detection_triage' || !candidates.length ? 'person' : task.type === 'pose_ownership' ? 'duplicate' : 'match');
   // A swap check always takes several: both candidates can show the reference's person (two tracks on one person).
   const isSwap = task.type === 'swap_check' || candidates.some((c) => c.continuation);
-  const multiple = isSwap || (p.multiple !== undefined ? !!p.multiple : task.type === 'reidentify');
+  // A cross-camera match takes several too (2026-11-25), also when it was built before and says it does not.
+  const multiple = isSwap || task.type === 'cross_view_match' || (p.multiple !== undefined ? !!p.multiple : task.type === 'reidentify');
   // each pair with the key of its reason, where the task carries one (a list beside the pairs: cannot_both_keys)
   const cannotBoth = (p.cannot_both || []).map((pair, i) => ({ ...pair, why_key: (p.cannot_both_keys || [])[i] }));
   const texts = p.texts || {};

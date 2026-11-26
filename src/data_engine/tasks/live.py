@@ -282,7 +282,10 @@ def settle(live: Live, task_type: str, subject: str, payload: dict) -> tuple[str
     if not candidates or not reference:
         return None
     verdicts = {candidate["id"]: live.said.between(reference, _candidate_keys(candidate)) for candidate in candidates}
-    return _decide(verdicts, payload, multiple=bool(payload.get("multiple")), what="candidate")
+    # A cross-camera match can be answered with several candidates, but one known to be the reference's person
+    # already answers what it asks (who this tracklet is): it is not kept open for the others.
+    several = bool(payload.get("multiple")) and task_type != "cross_view_match"
+    return _decide(verdicts, payload, multiple=several, what="candidate")
 
 
 # --------------------------------------------------------------------------- the ledger

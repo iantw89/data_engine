@@ -113,7 +113,7 @@ in CVAT because it needs a skeleton editor.
 | `calibration_review` | Which calibration should this camera use? | `calibration` constraint → calibration stage |
 | `alignment_review` | Which frame shows the same instant? | `alignment` constraint |
 | `continuity` | Do all crops show one person? If not, where does a different person start (several places possible)? | `same`; per switch `split` (+ `different`), `same` within each run and for a person who comes back; `not_person` for marked crops |
-| `cross_view_match` | Which tracked person, if any, is the person in A? (one) | `same` / `different`; none and no further candidate: single-camera track |
+| `cross_view_match` | Which tracked person, if any, is the person in A? (several possible) | `same` / `different`; none and no further candidate: single-camera track |
 | `cluster` | Build a person: which of these tracks show the same person as A, the person built so far? Each is ruled in, ruled out, or left. Made on demand by the web server (`tasks/cluster.py`), one screen at a time, not by the tasks stage | in: `same` between the crops shown (it joins linked tracks, like a re-identification); out: `different`; left: nothing. Any crop - also of a track's popup - can be flagged as on the groups screen; a popup crop left unflagged records nothing |
 | `reidentify` | Which earlier tracks are A's person? (several possible) | `same` / `different`; none and no further candidate: separate person |
 | `swap_check` | Which candidate (after) is A (before)? (one, neither, or both) | no swap: `same`; swap: `same` + `split`; neither: `split`; both: `same` twice, then for the other track before the moment `same` (one person tracked twice) or `split` (it moved onto this person) |
@@ -263,7 +263,7 @@ the person stays a separate linked track, the track is cut at the swap moment). 
 any candidate keeps the question open and still records every "different".
 
 Several candidates can be the same person in `reidentify` (a track that broke more than
-once). `cross_view_match` takes one.
+once) and in `cross_view_match` (one person tracked twice in a camera).
 
 **An answer may contradict the tracks.** Two candidates that the engine tracks at the same
 time in different places (at least 5 common instants, more than 0.5 m apart;
@@ -1703,6 +1703,13 @@ would close `pose_quality`.
   kernels (39% of kernel time) and sm80 kernels; TensorRT is the next step (14.2 ms a frame measured against about
   28 ms), not yet in the worker (its builder through the TensorRT Python API ran out of memory; ONNX Runtime's
   built it in 36 minutes with the GPU to itself).
+* **2026-11-25 - a cross-camera match can be answered with several candidates.** Its candidates are tracked at
+  the same instant, which is not two people (2026-11-23: only seen apart is). A candidate group can hold a wrong
+  image; once it is taken out, the group can show the same person as another candidate. Single choice forced a
+  false "different", and with the wrong image not a person (flag "not a person") there was no correct answer at
+  all. "Same" to several records `same` between the reference and each. Open tasks built before say single choice;
+  their type decides (`validate.SEVERAL_SAME`, the runner). A question with one candidate already known to be the
+  reference's person is still settled by the live state: it is not kept open for the others.
 * **2026-11-25 - one detect pass through TensorRT; the face-fixed ViTPose-H; triangulation in worker processes.**
   *One pass*: with `models.rfdetr.onnx` set (an ONNX export of the release, batch 8 at 1520x2040), the detect stage
   runs `workers/detect_rfdetr_trt.py`: NVDEC decodes each frame once, RF-DETR runs through ONNX Runtime's TensorRT

@@ -92,7 +92,7 @@ def kinds(rows):
 
 def test_payloads_say_what_can_be_answered(context):
     _, match = cross_view(context)
-    assert (match["mode"], match["multiple"], match["answer_model"]) == ("match", False, 2)
+    assert (match["mode"], match["multiple"], match["answer_model"]) == ("match", True, 2)
     _, reid = reidentify(context, feasible=5)
     assert (reid["mode"], reid["multiple"], reid["more_candidates"]) == ("match", True, 3)
     _, person = triage(context)
@@ -254,8 +254,9 @@ def test_swap_check_both_on_a_task_built_before_it_was_allowed(workspace, contex
     answer = {"candidates": {"B": "same", "C": "same"}, "other_before": "different"}
     result, rows = applied(workspace, (task_type, payload), answer)
     assert result["decided"] and ("split", ["5/9/0"], CAND_C) in kinds(rows)
-    # other task types still take one
+    # a single-choice task of another type still takes one
     task_type, payload = cross_view(context)
+    payload.update(multiple=False, single_choice=True)
     with pytest.raises(AnswerError, match="only one"):
         validate_answer(payload["ui"], payload, {"candidates": {"B": "same", "C": "same"}})
 
@@ -455,6 +456,7 @@ def test_one_track_offered_twice_in_an_older_task_can_be_answered_same_for_both(
     payload["candidates"][1]["track"] = payload["candidates"][0]["track"]  # created before the engine merged them
     cleaned = validate_answer(payload["ui"], payload, {"candidates": {"B": "same", "C": "same"}})
     assert cleaned["candidates"] == {"B": "same", "C": "same"}
-    payload["candidates"][1]["track"] = 99  # two different tracks: still a single choice
+    payload["candidates"][1]["track"] = 99  # two different tracks in a single-choice task: one only
+    payload.update(multiple=False, single_choice=True)
     with pytest.raises(AnswerError, match="only one candidate"):
         validate_answer(payload["ui"], payload, {"candidates": {"B": "same", "C": "same"}})
