@@ -601,7 +601,10 @@ def _statement_view(workspace, index, item: Statement, settings: dict, viewer: s
 
     context = type("Context", (), {"workspace": workspace})()
     shown = int(settings["shown"])
-    a, b = _spread(item.a, shown), _spread(item.b, shown)
+    # keys that name no detection of the store (an answer given on a YOLO detection that RF-DETR did not match,
+    # 2026-11-24: "yolo-unmatched:<camera>:<frame>:<index>") cannot be drawn: shown are the others
+    a = _spread([key for key in item.a if key.count("/") == 2], shown)
+    b = _spread([key for key in item.b if key.count("/") == 2], shown)
     look = looks(item, settings)
 
     def linked_tracks(positions) -> list[int]:
@@ -666,7 +669,16 @@ def view(workspace, item_id: str, viewer: str = "", admin: bool = False) -> dict
         out["options"].append(option("stands", "Nothing is wrong here" if item["kind"] != "same_time" else "It is one person, tracked twice",
                                      "inc.opt.stands" if item["kind"] != "same_time" else "inc.opt.standsTime",
                                      "The answer shown first is right. Nothing is recorded; this item is not shown again."))
-    elif item["kind"] == "two_people":
+    if item["kind"] in ("two_people", "odd_crop"):
+        strips = tracklet_strips(workspace, index, item, by_id)
+        if strips:
+            out["tracklets"] = [{"camera": strip["camera"], "from_s": round(strip["span_frames"][0] / 10.0, 1),
+                                 "to_s": round(strip["span_frames"][1] / 10.0, 1)} for strip in strips]
+            out["options"].append(option(
+                "mixed_tracklet", "A tracklet here holds two people", "inc.opt.mixedTracklet",
+                "Opens 'one person all the way?' on the single-camera track(s) here. Nothing is recorded until it "
+                "is answered; this item waits for it.", count=len(strips)))
+    if item["kind"] == "two_people":
         k = index.position()[int(item["track"])]
         crops = [int(c) for c in index.crops_of(k)]
         before, after = crops[:item["cut"]], crops[item["cut"]:]
@@ -722,6 +734,18 @@ def tracklet_strips(workspace, index, item: dict, by_id: dict[str, Statement]) -
     """Where one single-camera raw tracklet has detections in both groups of the item (``tasks/continuity.py``)."""
     from . import continuity
 
+    if item["kind"] == "odd_crop":  # the image's own single-camera track, around it
+        return continuity.around_marked(workspace, index, [item["crop"]], {int(item["track"])})
+    if item["kind"] == "two_people":  # the single-camera tracks that run through the suspected change
+        k = index.position()[int(item["track"])]
+        crops = [int(c) for c in index.crops_of(k)]
+        t = int(index.crop_t[crops[item["cut"]]])
+        at: dict[str, int] = {}
+        for c in sorted(crops, key=lambda c: abs(int(index.crop_t[c]) - t)):  # nearest crop per camera
+            camera, frame, _ = index.crop_key[c].rsplit("/", 2)
+            if camera not in at and abs(int(index.crop_t[c]) - t) <= continuity.REACH // 2:
+                at[camera] = int(frame) + (t - int(index.crop_t[c]))
+        return continuity.through(workspace, index, int(item["track"]), at)
     if item["kind"] not in ("clash", "appearance", "same_time"):
         return []
     sides = _sides(index, item, by_id)

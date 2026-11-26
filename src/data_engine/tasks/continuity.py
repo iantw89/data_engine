@@ -132,6 +132,29 @@ def between(workspace, index, first: set[int], second: set[int], limit: int = 3)
     return out[:limit]
 
 
+def through(workspace, index, track: int, at_by_camera: dict[str, int], limit: int = 3) -> list[dict]:
+    """Strips of the raw tracklets that run through a moment inside one linked track (``at_by_camera``: that
+    moment as a native frame of each camera): each with detections of the track within REACH // 2 before and after
+    it. The most detections first."""
+    found = []
+    for camera, at in at_by_camera.items():
+        raw, linked, frame = _arrays(workspace, index, camera)
+        if not len(raw):
+            continue
+        near = (linked == track) & (raw >= 0) & (np.abs(frame - at) <= REACH // 2)
+        for tracklet in np.unique(raw[near]):
+            rows = np.flatnonzero(near & (raw == tracklet))
+            rows = rows[np.argsort(frame[rows], kind="stable")]
+            if not len(rows) or frame[rows[0]] >= at or frame[rows[-1]] < at or int(frame[rows[-1]] - frame[rows[0]]) < MIN_APART:
+                continue  # it has to be there before and after the change
+            found.append({**_strip(workspace, camera, rows, frame,
+                                   why="the crops of this track look like two people before and after this moment, and "
+                                       "this single-camera track runs through it: the tracker may have followed two people "
+                                       "under one box"), "held": int(len(rows))})
+    found.sort(key=lambda strip: -strip["held"])
+    return found[:limit]
+
+
 def _strip(workspace, camera: str, span: np.ndarray, frame: np.ndarray, *, must=(), flagged=(), left: int | None = None,
            why: str = "") -> dict:
     detections = workspace.detections.camera(camera)

@@ -92,3 +92,11 @@ def test_a_box_with_almost_no_pose_is_not_tracked():
     keypoints[2, :2, 2] = 0.31  # two, just above the peak
     assert pose_gate([0, 1, 2], keypoints, 0.3, 2) == [0, 2]
     assert pose_gate([0, 1, 2], keypoints, 0.3, 0) == [0, 1, 2] and pose_gate([], keypoints, 0.3, 2) == []
+
+
+def test_a_tracklet_running_through_the_change_of_a_track_that_looks_like_two_people(monkeypatch):
+    ws, index, rows = fake(monkeypatch, linked=[5] * len(FRAMES))
+    [strip] = continuity.through(ws, index, 5, {"c": 100})
+    assert strip["span_frames"][0] < 100 <= strip["span_frames"][1]
+    assert continuity.through(ws, index, 5, {"c": 400}) == [], "no detection of the track around that moment"
+    assert continuity.through(ws, index, 6, {"c": 100}) == [], "another track"
