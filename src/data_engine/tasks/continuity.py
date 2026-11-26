@@ -61,7 +61,8 @@ def _pick(rows: np.ndarray, must=()) -> list[int]:
     return sorted(picks, key=rows.index)
 
 
-def around_marked(workspace, index, marked: list[str], person_tracks: set[int]) -> list[dict]:
+def around_marked(workspace, index, marked: list[str], person_tracks: set[int], *, flag: bool = True,
+                 why: str | None = None) -> list[dict]:
     """Strips for crops marked "not this person": per raw tracklet, the stretch around the marked crops, when at
     least MIN_LEFT of its unmarked detections there are still in the person."""
     from ..store import parse_det_key
@@ -85,8 +86,8 @@ def around_marked(workspace, index, marked: list[str], person_tracks: set[int]) 
         span = rows[(frame[rows] >= min(frame[left + rows_marked])) & (frame[rows] <= max(frame[left + rows_marked]))]
         if int(frame[span[-1]]) - int(frame[span[0]]) < MIN_APART:
             continue
-        found.append(_strip(workspace, camera, span, frame, must=rows_marked, flagged=rows_marked, left=len(left),
-                            why=f"you marked {len(rows_marked)} crop(s) of this single-camera track as not the person, "
+        found.append(_strip(workspace, camera, span, frame, must=rows_marked, flagged=rows_marked if flag else (),
+                            left=len(left) if flag else None, why=why or f"you marked {len(rows_marked)} crop(s) of this single-camera track as not the person, "
                                 f"but {len(left)} detections of the same track next to them are still in the person. "
                                 "Either the track changes person here, or the marked crops are someone else "
                                 "for a moment only"))

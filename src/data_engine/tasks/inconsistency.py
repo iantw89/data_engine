@@ -749,7 +749,31 @@ def tracklet_strips(workspace, index, item: dict, by_id: dict[str, Statement]) -
     if item["kind"] not in ("clash", "appearance", "same_time"):
         return []
     sides = _sides(index, item, by_id)
-    return continuity.between(workspace, index, *sides) if sides else []
+    if sides is None and len(item.get("tracks") or []) == 2:  # the answer has a track on both sides: the item's two
+        sides = ({int(item["tracks"][0])}, {int(item["tracks"][1])})
+    strips = continuity.between(workspace, index, *sides) if sides else []
+    if strips:
+        return strips
+    # No single-camera track holds both: the tracks the disputed answer's own images lie in, around those images -
+    # was the person looked at the person of the whole stretch?
+    suspect = by_id.get(item.get("suspect") or "") or next((by_id[sid] for sid in item.get("statements") or [] if sid in by_id), None)
+    if suspect is None:
+        return []
+    found = []
+    for keys, positions in ((suspect.a, suspect.ta), (suspect.b, suspect.tb)):
+        drawable = [key for key in keys if key.count("/") == 2][:6]
+        tracks = {int(index.track[k]) for k in positions}
+        if drawable and tracks:
+            found += continuity.around_marked(
+                workspace, index, drawable, tracks, flag=False,
+                why="the images of this answer lie in this single-camera track: if it changes person here, the answer "
+                    "was given on two people")
+    seen, out = set(), []
+    for strip in found:
+        if strip["subject"] not in seen:
+            seen.add(strip["subject"])
+            out.append(strip)
+    return out[:3]
 
 
 def ask_tracklets(workspace, user: str, item_id: str) -> list[int]:
