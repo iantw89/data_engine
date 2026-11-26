@@ -73,7 +73,11 @@ SITE_DEFAULTS: dict[str, Any] = {
         # Since 2026-11-25 the face-fixed release (owner approved): the first release left the five head joints
         # unsupervised (73-80% of them outside the box); this one keeps body PCK level and puts the face back
         # (0.3-1.4% outside the box), trained with face targets from the pretrained ViTPose+-H.
-        "vitpose_onnx": r"C:\data_engine_data\_models\vitpose\vitpose-plus-huge-curated-v8-face-5efe68ec51d7\model.onnx",
+        # Since 2026-11-26 its v2 (owner approved): v1 left faces the teacher could not see unsupervised, so on small
+        # boxes it put a confident face at the crop edge (often another person's head); v2 supervises every face
+        # channel at the teacher's confidence (empty outside the crop) and does not distill teacher faces far from the
+        # labelled head. experiments/vitpose_h/vp_face.py --face-targets soft --gate 3; manifest face_metrics_note.
+        "vitpose_onnx": r"C:\data_engine_data\_models\vitpose\vitpose-plus-huge-curated-v8-face2-f62d7c94f813\model.onnx",
         "vitpose_onnx_legacy": str(GIT_ROOT / "data_management" / "models" / "vitpose-curated-v6.onnx"),
         # The person detector (detector.py, stages/detect.py) of every workspace since 2026-11-24 (owner: "Let's
         # officially switch detections over to rf-detr 2xl w/ native resolution and vitpose-h"; "everything is
