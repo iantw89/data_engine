@@ -43,3 +43,34 @@ cut was then mapped onto the wrong tracklet. Fixed in `restricted()`; any real i
 Real time is feasible: under a second for +-15 s, a few seconds for +-60 s, CPU only, given a process that holds the
 scene. The work is in the edges (pins to the people outside the window, then writing the window's people back into
 the solution and the Build-people index) and in the worker, not in the solver.
+
+## Is it exact? (containment.py, 2026-11-26)
+
+The agreement above is with a full solve that already had the answer; it does not say whether a windowed re-solve
+reproduces what a full solve does *because of* the answer. `containment.py` measures that: per cut, BEFORE = a full
+solve with that one answer switched off, AFTER = the kept full solve with every answer, LOCAL = BEFORE with the window
+re-solved (answer on) and its pieces named after BEFORE's through the window's first and last 2 s. An edge check
+("contained") passes when every BEFORE piece at those edges is exactly one window piece and the reverse.
+
+Felix's live workspace started re-detecting (round 26) during the second run, so this ran on a frozen copy of golden
+@refix (`snapshot.py`; kept association matches its inputs).
+
+* The full solve is deterministic: run twice, 0 of 367,416 detections (golden) and 0 of 1,828,924 (felix) differ.
+  Exactness is measurable with no noise.
+* Most answers change nothing: of golden's 13 cuts whose tracklet spans the cut, 9 change no detection when switched
+  off (other answers or the geometry already make the cut); felix: 4 of 5 sampled. The 4 that matter on golden
+  change 1, 20 (within 1.9 s), 227 (within 13 s) and 12,024 detections - the last up to 209 s from the cut: a real
+  cascade.
+* Re-solving only the people near the cut (as in the timing above) is not exact, and the edge check is **unsafe**
+  there: it passed with the result wrong for 2 of the 4 cuts (130 detections wrong inside the window for the 13 s
+  answer; 11,550 for the cascading one). The answer moves detections onto people the selection left out, whom the
+  check does not see.
+* Re-solving every person seen in the window is safe but useless: the check fails for all 4 cuts at both widths, and
+  rightly - LOCAL differs from AFTER by 3,300-33,000 detections, even for the answer that changes 1 detection. A
+  solve started from nothing inside a window does not group as the full solve does: it lacks the evidence just
+  outside, and the refinement's merges and attachments depend on it. Time: 4-16 s.
+
+Conclusion: a windowed re-solve *from scratch* cannot be made exact. Exactness needs either the full solve (golden
+57 s, felix about 7 min once the answer-independent pair evidence is kept between rounds) or an incremental solve that
+starts from the current solution and re-decides only what the answer touches, spreading until nothing more changes.
+The solve's steps are built as from-scratch fixpoints, so that is a deeper change.

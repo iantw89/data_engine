@@ -43,8 +43,9 @@ def timed(timings: dict, name: str, fn, *args, **kwargs):
     return result
 
 
-def open_readonly(dataset: str) -> Context:
-    ws = Workspace(dataset)
+def open_readonly(dataset: str, root: Path | None = None) -> Context:
+    """The workspace (or a frozen copy of it at ``root``), with its database copied to the scratch folder."""
+    ws = Workspace(dataset, root=root) if root is not None else Workspace(dataset)
     SCRATCH.mkdir(parents=True, exist_ok=True)
     copy = SCRATCH / f"{dataset}.sqlite3"
     live = sqlite3.connect(f"file:{ws.path('engine.sqlite3')}?mode=ro", uri=True)
@@ -92,6 +93,40 @@ def pair_agreement(rows_by_camera, reference, window) -> dict:
     return out
 
 
+def select_people(units, labels, frames, camera, in_window: np.ndarray, lo: int, hi: int, *,
+                  everyone: bool = False) -> list[np.ndarray]:
+    """Rows (per camera) of the people a cut of ``camera``'s tracklet (its rows ``in_window``) re-decides within
+    [lo, hi]: the cut tracklet's people, anyone whose root comes within NEAR_IN of them (``frames``: 3D of
+    ``labels``) - or, with ``everyone``, every person seen in the window - and the unlabelled rows of the tracklets
+    they use."""
+    cut_labels = {int(x) for x in labels[camera.index][in_window] if x >= 0}
+    near = set(cut_labels)
+    span = (frames.t >= lo) & (frames.t <= hi)
+    mine = span & np.isin(frames.label, list(cut_labels))
+    for t in np.unique(frames.t[mine]):
+        here = span & (frames.t == t)
+        roots, people = frames.root[here], frames.label[here]
+        ours = np.isin(people, list(cut_labels)) & np.isfinite(roots).all(1)
+        if not ours.any():
+            continue
+        dist = np.linalg.norm(roots[:, None, :2] - roots[ours][None, :, :2], axis=-1).min(1)
+        near.update(int(x) for x in people[np.nan_to_num(dist, nan=1e9) <= NEAR_IN])
+    if everyone:  # every person seen in the window, by any camera
+        near = {int(x) for cam in units.cameras
+                for x in labels[cam.index][cam.order[(cam.t[cam.order] >= lo) & (cam.t[cam.order] <= hi)]] if x >= 0}
+    selected = []
+    for cam in units.cameras:
+        rows = cam.order[(cam.t[cam.order] >= lo) & (cam.t[cam.order] <= hi)]
+        label = labels[cam.index][rows]
+        ours = np.isin(label, list(near))
+        touched = set(cam.raw_tracklet[rows[ours]].tolist()) - {-1}
+        take = ours | ((label < 0) & np.isin(cam.raw_tracklet[rows], list(touched)))
+        if cam.index == camera.index:
+            take |= np.isin(rows, in_window)
+        selected.append(rows[take])
+    return selected
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("dataset", nargs="?", default="felix_20251223173052_20251223183103")
@@ -133,29 +168,7 @@ def main() -> None:
         tc = w * solve_stage.WINDOW
         lo, hi = max(0, tc - args.half), min(units.T - 1, tc + args.half)
         in_window = tracklet_rows[(camera.t[tracklet_rows] >= lo) & (camera.t[tracklet_rows] <= hi)]
-        cut_labels = {int(x) for x in reference[camera.index][in_window] if x >= 0}
-        # the people near them in 3D, in the window
-        near = set(cut_labels)
-        span = (frames.t >= lo) & (frames.t <= hi)
-        mine = span & np.isin(frames.label, list(cut_labels))
-        for t in np.unique(frames.t[mine]):
-            here = span & (frames.t == t)
-            roots, labels = frames.root[here], frames.label[here]
-            ours = np.isin(labels, list(cut_labels)) & np.isfinite(roots).all(1)
-            if not ours.any():
-                continue
-            dist = np.linalg.norm(roots[:, None, :2] - roots[ours][None, :, :2], axis=-1).min(1)
-            near.update(int(x) for x in labels[np.nan_to_num(dist, nan=1e9) <= NEAR_IN])
-        selected = []
-        for cam in units.cameras:
-            rows = cam.order[(cam.t[cam.order] >= lo) & (cam.t[cam.order] <= hi)]
-            label = reference[cam.index][rows]
-            ours = np.isin(label, list(near))
-            touched = set(cam.raw_tracklet[rows[ours]].tolist()) - {-1}
-            take = ours | ((label < 0) & np.isin(cam.raw_tracklet[rows], list(touched)))
-            if cam.index == camera.index:
-                take |= np.isin(rows, in_window)
-            selected.append(rows[take])
+        selected = select_people(units, reference, frames, camera, in_window, lo, hi)
         sub = restricted(units, selected)
         timings = {}
         started = time.perf_counter()
@@ -170,7 +183,7 @@ def main() -> None:
             return sorted({int(x) for x in labels[camera.index][rows] if x >= 0})
         after, before = in_window[camera.t[in_window] >= tc], in_window[camera.t[in_window] < tc]
         result = {"camera": camera.camera, "unit_tracklet": unit_tracklet, "cut_t": tc, "window": [lo, hi],
-                  "people_re_decided": len(near), "detections": int(sum(len(s) for s in selected)), "seconds": timings,
+                  "people_re_decided": len({int(x) for c, r in zip(units.cameras, selected) for x in reference[c.index][r] if x >= 0}), "detections": int(sum(len(s) for s in selected)), "seconds": timings,
                   "cut": {"reference_before": labels_of(before, reference), "reference_after": labels_of(after, reference),
                           "window_before": labels_of(before, new), "window_after": labels_of(after, new)},
                   "agreement": pair_agreement(selected, reference, new)}
