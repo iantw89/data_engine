@@ -88,23 +88,29 @@ def test_both_directions_are_tracked_and_reused_until_an_answer_changes_the_hint
     assert [run[2] for run in stage.workers.full()] == [False, False] and not (stage.out / "hints.npz").exists()
 
 
-def test_the_native_tracker_must_reproduce_the_python_one_in_each_direction(stage, tmp_path):
+def test_the_native_tracker_tracks_each_direction_without_a_comparison_run(stage, tmp_path):
+    """Its parity with the Python reference is Autofit's own test suite (native/tests), not run at every round."""
     stage.native = (tmp_path / "run_native_worker.py", tmp_path / "weights.afw")
     stage.answers.append(answer("bad_pose", [key(stage.scene, 0, 7)]))
     result = stage.run()
-    checks = [(Path(c[1]).name, "--reverse" in c, "--hints" in c) for c in stage.workers.commands if "--t-end" in c]
-    assert checks == [("autofit_tracks.py", False, True), ("run_native_worker.py", False, True),
-                      ("autofit_tracks.py", True, True), ("run_native_worker.py", True, True)], "checked with the hints, both ways"
-    assert [run[:2] for run in stage.workers.full()] == [("run_native_worker.py", "forward"), ("run_native_worker.py", "backward")]
+    assert not [c for c in stage.workers.commands if "--t-end" in c], "no comparison window"
+    assert [(Path(c[1]).name, "--reverse" in c, "--hints" in c) for c in stage.workers.commands] == [
+        ("run_native_worker.py", False, True), ("run_native_worker.py", True, True)]
     assert {item["tracker"] for item in result.metrics["passes"].values()} == {"native"}
-    # the native tracker gives another answer: the Python tracker tracks the recording
-    stage.workers.commands.clear()
-    stage.workers.native_differs = True
-    stage.answers.append(answer("bad_pose", [key(stage.scene, 0, 9)]))
-    result = stage.run()
-    assert [run[:2] for run in stage.workers.full()] == [("autofit_tracks.py", "forward"), ("autofit_tracks.py", "backward")]
-    assert {item["tracker"] for item in result.metrics["passes"].values()} == {"python"}
-    assert all(item["parity"]["same"] is False for item in result.metrics["passes"].values())
+
+
+def test_the_recipe_can_hold_the_native_tracker_back(tmp_path, monkeypatch):
+    repo = tmp_path / "autofit"
+    (repo / "native" / "tools").mkdir(parents=True)
+    (repo / "native" / "tools" / "run_native_worker.py").write_text("")
+    (repo / "native" / "python" / "autofit_native").mkdir(parents=True)
+    (repo / "native" / "python" / "autofit_native" / "_core.pyd").write_text("")
+    weights = tmp_path / "w.afw"
+    weights.write_text("")
+    site = type("Site", (), {"repo": lambda self, name: repo, "model": lambda self, name: weights})()
+    assert autofit.native_worker(site) is not None
+    monkeypatch.setitem(autofit.RECIPE, "autofit_replay", {**autofit.RECIPE["autofit_replay"], "native": False})
+    assert autofit.native_worker(site) is None
 
 
 def test_a_failed_pass_fails_the_stage_and_nothing_is_reused(stage):
@@ -131,8 +137,8 @@ def test_tracker_settings_of_the_recipe_reach_both_trackers_and_are_an_input(sta
     stage.workers.commands.clear()
     stage.run()
     commands = stage.workers.commands
-    assert commands and all("--tracker-config" in command for command in commands)  # parity runs and full passes alike
-    assert {Path(command[1]).name for command in commands} == {"autofit_tracks.py", "run_native_worker.py"}
+    assert commands and all("--tracker-config" in command for command in commands)
+    assert {Path(command[1]).name for command in commands} == {"run_native_worker.py"}
     assert json.loads(Path(commands[0][commands[0].index("--tracker-config") + 1]).read_text()) == {"match_thresh": 30.0}
     assert json.loads((stage.out / "inputs.json").read_text())["tracker"] == {"match_thresh": 30.0}
 

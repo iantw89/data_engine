@@ -16,11 +16,9 @@ the solver falls back to geometry only (with many more questions for humans).
 
 **Native tracker.** Autofit has a C++ port of the tracker (``native/`` in its repository, same
 inputs and outputs, about eight times faster: 80 s instead of 11 min for an hour). The Python
-tracker stays the reference: when the native module is built and its weights are configured,
-both trackers first run the same ``PARITY_FRAMES`` sync frames of this recording; only if every
-detection gets the same tracker id there does the native one track the whole recording. Any
-difference (stale weights, another Python version, a change on one side) falls back to the
-Python tracker with a warning. The check costs about half a minute.
+tracker stays the reference, and Autofit's own test suite (``native/tests``) checks that the native
+one reproduces it. When the native module is built and its weights are configured, the native
+tracker tracks the recording; ``RECIPE["autofit_replay"]["native"] = False`` uses the Python one.
 
 **Replay** (``RECIPE["autofit_replay"]``, ``autofit_hints.py``, ``experiments/autofit/REPLAY.md``). The
 tracker is not run once and reused for good: what reviewers said is an input. Each run tracks the
@@ -64,7 +62,6 @@ def input_signature(context: Context) -> dict:
     return signature
 
 
-PARITY_FRAMES = 300  # sync frames both trackers run before the native one is trusted with the recording
 # Settings of Autofit's tracker the recipe may replace (RECIPE["autofit_tracker"]): the ones both trackers read from
 # configs/trackers/botsort_3d.yaml. Anything else (appearance, the clustering distance of new tracks) is a change
 # inside the Autofit repository.
@@ -91,7 +88,8 @@ def native_worker(site) -> tuple[Path, Path] | None:
     except KeyError:
         return None
     built = module.is_dir() and any(module.glob("_core*.pyd")) or any(module.glob("_core*.so"))
-    return (tool, weights) if tool.is_file() and built and weights.is_file() else None
+    wanted = (RECIPE.get("autofit_replay") or {}).get("native", True)  # False: always the Python reference
+    return (tool, weights) if wanted and tool.is_file() and built and weights.is_file() else None
 
 
 def same_assignments(first: Path, second: Path) -> tuple[bool, str]:
@@ -187,29 +185,14 @@ def run(context: Context) -> StageResult:
         started = time.time()
         native = native_worker(site)
         for name, target, direction in passes:
-            tracker, parity, tick = "python", None, time.time()
+            # The native tracker is used wherever it is built; that it reproduces the Python reference is Autofit's
+            # own test suite (native/tests: recorded Python runs replayed, the network checked against the exported
+            # weights), not a comparison at every round (owner, 2026-11-25).
+            tracker, parity, tick = ("native" if native is not None else "python"), None, time.time()
             if native is not None:
-                # The Python tracker is the reference: the native one must reproduce it on this recording, with
-                # these hints and in this direction, before it tracks all of it.
                 tool, weights = native
-                native_command = [str(interpreter), str(tool), *inputs, *direction, "--weights", str(weights)]
-                window = ["--t-end", str(PARITY_FRAMES)]
-                check = out / "_parity" / name
-                codes = (execute([*python_worker, *direction, *window, "--out", str(check / "python")]),
-                         execute([*native_command, *window, "--out", str(check / "native")]))
-                same, said = (False, f"exit codes {codes}") if any(codes) else same_assignments(
-                    check / "python" / "labels.npz", check / "native" / "labels.npz")
-                parity = {"frames": PARITY_FRAMES, "same": same, "detail": said, "seconds": round(time.time() - tick, 1)}
-                if same:
-                    context.log(f"{name} pass: the native tracker reproduces the Python tracker on {PARITY_FRAMES} sync "
-                                f"frames ({said}); tracking the recording with it")
-                    tracker = "native"
-                    code = execute([*native_command, "--out", str(target)])
-                else:
-                    context.log(f"{name} pass: the native tracker does NOT reproduce the Python tracker on "
-                                f"{PARITY_FRAMES} sync frames ({said}); using the Python tracker. If the ray-net "
-                                "checkpoint changed, export its weights again (Autofit: "
-                                "native/tools/export_raynet_weights.py)", level="warning")
+                code = execute([str(interpreter), str(tool), *inputs, *direction, "--weights", str(weights),
+                                "--out", str(target)])
             if tracker == "python":
                 code = execute([*python_worker, *direction, "--out", str(target), "--progress",
                                 str(workspace.path("logs", "autofit_progress.json"))])

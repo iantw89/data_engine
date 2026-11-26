@@ -1703,6 +1703,14 @@ would close `pose_quality`.
   kernels (39% of kernel time) and sm80 kernels; TensorRT is the next step (14.2 ms a frame measured against about
   28 ms), not yet in the worker (its builder through the TensorRT Python API ran out of memory; ONNX Runtime's
   built it in 36 minutes with the GPU to itself).
+* **2026-11-25 - Autofit's native tracker is checked by a test, not at every round.** The autofit stage used to
+  run both trackers on 300 sync frames per direction and fall back to the Python one at any difference. On golden
+  @refix (forward) 4 of 894,590 values differed: two detections at one frame swapped ids 4 and 15, a near-tie in the
+  matching cost resolved the other way, and the whole pass ran in Python (the warning blamed stale weights). The
+  stage now uses the native tracker wherever it is built (`RECIPE["autofit_replay"]["native"] = False` holds it
+  back). Parity is Autofit's own test suite (`native/tests`: recorded Python runs replayed through the native
+  tracker, and the network against the exported weights with `AUTOFIT_NATIVE_RAYNET_WEIGHTS`), run where the
+  tracker changes.
 * **2026-11-25 - continuity questions asked from a page; Build people replaces "Who came back?"; a pose gate.**
   *Asked at once* (`tasks/continuity.py`): a crop marked "not this person" on a person's page whose single-camera
   raw tracklet keeps 5 or more detections in the person within 15 s opens "one person all the way?" on that
