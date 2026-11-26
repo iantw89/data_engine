@@ -244,20 +244,27 @@ def main() -> None:
         detect_batch.clear()
 
     def run_pose() -> None:
+        # Detected frames join the batch 8 at a time, after frames read from box shards: the refiner takes at most
+        # 8 sources a call, so the batch goes through in slices.
+        while pose_batch and not stop.is_set():
+            pose_slice(pose_batch[:args.pose_frames])
+            del pose_batch[:args.pose_frames]
+        if pose_batch:  # stopping: what is left is not written, its shards are redone on the next run
+            pose_batch.clear()
+
+    def pose_slice(batch: list) -> None:
         nonlocal done, people, last_report
-        if not pose_batch:
-            return
         t = time.time()
         usable = [r[((r[:, 2] - r[:, 0]) >= MIN_SIDE) & ((r[:, 3] - r[:, 1]) >= MIN_SIDE)] if len(r) else r
-                  for *_, r in pose_batch]
-        images = [b[2] for b in pose_batch]
+                  for *_, r in batch]
+        images = [b[2] for b in batch]
         sources = refiner.upload(images) if isinstance(images[0], np.ndarray) else images
         maps = refiner.peaks_from_sources(sources, [u[:, :4] for u in usable])
         combined = np.concatenate([u[:, :4] for u in usable]) if sum(map(len, usable)) else np.empty((0, 4), np.float32)
         joints = decode_peaks(maps, combined) if len(combined) else np.empty((0, 17, 3), np.float32)
         seconds["vitpose"] += time.time() - t
         offset = 0
-        for (camera_id, frame, _, _), u in zip(pose_batch, usable):
+        for (camera_id, frame, _, _), u in zip(batch, usable):
             points = joints[offset:offset + len(u)].copy()
             offset += len(u)
             camera = dataset.cameras[camera_id]
@@ -272,8 +279,7 @@ def main() -> None:
                 if check_damage():
                     return
                 write_shard(out, camera_id, start, pose_rows.pop((camera_id, start)))
-        done += len(pose_batch)
-        pose_batch.clear()
+        done += len(batch)
         now = time.time()
         if now - last_report > 15 or done == total:
             last_report = now
