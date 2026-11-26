@@ -1703,6 +1703,23 @@ would close `pose_quality`.
   kernels (39% of kernel time) and sm80 kernels; TensorRT is the next step (14.2 ms a frame measured against about
   28 ms), not yet in the worker (its builder through the TensorRT Python API ran out of memory; ONNX Runtime's
   built it in 36 minutes with the GPU to itself).
+* **2026-11-25 - continuity questions asked from a page; Build people replaces "Who came back?"; a pose gate.**
+  *Asked at once* (`tasks/continuity.py`): a crop marked "not this person" on a person's page whose single-camera
+  raw tracklet keeps 5 or more detections in the person within 15 s opens "one person all the way?" on that
+  stretch when the marks are recorded, not at the next round (taking crops out says nothing about their
+  neighbours; a suspected inconsistency resting on them stayed listed). A suspected inconsistency (clash, answer
+  that looks wrong, join held at the same time) whose two groups share a raw tracklet offers "a tracklet here holds
+  two people": it opens the same question around each change from one group to the other and records nothing
+  itself; the item is not listed while the question waits. Such a task carries `asked_live`, which keeps it open
+  while no unknown of the solve names it; taking the review back withdraws it. *Build people replaces "Who came
+  back?"* (`RECIPE["cluster"]["replaces_reidentify"]`): where a Build-people index exists, a track start inside the
+  room (`identity_link`) is not asked and open `reidentify` tasks are withdrawn; its candidates ignored what Build
+  people knows, and a start nobody could have reached had none. It no longer keeps a person from complete
+  (`tasks/done.py`); the undecided tracks do. The operator decision about short tracks is still asked. *Pose gate*
+  (`RECIPE["tracklets"]["min_pose_joints"] = 2`): a detection needs 2 joints at peak >= .3 to be tracked; felix had
+  798 tracked with at most one, mostly equipment (24 sampled: 18 the orange ring/plate stack or the rings, the rest
+  a hand or a foot). The 2-3 band is about half people mostly hidden and stays. It changes the tracklets stage's
+  inputs: each workspace re-runs from tracking at its next round.
 * **2026-11-25 - a cross-camera match can be answered with several candidates.** Its candidates are tracked at
   the same instant, which is not two people (2026-11-23: only seen apart is). A candidate group can hold a wrong
   image; once it is taken out, the group can show the same person as another candidate. Single choice forced a

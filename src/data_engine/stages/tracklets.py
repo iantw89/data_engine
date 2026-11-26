@@ -91,6 +91,16 @@ def box_iou(a: np.ndarray, b: np.ndarray) -> float:
     return float(intersection / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - intersection))
 
 
+def pose_gate(keep, keypoints: np.ndarray, peak: float, min_joints: int) -> list:
+    """The kept detections (indices into one frame's rows) that have at least ``min_joints`` joints at ``peak`` or
+    above: a box with (almost) no pose is not tracked (``RECIPE["tracklets"]["min_pose_joints"]``; 0: all of them)."""
+    keep = list(keep)
+    if not keep or not min_joints:
+        return keep
+    joints = (np.asarray(keypoints)[:, :, 2] >= peak).sum(axis=1)
+    return [index for index in keep if joints[index] >= min_joints]
+
+
 def track_camera(args: tuple) -> dict:
     """Filter and track one camera. Runs in a worker process."""
     (detections_dir, camera, frame_count, height, width, cvat_labeling, postfilter, tracking, splitting,
@@ -111,6 +121,8 @@ def track_camera(args: tuple) -> dict:
         rows = detections.rows(frame)
         boxes = detections.boxes[rows]
         keep = keep_indices(boxes, list(detections.keypoints[rows]), postfilter) if len(boxes) else []
+        keep = pose_gate(keep, detections.keypoints[rows], postfilter["pose_suppression"]["min_raw_peak"],
+                         splitting.get("min_pose_joints", 0))
         proposals = np.column_stack([boxes[keep, :4], boxes[keep, 4], np.zeros(len(keep))]).astype(np.float32) \
             if len(keep) else np.empty((0, 6), np.float32)
         kept[rows.start + np.asarray(keep, dtype=np.int64)] = True
@@ -172,6 +184,7 @@ def run(context: Context) -> StageResult:
     tracking = {**tracking, **detector.score_settings("tracklets")}
     splitting = {key: RECIPE["tracklets"][key] for key in (
         "split_gap_frames", "split_jump_heights", "bridge_gap_frames", "bridge_iou", "bridge_competitor_iou")}
+    splitting["min_pose_joints"] = int(RECIPE["tracklets"].get("min_pose_joints") or 0)  # the pose gate (config.py)
     directory = workspace.path("tracklets")
     directory.mkdir(parents=True, exist_ok=True)
     cameras = sorted(dataset.cameras)

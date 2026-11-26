@@ -9,6 +9,7 @@
 import { h, setChildren, api, toast, setCrumbs, me } from './util.js';
 import { t, extend } from './i18n.js';
 import { panelFigure } from './runner.js';
+import { clock } from './people.js';
 
 extend({
   en: {
@@ -40,6 +41,8 @@ extend({
     'inc.opt.standsTime': 'It is one person, tracked twice', 'inc.opt.split': 'Two people: A and B are different',
     'inc.opt.standsTrack': 'It is one person', 'inc.opt.otherPerson': 'A is someone else', 'inc.opt.notPerson': 'A is not a person',
     'inc.opt.standsCrop': 'A is the same person as B', 'inc.opt.unsure': 'Not sure',
+    'inc.opt.mixedTracklet': 'A tracklet here holds two people', 'inc.hint.mixedTracklet': 'Opens "one person all the way?" on the single-camera tracks with detections of both. Nothing is recorded until it is answered; this item waits for it. Where:',
+    'inc.tracklets.opened': '{n} continuity question(s) opened for whoever answers them. This item waits for them.',
     'inc.hint.wrong': 'The answer is taken back and the opposite is recorded, for the images shown here.',
     'inc.hint.stands': 'Nothing is recorded. The item is not listed again.', 'inc.hint.unsure': 'Left for somebody else; not shown to you again.',
     'inc.readOnly': 'You can look at this; a verdict is not among your tasks on this recording right now.',
@@ -78,6 +81,8 @@ extend({
     'inc.opt.standsTime': 'Es una persona, seguida dos veces', 'inc.opt.split': 'Dos personas: A y B son distintas',
     'inc.opt.standsTrack': 'Es una sola persona', 'inc.opt.otherPerson': 'A es otra persona', 'inc.opt.notPerson': 'A no es una persona',
     'inc.opt.standsCrop': 'A es la misma persona que B', 'inc.opt.unsure': 'No estoy seguro',
+    'inc.opt.mixedTracklet': 'Un tracklet aquí tiene a dos personas', 'inc.hint.mixedTracklet': 'Abre "¿una sola persona todo el tiempo?" en los tracks de una cámara con detecciones de las dos. No se anota nada hasta que se responda; esto espera a esa respuesta. Dónde:',
+    'inc.tracklets.opened': 'Se abrieron {n} preguntas de continuidad para quien las responda. Esto espera a esas respuestas.',
     'inc.hint.wrong': 'Se retira la respuesta y se anota lo contrario, para las imágenes que se ven aquí.',
     'inc.hint.stands': 'No se anota nada. No se vuelve a listar.', 'inc.hint.unsure': 'Queda para otra persona; a ti no se te vuelve a mostrar.',
     'inc.readOnly': 'Puedes mirarlo; dar un veredicto no está ahora entre tus tareas en esta grabación.',
@@ -135,6 +140,14 @@ function openItem(id, itemId, onDone) {
     } catch (e) { toast(e.message, 'error'); }
   }
 
+  async function askTracklets(item) {
+    try {
+      const result = await api(`/api/datasets/${q}/inconsistencies/resolve`, { method: 'POST', body: { item: item.id, choice: 'mixed_tracklet' } });
+      if (result.answerable && result.tasks.length) { location.assign(`/d/${q}/tasks?task=${result.tasks[0]}`); return; }
+      toast(t('inc.tracklets.opened', { n: result.tasks.length }), 'ok'); close(); if (onDone) onDone();
+    } catch (e) { toast(e.message, 'error'); }
+  }
+
   function draw(item) {
     const can = item.can_resolve;
     const button = (label, hint, onclick, cls) => h('button', { class: `btn ${cls || ''}`, type: 'button', title: hint, disabled: !can, onclick }, label);
@@ -175,11 +188,16 @@ function openItem(id, itemId, onDone) {
     for (const option of item.options || []) {
       if (option.value === 'wrong') continue;  // offered with each answer
       const key = { stands: item.kind === 'same_time' ? 'standsTime' : item.kind === 'two_people' ? 'standsTrack' : item.kind === 'odd_crop' ? 'standsCrop' : 'stands',
-        split: 'split', other_person: 'otherPerson', not_person: 'notPerson', unsure: 'unsure' }[option.value];
+        split: 'split', other_person: 'otherPerson', not_person: 'notPerson', unsure: 'unsure', mixed_tracklet: 'mixedTracklet' }[option.value];
       const hint = option.value === 'stands' ? t('inc.hint.stands') : option.value === 'unsure' ? t('inc.hint.unsure') : t('inc.hint.wrong');
       let extra = {};
       if (option.value === 'split') extra = { shown: { before: item.track_view.before.keys, after: item.track_view.after.keys } };
       if (option.value === 'other_person') extra = { shown: { others: item.crop_view.others.keys } };
+      if (option.value === 'mixed_tracklet') {  // opens the continuity question(s): answered on the strip, not here
+        const where = (item.tracklets || []).map((x) => `${x.camera} ${clock(x.from_s)}-${clock(x.to_s)}`).join(', ');
+        foot.push(button(t('inc.opt.mixedTracklet'), `${t('inc.hint.mixedTracklet')} ${where}`, () => askTracklets(item)));
+        continue;
+      }
       foot.push(button(t(`inc.opt.${key}`), hint, () => send(item, option.value, extra),
         ['split', 'other_person'].includes(option.value) ? 'primary' : ''));
     }

@@ -658,6 +658,26 @@ def _open_counts(open_tasks: list[dict]) -> dict:
     return counts
 
 
+def replaced_by_cluster(workspace) -> bool:
+    """A track start (``identity_link``) is gathered by Build people instead of asked (``RECIPE["cluster"]``)."""
+    from ..tasks import cluster
+
+    if not (RECIPE.get("cluster") or {}).get("replaces_reidentify") or not cluster.recipe().get("enabled"):
+        return False
+    try:
+        return cluster.load_index(workspace) is not None
+    except Exception:
+        return False
+
+
+def not_asked(unknown: dict, replaced: bool) -> bool:
+    """An open unknown that no task is made for: marked so by the solve, or a track start Build people gathers."""
+    detail = unknown.get("detail") or {}
+    if detail.get("not_askable"):
+        return True
+    return replaced and unknown["kind"] == "identity_link" and not detail.get("policy")
+
+
 def _builder(context: Context, rule: dict):
     def build(unknown: dict) -> tuple[str, dict]:
         task_type, payload = BUILDERS[unknown["kind"]](context, unknown)
@@ -696,8 +716,9 @@ def top_up(workspace, *, keep=None, skip_keep=()) -> tuple[dict[str, int], list[
     unsure = _unsure(db)
     asked = {task["subject"] for status in ("open", "answered", "skipped") for task in db.tasks(status=status)}
     candidates, starved = [], []
+    replaced = replaced_by_cluster(workspace)
     for unknown in open_unknowns:
-        if unknown["kind"] not in BUILDERS or unknown["subject"] in asked or (unknown.get("detail") or {}).get("not_askable"):
+        if unknown["kind"] not in BUILDERS or unknown["subject"] in asked or not_asked(unknown, replaced):
             continue
         try:
             task_type, payload = build(unknown)
@@ -746,8 +767,11 @@ def run(context: Context) -> StageResult:
     live_subjects = {unknown["subject"] for unknown in open_unknowns}
     # An open task whose unknown was resolved by the machine in the meantime is withdrawn.
     superseded = 0
+    replaced = replaced_by_cluster(context.workspace)
     for task in db.tasks(status="open"):
-        if task["subject"] not in live_subjects:
+        gathered = replaced and task["type"] == "reidentify"  # Build people gathers the person instead
+        # a question a person opened from a page (tasks/continuity.py) stays until it is answered
+        if gathered or (task["subject"] not in live_subjects and not task["payload"].get("asked_live")):
             db.set_task_status(task["id"], "superseded")
             superseded += 1
     by_subject = {unknown["subject"]: unknown for unknown in open_unknowns}
@@ -766,7 +790,7 @@ def run(context: Context) -> StageResult:
     asked = {task["subject"] for status in ("open", "answered") for task in db.tasks(status=status)}
     candidates = []
     for unknown in open_unknowns:  # ordered by severity
-        if unknown["kind"] not in BUILDERS or unknown["subject"] in asked or (unknown.get("detail") or {}).get("not_askable"):
+        if unknown["kind"] not in BUILDERS or unknown["subject"] in asked or not_asked(unknown, replaced):
             continue
         try:
             task_type, payload = build(unknown)

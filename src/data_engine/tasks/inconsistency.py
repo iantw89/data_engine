@@ -520,7 +520,7 @@ def _signature(db, index) -> tuple:
             json.dumps({name: (RECIPE.get("reid_join") or {}).get(name) for name in ("recording_min", "generic_min", "enabled")}),
             tuple(db.query("SELECT COUNT(*) AS n, COALESCE(MAX(id), 0) AS m, COALESCE(SUM(active), 0) AS a FROM constraints")[0]),
             tuple(tuple(row) for row in db.query("SELECT status, COUNT(*) AS n, COALESCE(MAX(answered), 0) AS m, COALESCE(MAX(id), 0) AS i "
-                                                 "FROM tasks WHERE status IN ('answered', 'skipped') OR type IN (?, 'answer_conflict') "
+                                                 "FROM tasks WHERE status IN ('answered', 'skipped') OR type IN (?, 'answer_conflict', 'continuity') "
                                                  "GROUP BY status ORDER BY status", (TASK_TYPE,))),
             json.dumps(db.get_meta("cluster_restarts", None), sort_keys=True))
 
@@ -543,8 +543,10 @@ def found(workspace, index=None) -> tuple[list[dict], dict[str, Statement]]:
         confirmed, _ = verdicts(workspace.db)
         done = settled(workspace.db, index.round)
         asked = _asked_contradictions(workspace.db)
+        waiting = {str((task["payload"].get("asked_live") or {}).get("item")) for status in ("open", "answered")
+                   for task in workspace.db.tasks(status=status, task_type="continuity")}
         items = [item for item in items if item["id"] not in confirmed and item["id"] not in done
-                 and not _asked_elsewhere(item, by_id, asked)]
+                 and item["id"] not in waiting and not _asked_elsewhere(item, by_id, asked)]
         held = _FOUND[str(index.directory)] = (signature, items, by_id)
     return held[1], held[2]
 
@@ -653,6 +655,14 @@ def view(workspace, item_id: str, viewer: str = "", admin: bool = False) -> dict
                 "wrong", "This answer was wrong: they are different people" if answer["kind"] == "same" else
                 "This flag was wrong: it is the same person" if answer["flag"] else "This answer was wrong: they are the same person",
                 f"inc.{wrong}", "The answer is taken back and the opposite is recorded for the images shown here.", statement=answer["sid"])
+        strips = tracklet_strips(workspace, index, item, by_id)
+        if strips:
+            out["tracklets"] = [{"camera": strip["camera"], "from_s": round(strip["span_frames"][0] / 10.0, 1),
+                                 "to_s": round(strip["span_frames"][1] / 10.0, 1)} for strip in strips]
+            out["options"].append(option(
+                "mixed_tracklet", "A tracklet here holds two people", "inc.opt.mixedTracklet",
+                "Opens 'one person all the way?' on the single-camera tracks that have detections of both. Nothing "
+                "is recorded until it is answered; this item waits for it.", count=len(strips)))
         out["options"].append(option("stands", "Nothing is wrong here" if item["kind"] != "same_time" else "It is one person, tracked twice",
                                      "inc.opt.stands" if item["kind"] != "same_time" else "inc.opt.standsTime",
                                      "The answer shown first is right. Nothing is recorded; this item is not shown again."))
@@ -694,6 +704,45 @@ def view(workspace, item_id: str, viewer: str = "", admin: bool = False) -> dict
                      "mine": task.get("answered_by") == viewer,
                      "by": task.get("answered_by") if admin or task.get("answered_by") == viewer else None} for task in mine]
     return out
+
+
+def _sides(index, item: dict, by_id: dict[str, Statement]) -> tuple[set[int], set[int]] | None:
+    """The two groups of linked tracks an item is about: the suspect answer's two sides (a clash, an answer that
+    looks wrong), or the two people of a join held for being at the same time."""
+    if item["kind"] == "same_time" and item.get("people"):
+        return set(item["people"][0]), set(item["people"][1])
+    suspect = by_id.get(item.get("suspect") or "")
+    if suspect is None or not suspect.ta or not suspect.tb:
+        return None
+    first, second = {int(index.track[k]) for k in suspect.ta}, {int(index.track[k]) for k in suspect.tb}
+    return (first - second, second - first) if first - second and second - first else None
+
+
+def tracklet_strips(workspace, index, item: dict, by_id: dict[str, Statement]) -> list[dict]:
+    """Where one single-camera raw tracklet has detections in both groups of the item (``tasks/continuity.py``)."""
+    from . import continuity
+
+    if item["kind"] not in ("clash", "appearance", "same_time"):
+        return []
+    sides = _sides(index, item, by_id)
+    return continuity.between(workspace, index, *sides) if sides else []
+
+
+def ask_tracklets(workspace, user: str, item_id: str) -> list[int]:
+    """The verdict "a tracklet here holds two people": the continuity questions for the item, opened now. Nothing
+    else is recorded; the item is not listed while they wait (``found``)."""
+    from . import cluster, continuity
+
+    index = cluster.load_index(workspace)
+    items, by_id = found(workspace, index)
+    item = next((one for one in items if one["id"] == item_id), None)
+    if item is None:
+        raise InconsistencyError("this item is no longer listed")
+    strips = tracklet_strips(workspace, index, item, by_id)
+    if not strips:
+        raise InconsistencyError("no single-camera track here has detections of both")
+    return [continuity.open_task(workspace, strip, user=user, origin={"from": "inconsistency", "item": item_id})
+            for strip in strips]
 
 
 # --------------------------------------------------------------------------- resolving

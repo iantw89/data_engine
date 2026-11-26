@@ -196,6 +196,10 @@ def undo(workspace, task_id: int, user: str, admin: bool) -> bool:
     if not admin and task["answered_by"] != user:
         raise ReviewError("this review is somebody else's")
     workspace.db.set_task_status(task_id, "superseded")
+    # a continuity question these marks opened (tasks/continuity.py) goes with them while nobody has answered it
+    for opened in workspace.db.tasks(status="open", task_type="continuity"):
+        if (opened["payload"].get("asked_live") or {}).get("review") == int(task_id):
+            workspace.db.set_task_status(opened["id"], "superseded")
     workspace.db.log(f"person review {task_id} taken back by {user}", stage="tasks")
     return True
 

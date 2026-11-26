@@ -54,12 +54,12 @@ def test_a_person_with_every_tracklet_decided_and_nothing_open_is_done_but_for_t
 def test_an_open_question_about_who_it_is_or_about_its_inside_keeps_it_open(workspace):
     index = cluster.load_index(workspace)
     join_p(workspace, index)
-    workspace.db.report_unknowns("solve", "identity_link", [{"subject": "identity_link:x", "severity": 1.0,
-                                                              "detail": {"reference_keys": keys(index, P12)}}], 0)
+    workspace.db.report_unknowns("solve", "identity_conflict", [{"subject": "identity_conflict:x", "severity": 1.0,
+                                                                  "detail": {"reference_keys": keys(index, P12)}}], 0)
     workspace.db.report_unknowns("solve", "identity_swap", [{"subject": "identity_swap:y", "severity": 1.0, "detail": {
         "reference_keys": keys(index, P10, 1), "head": {"n_head": 450, "n_stake": 500}}}], 0)
     person, _ = person_of(workspace, P10)
-    assert not person.checks["complete"]["ok"] and person.checks["complete"]["questions"][0]["kind"] == "identity_link"
+    assert not person.checks["complete"]["ok"] and person.checks["complete"]["questions"][0]["kind"] == "identity_conflict"
     pure = person.checks["pure"]
     assert not pure["ok"] and pure["questions"][0]["kind"] == "identity_swap"
     assert pure["estimate"] == round(1 - 450 / 1020, 4), "the clear views a question is about are not known to be pure"
@@ -118,3 +118,17 @@ def test_the_ranges_say_which_stretches_of_a_timeline_are_settled():
     overlap, _ = done._ranges([(0, 99, []), (50, 149, ["tracklet_purity"])], gap)
     assert [(item["from_s"], item["to_s"], item["why"]) for item in overlap] == [
         (0.0, 5.0, []), (5.0, 15.0, ["tracklet_purity"])], "overlapping tracks: the instant takes every reason"
+
+
+def test_a_track_start_keeps_a_person_open_only_where_build_people_does_not_gather_it(workspace, monkeypatch):
+    """Build people replaces "Who came back?" (RECIPE["cluster"]["replaces_reidentify"]): a track start inside the
+    room is not asked, and does not keep the person from complete - its undecided tracks do."""
+    index = cluster.load_index(workspace)
+    join_p(workspace, index)
+    workspace.db.report_unknowns("solve", "identity_link", [{"subject": "identity_link:x", "severity": 1.0,
+                                                              "detail": {"reference_keys": keys(index, P12)}}], 0)
+    person, _ = person_of(workspace, P10)
+    assert not [q for q in person.checks["complete"].get("questions") or [] if q["kind"] == "identity_link"]
+    monkeypatch.setitem(RECIPE["cluster"], "replaces_reidentify", False)
+    person, _ = person_of(workspace, P10)
+    assert not person.checks["complete"]["ok"] and person.checks["complete"]["questions"][0]["kind"] == "identity_link"

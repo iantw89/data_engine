@@ -132,6 +132,13 @@ RECIPE: dict[str, Any] = {
         # NEW: a dropout of up to 5 s is bridged when the box reappears in place (IoU >= .5)
         # and no other detection overlaps the old box (competitor clearance).
         "bridge_gap_frames": 50, "bridge_iou": 0.5, "bridge_competitor_iou": 0.3,
+        # NEW 2026-11-25 (owner: boxes with no pose in the review crops were false positives): a detection is tracked
+        # only with at least min_pose_joints joints at ViTPose peak >= postfilter.joint_peak. On felix, of 1.81 M
+        # tracked detections 798 had at most one such joint - in a sample of 24, 18 were equipment (the orange ring
+        # and plate stack, the gymnastics rings) and the rest a hand or a foot, which 3D cannot use. The 2-3 joint
+        # band (1,491) is about half people mostly hidden and is kept. Below the gate a detection stays in the raw
+        # store (tracklet -1), as filtered ones do. 0: no gate.
+        "min_pose_joints": 2,
     },
     "geometry": {
         # identity_triangulation contract (06): peak >= .3, >=2 views, ray angle >= 8 deg,
@@ -384,6 +391,13 @@ RECIPE: dict[str, Any] = {
         # "different" are only ever what the reviewer says about the crops shown.
         "enabled": True, "min_crops": 4, "max_crops": 24, "score": "mean", "candidates": 8, "decoys": 1,
         "anchor_crops": 6, "tile_crops": 2, "more_crops": 12,
+        # NEW 2026-11-25 (owner: "isn't tracklet continuity redundant now that we have the people builder?"): where
+        # a Build-people index exists, a track start inside the room (identity_link) is not asked as "Who came
+        # back?" - Build people gathers the person, and its own check of the undecided tracks says when one is
+        # complete (tasks/done.py). Its candidates were chosen without what Build people knows (ruled out, left,
+        # seen apart from another track of the person), and a start nobody could have reached had none at all.
+        # The operator decision about short tracks is still asked. False: asked as before.
+        "replaces_reidentify": True,
     },
     "inconsistency": {
         # NEW 2026-11-23 (tasks/inconsistency.py, experiments/inconsistencies/RESULTS.md): "Suspected

@@ -104,7 +104,10 @@ export async function renderPerson(root, id, track) {
         const result = await api(`/api/datasets/${q}/people/${person.track}/review`, { method: 'POST',
           body: { tracks: [...marked.tracks], crops: [...marked.crops], shown, stay } });
         marked.tracks.clear(); marked.crops.clear();
-        toast(t('review.recorded'), 'ok');
+        if (result.continuity && result.continuity.length) {  // the marked crops' track may change person: asked now
+          toast(h('span', {}, t('review.continuity', { n: result.continuity.length }), ' ',
+            h('a', { href: `/d/${q}/tasks?task=${result.continuity[0]}` }, t('review.continuityOpen'))), 'ok', 12000);
+        } else toast(t('review.recorded'), 'ok');
         if (result.person) { history.replaceState(null, '', `/d/${q}/people/${result.person.track}`); draw({ ...person, ...result.person }); } else await load();
       } catch (e) { toast(e.message, 'error'); }
     }

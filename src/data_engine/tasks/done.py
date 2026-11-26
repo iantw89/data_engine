@@ -166,7 +166,8 @@ def assess(workspace, index=None, state=None) -> dict:
         return {"people": {}, "by_track": {}, "summary": {"available": False}}
     db = workspace.db
     key = str(index.directory)
-    signature = (live._signature(db, index), json.dumps(recipe(), sort_keys=True))
+    signature = (live._signature(db, index), json.dumps(recipe(), sort_keys=True),
+                 bool((RECIPE.get("cluster") or {}).get("replaces_reidentify")))
     held = _ASSESSED.get(key)
     if held is not None and held[0] == signature and state is None:
         return held[1]
@@ -184,9 +185,13 @@ def assess(workspace, index=None, state=None) -> dict:
     identity_open: dict[int, list[dict]] = {}
     inside_open: dict[int, list[dict]] = {}
     track_issues: dict[int, set[str]] = {}
+    from ..stages.tasks import not_asked, replaced_by_cluster
+    replaced = replaced_by_cluster(workspace)
     for unknown in db.unknowns(status="open"):
         if unknown["kind"] not in COMPLETE_KINDS + PURE_KINDS:
             continue
+        if not_asked(unknown, replaced) and unknown["kind"] == "identity_link":
+            continue  # a track start Build people gathers: its undecided tracks below say whether one is missing
         table = identity_open if unknown["kind"] in COMPLETE_KINDS else inside_open
         n_head = int(((unknown.get("detail") or {}).get("head") or {}).get("n_head") or 0)
         tracks = tracks_of(live._named_keys(unknown))

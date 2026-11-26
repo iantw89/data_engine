@@ -654,6 +654,14 @@ def create_app(site: Site | None = None) -> FastAPI:
 
         scope.need("inconsistency")
         ready = _cluster_workspace(dataset_id, workspace)
+        if body.get("choice") == "mixed_tracklet":  # opens continuity questions; records nothing itself
+            try:
+                opened = inconsistency.ask_tracklets(ready, scope.user["name"], str(body.get("item") or ""))
+            except inconsistency.InconsistencyError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            refresh_live(dataset_id)
+            return {"tasks": opened, "answerable": scope.offered("continuity"),
+                    "count": inconsistency.count(ready, scope.user["name"])}
         try:
             task = inconsistency.resolve(ready, scope.user["name"], str(body.get("item") or ""), str(body.get("choice") or ""),
                                          statement=body.get("statement"), shown=body.get("shown") if isinstance(body.get("shown"), dict) else {})
@@ -702,8 +710,25 @@ def create_app(site: Site | None = None) -> FastAPI:
             raise HTTPException(422, f"bad marks: {exc}") from exc
         remaining = body.get("stay") if isinstance(body.get("stay"), int) else track
         found = review.person(ready, index, cluster.state_of(ready, index), remaining)
+        asked = _ask_continuity_after_review(ready, index, task, scope.user["name"])
         refresh_live(dataset_id)
-        return {"task": task["id"], "person": found}
+        return {"task": task["id"], "person": found, "continuity": asked if scope.offered("continuity") else []}
+
+    def _ask_continuity_after_review(ready: Workspace, index, task: dict, user: str) -> list[int]:
+        """Crops marked "not this person" whose single-camera track keeps detections in the person: the question
+        whether that track changes person is opened now (``tasks/continuity.py``), not at the next round."""
+        from ..tasks import continuity
+
+        marked = [item["key"] for item in task["payload"].get("crops") or []]
+        if not marked:
+            return []
+        try:
+            strips = continuity.around_marked(ready, index, marked, set(task["payload"]["person"]["tracks"]))
+            return [continuity.open_task(ready, strip, user=user, origin={"from": "person_review", "review": int(task["id"])})
+                    for strip in strips]
+        except Exception as exc:  # the marks are recorded; the question then comes with the next round
+            ready.db.log(f"continuity question after person review {task['id']} not opened: {exc}", stage="tasks", level="warning")
+            return []
 
     @app.post("/api/datasets/{dataset_id}/people/review/{task_id}/undo")
     def person_review_undo(dataset_id: str, task_id: int, workspace: Workspace = WS, scope: access.Scope = SC) -> dict:
