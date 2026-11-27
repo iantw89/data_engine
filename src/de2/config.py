@@ -1,0 +1,235 @@
+"""Every de2 threshold (docs/REDESIGN.md, section 0: "Every threshold in de2/config.py")."""
+
+# Sync instants per second (the old engine solves and publishes at 10 Hz).
+SYNC_HZ = 10
+
+# Tracks (section 1): an identity's tracklet time intervals, united, with gaps of at most this long.
+TRACK_GAP_S = 1.0
+
+# Class given to an identity that has no other class yet (stored per identity, never assumed in logic).
+DEFAULT_CLS = "person"
+
+# say_different (section 5): at most this many pairwise `different` edges per statement.
+DIFFERENT_MAX_PAIRS = 64
+
+# Minimum cut weights of machine `same` edges: score when the rule gave none, and the floor for scores <= 0.
+MACHINE_SCORE_DEFAULT = 1.0
+CUT_MIN_WEIGHT = 1e-6
+
+# A clear view by the old engine's rule (section 3): used by the importer to fill det['clear'].
+CLEAR_MIN_JOINTS = 13
+CLEAR_MIN_HEIGHT_PX = 96
+
+# Geometry (section 6): two groups are seen apart when measured at >= APART_MIN_INSTANTS common instants
+# more than APART_M apart.
+APART_M = 0.5
+APART_MIN_INSTANTS = 5
+
+# Proposers (section 7): auto_attach commits only a unique best candidate with at least this score, this
+# margin over the second, compared at this many instants or more.  Provisional values, to be measured.
+ATTACH_MIN_SCORE = 0.8
+ATTACH_MIN_MARGIN = 0.2
+ATTACH_MIN_INSTANTS = 5
+
+# ---------------------------------------------------------------------------------------------------------------
+# geometry3d.py / propose.py (appended by the geometry builder, 2026-11-26)
+# ---------------------------------------------------------------------------------------------------------------
+# Triangulation gates: the old engine's RECIPE["geometry"] (golden identity_triangulation contract): joint heatmap
+# peak, ray angle, reprojection residual in 1280x960-scale pixels.
+JOINT_PEAK = 0.3
+MIN_RAY_ANGLE_DEG = 8.0
+MAX_REPROJECTION_PX = 12.0
+# seen_apart, view test ('two_poses'): one camera shows a detection of each group at >= APART_MIN_INSTANTS common
+# instants that are not a double detection (the old engine's test, RECIPE["association"]["double_detection"]:
+# median distance of the body joints both detections are confident about, as a share of the smaller box height,
+# <= POSE_TOLERANCE on >= POSE_MIN_JOINTS joints), and the median gap between their hip centres over those
+# instants exceeds VIEW_APART_HEIGHTS body heights (the old solve/same_time "apart in a view", RECIPE
+# ["reid_finetune"]["apart_heights"]). Golden @refix: inside the old identities, same-camera pairs at one instant
+# have joint-distance shares of 0.01-0.25 (double detections the 0.05 test misses), so "not one pose" alone is not
+# "two objects".
+POSE_TOLERANCE = 0.05
+POSE_MIN_JOINTS = 4
+VIEW_APART_HEIGHTS = 1.0
+# attach (the old projection_attach vote, solve/recover.py): an instant is comparable with >= ATTACH_MIN_JOINTS
+# body joints both measured in 3D and found in the detection, and matches when >= ATTACH_AGREE_SHARE of them
+# project within max(ATTACH_PIXEL_FLOOR, ATTACH_DIAGONAL_SHARE x box diagonal) (1280-scale px). An identity's
+# 3D pose is usable at an instant with >= ATTACH_MIN_BODY_JOINTS measured body joints.
+ATTACH_MIN_JOINTS = 5
+ATTACH_AGREE_SHARE = 0.7
+ATTACH_PIXEL_FLOOR = 20.0
+ATTACH_DIAGONAL_SHARE = 0.06
+ATTACH_MIN_BODY_JOINTS = 6
+# unattached(): tracklets alone in their identity with at least this many clear detections (2 s at 10 Hz).
+UNATTACHED_MIN_CLEAR = 20
+# links: reachable when the distance between where one ends and the other begins is at most
+# LINK_MAX_SPEED_MPS x gap + LINK_SLACK_M (the old RECIPE["temporal"] review filter).
+LINK_MAX_SPEED_MPS = 12.0
+LINK_SLACK_M = 0.5
+# links: motion log-likelihood ratio of the old link_ranking (RECIPE["link_ranking"]["motion"]; round numbers,
+# checked not fitted), one feature of LINK_MODEL below.
+LINK_MOTION = {"stay": 0.5, "stay_m": 0.3, "walk_m": 0.5, "walk_mps": 0.5, "room_m": 8.0}
+# ... motion counts only up to this gap (the old RECIPE["temporal"]["candidate_gap_s"], the range the model was
+# checked on): its "stay" term does not decay, and in a gym somebody else uses the same spot minutes later
+# (felix, links sanity: with no limit the true continuation was in the top 3 for 17% of 210 queries).
+LINK_MOTION_MAX_GAP_S = 120.0
+# links: two identities whose time spans overlap by at most this long are one after the other (a hand-off), not
+# tracked at the same time.
+LINK_OVERLAP_S = 1.0
+# links, appearance: vectors within this long next to the gap (the old window_s) for candidates within
+# LINK_MOTION_MAX_GAP_S, else (and at the same time) the identities' pooled means (a whole-identity camera-by-camera
+# comparison of the 300 best was tried and did not help: felix human sames top 3 0.27 -> 0.21).
+LINK_WINDOW_S = 10.0
+# links: logistic model of p(same object) over propose.FEATURES, fitted 2026-11-26 on HUMAN answers only (imported
+# human `same` vs `different` between identities that are separate once the human sames and old links are taken
+# back; golden @refix + felix r027, half of the pairs: 1549 pairs, 271 same). Held-out AUC golden 0.967, felix 0.925
+# (the old saturated sum: 0.941, 0.903). p is the share of SAME among pairs like those people were asked about.
+LINK_MODEL = {"intercept": -0.4195,
+              "coef": {"motion": 0.1706, "motion_known": -0.007, "same_time": -1.1799, "log_gap": -0.1285,
+                       "sim_recording": 8.2198, "known_recording": -5.0237, "samecam_recording": -0.4818,
+                       "sim_generic": 3.4573, "known_generic": -1.7426, "samecam_generic": 3.0048}}
+# links, same time: two identities tracked at the same time are offered as "tracked twice" only when their common
+# measured instants are this close (median) - else they are two objects even below APART_M.
+LINK_TWICE_M = 0.3
+
+# Web (section 9): an identity with at least this many clear detections counts in the progress figure and is
+# shown on the People page by default (smaller ones are hidden and counted).
+PEOPLE_MIN_CLEAR = 50
+
+# ---------------------------------------------------------------------------------------------- IMPORT_* (importer)
+# de2/importer.py: scores of the machine `same` edges that reproduce the old engine's grouping. They only order
+# what a later minimum cut detaches first (weakly overlapping tracklets go first).
+IMPORT_ASSOC_CAP_INSTANTS = 50  # common instants at which an import:assoc edge reaches score 1 (5 s at 10 Hz)
+IMPORT_ASSOC_GAP_SCORE = 0.5 / IMPORT_ASSOC_CAP_INSTANTS  # tracklets of one old component that never overlap
+IMPORT_LINK_SCORE = 0.5  # import:link, between the components of one old linked track
+IMPORT_COPY_MAX_BYTES = 200 * 1024 * 1024  # larger old derived files are referenced by path, not copied
+
+# ---------------------------------------------------------------------------------------------------------------
+# questions.py (section 8; appended by the questions builder, 2026-11-26). Leverage of a question =
+#   (clear detections the answer is expected to settle) / (expected seconds to answer it); conflicts always first.
+# Expected clear detections settled:
+#   same:   sum over candidates of n_clear(c) x (p + QUESTION_OUT_SETTLES x (1 - p)): with probability p the answer is
+#           "in" and joins the candidate's clear detections to the reference; with 1 - p it is "out", which settles
+#           only that share of them (they leave this person's list but still need a home). p = propose.links' p, or
+#           the attach score for an unattached tracklet whose best attach candidate is the reference.
+#   cut:    the tracklet's clear detections (an impure tracklet makes every identity it is in doubtful).
+#   object: the tracklet's clear detections x QUESTION_OBJECT_SETTLES (a "yes" leaves it open to joining later).
+# Expected seconds: constants per shape (to be measured on real sessions), same per shown candidate.
+# ---------------------------------------------------------------------------------------------------------------
+QUESTION_OUT_SETTLES = 0.25
+# same: a join settles at most what the smaller side holds (min(n_clear(candidate), n_clear(reference)) replaces
+# n_clear(c) above: a large candidate is asked as a reference itself), and the leverage is weighted by
+# n_ref / (n_ref + QUESTION_REF_HALF_CLEAR) so that people are built from the large references first (owner,
+# 2026-11-26: a 49-second person was asked before the big ones); 500 clear detections is about 50 s in view.
+QUESTION_REF_HALF_CLEAR = 500
+QUESTION_OBJECT_SETTLES = 0.5
+QUESTION_SECONDS = {"conflict": 20.0, "same": 4.0, "same_per_candidate": 2.5, "cut": 15.0, "object": 5.0}
+# same: at most this many candidates per question; a link candidate needs p >= QUESTION_MIN_P (the prior odds of
+# links give about 0.048 to a candidate with no measured evidence: those are still offered, after better ones) and
+# both sides need >= QUESTION_MIN_CLEAR clear detections. References are looked for among the QUESTION_REFERENCES
+# largest identities that have undecided candidates.
+QUESTION_MAX_CANDIDATES = 8
+QUESTION_MIN_P = 0.04
+QUESTION_MIN_CLEAR = UNATTACHED_MIN_CLEAR
+QUESTION_REFERENCES = 8
+# After an answer the next question keeps the same reference while its leverage is at least this share of the best
+# other question's (so a person is built in one go).
+QUESTION_STICKY_SHARE = 0.2
+# Crops shown: reference, each candidate, an object question; a cut strip (half of them consecutive around the
+# hinted place, the rest spread over the tracklet).
+QUESTION_REF_CROPS = 4
+QUESTION_CANDIDATE_CROPS = 3
+QUESTION_OBJECT_CROPS = 6
+QUESTION_STRIP_CROPS = 24
+# A crop flagged "someone else" asks where the tracklet changes when the tracklet has at least this many detections.
+QUESTION_CUT_MIN_DETS = 10
+
+# ---------------------------------------------------------------------------------------------------------------
+# done.py / publish.py / recover.py (appended by the done-publish-recover builder, 2026-11-26)
+# ---------------------------------------------------------------------------------------------------------------
+# done (the old tasks/done.py, RECIPE["done"]): identities with at least DONE_MIN_CLEAR clear detections are assessed
+# (smaller ones are counted, not assessed); an undecided candidate with p >= DONE_MIN_P keeps an identity from
+# complete (only candidates a question can ask about: >= QUESTION_MIN_CLEAR clear detections); a gap in its timeline
+# longer than DONE_GAP_S needs a reason; "whole" = seen from the recording's first instant to its last within
+# DONE_GAP_S; DONE_SHOWN undecided candidates are listed per identity, likeliest first.
+DONE_MIN_CLEAR = PEOPLE_MIN_CLEAR
+DONE_MIN_P = 0.05
+DONE_GAP_S = 30.0
+DONE_SHOWN = 5
+# publish: every DRAFT is built at this stride (1 = every sync instant, 10 Hz) with the old worker's frame_alignment
+# rule ("auto": the engine's checkpoints when they reproduce the sync table exactly, else re-derived). The gate asks
+# every identity with >= PUBLISH_MIN_CLEAR clear detections to be done or settled within its time. The store check
+# (data_management's validator in a throw-away scratch store) may take this long. Comparison with an old draft:
+# positions closer than PUBLISH_COMPARE_TOLERANCE_IN (inches, the label store's unit) count as equal.
+PUBLISH_STRIDE = 1
+PUBLISH_ALIGNMENT = "auto"
+PUBLISH_MIN_CLEAR = PEOPLE_MIN_CLEAR
+PUBLISH_CHECK_TIMEOUT_S = 3600
+# The check validates the per-camera two_d files side by side, this many processes at a time (each ~0.5 GB on felix).
+PUBLISH_CHECK_PROCESSES = 8
+PUBLISH_COMPARE_TOLERANCE_IN = 1.0
+# Which identities become 3D tracks. True: only those with 3D positions (seen by 2+ cameras at once); the detections of
+# the others are published in 2D without an identity and reported as "not published: N single-camera identities".
+# False: one 3D track per identity. NOT YET CONFIRMED BY THE OWNER (proposed default, 2026-11-26).
+PUBLISH_REQUIRE_3D = True
+# recover (the old RECIPE["coverage"] and RECIPE["geometry"], inches like the old code): a camera should see an
+# identity at an instant when >= RECOVER_MIN_BODY_IN_VIEW of the 12 body joints of its projected pose fall in the image
+# and >= RECOVER_MIN_BOX_IN_VIEW of the box around them (RECOVER_BOX_MARGIN x keypoint-box height) is inside. An
+# unmeasured instant inside a track is looked at with the nearest measured poses within RECOVER_REACH_FRAMES sync
+# instants as a hint (where to look only), and only when >= 2 cameras with rays RECOVER_MIN_ANGLE_DEG apart should
+# see it. A kept detection of no identity whose box overlaps the hint box by >= RECOVER_ALREADY_IOU is an attach
+# question, not a crop to read. Acceptance (solve/coverage.accept_case): tier A = 3+ cameras, tier B = 2 cameras
+# with strong image evidence.
+RECOVER_REACH_FRAMES = 30
+RECOVER_MIN_BODY_IN_VIEW = 6
+RECOVER_MIN_BOX_IN_VIEW = 0.6
+RECOVER_BOX_MARGIN = {"left": 0.1, "right": 0.1, "top": 0.13, "bottom": 0.14}
+RECOVER_MIN_ANGLE_DEG = MIN_RAY_ANGLE_DEG
+RECOVER_ALREADY_IOU = 0.5
+RECOVER_COMPETITOR_IOU = 0.4
+RECOVER_MIN_PAIR_JOINTS = 6
+RECOVER_SEARCH_RADIUS_IN = 100.0
+RECOVER_OTHER_IDENTITY_CLEAR_IN = 24.0
+RECOVER_ROOT_Z_RANGE_IN = (15.0, 55.0)
+# ... and every new view itself: >= RECOVER_MIN_VIEW_JOINTS of its joints used by the triangulation and >=
+# RECOVER_VIEW_AGREE_SHARE of its confident body joints within the attach gate of the accepted pose's projection.
+RECOVER_MIN_VIEW_JOINTS = ATTACH_MIN_JOINTS
+RECOVER_VIEW_AGREE_SHARE = ATTACH_AGREE_SHARE
+RECOVER_TIERS = {"A": {"min_cameras": 3, "min_body_joints": 9, "max_median_residual_px": 12.0, "max_bad_bones": 1,
+                       "max_hint_distance_in": 15.0, "min_view_peak": 0.0, "max_hint_frames": 30},
+                 "B": {"min_cameras": 2, "min_body_joints": 8, "max_median_residual_px": 3.0, "max_bad_bones": 2,
+                       "max_hint_distance_in": 12.0, "min_view_peak": 0.6, "max_hint_frames": 5}}
+# Recovered detections live in a de2-owned store; their det table row has idx >= RECOVER_IDX_BASE (row in that store's
+# (camera, frame) + this base), which keeps keys "<camera>/<frame>/<idx>" unique and tells readers which store to use.
+RECOVER_IDX_BASE = 1 << 15
+# The worker (GPU, run only through the owner's queue): crops per chunk (one atomic done-marker each), the pose
+# worker's knobs (old site throughput defaults), and the queue estimates: peak GPU memory (GB, over-estimated: ViTPose-H
+# TensorRT plus 32 gathered 2048x1536 frames) and crops read per minute (a guess until a first run measures it).
+RECOVER_CHUNK = 4000
+RECOVER_WORKER_FRAMES = 32
+RECOVER_WORKER_DECODERS = 12
+RECOVER_GPU_MEM_GB = 10
+RECOVER_CROPS_PER_MINUTE = 6000
+
+# ---------------------------------------------------------------------------------------------------------------
+# reconcile.py / redetect.py (later milestones; appended by the reconcile builder, 2026-11-26)
+# ---------------------------------------------------------------------------------------------------------------
+# Reconcile: the machine rules whose edges a reconcile drops and proposes again from scratch (propose.auto_attach).
+# Every other machine rule's edges (the imported grouping, import:assoc / import:link) are kept unless the State's
+# checks refuse them now (an active `different`, seen apart, two poses).
+RECONCILE_RECOMPUTED_RULES = ("attach",)
+# Replacing detections: a new detection matches a current one of the same camera and frame when their boxes overlap
+# by IoU >= REDETECT_MIN_IOU and, where both have >= REDETECT_KP_MIN_JOINTS joints at JOINT_PEAK, at least
+# REDETECT_MIN_KP_AGREE of those joints lie within REDETECT_KP_TOLERANCE x the smaller box height. Score = IoU +
+# agreement (0.5 when not comparable); one-to-one by the Hungarian method per frame. A match whose runner-up (for
+# either side) scores within REDETECT_MARGIN is reported as ambiguous (still matched).
+REDETECT_MIN_IOU = 0.5
+REDETECT_KP_MIN_JOINTS = 4
+REDETECT_KP_TOLERANCE = 0.1
+REDETECT_MIN_KP_AGREE = 0.5
+REDETECT_MARGIN = 0.1
+# A new detection (kept by the post-filter) joins the tracklet of its camera whose detection at the previous covered
+# frame (and, if the tracklet goes on, at the next one) it overlaps by IoU >= REDETECT_LINK_IOU, the best such
+# tracklet when unique; else it is a tracklet of its own.
+REDETECT_LINK_IOU = 0.5
+# Appearance vectors of a matched detection are kept when its new box overlaps the old by IoU >= this.
+REDETECT_KEEP_VECTOR_IOU = 0.8

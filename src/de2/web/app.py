@@ -1,0 +1,223 @@
+"""The de2 web application (docs/REDESIGN.md section 9): JSON API plus static pages (vanilla ES modules, no build).
+
+``create_app(data_root=None, dev=False)`` builds it. Routes:
+
+* ``/login`` and ``/api/login``, ``/api/logout``, ``/api/me`` (GET, POST language), ``/api/users`` (admin): ``auth.py``
+* ``GET /api/recordings``: the recordings this user may see, each with ``summary`` (``recording_summary``)
+* ``GET /api/r/{dataset}/summary``; ``POST /api/r/{dataset}/labeler`` ``{name | null}`` (admin)
+* ``GET /api/r/{dataset}/crop``, ``/room`` (whole frame, box highlighted) and ``/frame``: JPEGs (``images.py``);
+  ``GET /api/r/{dataset}/dets?ids=`` captions (camera, sync instant) of detections
+* People, Person and Log (``people``, ``person/{id}``, ``log``, the direct edits): ``api_state.py``
+* Work (``work/next``, ``work/answer``, ``work/skip``, ``work/undo``, ``work/progress``, ...): ``api_work.py``;
+  at start-up every recording is warmed in a background thread (``api_work.warm_all``)
+* pages: ``/``, ``/help``, ``/r/{dataset}/...`` all serve ``static/index.html``; ``static/app.js`` routes on the client
+
+Seams for the parts other modules provide:
+
+* ``recording_summary(workspace, images) -> dict`` is what the recordings list and the header's progress show. Today it
+  reports what ``arrays/det.npz`` says; once ``de2.state`` exists it adds ``state_summary(state)``.
+* ``state_of(workspace) -> de2.state.State`` (lazily imported, ``State.open(workspace)``): the one process-wide state of
+  a recording, for the Work / People / Person / Log routes that come next. Their expected API is described at the top
+  of ``static/pages/work.js``, ``people.js``, ``person.js`` and ``log.js``; ``auth.LABELER_API`` already lists them.
+"""
+from __future__ import annotations
+
+import mimetypes
+import sqlite3
+import threading
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import Body, FastAPI, Query, Request, Response
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from .. import workspace as workspaces
+from ..config import SYNC_HZ
+from ..workspace import Workspace
+from . import api_admin, api_state, api_work, errors
+from .auth import Auth
+from .errors import AppError
+from .images import MAX_W, MIN_W, Images
+
+STATIC = Path(__file__).parent / "static"
+# Windows may map .js to text/plain from the registry; module scripts need a JavaScript type.
+mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("application/json", ".json")
+mimetypes.add_type("text/css", ".css")
+
+
+_INSTANTS: dict = {}
+
+
+def _instants(workspace: Workspace):
+    """The sync instant of every detection (det.npz column ``t``), loaded once per file version."""
+    try:
+        mtime = workspace.det_npz.stat().st_mtime_ns
+    except OSError:
+        return None
+    held = _INSTANTS.get(str(workspace.root))
+    if held is None or held[0] != mtime:
+        import numpy as np
+        with np.load(workspace.det_npz, allow_pickle=False) as z:
+            held = _INSTANTS[str(workspace.root)] = (mtime, np.asarray(z["t"]))
+    return held[1]
+
+
+def state_of(workspace: Workspace):
+    """The recording's ``State`` (seam: ``de2.state`` is written by another builder)."""
+    from ..state import State
+    return State.open(workspace)
+
+
+def recording_summary(workspace: Workspace, images: Images) -> dict:
+    """What the recordings list and the header show about a recording. ``progress`` (``api_state.progress``) is None
+    while the recording has no usable state."""
+    summary: dict = {"imported": False, "detections": 0, "cameras": 0, "progress": None}
+    try:
+        table = images.table(workspace.dataset)
+    except AppError:
+        return summary
+    summary.update(imported=True, detections=len(table), cameras=len(table.cameras))
+    try:
+        summary["progress"] = api_state.progress(state_of(workspace))
+    except (OSError, sqlite3.Error, KeyError, ValueError, RuntimeError):
+        pass
+    return summary
+
+
+def create_app(data_root: Path | str | None = None, dev: bool = False) -> FastAPI:
+    data_root = Path(data_root or workspaces.DATA_ROOT)
+    images = Images(data_root)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        # warm every recording's geometry and question caches in the background (api_work.warm_all): the first
+        # question or statement then does not wait for the geometry to load
+        threading.Thread(target=api_work.warm_all, args=(data_root, state_of), name="de2-warm-all", daemon=True).start()
+        yield
+        images.close()
+
+    app = FastAPI(title="de2", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    errors.install(app)
+    auth = Auth(data_root, dev, STATIC)
+    api_admin.install(app)  # refuses changes while a recording is locked; runs after the sign-in gate
+    auth.install(app)
+    app.state.images, app.state.auth, app.state.data_root = images, auth, data_root
+
+    def recording(request: Request, dataset: str) -> Workspace:
+        auth.check(request, dataset, workspaces.datasets(data_root))
+        return Workspace.of(dataset, data_root)
+
+    def admin(request: Request) -> dict:
+        user = request.state.user
+        if user is None or user["role"] != "admin":
+            raise AppError(403, "auth.admin_only")
+        return user
+
+    # ------------------------------------------------------------------ recordings
+    @app.get("/api/recordings")
+    def recordings(request: Request) -> dict:
+        user = request.state.user
+        found = []
+        with auth.book() as book:
+            for dataset in workspaces.datasets(data_root):
+                if user["role"] != "admin" and not dev and book.recording_of(user["id"]) != dataset:
+                    continue
+                item = {"dataset": dataset, "summary": recording_summary(Workspace.of(dataset, data_root), images)}
+                if user["role"] == "admin":
+                    labeler = book.labeler_of(dataset)
+                    item["labeler"] = labeler["name"] if labeler else None
+                found.append(item)
+        return {"recordings": found}
+
+    @app.get("/api/r/{dataset}/summary")
+    def summary(request: Request, dataset: str) -> dict:
+        return {"dataset": dataset, "summary": recording_summary(recording(request, dataset), images)}
+
+    @app.post("/api/r/{dataset}/labeler")
+    def assign(request: Request, dataset: str, body: dict = Body(...)) -> dict:
+        """Admin: give the recording to a labeler (``{"name": "ana"}``) or to nobody (``{"name": null}``)."""
+        user = admin(request)
+        recording(request, dataset)
+        name = body.get("name")
+        with auth.book() as book:
+            labeler = book.assign(dataset, str(name) if name is not None else None, by=user["name"])
+        return {"dataset": dataset, "labeler": labeler["name"] if labeler else None}
+
+    # ------------------------------------------------------------------ images
+    @app.get("/api/r/{dataset}/crop")
+    def crop(request: Request, dataset: str, det: int = Query(..., ge=0),
+             w: int = Query(256, ge=MIN_W, le=MAX_W), skeleton: int = Query(0, ge=0, le=1),
+             pad: float = Query(0.25, ge=0.0, le=1.0)) -> Response:
+        recording(request, dataset)
+        tag, _gen = images.crop_tag(dataset, det, w, bool(skeleton), pad)
+        headers = {"ETag": tag, "Cache-Control": "private, max-age=600"}
+        if request.headers.get("if-none-match") == tag:
+            return Response(status_code=304, headers=headers)
+        return Response(images.crop(dataset, det, w, bool(skeleton), pad), media_type="image/jpeg", headers=headers)
+
+    @app.post("/api/r/{dataset}/crops")
+    def crops(request: Request, dataset: str, body: dict = Body(...)) -> dict:
+        """Render a batch of crops into the cache in one sequential decode per camera (strips, preloading); the page
+        then loads each with GET crop (a cache hit). Body: {dets: [id, ...] (<= 200), w, skeleton, pad}."""
+        recording(request, dataset)
+        try:
+            dets = [int(d) for d in body.get("dets") or []][:200]
+            width = int(body.get("w", 256))
+            skeleton = bool(body.get("skeleton", False))
+            pad = float(body.get("pad", 0.25))
+        except (TypeError, ValueError):
+            raise AppError(422, "error.invalid", field="dets") from None
+        table = images.table(dataset)
+        if not dets or any(d < 0 or d >= len(table) for d in dets) or not MIN_W <= width <= MAX_W or not 0 <= pad <= 1:
+            raise AppError(422, "error.invalid", field="dets")
+        return images.crops(dataset, dets, width, skeleton, pad)
+
+    @app.get("/api/r/{dataset}/room")
+    def room(request: Request, dataset: str, det: int = Query(..., ge=0),
+             w: int = Query(1280, ge=MIN_W, le=MAX_W), skeleton: int = Query(0, ge=0, le=1)) -> Response:
+        """Room view: the detection's whole camera frame, its box highlighted, the frame's other detections faint."""
+        recording(request, dataset)
+        data = images.room(dataset, det, w, bool(skeleton))
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=600"})
+
+    @app.get("/api/r/{dataset}/dets")
+    def dets(request: Request, dataset: str, ids: str = Query(..., min_length=1, max_length=4000)) -> dict:
+        """Captions of detections: ``{det: {camera, t, frame}}`` (``t``: sync instant, -1 none), for up to 200 ids."""
+        recording(request, dataset)
+        table = images.table(dataset)
+        try:
+            wanted = [int(x) for x in ids.split(",")][:200]
+        except ValueError:
+            raise AppError(422, "error.invalid", field="ids") from None
+        t = _instants(Workspace.of(dataset, data_root))
+        out = {}
+        for d in wanted:
+            if 0 <= d < len(table):
+                out[str(d)] = {"camera": table.cameras[int(table.cam[d])], "frame": int(table.frame[d]),
+                               "t": int(t[d]) if t is not None else -1}
+        return {"dets": out, "hz": SYNC_HZ}
+
+    @app.get("/api/r/{dataset}/frame")
+    def frame(request: Request, dataset: str, cam: str = Query(..., min_length=1, max_length=64),
+              frame: int = Query(..., ge=0), w: int = Query(1024, ge=MIN_W, le=MAX_W)) -> Response:
+        recording(request, dataset)
+        data = images.frame(dataset, cam, frame, w)
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+    app.include_router(api_state.router)
+    app.include_router(api_work.router)
+    app.include_router(api_admin.router)
+    from . import api_publish  # done / publish drafts (de2.done, de2.publish)
+    app.include_router(api_publish.router)
+
+    # ------------------------------------------------------------------ pages
+    def shell() -> FileResponse:
+        return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+    for path in ("/", "/help", "/r/{dataset}", "/r/{dataset}/{rest:path}"):
+        app.add_api_route(path, shell, methods=["GET"], include_in_schema=False)
+
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    return app

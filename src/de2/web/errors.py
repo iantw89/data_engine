@@ -1,0 +1,76 @@
+"""Every error the web layer returns is JSON ``{"code": "<i18n key>", "values": {...}}`` with a proper HTTP status.
+
+The code is a key of ``static/i18n.json``; the pages translate it. Never English prose in a response: the person who
+reads it may not read English, and prose leaks internals. ``CODES`` lists every code the server can send (a test checks
+each one has both languages); raising an unknown code is a programming error.
+"""
+from __future__ import annotations
+
+import logging
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+log = logging.getLogger("de2.web")
+
+CODES = (
+    # generic
+    "error.not_found", "error.method", "error.invalid", "error.internal", "error.forbidden_origin",
+    # signing in, who may do what
+    "auth.required", "auth.wrong", "auth.locked", "auth.no_accounts", "auth.admin_only",
+    "auth.dev_mode",
+    # recordings and who works on them
+    "recording.unknown", "assign.unknown_user", "assign.not_labeler", "assign.labeler_busy",
+    "account.bad_language",
+    # the state: specific codes the state routes may use instead of error.not_found
+    "person.unknown", "tracklet.unknown", "evidence.unknown",
+    # work (questions)
+    "work.stale", "work.bad_answer", "work.unknown_answer", "work.not_ready",
+    # images
+    "image.unavailable", "image.det_unknown", "image.camera_unknown", "image.frame_missing",
+    # reconcile (api_admin.py)
+    "recording.locked", "reconcile.stale", "reconcile.no_plan",
+    # publish (api_publish.py)
+    "publish.drafts_only", "publish.busy",
+)
+
+_BY_STATUS = {404: "error.not_found", 405: "error.method", 401: "auth.required", 403: "auth.admin_only"}
+
+
+class AppError(Exception):
+    """Raise anywhere in a request: becomes ``{code, values}`` with ``status``."""
+
+    def __init__(self, status: int, code: str, **values):
+        if code not in CODES:
+            raise ValueError(f"unknown error code {code!r}: add it to errors.CODES and static/i18n.json")
+        super().__init__(code)
+        self.status, self.code, self.values = int(status), code, values
+
+
+def response(status: int, code: str, headers: dict | None = None, **values) -> JSONResponse:
+    return JSONResponse({"code": code, "values": values}, status_code=status, headers=headers)
+
+
+def install(app: FastAPI) -> None:
+    @app.exception_handler(AppError)
+    async def _app_error(_request: Request, exc: AppError) -> JSONResponse:
+        return response(exc.status, exc.code, **exc.values)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_error(_request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        code = _BY_STATUS.get(exc.status_code, "error.invalid" if 400 <= exc.status_code < 500 else "error.internal")
+        return response(exc.status_code, code, headers=getattr(exc, "headers", None))
+
+    @app.exception_handler(RequestValidationError)
+    async def _invalid(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        errors = exc.errors()
+        where = errors[0].get("loc", ()) if errors else ()
+        field = str(where[-1]) if where else ""
+        return response(422, "error.invalid", field=field)
+
+    @app.exception_handler(Exception)
+    async def _crash(request: Request, exc: Exception) -> JSONResponse:
+        log.exception("unhandled error on %s %s", request.method, request.url.path)
+        return response(500, "error.internal")

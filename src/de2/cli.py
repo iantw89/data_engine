@@ -1,0 +1,293 @@
+"""``python -m de2 ...`` (docs/REDESIGN.md section 10).
+
+    import DATASET [--round N]     copy a recording in from the old engine's workspace (de2.importer)
+    status DATASET                 what the workspace holds
+    verify DATASET                 check the stored state against a full rebuild (State.verify)
+    warm DATASET                   appearance vectors, 3D positions and the proposers' index (de2.importer.warm)
+    serve [--host H] [--port P] [--dev]
+    user add NAME --role admin|labeler [--language en|es]    the password is asked for, twice
+
+Every command takes ``--data-root`` (default ``de2.workspace.DATA_ROOT``).
+"""
+from __future__ import annotations
+
+import argparse
+import getpass
+import sys
+from pathlib import Path
+
+from . import workspace as workspaces
+from .workspace import Workspace
+
+LOCALHOST = "127.0.0.1"
+
+
+def _parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--data-root", type=Path, default=None, help=f"default: {workspaces.DATA_ROOT}")
+    parser = argparse.ArgumentParser(prog="python -m de2", description="Data Engine, redesigned core")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    command = commands.add_parser("import", parents=[common], help="import a recording from the old engine")
+    command.add_argument("dataset")
+    command.add_argument("--round", type=int, default=None)
+    for name, text in (("status", "what a recording's workspace holds"), ("verify", "check the stored state"),
+                       ("warm", "appearance vectors, 3D positions and the proposers' index (run after an import)")):
+        commands.add_parser(name, parents=[common], help=text).add_argument("dataset")
+
+    command = commands.add_parser("serve", parents=[common], help="run the web application")
+    command.add_argument("--host", default=LOCALHOST)
+    command.add_argument("--port", type=int, default=8610)
+    command.add_argument("--dev", action="store_true", help="no sign-in, everybody is admin 'local' (127.0.0.1 only)")
+
+    users = commands.add_parser("user", help="accounts").add_subparsers(dest="action", required=True)
+    command = users.add_parser("add", parents=[common], help="add an account (the password is asked for)")
+    command.add_argument("name")
+    command.add_argument("--role", required=True, choices=("admin", "labeler"))
+    command.add_argument("--language", default="en", choices=("en", "es"))
+    _done_publish_recover_parsers(commands, common)
+    _reconcile_parsers(commands, common)
+    return parser
+
+
+def _import(args) -> int:
+    from .importer import run
+    run(args.dataset, round=args.round, data_root=args.data_root)
+    return 0
+
+
+def _status(args) -> int:
+    ws = Workspace.of(args.dataset, args.data_root)
+    if not ws.root.is_dir():
+        print(f"{args.dataset}: no workspace at {ws.root}", file=sys.stderr)
+        return 1
+    print(f"workspace  {ws.root}")
+    if ws.source_json.is_file():
+        print(f"imported from  {ws.source().get('old_workspace')}")
+    if ws.det_npz.is_file():
+        from .web.images import load_det_table
+        table = load_det_table(ws.det_npz)
+        print(f"detections {len(table)} in {len(table.cameras)} cameras ({', '.join(table.cameras)})")
+    if ws.db.is_file():
+        from .state import State
+        state = State.open(ws)
+        print(f"identities {len(state.identities())}")
+    return 0
+
+
+def _verify(args) -> int:
+    from .state import State
+    State.open(Workspace.of(args.dataset, args.data_root)).verify()
+    print(f"{args.dataset}: the state is consistent")
+    return 0
+
+
+def _warm(args) -> int:
+    from .importer import warm
+    from .state import State
+    ws = Workspace.of(args.dataset, args.data_root)
+    if not ws.db.is_file():
+        print(f"{args.dataset}: no workspace at {ws.root}", file=sys.stderr)
+        return 1
+    warm(State.open(ws))
+    return 0
+
+
+def _serve(args) -> int:
+    if args.dev and args.host != LOCALHOST:
+        print(f"--dev turns sign-in off: it only runs on {LOCALHOST}, not on {args.host}", file=sys.stderr)
+        return 2
+    if args.dev:
+        print("WARNING: development mode. There is no sign-in: anybody who reaches this port is the admin 'local'.",
+              file=sys.stderr)
+    import uvicorn
+
+    from .web.app import create_app
+    uvicorn.run(create_app(args.data_root, dev=args.dev), host=args.host, port=args.port, log_level="info")
+    return 0
+
+
+def _user_add(args) -> int:
+    from data_engine.accounts import AccountError
+
+    from .web.auth import Book
+    password = getpass.getpass("Password (10 characters or more): ")
+    if getpass.getpass("The same password again: ") != password:
+        print("The two passwords differ; nothing was changed.", file=sys.stderr)
+        return 1
+    try:
+        with Book(args.data_root or workspaces.DATA_ROOT) as book:
+            user = book.add_user(args.name, password, args.role, language=args.language)
+    except AccountError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(f"added {user['role']} '{user['name']}'")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    if args.command == "user":
+        return _user_add(args)
+    return {"import": _import, "status": _status, "verify": _verify, "warm": _warm,
+            "serve": _serve, **DONE_PUBLISH_RECOVER, **RECONCILE}[args.command](args)
+
+
+# --------------------------------------------------------------------------- done / publish / recover (appended)
+#   done DATASET [--identity N]                    what is left per identity and for the recording (de2.done)
+#   publish DATASET --draft [--out DIR] [--stride N] [--no-check]   label-set drafts only (de2.publish)
+#   recover-plan DATASET [--identity N ...]        jobs file + the gpuq lines (CPU; nothing runs on the GPU)
+#   recover-run DATASET --jobs F --out D           the GPU worker: refuses to start outside `gpuq run`
+#   recover-apply DATASET --jobs F --out D [--author A]   acceptance (CPU) and new detections (de2.recover)
+def _done_publish_recover_parsers(commands, common) -> None:
+    command = commands.add_parser("done", parents=[common], help="what is left per identity and for the recording")
+    command.add_argument("dataset")
+    command.add_argument("--identity", type=int, default=None)
+    command = commands.add_parser("publish", parents=[common], help="build label-set drafts (drafts only)")
+    command.add_argument("dataset")
+    command.add_argument("--draft", action="store_true", help="required: anything beyond a draft is refused")
+    command.add_argument("--out", type=Path, default=None)
+    command.add_argument("--stride", type=int, default=None)
+    command.add_argument("--no-check", action="store_true", help="skip the scratch-store validation")
+    command.add_argument("--progress", type=Path, default=None, help="write progress JSON here (the web's job)")
+    command = commands.add_parser("recover-plan", parents=[common], help="plan crops of missed detections (CPU)")
+    command.add_argument("dataset")
+    command.add_argument("--identity", type=int, nargs="*", default=None)
+    command.add_argument("--out", type=Path, default=None, help="jobs file (default <workspace>/recovered/jobs_*.npz)")
+    for name, text in (("recover-run", "read the planned crops (GPU; only under gpuq run)"),
+                       ("recover-apply", "accept what was read and add the detections")):
+        command = commands.add_parser(name, parents=[common], help=text)
+        command.add_argument("dataset")
+        command.add_argument("--jobs", type=Path, required=True)
+        command.add_argument("--out", type=Path, required=True)
+        command.add_argument("--author", default="machine")
+
+
+def _done(args) -> int:
+    import json
+
+    from . import done
+    from .state import State
+    st = State.open(Workspace.of(args.dataset, args.data_root))
+    if args.identity is not None:
+        print(json.dumps(done.of_identity(st, args.identity), indent=1, default=str))
+    else:
+        print(json.dumps(done.assess(st)["summary"], indent=1, default=str))
+    return 0
+
+
+def _publish(args) -> int:
+    from . import publish
+    if not args.draft:
+        print("publish.drafts_only: only drafts are built in this milestone; pass --draft", file=sys.stderr)
+        return 2
+    publish.main_draft(args.dataset, args.data_root, args.out, args.stride, check=not args.no_check,
+                       progress_file=args.progress)
+    return 0
+
+
+def _recover_plan(args) -> int:
+    import json
+    import time
+
+    from . import recover
+    from .state import State
+    ws = Workspace.of(args.dataset, args.data_root)
+    recover.repair(ws)
+    st = State.open(ws)
+    jobs = recover.plan_recover(st, args.identity)
+    out = args.out or ws.root / recover.STORE_DIR / f"jobs_{time.strftime('%Y%m%d_%H%M%S')}.npz"
+    recover.save_jobs(st, jobs, out)
+    print(json.dumps({"jobs_file": str(out), "counts": jobs.counts,
+                      "queue": recover.gpuq_command(args.dataset, out, data_root=args.data_root)}, indent=1))
+    return 0
+
+
+def _recover_run(args) -> int:
+    from . import recover
+    print(recover.run_jobs(args.jobs, args.out))
+    return 0
+
+
+def _recover_apply(args) -> int:
+    import json
+
+    from . import recover
+    from .state import State
+    ws = Workspace.of(args.dataset, args.data_root)
+    recover.repair(ws)
+    st = State.open(ws)
+    jobs = recover.load_jobs(args.jobs)
+    kp, box, missing = recover.collect_reads(jobs, args.out)
+    if missing:
+        print(f"{missing} chunk(s) not read yet: run recover-run again (it continues where it stopped)",
+              file=sys.stderr)
+        return 1
+    results = recover.accept_reads(st, jobs, kp, box)
+    r = recover.apply_recovered(st, results, args.author)
+    r.pop("outcome", None)
+    print(json.dumps({"reasons": results["reasons"], **{k: v for k, v in r.items() if k != "dets"},
+                      "dets": len(r["dets"])}, indent=1, default=str))
+    return 0
+
+
+DONE_PUBLISH_RECOVER = {"done": _done, "publish": _publish, "recover-plan": _recover_plan,
+                        "recover-run": _recover_run, "recover-apply": _recover_apply}
+
+
+# --------------------------------------------------------------------------- reconcile / replace-detections (appended)
+#   reconcile DATASET [--plan-only] [--t0 N --t1 N] [--identity N ...] [--author A]   (de2.reconcile)
+#   replace-detections DATASET NEW_STORE [--plan-only] [--author A]                  (de2.redetect)
+def _reconcile_parsers(commands, common) -> None:
+    command = commands.add_parser("reconcile", parents=[common], help="recompute the machine rules; show / apply the difference")
+    command.add_argument("dataset")
+    command.add_argument("--plan-only", action="store_true")
+    command.add_argument("--t0", type=int, default=None, help="sync instant")
+    command.add_argument("--t1", type=int, default=None)
+    command.add_argument("--identity", type=int, nargs="*", default=None)
+    command.add_argument("--author", default="cli")
+    command = commands.add_parser("replace-detections", parents=[common], help="replace the detections, keeping ids")
+    command.add_argument("dataset")
+    command.add_argument("new_store", type=Path)
+    command.add_argument("--plan-only", action="store_true")
+    command.add_argument("--author", default="cli")
+
+
+def _reconcile(args) -> int:
+    import json
+
+    from . import reconcile
+    from .state import State
+    st = State.open(Workspace.of(args.dataset, args.data_root))
+    scope = {k: v for k, v in (("t0", args.t0), ("t1", args.t1), ("identities", args.identity)) if v is not None}
+    plan = reconcile.plan(st, scope or None, progress=lambda stage, done, total: print(
+        f"  {stage} {done}/{total}", file=sys.stderr) if done % 2000 == 0 else None)
+    print(json.dumps({"counts": plan.counts, "timings": plan.timings, "notes": plan.notes,
+                      "effect": {k: (len(v) if isinstance(v, list) else v) for k, v in plan.effect.items()}}, indent=1))
+    for item in plan.items[:50]:
+        print(f"  #{item['id']} {item['op']} {item['rule']} tracklets {item['ta']}-{item['tb']} "
+              f"({'/'.join(item['cameras'])}): {item['reason']['kind']}")
+    if args.plan_only or not plan.items:
+        return 0
+    record = reconcile.apply(st, plan, args.author)
+    print(json.dumps({k: record[k] for k in ("id", "apply_s", "verify")}, indent=1))
+    return 0
+
+
+def _replace_detections(args) -> int:
+    import json
+
+    from . import redetect
+    from .state import State
+    st = State.open(Workspace.of(args.dataset, args.data_root))
+    plan = redetect.plan_replace(st, args.new_store)
+    print(json.dumps(plan.summary(), indent=1))
+    if args.plan_only:
+        return 0
+    record = redetect.apply_replace(st, plan, args.author)
+    print(json.dumps(record, indent=1))
+    print(f"suggested next: python -m de2 reconcile {args.dataset} (ranges {record['reconcile_scope'][:5]})")
+    return 0
+
+
+RECONCILE = {"reconcile": _reconcile, "replace-detections": _replace_detections}

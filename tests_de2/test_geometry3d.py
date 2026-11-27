@@ -1,0 +1,291 @@
+"""de2.geometry3d on a synthetic 3D scene (pinhole cameras, walking skeletons) and, when present, a real import."""
+from __future__ import annotations
+
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+
+from data_engine.geometry import Cam
+from de2 import config
+from de2.geometry3d import INCH, Geometry, Positions
+from de2.state import State
+from de2.workspace import Workspace
+
+W, H = 1280, 960
+FPS_MULT = 3
+
+
+# --------------------------------------------------------------------------- synthetic 3D scene
+
+def look_at(center, target=(0.0, 0.0, 30.0), f=900.0) -> Cam:
+    """A distortion-free camera at `center` (inches) looking at `target`."""
+    c, tgt = np.asarray(center, float), np.asarray(target, float)
+    z = tgt - c
+    z /= np.linalg.norm(z)
+    x = np.cross(z, [0.0, 0.0, 1.0])
+    x /= np.linalg.norm(x)
+    y = np.cross(z, x)
+    R = np.stack([x, y, z])
+    rvec = cv2.Rodrigues(R)[0].ravel()
+    K = np.array([[f, 0, W / 2], [0, f, H / 2], [0, 0, 1.0]])
+    return Cam("syn", K, np.zeros(5), rvec, -R @ c, np.zeros(2), 1.0, float(W))
+
+
+def skeleton(xy, heading=0.0) -> np.ndarray:
+    """(17, 3) COCO joints in inches of a standing person at xy."""
+    f = np.array([np.cos(heading), np.sin(heading)])
+    l = np.array([-np.sin(heading), np.cos(heading)])
+    pts = {0: (3, 0, 64), 1: (2.5, 1.5, 65.5), 2: (2.5, -1.5, 65.5), 3: (0, 3.5, 64), 4: (0, -3.5, 64),
+           5: (0, 8, 56), 6: (0, -8, 56), 7: (0, 10, 45), 8: (0, -10, 45), 9: (2, 11, 34), 10: (2, -11, 34),
+           11: (0, 6, 36), 12: (0, -6, 36), 13: (0, 6, 19), 14: (0, -6, 19), 15: (0, 7, 3), 16: (0, -7, 3)}
+    out = np.zeros((17, 3))
+    for j, (a, b, z) in pts.items():
+        out[j, :2] = np.asarray(xy, float) + a * f + b * l
+        out[j, 2] = z
+    return out
+
+
+@dataclass
+class Scene3D:
+    state: State
+    geometry: Geometry
+    cams: list
+    truth: dict                       # person -> (T, 17, 3) inches (NaN when absent)
+    tracklets: dict                   # name -> tracklet id
+    dets: dict = field(default_factory=dict)  # name -> det ids in time order
+    person_of_tracklet: dict = field(default_factory=dict)
+
+
+def build_scene(tmp_path, name="geo", seed=0, T=60, extra=(), join=True) -> Scene3D:
+    """Four cameras at the corners of a room. People (inches):
+    p0 walks from (-60, -40) to (0, -40) over t 0..29, seen by cams 0-3 (cam 3 as its own tracklet 'p0c3');
+    p1 stands at (50, 60) over t 0..59, seen by cams 0-2;
+    p2 stands at (2, -40) over t 32..59 (p0's continuation after a 0.3 s gap), seen by cams 0-2.
+    `extra`: more single-camera tracklets (name, camera, person, t0, t1, jitter_px). With `join`, the tracklets of
+    p0 (except 'p0c3'), of p1 and of p2 are joined by machine edges (three identities)."""
+    rng = np.random.default_rng(seed)
+    cams = [look_at((-150, -150, 110)), look_at((150, -150, 110)), look_at((150, 150, 110)),
+            look_at((-150, 150, 110))]
+    truth = {p: np.full((T, 17, 3), np.nan) for p in range(3)}
+    for t in range(30):
+        truth[0][t] = skeleton((-60 + 2 * t, -40))
+    for t in range(T):
+        truth[1][t] = skeleton((50, 60), heading=1.0)
+    for t in range(32, T):
+        truth[2][t] = skeleton((2, -40))
+    spec = [("p0c0", 0, 0, 0, 29, 0), ("p0c1", 1, 0, 0, 29, 0), ("p0c2", 2, 0, 0, 29, 0), ("p0c3", 3, 0, 0, 29, 0),
+            ("p1c0", 0, 1, 0, 59, 0), ("p1c1", 1, 1, 0, 59, 0), ("p1c2", 2, 1, 0, 59, 0),
+            ("p2c0", 0, 2, 32, 59, 0), ("p2c1", 1, 2, 32, 59, 0), ("p2c2", 2, 2, 32, 59, 0)] + list(extra)
+    rows = []  # (cam, t, tracklet, kp (17,3), box (5,))
+    for k, (nm, c, p, t0, t1, jitter) in enumerate(spec):
+        for t in range(t0, t1 + 1):
+            pix = cams[c].project(truth[p][t])
+            pix = pix + rng.normal(0, 0.5, pix.shape) + jitter
+            kp = np.column_stack([pix, np.full(17, 0.9)])
+            lo, hi = pix.min(axis=0), pix.max(axis=0)
+            pad = 0.05 * (hi - lo)
+            rows.append((c, t, k, kp, np.r_[lo - pad, hi + pad, 0.9 - 0.01 * (jitter != 0)]))
+    rows.sort(key=lambda r: (r[0], r[1], r[2]))
+    cam = np.array([r[0] for r in rows])
+    t = np.array([r[1] for r in rows])
+    tl = np.array([r[2] for r in rows])
+    frame = t * FPS_MULT
+    idx = np.zeros(len(rows), np.int64)
+    seen: dict = {}
+    for i, key in enumerate(zip(cam.tolist(), frame.tolist())):
+        idx[i] = seen.get(key, 0)
+        seen[key] = idx[i] + 1
+    det = {"cameras": [f"cam{c}" for c in range(4)], "cam": cam, "frame": frame, "idx": idx, "t": t,
+           "clear": np.ones(len(rows), bool)}
+    names = [s[0] for s in spec]
+    dets = {nm: np.flatnonzero(tl == k).tolist() for k, nm in enumerate(names)}
+    edges = []
+    if join:
+        for group in (["p0c0", "p0c1", "p0c2"], ["p1c0", "p1c1", "p1c2"], ["p2c0", "p2c1", "p2c2"]):
+            for a, b in zip(group, group[1:]):
+                edges.append(("link", dets[a][0], dets[b][0], 0.9))
+    st = State.create(Workspace(name, tmp_path / name), det, tl, None, edges, source={"synthetic": True})
+    kp = np.stack([r[3] for r in rows]).astype(np.float32)
+    box = np.stack([r[4] for r in rows]).astype(np.float32)
+    g = Geometry.install(st, Geometry(st, cams, box, kp, cache_dir=st.ws.cache / "positions"))
+    return Scene3D(st, g, cams, truth, {nm: k for k, nm in enumerate(names)}, dets,
+                   {k: s[2] for k, s in enumerate(spec)})
+
+
+def ident(sc: Scene3D, name: str) -> int:
+    return sc.state.identity_of(sc.tracklets[name])
+
+
+@pytest.fixture
+def sc(tmp_path):
+    s = build_scene(tmp_path)
+    yield s
+    s.geometry.close()
+
+
+# --------------------------------------------------------------------------- tests
+
+def test_positions_match_truth(sc):
+    p = sc.geometry.positions(ident(sc, "p0c0"))
+    assert isinstance(p, Positions)
+    assert p.t.tolist() == list(range(30))
+    assert p.measured.all()
+    err = np.linalg.norm(p.root - np.nanmean(sc.truth[0][p.t][:, [11, 12]], axis=1) * INCH, axis=1)
+    assert err.max() < 0.02  # metres
+    assert (p.n_views == 3).all()  # p0c3 is a separate identity
+    assert np.isfinite(p.joints).all()
+    w = sc.geometry.positions(ident(sc, "p0c0"), 10, 19)
+    assert w.t.tolist() == list(range(10, 20))
+    # a single-camera identity is never measured
+    alone = sc.geometry.positions(ident(sc, "p0c3"))
+    assert len(alone) == 30 and not alone.measured.any()
+
+
+def test_bad_pose_gives_no_rays(sc):
+    st, g = sc.state, sc.geometry
+    i = ident(sc, "p0c0")
+    assert g.positions(i).n_views[5] == 3
+    # two of the three views at t=5 report a bad pose: no longer measured there; elsewhere unchanged
+    st.reject(dets=[sc.dets["p0c0"][5], sc.dets["p0c1"][5]], reason="bad_pose", author="t")
+    p = g.positions(i)
+    assert not p.measured[5] and p.measured[[4, 6]].all()
+    assert p.dets[5, 0] == sc.dets["p0c0"][5]  # the detection keeps its slot
+
+
+def test_non_overlapping_merge_triangulates_nothing(sc):
+    st, g = sc.state, sc.geometry
+    a, b = ident(sc, "p0c0"), ident(sc, "p2c0")
+    pa, pb = g.positions(a), g.positions(b)
+    before = g.stats["triangulated"]
+    o = st.say_same([sc.dets["p0c0"][-1]], [sc.dets["p2c0"][0]], author="t")
+    assert o.status == "applied"
+    kept = st.identity_of(sc.tracklets["p0c0"])
+    p = g.positions(kept)
+    assert g.stats["triangulated"] == before
+    assert p.t.tolist() == pa.t.tolist() + pb.t.tolist()
+    np.testing.assert_array_equal(p.root, np.concatenate([pa.root, pb.root]))
+
+
+def test_cache_follows_operations_exactly(sc, tmp_path):
+    st, g = sc.state, sc.geometry
+    i = ident(sc, "p0c0")
+    g.positions(i)
+    st.say_same([sc.dets["p0c0"][0]], [sc.dets["p0c3"][0]], author="t")  # adds the fourth view over t 0..29
+    st.cut(sc.dets["p0c1"][15], author="t")  # p0c1 from t 15 on leaves the identity
+    st.reject(dets=[sc.dets["p0c2"][3]], reason="bad_pose", author="t")
+    for x in {st.identity_of(sc.tracklets[n]) for n in ("p0c0", "p0c1")}:
+        cached = g.positions(x)
+        fresh = Geometry(st, sc.cams, g.boxes, g.kp)._compute(st.tracklets_of(x))
+        np.testing.assert_array_equal(cached.t, fresh.t)
+        np.testing.assert_array_equal(cached.dets, fresh.dets)
+        np.testing.assert_allclose(cached.joints, fresh.joints, equal_nan=True)
+    p = g.positions(ident(sc, "p0c0"))
+    assert p.n_views[3] == 3 and (np.delete(p.n_views[:15], 3) == 4).all() and (p.n_views[15:] == 3).all()
+
+
+def test_check_after_merges_triangulates_nothing(sc):
+    st, g = sc.state, sc.geometry
+    p1 = ident(sc, "p1c0")
+    for name in ("p0c0", "p0c3", "p1c0"):
+        g.positions(ident(sc, name))
+    before = g.stats["triangulated"]
+    st.add_machine_edges("x", [(sc.dets["p0c0"][0], sc.dets["p0c3"][0], 0.9)])  # simultaneous: a 4-view union
+    merged = ident(sc, "p0c0")
+    c = g.seen_apart(st.tracklets_of(merged), st.tracklets_of(p1))
+    assert c and c["kind"] == "seen_apart"
+    assert g.stats["triangulated"] == before and g.stats["triangulated_torso"] > 0  # the torso of the union only
+    full = g.positions(merged)  # the union itself on first real use
+    assert (full.n_views == 4).all() and g.stats["triangulated"] > before
+    torso = g._tpos[merged]
+    np.testing.assert_array_equal(torso.root, full.root)  # the same roots, exactly
+
+
+def test_memo_on_disk(sc):
+    g = sc.geometry
+    g.warm()
+    again = Geometry(sc.state, sc.cams, g.boxes, g.kp, cache_dir=sc.state.ws.cache / "positions")
+    assert again.stats["memo_loaded"] > 0
+    again.warm()
+    assert again.stats["triangulated"] == 0
+    again.close()
+
+
+def test_seen_apart_and_registered_check(sc):
+    st, g = sc.state, sc.geometry
+    p0, p1 = st.tracklets_of(ident(sc, "p0c0")), st.tracklets_of(ident(sc, "p1c0"))
+    c = g.seen_apart(p0, p1)
+    assert c and c["kind"] == "seen_apart" and c["detail"]["instants"] == 30 and c["detail"]["distance_m"] > 1.0
+    assert g.seen_apart(p0[:1], p0[1:]) is None  # halves of one person
+    assert g.seen_apart(p0, st.tracklets_of(ident(sc, "p2c0"))) is None  # never at the same time
+    # the State runs it before merging
+    o = st.say_same([sc.dets["p0c0"][0]], [sc.dets["p1c0"][0]], author="t")
+    assert o.status == "conflict" and o.conflict["kind"] == "seen_apart"
+    o = st.add_machine_edges("x", [(sc.dets["p0c0"][0], sc.dets["p1c0"][0], 0.5)])
+    assert o.changes["skipped"][0][3] == "seen_apart"
+    o = st.say_same([sc.dets["p0c0"][0]], [sc.dets["p1c0"][0]], author="t", force=True)
+    assert o.status == "applied"
+    st.verify()
+
+
+def test_two_poses_in_one_view_and_double_detection(tmp_path):
+    # one camera: q (p1 seen again by cam 0, shifted 500 px: another object) and d (a double detection of p0)
+    extra = [("q", 0, 1, 0, 29, 500.0), ("d", 0, 0, 5, 20, 1.0)]
+    s = build_scene(tmp_path, extra=extra)
+    st, g = s.state, s.geometry
+    p0 = st.tracklets_of(ident(s, "p0c0"))
+    c = g.seen_apart([s.tracklets["q"]], [s.tracklets["p1c1"]])
+    assert c is None  # different cameras, no 3D for q: unknown
+    c = g.seen_apart([s.tracklets["q"]], st.tracklets_of(ident(s, "p1c0")))
+    assert c and c["kind"] == "two_poses" and c["detail"]["camera"] == "cam0"
+    assert g.seen_apart([s.tracklets["d"]], p0) is None  # a double detection is no evidence of two objects
+    s.geometry.close()
+
+
+def test_where_and_reach(sc):
+    g = sc.geometry
+    a, b, c = ident(sc, "p0c0"), ident(sc, "p2c0"), ident(sc, "p1c0")
+    t, xyz = g.where(a, 100)
+    assert t == 29 and abs(xyz[0] - (-60 + 58) * INCH) < 0.02
+    r = g.reach(a, b)
+    assert r["order"] == "a_then_b" and r["gap_s"] == pytest.approx(0.3) and r["reachable"]
+    assert r["distance_m"] == pytest.approx(6 * INCH, abs=0.02)  # medians of the last / first 3 measured
+    assert g.reach(b, a)["order"] == "b_then_a"
+    assert g.reach(a, c)["order"] == "overlap"
+    assert g.reach(a, ident(sc, "p0c3"))["reachable"] is None
+
+
+def test_check_without_geometry_is_silent(tmp_path):
+    from synthetic import make_tiny
+    from de2 import geometry3d
+
+    st, dets = make_tiny(tmp_path, [(0, 0, 10), (1, 0, 10)])
+    assert geometry3d.check(st, [0], [1]) is None  # no calibration in source.json: no geometric evidence
+
+
+# --------------------------------------------------------------------------- real workspace (skipped when absent)
+
+# A real imported workspace ONLY when named explicitly (a scratch import: these tests write its cache/ folder; never
+# point it at the owner's workspaces under C:\data_engine_data\_next).
+REAL = Path(os.environ.get("DE2_REAL_WORKSPACE", r"Z:\no-real-workspace-given"))
+
+
+@pytest.mark.skipif(not (REAL / "state.sqlite3").is_file(), reason="no imported real workspace")
+def test_real_workspace_seen_apart_is_fast():
+    st = State.open(Workspace(REAL.name, REAL))
+    g = Geometry.of(st)
+    ids = [r["id"] for r in st.identities(min_clear=200)][:6]
+    for i in ids:
+        g.positions(i)
+    times = []
+    for a in ids:
+        for b in ids:
+            if a < b:
+                t = time.perf_counter()
+                g.seen_apart(st.tracklets_of(a), st.tracklets_of(b))
+                times.append(time.perf_counter() - t)
+    assert np.median(times) < 0.1

@@ -1,0 +1,47 @@
+// Log: the evidence log, newest first, with Undo (= retract) after a confirmation (docs/REDESIGN.md sections 4, 5).
+// API: GET /api/r/{dataset}/log?limit=&offset=&author=&kind=
+//      -> {entries: [{id, ts, author, source, kind, status, imported, human, summary: {code, values}, dets, target,
+//          undo}], total, authors}
+//      POST /api/r/{dataset}/retract {evidence} -> {outcome, summary}
+import { api, h, recordingPath } from '../api.js';
+import { t } from '../i18n.js';
+import { fill, logRow } from './person.js';
+
+const PAGE = 50;
+const KINDS = ['same', 'different', 'cut', 'reject', 'retract'];
+
+export async function render(main, context) {
+  const view = { offset: 0, author: '', kind: '' };
+  const root = h('div', { class: 'log-page' });
+  main.append(root);
+
+  async function paint() {
+    const query = new URLSearchParams({ limit: String(PAGE), offset: String(view.offset) });
+    if (view.author) query.set('author', view.author);
+    if (view.kind) query.set('kind', view.kind);
+    const data = await api(recordingPath(context.recording, `/log?${query}`));
+    const author = h('select', {}, h('option', { value: '' }, t('log.everyone')),
+      data.authors.map((a) => h('option', { value: a, selected: a === view.author }, a)));
+    author.addEventListener('change', () => { view.author = author.value; view.offset = 0; paint(); });
+    const kind = h('select', {}, h('option', { value: '' }, t('log.all_kinds')),
+      KINDS.map((k) => h('option', { value: k, selected: k === view.kind }, t(`kind.${k}`))));
+    kind.addEventListener('change', () => { view.kind = kind.value; view.offset = 0; paint(); });
+    const last = Math.min(data.total, view.offset + data.entries.length);
+    const y = window.scrollY;
+    fill(root, 
+      h('h1', {}, t('nav.log')),
+      h('p', {}, t('log.intro_now')),
+      h('div', { class: 'controls' },
+        h('label', { class: 'field inline' }, h('span', {}, t('log.author')), author),
+        h('label', { class: 'field inline' }, h('span', {}, t('log.kind')), kind)),
+      h('p', { class: 'muted' }, t('log.range', { from: data.total ? view.offset + 1 : 0, to: last, count: data.total })),
+      data.entries.length ? h('ul', { class: 'log' }, data.entries.map((item) => logRow(context, item, paint)))
+        : h('p', {}, t('log.empty')),
+      h('div', { class: 'actions' },
+        view.offset > 0 ? h('button', { type: 'button', class: 'button', onclick: () => { view.offset = Math.max(0, view.offset - PAGE); paint(); window.scrollTo(0, 0); } }, t('log.newer')) : null,
+        last < data.total ? h('button', { type: 'button', class: 'button', onclick: () => { view.offset += PAGE; paint(); window.scrollTo(0, 0); } }, t('log.older')) : null));
+    window.scrollTo(0, y);
+  }
+
+  await paint();
+}

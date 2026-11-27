@@ -1,0 +1,133 @@
+// The page shell: header (recording, progress, language, user), section tabs, and a client-side router.
+// Each page is a module in pages/ that exports render(main, context); context = {recording, params, user, dev, navigate}.
+import { LANGUAGES, browserLanguage, language, loadCatalog, setLanguage, t, translate } from './i18n.js';
+import { api, h } from './api.js';
+import './crop.js';
+
+const context = { user: null, dev: false };
+
+const page = (name) => () => import(`./pages/${name}.js`);
+const ROUTES = [
+  { pattern: /^\/$/, load: page('recordings') },
+  { pattern: /^\/help$/, load: page('help') },
+  { pattern: /^\/r\/([^/]+)\/?$/, redirect: (recording) => `/r/${recording}/work` },
+  { pattern: /^\/r\/([^/]+)\/work$/, load: page('work'), tab: 'work' },
+  { pattern: /^\/r\/([^/]+)\/people$/, load: page('people'), tab: 'people' },
+  { pattern: /^\/r\/([^/]+)\/people\/(\d+)$/, load: page('person'), tab: 'people' },
+  { pattern: /^\/r\/([^/]+)\/log$/, load: page('log'), tab: 'log' },
+  { pattern: /^\/r\/([^/]+)\/admin$/, load: page('admin'), tab: 'admin' },
+  { pattern: /^\/r\/([^/]+)\/publish$/, load: page('publish'), tab: 'publish' },
+  { pattern: /^\/r\/([^/]+)\/help$/, load: page('help'), tab: 'help' },
+];
+const TABS = ['work', 'people', 'log', 'help'];
+
+export function navigate(path, { replace = false } = {}) {
+  if (replace) history.replaceState(null, '', path);
+  else history.pushState(null, '', path);
+  route().then(() => document.getElementById('main').focus({ preventScroll: true }));
+}
+
+function languageSwitch() {
+  const select = h('select', { id: 'language', 'aria-label': t('lang.label') },
+    LANGUAGES.map((code) => h('option', { value: code, selected: code === language() }, t(`lang.${code}`))));
+  select.addEventListener('change', async () => {
+    setLanguage(select.value);
+    if (!context.dev) {
+      try {
+        const answer = await api('/api/me', { method: 'POST', body: { language: select.value } });
+        context.user = answer.user;
+      } catch (_) { /* the toast said why; the page still switches */ }
+    }
+    route();
+    document.getElementById('language')?.focus();
+  });
+  return h('label', { class: 'language' }, select);
+}
+
+function header(recording, tab) {
+  const user = context.user;
+  const left = [h('a', { class: 'brand', href: '/' }, t('app.name'))];
+  if (recording) {
+    left.push(h('span', { class: 'recording-name' }, recording));
+    // Progress: filled in from the recording's summary (api_state.progress).
+    left.push(h('span', { class: 'progress', id: 'progress', hidden: true, 'aria-label': t('header.progress') }));
+  }
+  const tabs = recording
+    ? TABS.concat(user && user.role === 'admin' ? ['admin', 'publish'] : []).map((name) => h('a', { href: `/r/${encodeURIComponent(recording)}/${name}`, 'aria-current': name === tab ? 'page' : false }, t(`nav.${name}`)))
+    : [h('a', { href: '/', 'aria-current': location.pathname === '/' ? 'page' : false }, t('nav.recordings')),
+      h('a', { href: '/help', 'aria-current': location.pathname === '/help' ? 'page' : false }, t('nav.help'))];
+  const who = context.dev
+    ? h('span', { class: 'badge warn' }, t('header.dev'))
+    : h('span', { class: 'user' }, t('header.user', { name: user.display || user.name }),
+      user.role === 'admin' ? h('span', { class: 'badge' }, t('role.admin')) : null);
+  const signOut = context.dev ? null : h('button', { type: 'button', class: 'button', onclick: async () => {
+    try { await api('/api/logout', { method: 'POST' }); } finally { location.assign('/login'); }
+  } }, t('header.signout'));
+  const bar = document.getElementById('header');
+  bar.replaceChildren(
+    h('div', { class: 'header-row' }, h('div', { class: 'header-left' }, left),
+      h('div', { class: 'header-right' }, languageSwitch(), who, signOut)),
+    h('nav', { class: 'tabs', 'aria-label': t('nav.label') }, tabs),
+  );
+  if (recording) showProgress(recording);
+}
+
+export async function showProgress(recording) {
+  let answer;
+  try {
+    answer = await api(`/api/r/${encodeURIComponent(recording)}/summary`, { quiet: true });
+  } catch (_) { return; }
+  const progress = answer.summary && answer.summary.progress;
+  const box = document.getElementById('progress');
+  if (!progress || !box) return;
+  box.textContent = t('progress.text', { share: `${(progress.share * 100).toFixed(1)}%`, count: progress.people, min: progress.min_clear })
+    + (progress.conflicts ? ` · ${t('progress.conflicts', { count: progress.conflicts })}` : '');
+  box.hidden = false;
+}
+
+export async function route() {
+  const path = location.pathname;
+  const main = document.getElementById('main');
+  for (const entry of ROUTES) {
+    const match = path.match(entry.pattern);
+    if (!match) continue;
+    const params = match.slice(1).map(decodeURIComponent);
+    if (entry.redirect) return navigate(entry.redirect(match[1]), { replace: true });
+    const recording = path.startsWith('/r/') ? params[0] : null;
+    header(recording, entry.tab);
+    const module = await entry.load();
+    main.replaceChildren();
+    document.title = recording ? `${recording} - ${t('app.name')}` : t('app.name');
+    await module.render(main, { ...context, recording, params, navigate });
+    return undefined;
+  }
+  header(null, null);
+  main.replaceChildren(h('p', {}, t('page.not_found')));
+  return undefined;
+}
+
+document.addEventListener('click', (event) => {
+  const link = event.target.closest('a[href]');
+  if (!link || link.target || event.defaultPrevented || event.button !== 0
+      || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const url = new URL(link.href, location.href);
+  if (url.hash && url.pathname === location.pathname) return; // the skip link and in-page anchors
+  if (url.origin !== location.origin || url.pathname.startsWith('/api/') || url.pathname.startsWith('/static/')) return;
+  event.preventDefault();
+  if (url.pathname + url.search !== location.pathname + location.search) navigate(url.pathname + url.search);
+});
+window.addEventListener('popstate', () => route());
+
+async function start() {
+  await loadCatalog();
+  setLanguage(browserLanguage(), false);
+  translate();
+  const me = await api('/api/me');
+  context.user = me.user;
+  context.dev = Boolean(me.dev);
+  if (me.user.language) setLanguage(me.user.language);
+  translate();
+  await route();
+}
+
+start();
