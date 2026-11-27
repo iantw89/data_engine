@@ -278,7 +278,7 @@ def test_conflict_same_anyway_forces_a_geometric_conflict(loose, monkeypatch):
     held = st.say_same(da, db, "ben")
     assert held.status == "conflict"
     q = questions.next_question(st, USER)
-    assert q["choices"] == ["switch", "mine_wrong", "same_anyway", "unsure"]
+    assert q["choices"] == ["switch", "wrong_person", "mine_wrong", "same_anyway", "unsure"]
     questions.answer(st, q["id"], {"choice": "same_anyway"}, USER)
     assert st.evidence(held.evidence_id)["status"] == "applied" and ident(st, da[0]) == ident(st, db[0])
 
@@ -425,3 +425,82 @@ def test_progress_numbers(loose):
     assert p["people"] == len(st.identities(config.PEOPLE_MIN_CLEAR)) and p["conflicts"] == 0
     assert 0 <= p["settled_share"] <= 1 and p["left"]["same"] >= 1 and "same" in p["estimates"]
     assert eng.ready and eng.status["stage"] == "done"
+
+
+def three_people(st, truth):
+    """Tracklets of three different people, each the only tracklet of a sizeable identity."""
+    out, seen = [], set()
+    for r in st.identities(config.QUESTION_MIN_CLEAR):
+        p = person_of(st, truth, r["id"])
+        if p not in seen:
+            seen.add(p)
+            out.append(st.tracklets_of(r["id"])[0])
+        if len(out) == 3:
+            return out
+    raise AssertionError("not enough people")
+
+
+def test_wrong_person_takes_the_tracklet_out_and_both_hold(loose, monkeypatch):
+    """Both answers are right because a tracklet sits in the wrong person (a machine link): taking it out lets both
+    hold. P = {A, B} by a machine link, B wrongly; the cameras see B apart from Y; "A is Y" is held back by that."""
+    st, truth, _ = loose
+    A, B, Y = three_people(st, truth)
+    da, db, dy = (list(st.dets_of(t)[:2]) for t in (A, B, Y))
+    st.add_machine_edges("link", [(da[0], db[0], 0.5)])
+
+    def apart(state, ta, tb):
+        if (B in ta and Y in tb) or (B in tb and Y in ta):
+            return {"kind": "seen_apart", "detail": {}}
+        return None
+    monkeypatch.setattr(State, "checks", [apart])
+    held = st.say_same(da, dy, "ben")
+    assert held.status == "conflict" and held.conflict["kind"] == "seen_apart"
+    q = questions.next_question(st, USER)
+    assert q["shape"] == "conflict" and q["choices"][:2] == ["switch", "wrong_person"]
+    assert B in [x["tracklet"] for x in q["tracklets"]]               # a tracklet of a person involved
+    with pytest.raises(BadAnswer):
+        questions.answer(st, q["id"], {"choice": "wrong_person", "tracklet": 10 ** 6}, USER)
+    out = questions.answer(st, q["id"], {"choice": "wrong_person", "tracklet": B}, USER)
+    assert out["summary"]["code"] == "work.summary.moved"
+    assert [n["code"] for n in out["notes"]][:2] == ["work.note.both_hold", "work.note.alone"]
+    assert st.evidence(held.evidence_id)["status"] == "applied"
+    assert st.identity_of(A) == st.identity_of(Y) != st.identity_of(B)
+    st.verify()
+
+
+def test_move_out_is_one_undoable_answer_and_names_human_links(loose):
+    st, truth, _ = loose
+    A, B, Y = three_people(st, truth)
+    da, db, dy = (list(st.dets_of(t)[:2]) for t in (A, B, Y))
+    st.add_machine_edges("link", [(da[0], db[0], 0.5)])
+    before = st.identity_of(B)
+    out = Engine.of(st).move_out(None, B, USER)
+    assert out["summary"]["code"] == "work.summary.moved" and st.identity_of(B) != st.identity_of(A)
+    assert [n["code"] for n in out["notes"]] == ["work.note.alone"]
+    questions.undo(st, out["answer"], USER)
+    assert st.identity_of(B) == st.identity_of(A) == before
+    same = st.say_same(da, dy, "ben")
+    st.say_same(dy, db, "ben")                                       # now people's answers hold B with A
+    out = Engine.of(st).move_out(None, B, USER)
+    assert out["summary"]["code"] == "work.summary.held_by_people" and out["held"]
+    assert st.identity_of(B) == st.identity_of(A)
+    st.verify()
+
+
+def test_suspects_rank_a_switch_and_both_sides(loose, monkeypatch):
+    from de2 import suspects
+    st, truth, _ = loose
+    tl, switch = next(iter(truth.switches.items()))
+    d = np.asarray(st.dets_of(tl))
+    k = int(np.flatnonzero(d == switch)[0])
+    # appearance vectors: one direction before the switch, another after
+    vec = np.zeros((st.n_det, 4), np.float32)
+    vec[:, 0] = 1
+    vec[d[k:], 0], vec[d[k:], 1] = 0, 1
+    monkeypatch.setattr(suspects, "_vecs", lambda s: (np.arange(st.n_det), vec, None))
+    other = st.tracklets_of(st.identities(1)[0]["id"])[0]
+    ranked = suspects.switch_rank(st, [other, tl], sides=([int(d[0])], [int(d[-1])]))
+    assert ranked[0]["tracklet"] == tl
+    assert ranked[0]["at"] == k
+    codes = [r["code"] for r in ranked[0]["reasons"]]
+    assert "suspect.appearance" in codes and "suspect.both_sides" in codes

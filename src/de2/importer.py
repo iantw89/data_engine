@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import os
 import shutil
 import sqlite3
@@ -465,14 +466,90 @@ def _read_constraints(db_path: Path) -> tuple[list[dict], dict[int, dict]]:
     try:
         rows = [dict(r) for r in connection.execute("SELECT * FROM constraints ORDER BY id")]
         tasks = {int(r["id"]): dict(r) for r in connection.execute(
-            "SELECT id, type, answered, answered_by FROM tasks")}
+            "SELECT id, type, answered, answered_by, payload FROM tasks")}
     finally:
         connection.close()
     return rows, tasks
 
 
+def _shown_keys(payload) -> set[str]:
+    """Every detection key a task's screen showed as an image (the ``highlight`` of its panels)."""
+    found: set[str] = set()
+
+    def walk(x, name=None):
+        if isinstance(x, dict):
+            for k, v in x.items():
+                walk(v, k)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v, name)
+        elif name == "highlight" and isinstance(x, str):
+            found.add(x)
+
+    walk(payload)
+    return found
+
+
+def _camera_frame(key) -> tuple[str, int] | None:
+    """(camera, frame) of a detection key, also of the old engine's ``yolo-unmatched:<camera>:<frame>:<idx>``."""
+    if not isinstance(key, str):
+        return None
+    try:
+        if key.startswith("yolo-unmatched:"):
+            _, camera, frame, _ = key.split(":")
+            return camera, int(frame)
+        camera, frame, _ = parse_det_key(key)
+        return camera, int(frame)
+    except ValueError:
+        return None
+
+
+def _shown_frames(keys) -> dict[str, np.ndarray]:
+    out = defaultdict(list)
+    for key in keys:
+        cf = _camera_frame(key)
+        if cf is not None:
+            out[cf[0]].append(cf[1])
+    return {camera: np.array(sorted(frames)) for camera, frames in out.items()}
+
+
+def _was_shown(key, shown: dict[str, np.ndarray]) -> bool:
+    """The detection is one a screen showed: same camera, a frame within ``IMPORT_SHOWN_FRAMES`` of a shown image's.
+    (A tolerance, not identity: the RF-DETR backfill of 2026-11-24 rewrote the constraints' keys, not the stored
+    screens, and moved some by a frame.)"""
+    cf = _camera_frame(key)
+    if cf is None or cf[0] not in shown:
+        return False
+    frames = shown[cf[0]]
+    i = int(np.searchsorted(frames, cf[1]))
+    return any(0 <= j < len(frames) and abs(int(frames[j]) - cf[1]) <= config.IMPORT_SHOWN_FRAMES for j in (i - 1, i))
+
+
+def stretches(a: list[int], b: list[int], det_t: np.ndarray, window: int) -> tuple[list[tuple[list, list]], int]:
+    """Pairs (a part, b part) of one stretch of time each: a's detections closer than ``window`` instants to each other
+    form a stretch, paired with b's detections within ``window`` of it. Returns the pairs and how many detections were
+    left without a counterpart (or without a sync instant)."""
+    timed_a = sorted((int(det_t[x]), x) for x in a if det_t[x] >= 0)
+    timed_b = [(int(det_t[x]), x) for x in b if det_t[x] >= 0]
+    groups: list[list[tuple[int, int]]] = []
+    for t, x in timed_a:
+        if groups and t - groups[-1][-1][0] <= window:
+            groups[-1].append((t, x))
+        else:
+            groups.append([(t, x)])
+    pairs, used_b = [], set()
+    for group in groups:
+        lo, hi = group[0][0] - window, group[-1][0] + window
+        near = [x for t, x in timed_b if lo <= t <= hi]
+        if near:
+            pairs.append(([x for _, x in group], near))
+            used_b.update(near)
+    used = sum(len(pa) for pa, _ in pairs) + len(used_b)
+    return pairs, len(set(a)) + len(set(b)) - used
+
+
 def translate_constraints(rows: list[dict], tasks: dict[int, dict], det_of_key, tracklet_of: np.ndarray,
-                          det_frame: np.ndarray):
+                          det_frame: np.ndarray, det_t: np.ndarray | None = None):
     """Human rows of the old constraints table -> State operations in the order given, plus notes and counts.
 
     Each operation: ``{"op", "ts" (epoch s), "author", "constraint", "kind", "seq", <op arguments>}``; ops are
@@ -483,7 +560,8 @@ def translate_constraints(rows: list[dict], tasks: dict[int, dict], det_of_key, 
     counts = {"rows": len(rows), "machine_rows": 0, "translated": Counter(), "ops": Counter(), "notes": Counter(),
               "dropped_keys": Counter(), "dropped_no_tracklet": Counter(), "skipped": Counter(),
               "inactive_replayed_then_retracted": 0,
-              "inactive_skipped": Counter(), "unknown_kind": Counter()}
+              "inactive_skipped": Counter(), "unknown_kind": Counter(), "narrowed": Counter(),
+              "narrowed_dropped_dets": Counter(), "narrowed_examples": defaultdict(list)}
     notes, statements = [], []
     by_id = {int(r["id"]): r for r in rows}
 
@@ -529,6 +607,23 @@ def translate_constraints(rows: list[dict], tasks: dict[int, dict], det_of_key, 
         if not row["active"] and superseded is None:
             counts["inactive_skipped"][kind] += 1
             continue
+        # Say no more than the person saw (see narrowing in the module docstring).
+        task = tasks.get(int(row["task_id"])) if row.get("task_id") is not None else None
+        narrowed = None
+        if task is not None and detail.get("task_type") == "detection_triage" and (
+                (kind == "different" and detail.get("image_flag") == "other_person")
+                or (kind == "not_person" and detail.get("scope") != "detection")):
+            shown = _shown_frames(_shown_keys(json.loads(task.get("payload") or "{}")))
+            side = "b" if kind == "different" else "a"
+            keys = b_keys if side == "b" else a_keys
+            kept_keys = [k for k in keys if _was_shown(k, shown)]
+            if len(kept_keys) < len(keys):
+                narrowed = {"rule": "triage_shown", "side": side, "from": len(keys), "kept": len(kept_keys),
+                            "dropped": len(keys) - len(kept_keys)}
+                if side == "b":
+                    b_keys = kept_keys
+                else:
+                    a_keys = kept_keys
         a, b = dets(a_keys, kind), dets(b_keys, kind)
         if kind in ("same", "duplicate", "different"):  # State: such a statement names detections of tracklets
             loose = [x for x in a + b if tracklet_of[x] < 0]
@@ -540,6 +635,15 @@ def translate_constraints(rows: list[dict], tasks: dict[int, dict], det_of_key, 
             if a and b:
                 force = kind == "duplicate" or bool(detail.get("despite_apart"))
                 ops.append({"op": "say_same", "a": a, "b": b, "force": force})
+        elif kind == "different" and detail.get("task_type") == "answer_conflict" and detail.get("camera")                 and det_t is not None:
+            # "this camera's images are someone else than its other cameras' images": compared stretch by stretch
+            window = int(round(config.IMPORT_STRETCH_S * config.SYNC_HZ))
+            pairs, dropped = stretches(a, b, det_t, window)
+            for pa, pb in pairs:
+                ops.append({"op": "say_different", "a": pa, "b": pb, "odd": "a"})
+            if len(pairs) != 1 or dropped:
+                narrowed = {"rule": "camera_stretches", "stretches": len(pairs), "dropped": dropped,
+                            "from": [len(a), len(b)]}
         elif kind == "different":
             if a and b:
                 ops.append({"op": "say_different", "a": a, "b": b,
@@ -575,7 +679,20 @@ def translate_constraints(rows: list[dict], tasks: dict[int, dict], det_of_key, 
         elif kind == "bad_pose":
             if a:
                 ops.append({"op": "reject", "dets": a, "tracklet": None, "reason": "bad_pose"})
+        if narrowed is not None:
+            rule = narrowed["rule"]
+            counts["narrowed"][rule] += 1
+            counts["narrowed_dropped_dets"][rule] += int(narrowed["dropped"])
+            if len(counts["narrowed_examples"][rule]) < 3:
+                counts["narrowed_examples"][rule].append({"constraint": int(row["id"]), "task": row.get("task_id"),
+                                                          **narrowed, "ops": len(ops)})
+            base["context"] = {**base["context"], "narrowed": narrowed}
         if not ops:
+            if narrowed is not None:
+                counts["skipped"]["narrowed_to_nothing"] += 1
+                notes.append({**base, "a": a_keys, "b": b_keys, "detail": detail, "active": bool(row["active"]),
+                              "why": "nothing the person saw is left after narrowing"})
+                continue
             counts["skipped"][f"{kind}_empty_side"] += 1
             continue
         counts["translated"][kind] += 1
@@ -606,8 +723,9 @@ def translate_constraints(rows: list[dict], tasks: dict[int, dict], det_of_key, 
     statements = [s for _, _, s in sorted(keyed, key=lambda x: (x[0], x[1]))]
     for seq, s in enumerate(statements):
         s["seq"] = seq
+    counts["narrowed_examples"] = dict(counts["narrowed_examples"])
     for name in ("translated", "ops", "notes", "dropped_keys", "dropped_no_tracklet", "skipped", "inactive_skipped",
-                 "unknown_kind"):
+                 "unknown_kind", "narrowed", "narrowed_dropped_dets"):
         counts[name] = dict(counts[name])
     return statements, notes, counts
 
@@ -731,7 +849,7 @@ def extract(old_workspace_dir, round: int | None = None) -> Imported:  # noqa: A
     # human statements
     mark = time.perf_counter()
     imported.statements, imported.notes, imported.counts = translate_constraints(rows, tasks, imported.det_of_key,
-                                                                               tracklet_of, det["frame"])
+                                                                               tracklet_of, det["frame"], det["t"])
     timings["statements_s"] = round_s(time.perf_counter() - mark)
     mark = time.perf_counter()
     imported.appearance = _appearance(round_dir, imported.det_of_key)
@@ -931,3 +1049,174 @@ def warm(state) -> dict:
           f"({warmed['triangulated']} instants triangulated), proposers' index {warmed['index_s']} s, "
           f"total {round_s(time.perf_counter() - mark)} s")
     return {"appearance": counts, "appearance_s": appearance_s, **warmed}
+
+
+# --------------------------------------------------------------------------- repair of an earlier import
+
+REPAIR = "import-narrow-1"  # what this repair corrects: imported statements that said more than the person saw
+REPAIR_META = "repair_import"
+
+
+def _all_evidence(state) -> list[dict]:
+    rows, offset = [], 0
+    while True:
+        page = state.log(limit=10000, offset=offset)
+        rows += page
+        offset += len(page)
+        if len(page) < 10000:
+            break
+    return sorted(rows, key=lambda r: r["id"])
+
+
+def _acted_on(state, evidence_ids: set[int], rows: list[dict], asked: list[dict]) -> list[str]:
+    """Why a person has since acted on these statements (empty: nobody has): a later human statement retracting or
+    contradicting them, a retry of one of them, or an answered conflict question about them."""
+    why = []
+    for row in rows:
+        if row["source"] != "human":
+            continue
+        payload, result = row["payload"] or {}, row["result"] or {}
+        if row["kind"] == "retract" and payload.get("target") in evidence_ids:
+            why.append(f"retracted by statement {row['id']}")
+        if set((result.get("conflict") or {}).get("evidence") or ()) & evidence_ids:
+            why.append(f"contradicted by statement {row['id']}")
+    for e in evidence_ids:
+        for retry in ((state.evidence(e) or {}).get("result") or {}).get("retries") or ():
+            why.append(f"statement {e} retried by {retry.get('author')}")
+    for row in asked:
+        if row["shape"] != "conflict" or row.get("state") in (None, "open"):
+            continue
+        about = set()
+        for number in re.findall(r"\d+", json.dumps([row.get("anchors"), row.get("evidence")])):
+            held = state.evidence(int(number))
+            if held is not None:
+                about |= {int(number)} | set(((held.get("result") or {}).get("conflict") or {}).get("evidence") or ())
+        if about & evidence_ids:
+            why.append(f"conflict question {row['id']} answered ({row.get('state')})")
+    return sorted(set(why))
+
+
+def repair_plan(state, imported: Imported) -> dict:
+    """What ``repair_import`` would do: per old constraint whose translation is now narrower, the imported statements
+    to retract and the statements to add instead (det ids of the workspace), or why it is left alone."""
+    rows = _all_evidence(state)
+    asked = state.asked_get()
+    done = json.loads(state.meta_get(REPAIR_META) or "{}").get(REPAIR, {}).get("constraints", [])
+    imported_by: dict[int, list[dict]] = defaultdict(list)
+    for row in rows:
+        context = (row["payload"] or {}).get("context") or {}
+        if row["source"] == "import:human" and row["kind"] != "retract" and "old_constraint" in context \
+                and not context.get("repair"):
+            imported_by[int(context["old_constraint"])].append(row)
+    new_by: dict[int, list[dict]] = defaultdict(list)
+    narrowed: dict[int, dict] = {}
+    for s in imported.statements:
+        if s["op"] != "retract" and s["context"].get("narrowed"):
+            new_by[s["constraint"]].append(s)
+            narrowed[s["constraint"]] = s["context"]["narrowed"]
+    for note in imported.notes:
+        if note.get("why") and note["context"].get("narrowed"):
+            narrowed[note["constraint"]] = note["context"]["narrowed"]
+
+    def remap(dets):
+        out = []
+        for d in dets or ():
+            mine = state.det_of_key(imported.key_of_det(int(d)))
+            if mine is not None and state.tracklet_of_det(mine) >= 0:
+                out.append(int(mine))
+        return out
+
+    plan = {"repair": REPAIR, "items": [], "left_alone": [], "already_done": []}
+    for cid in sorted(narrowed):
+        if cid in done:
+            plan["already_done"].append(cid)
+            continue
+        every = {int(r["id"]) for r in imported_by.get(cid, [])}
+        why = _acted_on(state, every, rows, asked) if every else []
+        if why:
+            plan["left_alone"].append({"constraint": cid, "evidence": sorted(every), "why": why})
+            continue
+        old = [r for r in imported_by.get(cid, []) if r["status"] != "retracted"]
+        if not old:
+            continue  # not imported, or withdrawn at import (a later answer superseded it)
+        ids = {int(r["id"]) for r in old}
+        adds = []
+        for s in new_by.get(cid, []):
+            t = {**s, "context": {**s["context"], "repair": REPAIR, "replaces": sorted(ids)}}
+            for name in ("a", "b"):
+                if name in t:
+                    t[name] = remap(t[name])
+            if t.get("dets") is not None:
+                t["dets"] = remap(t["dets"])
+            if t["op"] == "cut":
+                at = remap([t["at"]])
+                if not at:
+                    continue
+                t["at"] = at[0]
+            if t["op"] in ("say_same", "say_different") and (not t["a"] or not t["b"]):
+                continue
+            if t["op"] == "reject" and t.get("tracklet") is not None:
+                # the import's tracklet id; the workspace's tracklet of the same detections may have been cut since
+                t = {**t, "tracklet": None, "dets": remap(np.flatnonzero(imported.tracklet_of == s["tracklet"]))}
+            adds.append(t)
+        plan["items"].append({
+            "constraint": cid, "narrowed": narrowed[cid], "retract": sorted(ids),
+            "old": [{"id": r["id"], "kind": r["kind"], "status": r["status"],
+                     "sizes": [len((r["payload"] or {}).get(n) or ()) for n in ("a", "b", "dets")]} for r in old],
+            "add": [{"op": t["op"], "sizes": [len(t.get(n) or ()) for n in ("a", "b", "dets")], "ts": _iso(t["ts"]),
+                     "author": t["author"]} for t in adds],
+            "_statements": adds})
+    return plan
+
+
+def repair_import(dataset: str, data_root=None, dry_run: bool = False, out=print) -> dict:
+    """``python -m de2 repair-import DATASET [--dry-run]``: replace imported statements that said more than the
+    person saw by what they saw. Each replaced statement is retracted (source import:human, context naming the
+    repair) and its corrected statements are added with the original time and author; all of it is evidence, so it
+    is logged and can be undone with retract. Statements a person has acted on since are left alone and listed."""
+    from .state import State
+
+    workspace = Workspace.of(dataset, data_root)
+    state = State.open(workspace)
+    source = workspace.source()
+    imported = extract(Path(source["old_workspace"]), int(source["round"]["number"]))
+    plan = repair_plan(state, imported)
+    for item in plan["items"]:
+        old = ", ".join(f"{n} x {what}" if n > 1 else what for what, n in Counter(
+            "{} {} {}".format(o["kind"], o["status"], "x".join(map(str, o["sizes"]))) for o in item["old"]).items())
+        add = ", ".join(f"{n} x {what}" if n > 1 else what for what, n in Counter(
+            "{} {}".format(a["op"], "x".join(map(str, a["sizes"]))) for a in item["add"]).items()) or "nothing"
+        out(f"constraint {item['constraint']} ({item['narrowed']['rule']}): retract {item['retract']} ({old}); "
+            f"add {add}")
+    for item in plan["left_alone"]:
+        out(f"constraint {item['constraint']}: left alone ({'; '.join(item['why'])})")
+    out(f"{len(plan['items'])} to repair, {len(plan['left_alone'])} left alone, {len(plan['already_done'])} repaired "
+        "before" + (" (dry run: nothing written)" if dry_run else ""))
+    report = {"repair": REPAIR, "dry_run": dry_run,
+              "items": [{k: v for k, v in i.items() if k != "_statements"} for i in plan["items"]],
+              "left_alone": plan["left_alone"], "already_done": plan["already_done"]}
+    if dry_run:
+        return report
+    now = _iso(time.time())
+    results = []
+    with state.lock:
+        for item in plan["items"]:
+            outcomes = []
+            for e in item["retract"]:
+                o = state.retract(e, author="repair-import", source="import:human", ts=now,
+                                  context={"repair": REPAIR, "old_constraint": item["constraint"]})
+                outcomes.append(["retract", e, o.evidence_id, o.status])
+            trace: list = []
+            replay_statements(state, item["_statements"], trace)
+            outcomes += [[s["op"], None, o.evidence_id, o.status] for s, o in trace]
+            results.append({"constraint": item["constraint"], "outcomes": outcomes})
+        done = json.loads(state.meta_get(REPAIR_META) or "{}")
+        entry = done.setdefault(REPAIR, {"constraints": [], "runs": []})
+        entry["constraints"] = sorted(set(entry["constraints"]) | {i["constraint"] for i in plan["items"]})
+        entry["runs"].append({"ts": now, "repaired": len(plan["items"])})
+        state.meta_set(REPAIR_META, json.dumps(done))
+    state.verify()
+    report.update(results=results, verify="ok")
+    out(f"repaired {len(results)}: {dict(Counter(o[3] for r in results for o in r['outcomes']))}; "
+        f"open conflicts {len(state.conflicts())}; verify ok")
+    return report

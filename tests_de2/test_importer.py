@@ -88,11 +88,13 @@ def _constraints(path: Path) -> None:
     db = Database(path)
     c = db.connection
     c.execute("PRAGMA foreign_keys=OFF")  # superseded_by names a later row
-    tasks =[(1, "reidentify", 100.0, "ana"), (2, "reidentify", 50.0, "bo")]
-    for task_id, kind, answered, who in tasks:
+    shown = json.dumps({"reference": {"panels": [{"highlight": ["cam-b/0/0"]}]}})  # what the triage screen showed
+    tasks = [(1, "reidentify", 100.0, "ana", "{}"), (2, "reidentify", 50.0, "bo", "{}"),
+             (3, "detection_triage", 850.0, "di", shown)]
+    for task_id, kind, answered, who, payload in tasks:
         c.execute("INSERT INTO tasks(id, type, status, priority, round, subject, payload, answer, answered_by, created, "
-                  "answered) VALUES (?, ?, 'applied', 0, 0, ?, '{}', '{}', ?, 0, ?)", (task_id, kind, f"s{task_id}", who,
-                                                                                     answered))
+                  "answered) VALUES (?, ?, 'applied', 0, 0, ?, ?, '{}', ?, 0, ?)", (task_id, kind, f"s{task_id}", payload,
+                                                                                   who, answered))
     rows = [  # id, kind, a, b, source, task, detail, created, active, superseded_by
         (1, "same", ["cam-a/0/0"], ["cam-b/0/0"], "human", 1, {"task_type": "reidentify"}, 500, 1, None),
         (2, "different", ["cam-a/1/1"], ["cam-a/1/0"], "human", 2, {"image_flag": "other_person"}, 600, 1, None),
@@ -111,6 +113,11 @@ def _constraints(path: Path) -> None:
         (15, "undeterminable", ["cam-a/0/0"], [], "machine:triage_rule:v1", None, {}, 820, 1, None),
         (16, "duplicate", ["cam-b/5/0"], ["cam-b/5/1"], "human", None, {}, 830, 1, None),  # b: in no tracklet
         (17, "split", ["cam-b/2/0"], ["cam-b/3/0"], "human", None, {}, 840, 1, None),  # a break inside one tracklet
+        # "someone else" flags of a triage: b holds the whole reference, only cam-b/0/0 (and frames near it) was shown
+        (18, "different", ["cam-a/0/1"], ["cam-b/0/0", "cam-b/4/0"], "human", 3,
+         {"task_type": "detection_triage", "image_flag": "other_person"}, 850, 1, None),
+        (19, "different", ["cam-a/1/1"], ["cam-b/1/0", "cam-b/4/0"], "human", 3,
+         {"task_type": "detection_triage", "image_flag": "other_person"}, 851, 1, None),
     ]
     for row_id, kind, a, b, source, task, detail, created, active, by in rows:
         c.execute("INSERT INTO constraints(id, kind, a, b, source, task_id, detail, round, created, active, superseded_by) "
@@ -315,3 +322,89 @@ def test_golden_load(tmp_path):
 
     report = importer.load(importer.extract(GOLDEN), Workspace(GOLDEN.name, tmp_path / GOLDEN.name))
     assert report["verify"] == "ok"
+
+
+
+# --------------------------------------------------------------------------- saying no more than the person saw
+
+def test_triage_flag_narrowed_to_what_was_shown(fake):
+    by = {}
+    for op in fake.statements:
+        by.setdefault(op["constraint"], []).append(op)
+    k = lambda name: key(fake, name)  # noqa: E731
+    assert by[18][0]["b"] == [k("cam-b/0/0")] and by[18][0]["context"]["narrowed"]["rule"] == "triage_shown"
+    assert by[19][0]["b"] == [k("cam-b/1/0")]  # a frame next to a shown one counts as shown (backfill tolerance)
+    assert fake.counts["narrowed"] == {"triage_shown": 2}
+
+
+def test_camera_verdict_paired_by_stretch():
+    t = np.array([0, 10, 3000, 3010, 5, 2990, 1500, 4000])  # dets 0-3: the camera's; 4-7: its other cameras'
+    pairs, dropped = importer.stretches([0, 1, 2, 3], [4, 5, 6, 7], t, 50)
+    assert pairs == [([0, 1], [4]), ([2, 3], [5])]
+    assert dropped == 2  # 1500 and 4000: nothing of the camera's near them
+    pairs, dropped = importer.stretches([0], [6], t, 50)
+    assert pairs == [] and dropped == 2
+
+
+def _broad_import(tmp_path, monkeypatch):
+    """A workspace imported the way the first importer did (no narrowing), from the fake old workspace."""
+    from de2.workspace import Workspace
+
+    old = build_old_workspace(tmp_path / "fake_old")
+    with monkeypatch.context() as m:
+        m.setattr(importer, "_was_shown", lambda key, shown: True)
+        imported = importer.extract(old)
+    assert not imported.counts["narrowed"]
+    workspace = Workspace("fake_old", tmp_path / "next" / "fake_old")
+    importer.load(imported, workspace)
+    return workspace
+
+
+def _of_constraint(state, cid):
+    return [r for r in state.log(limit=1000) if r["source"] == "import:human" and r["kind"] != "retract"
+            and ((r["payload"] or {}).get("context") or {}).get("old_constraint") == cid
+            and not r["payload"]["context"].get("repair")]
+
+
+def test_repair_import(tmp_path, monkeypatch):
+    from de2.state import State
+
+    workspace = _broad_import(tmp_path, monkeypatch)
+    state = State.open(workspace)
+    assert len(_of_constraint(state, 18)[0]["payload"]["b"]) == 2
+    old18 = _of_constraint(state, 18)[0]["id"]
+    before = len(state.log(limit=1000))
+    lines = []
+    dry = importer.repair_import("fake_old", data_root=tmp_path / "next", dry_run=True, out=lines.append)
+    assert [i["constraint"] for i in dry["items"]] == [18, 19] and dry["left_alone"] == []
+    assert len(state.log(limit=1000)) == before  # the dry run wrote nothing
+    assert any(line.startswith("constraint 18 (triage_shown): retract") for line in lines)
+    report = importer.repair_import("fake_old", data_root=tmp_path / "next", out=lines.append)
+    assert report["verify"] == "ok"
+    assert state.evidence(old18)["status"] == "retracted"
+    added = [r for r in state.log(limit=1000) if r["kind"] == "different"
+             and r["payload"]["context"].get("repair") and r["payload"]["context"]["old_constraint"] == 18]
+    assert len(added) == 1 and added[0]["payload"]["b"] == [state.det_of_key("cam-b/0/0")]
+    assert added[0]["author"] == "di" and added[0]["source"] == "import:human" and added[0]["ts"].startswith("1970")
+    assert added[0]["payload"]["context"]["replaces"] == [old18]
+    again = importer.repair_import("fake_old", data_root=tmp_path / "next", dry_run=True, out=lines.append)
+    assert again["items"] == [] and again["already_done"] == [18, 19]
+    # undoable: retracting the repair's retract restores the statement it replaced
+    retract = next(r for r in state.log(limit=1000) if r["kind"] == "retract" and r["payload"]["target"] == old18)
+    state.retract(retract["id"], author="owner", source="human")
+    assert state.evidence(old18)["status"] != "retracted"
+    state.verify()
+    state.close()
+
+
+def test_repair_leaves_statements_people_acted_on(tmp_path, monkeypatch):
+    from de2.state import State
+
+    workspace = _broad_import(tmp_path, monkeypatch)
+    state = State.open(workspace)
+    state.retract(_of_constraint(state, 19)[0]["id"], author="owner", source="human")  # the owner withdrew it himself
+    plan = importer.repair_import("fake_old", data_root=tmp_path / "next", dry_run=True, out=lambda *_: None)
+    assert [i["constraint"] for i in plan["items"]] == [18]
+    assert [i["constraint"] for i in plan["left_alone"]] == [19]
+    assert plan["left_alone"][0]["why"][0].startswith("retracted by statement")
+    state.close()

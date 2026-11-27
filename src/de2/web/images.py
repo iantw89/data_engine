@@ -18,6 +18,7 @@ import os
 import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,6 +41,9 @@ MEMORY_ITEMS = 1024        # rendered JPEGs kept in memory, all recordings toget
 FRAME_CACHE = 16           # decoded frames kept per recording (a 2048x1536 frame is 9 MB)
 READERS = 32               # open video readers per recording (4 lanes per file)
 TABLE_RECHECK_S = 2.0      # how often det.npz's modification time is looked at
+RUN_GAP_FRAMES = 30        # a batch's frames this close decode forward on one reader; farther ones are a new run
+BATCH_THREADS = 6          # runs of a batch rendered side by side
+READER_SPAN = 300          # frames of a file sharing one reader (lane): far-apart requests do not wait on each other
 
 
 @dataclass
@@ -70,6 +74,23 @@ class _Frames(FrameSource):
     def __init__(self, dataset: Dataset, old_index: Path, own_index: Path):
         super().__init__(dataset, own_index, readers=READERS, cache_frames=FRAME_CACHE)
         self.old_index = Path(old_index)
+
+    def read(self, camera: str, frame: int) -> np.ndarray:
+        """As FrameSource.read, but frames more than READER_SPAN apart use different readers (of READERS), so that
+        requests far apart in one file decode side by side instead of seeking one reader back and forth."""
+        key = (camera, int(frame))
+        with self._lock:
+            cached = self._frames.get(key)
+            if cached is not None:
+                self._frames.move_to_end(key)
+                return cached
+        path, local = self.dataset.cameras[camera].locate(int(frame))
+        image = self._reader(path, lane=(local // READER_SPAN) % (READERS // 2)).read(local)
+        with self._lock:
+            self._frames[key] = image
+            while len(self._frames) > self._max_frames:
+                self._frames.popitem(last=False)
+        return image
 
     def _times(self, path: str) -> np.ndarray:
         old = index_cache_path(path, self.old_index)
@@ -323,13 +344,30 @@ class Images:
             camera, frame, _ = self._where(dataset, det)
             todo.append((camera, frame, det, key, disk, w, p))
         todo.sort(key=lambda x: (x[0], x[1]))
-        failed = 0
-        for camera, frame, det, key, disk, w, p in todo:
-            try:
-                self._cached(key, lambda: render_crop(self.source(dataset).image(camera, frame),
-                                                      *self._lookup(dataset, det), w, skeleton, p), disk)
-            except AppError:
-                failed += 1
+        # runs of nearby frames decode forward on one reader; runs far apart (a coarse strip over minutes) each need
+        # a seek, so they go side by side on separate readers (_Frames.read gives far-apart frames their own reader)
+        runs: list[list] = []
+        for item in todo:
+            if runs and runs[-1][-1][0] == item[0] and item[1] - runs[-1][-1][1] <= RUN_GAP_FRAMES:
+                runs[-1].append(item)
+            else:
+                runs.append([item])
+
+        def render(run) -> int:
+            bad = 0
+            for camera, frame, det, key, disk, w, p in run:
+                try:
+                    self._cached(key, lambda: render_crop(self.source(dataset).image(camera, frame),
+                                                          *self._lookup(dataset, det), w, skeleton, p), disk)
+                except AppError:
+                    bad += 1
+            return bad
+
+        if len(runs) <= 1:
+            failed = sum(render(r) for r in runs)
+        else:
+            with ThreadPoolExecutor(min(BATCH_THREADS, len(runs))) as pool:
+                failed = sum(pool.map(render, runs))
         return {"rendered": len(todo) - failed, "cached": cached, "failed": failed}
 
     def room(self, dataset: str, det: int, width: int, skeleton: bool) -> bytes:

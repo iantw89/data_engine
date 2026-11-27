@@ -102,6 +102,13 @@ IMPORT_ASSOC_CAP_INSTANTS = 50  # common instants at which an import:assoc edge 
 IMPORT_ASSOC_GAP_SCORE = 0.5 / IMPORT_ASSOC_CAP_INSTANTS  # tracklets of one old component that never overlap
 IMPORT_LINK_SCORE = 0.5  # import:link, between the components of one old linked track
 IMPORT_COPY_MAX_BYTES = 200 * 1024 * 1024  # larger old derived files are referenced by path, not copied
+# An old "this camera's images are someone else than its other cameras' images" verdict is kept only between images
+# of one stretch of time: a camera's images closer than this to each other form a stretch, and are paired with the
+# other cameras' images within this of the stretch. Images with no counterpart within it are not translated.
+IMPORT_STRETCH_S = 5.0
+# A detection counts as shown on an old screen when a shown image is of its camera within this many frames (the
+# 2026-11-24 detector backfill rewrote constraint keys, not stored screens, moving some by a frame).
+IMPORT_SHOWN_FRAMES = 2
 
 # ---------------------------------------------------------------------------------------------------------------
 # questions.py (section 8; appended by the questions builder, 2026-11-26). Leverage of a question =
@@ -258,3 +265,17 @@ EMBED_GPU_MEM_GB = 6
 EMBED_MAX_GPU_GB = 8
 EMBED_RANK_DIM = 256
 EMBED_PCA_SAMPLE = 200_000
+
+# suspects.py (Work page, "both are right": which tracklet to look at first). A switch inside a tracklet: the best
+# split of its appearance vectors, each side >= SUSPECT_MIN_SIDE vectors, is named when 1 - cosine >= _APPEARANCE_SHOWN;
+# a box jump between consecutive detections (centre shift in box heights + |log height ratio|) when >= _JUMP_SHOWN.
+# A tracklet in the wrong person: named when its identity's pose (measured without it) agrees at < _ATTACH_SHOWN of
+# the compared instants. Named by both statements' sides adds SUSPECT_BOTH_SIDES to the score.
+SUSPECT_MIN_SIDE = 3
+SUSPECT_APPEARANCE_SHOWN = 0.15
+SUSPECT_JUMP_SHOWN = 0.8
+SUSPECT_JUMP_WEIGHT = 0.5
+SUSPECT_ATTACH_SHOWN = 0.5
+SUSPECT_BOTH_SIDES = 0.5
+# Work page splitter: crops per strip (coarse over the whole tracklet, then each zoom step).
+SPLIT_STRIP_CROPS = 24

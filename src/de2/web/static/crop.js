@@ -4,6 +4,7 @@
 //   and following the `det` attribute (stepping along a tracklet moves it);
 // * room view: ▣ on the image (or key C for every image on the page) switches between the crop and the whole camera
 //   frame with this detection's box highlighted and the frame's other detections drawn faintly (GET .../room);
+// * poses: key K (or setSkeleton) draws the keypoints on every image, dialogs included;
 // * magnifier: key L turns on a lens that follows the pointer at the video's own resolution;
 // * click (or Enter / Space) enlarges it in a dialog with the same switches; Escape closes it.
 // An image that cannot be had shows a short text instead (the server answers 404, never a fake image).
@@ -12,7 +13,7 @@ import { recordingPath } from './api.js';
 
 const LARGE = 1024;
 const LENS_SIZE = 240;
-const state = { room: false, lens: false };
+const state = { room: false, lens: false, skeleton: false };
 const listeners = new Set();
 
 export function cropSource(recording, det, width, skeleton, room = false) {
@@ -47,6 +48,8 @@ function changed() {
 
 export function setRoomAll(value) { state.room = Boolean(value); changed(); }
 export function setLens(value) { state.lens = Boolean(value); changed(); }
+export function skeletonOn() { return state.skeleton; }
+export function setSkeleton(value) { state.skeleton = Boolean(value); changed(); }
 
 // ------------------------------------------------------------------ captions, fetched in batches
 const captions = new Map(); // `${recording}/${det}` -> {camera, t, frame} | Promise
@@ -162,11 +165,11 @@ function enlarge(crop) {
   const image = box.querySelector('img');
   const skeleton = box.querySelector('.skeleton-toggle input');
   const room = box.querySelector('.room-toggle input');
-  box.querySelector('.skeleton-toggle').hidden = !crop.hasAttribute('toggle');
+  box.querySelector('.skeleton-toggle').hidden = false;
   box.querySelector('.skeleton-toggle span').textContent = t('crop.skeleton');
   box.querySelector('.room-toggle span').textContent = t('crop.room');
   box.querySelector('.crop-close').textContent = t('crop.close');
-  skeleton.checked = crop.hasAttribute('skeleton');
+  skeleton.checked = crop.hasAttribute('skeleton') || state.skeleton;
   room.checked = crop.inRoom;
   const show = () => {
     image.src = cropSource(crop.recording, crop.det, room.checked ? 2048 : LARGE, skeleton.checked, room.checked);
@@ -201,7 +204,7 @@ class Crop extends HTMLElement {
     const width = Number(this.getAttribute('w') || 192);
     const room = this.inRoom;
     const shownWidth = room ? Math.min(640, Math.max(2 * width, 320)) : width;
-    const skeleton = this.hasAttribute('skeleton');
+    const skeleton = this.hasAttribute('skeleton') || state.skeleton;
     const frame = document.createElement('div');
     frame.className = `crop-frame${room ? ' room' : ''}`;
     const button = document.createElement('button');
@@ -263,4 +266,5 @@ document.addEventListener('keydown', (event) => {
   const key = (event.key || '').toLowerCase();
   if (key === 'c') { event.preventDefault(); setRoomAll(!state.room); }
   else if (key === 'l') { event.preventDefault(); setLens(!state.lens); }
+  else if (key === 'k') { event.preventDefault(); setSkeleton(!state.skeleton); }
 });

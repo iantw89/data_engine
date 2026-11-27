@@ -391,10 +391,28 @@ export async function render(main, context) {
   }
 
   const ops = {
-    notThis(tracklet) {
-      const rest = otherReps(tracklet);
-      if (!rest.length) return;
-      runEdit(context, 'say-different', { a: tracklet.samples.map((s) => s.det), b: rest, odd: 'a' }, after);
+    // "Not this person": the same action and words as the Work page's "this tracklet is in the wrong person"
+    // (POST work/move-out: detach it, then the machine may attach it elsewhere; held by people's answers only, it says so)
+    async notThis(tracklet) {
+      if (!otherReps(tracklet).length) return;
+      let reply;
+      try {
+        reply = await api(recordingPath(context.recording, '/work/move-out'), { method: 'POST', body: { tracklet: tracklet.id } });
+      } catch (_) { return; }
+      const text = [summaryText(reply.summary), ...(reply.notes || []).map(summaryText)].join(' ');
+      const item = h('div', { class: 'toast' }, h('span', {}, text));
+      if (reply.answer) {
+        item.append(h('button', { type: 'button', class: 'button small', onclick: async () => {
+          item.remove();
+          try { await api(recordingPath(context.recording, '/work/undo'), { method: 'POST', body: { answer: reply.answer } }); } catch (_) { return; }
+          await after(null);
+        } }, t('edit.undo')));
+      }
+      document.getElementById('toasts').append(item);
+      setTimeout(() => item.remove(), 12000);
+      if ((reply.held || []).length) dialog(t('work.held_by', { count: reply.held.length }), h('ul', { class: 'statements' }, reply.held.map((e) => statementCard(context, e))));
+      showProgress(context.recording);
+      await after(null);
     },
     notObjectTracklet(tracklet) { runEdit(context, 'reject', { tracklet: tracklet.id, reason: 'not_object' }, after); },
     split(tracklet, det) { openStrip(context, tracklet.id, det, after); },
@@ -513,7 +531,7 @@ export async function render(main, context) {
       h('div', { class: 'person-head' },
         h('h1', {}, personName(p), p.label ? h('span', { class: 'muted' }, ` (${t('identity.person', { n: String(p.id) })})`) : null),
         h('div', { class: 'actions' },
-          action('🔗', t('edit.same_as'), 'J', ops.join),
+          action('🔗', t('edit.same_as'), 'J', () => ops.join()), // not ops.join itself: it would get the click event as its query
           action('✎', t('edit.rename'), 'R', ops.rename))),
       h('p', { class: 'facts' },
         h('span', {}, t('people.detections', { count: p.n })),

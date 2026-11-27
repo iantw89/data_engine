@@ -14,14 +14,13 @@
 import { api, ApiError, h, recordingPath, toast } from '../api.js';
 import { t } from '../i18n.js';
 import { showProgress } from '../app.js';
-import { lensOn, onViewChange, roomAll, setLens, setRoomAll, warmCrops } from '../crop.js';
+import { clockText, lensOn, onViewChange, roomAll, setLens, setRoomAll, setSkeleton, skeletonOn, warmCrops } from '../crop.js';
 import { clock, fill, personName, summaryText } from './person.js';
 
 const COACH_KEY = 'de2.work.coach.done';
 const STEP = 5; // detections per "a little earlier / later"
 const FLAG_NAMES = ['someone_else', 'not_object', 'mixed', 'bad_pose'];
-const STRIP_N = 30;
-const OVERVIEW_N = 14; // the whole tracklet, spread: click one to look closer there
+const SPLIT_N = 24; // crops per strip step (config.SPLIT_STRIP_CROPS)
 const TILE_W = 160;
 const REF_W = 176;
 
@@ -55,7 +54,7 @@ export async function render(main, context) {
     result, sentence, howto, body, will, buttons, details);
   root.append(top, question);
 
-  const view = { skeleton: false, q: null, choices: {}, flags: {}, starts: new Set(), oneCamera: false, busy: false,
+  const view = { q: null, choices: {}, flags: {}, starts: new Set(), oneCamera: false, busy: false,
     lastAnswer: null, poll: null, progress: null };
 
   // ------------------------------------------------------------------ the top line
@@ -72,7 +71,7 @@ export async function render(main, context) {
   function paintTop(p) {
     fill(top, progressLine(p),
       h('div', { class: 'actions' },
-        h('label', { class: 'crop-toggle' }, h('input', { type: 'checkbox', checked: view.skeleton, onchange: (e) => { view.skeleton = e.target.checked; paint(); } }),
+        h('label', { class: 'crop-toggle' }, h('input', { type: 'checkbox', checked: skeletonOn(), onchange: (e) => setSkeleton(e.target.checked) }),
           ' ', t('work.show_poses'), ' ', key('K')),
         h('button', { type: 'button', class: `button${roomAll() ? ' primary' : ''}`, 'aria-pressed': String(roomAll()), onclick: () => setRoomAll(!roomAll()) },
           t('work.room_all'), ' ', key('C')),
@@ -87,7 +86,7 @@ export async function render(main, context) {
   // marked on the tile (with × to take them back), listed in the line above the buttons, and sent with the answer.
   function tile(det, { width = TILE_W, side = null, onpick = null, picked = false, label = null } = {}) {
     let shown = det;
-    const image = h('de-crop', { recording: context.recording, det: String(det), w: String(width), toggle: true, skeleton: view.skeleton });
+    const image = h('de-crop', { recording: context.recording, det: String(det), w: String(width), toggle: true });
     const badge = h('span', { class: 'badge warn tile-flag' });
     function showFlag() {
       const f = view.flags[shown];
@@ -96,12 +95,17 @@ export async function render(main, context) {
         onclick: () => { delete view.flags[shown]; showFlag(); describe(); } }, '×')] : null);
     }
     // a conflict is answered by its own choices: there an image can only open the split strip
-    const names = view.q && view.q.shape === 'conflict' ? ['someone_else'] : FLAG_NAMES;
+    const names = view.q && view.q.shape === 'conflict' ? ['someone_else']
+      : view.q && view.q.shape === 'same' ? ['someone_else', 'wrong_person', ...FLAG_NAMES.slice(1)] : FLAG_NAMES;
     const menu = h('div', { class: 'tile-menu', hidden: true }, names.map((f) => h('button', {
       type: 'button', class: 'button small', onclick: () => {
         menu.hidden = true;
         if (f === 'someone_else') {
           splitOverlay({ focus: shown, mode: 'flag' });
+          return;
+        }
+        if (f === 'wrong_person') {
+          moveOut(shown);
           return;
         }
         if (view.flags[shown] === f) delete view.flags[shown]; else view.flags[shown] = f;
@@ -130,70 +134,31 @@ export async function render(main, context) {
     return cell;
   }
 
-  // ------------------------------------------------------------------ the split strip (on this screen, at once)
-  // mode 'flag': a crop flagged "someone else" -> POST work/split; 'switch': a conflict's "both are right" ->
-  // the conflict answer {choice: 'switch', starts}; 'look': only to look at a tracklet over time.
+  // ------------------------------------------------------------------ "both are right": pick the tracklet, then split
+  // Step 1 (several tracklets): a compact list - camera, times, three thumbnails - the likeliest first with the reasons
+  // in words (GET work/suspects). Step 2: only the chosen tracklet's strip: SPLIT_N crops spread over it (one
+  // batched decode), "look closer between these two" zooms into the interval until the detections are consecutive;
+  // a suggested change point opens zoomed around it. mode: 'flag' (a crop flagged "someone else": split at once),
+  // 'switch' (a conflict: the answer {choice: 'switch', starts}), 'wrong' (a conflict: {choice: 'wrong_person',
+  // tracklet}), 'look' (only look).
   function splitOverlay({ focus = null, tracklets = null, mode = 'flag' }) {
     const starts = new Set();
-    const list = tracklets || [{ det: focus }];
-    const sendButton = h('button', { type: 'button', class: 'button big primary', disabled: true }, t('work.split.send', { count: 0 }), ' ', key('Enter'));
-    const sections = list.map((item) => {
-      const section = h('section', { class: 'split-section' }, h('p', { class: 'muted' }, t('app.loading')));
-      async function show(around) {
-        let tl = item.tracklet;
-        if (tl === undefined || tl === null) {
-          const step = await api(recordingPath(context.recording, `/work/step?det=${around}&by=0`), { quiet: true }).catch(() => null);
-          if (!step) { fill(section, h('p', { class: 'error' }, t('work.split.unavailable'))); return; }
-          tl = step.tracklet;
-        }
-        let data;
-        try {
-          const query = new URLSearchParams({ n: String(STRIP_N), around: String(around) });
-          data = await api(recordingPath(context.recording, `/tracklet/${tl}/strip?${query}`), { quiet: true });
-        } catch (_) {
-          fill(section, h('p', { class: 'error' }, t('work.split.unavailable')));
-          return;
-        }
-        item.tracklet = data.tracklet.id;
-        if (!item.overview && data.total > STRIP_N) {
-          item.overview = await api(recordingPath(context.recording, `/tracklet/${item.tracklet}/strip?n=${OVERVIEW_N}`), { quiet: true }).catch(() => null);
-        }
-        const dets = data.dets;
-        await Promise.all([warmCrops(context.recording, dets.map((d) => d.det), 112),
-          item.overview ? warmCrops(context.recording, item.overview.dets.map((d) => d.det), 64) : null]);
-        const lo = dets.length ? dets[0].i : 0;
-        const hi = dets.length ? dets[dets.length - 1].i : 0;
-        const overview = item.overview ? h('div', {}, h('p', { class: 'muted small-text' }, t('work.split.overview')),
-          h('ol', { class: 'strip overview' }, item.overview.dets.map((d) => h('li', { class: `strip-cell${d.i >= lo && d.i <= hi ? ' shown' : ''}` },
-            h('de-crop', { recording: context.recording, det: String(d.det), w: '64' }),
-            h('button', { type: 'button', class: 'button small', onclick: () => show(d.det) }, t('strip.closer')))))) : null;
-        const head = h('h3', {}, t('work.split.tracklet', { camera: data.tracklet.camera, count: data.total }),
-          item.person ? h('span', { class: 'muted' }, ` · ${name(item.person)}`) : null);
-        const nav = h('div', { class: 'actions' },
-          data.first > 0 ? h('button', { type: 'button', class: 'button small', onclick: () => show(dets[0].det) }, t('strip.earlier')) : null,
-          data.first + dets.length < data.total ? h('button', { type: 'button', class: 'button small', onclick: () => show(dets[dets.length - 1].det) }, t('strip.later')) : null);
-        const cells = dets.map((d) => {
-          const first = d.i === 0;
-          const on = starts.has(d.det);
-          return h('li', { class: `strip-cell${on ? ' marked' : ''}${d.det === around ? ' focus' : ''}` },
-            on ? h('span', { class: 'badge warn' }, t('work.starts_here')) : null,
-            h('de-crop', { recording: context.recording, det: String(d.det), w: '112', toggle: true }),
-            mode === 'look' || first ? null : h('button', { type: 'button', class: `button small${on ? ' primary' : ''}`, 'aria-pressed': String(on), onclick: () => {
-              if (starts.has(d.det)) starts.delete(d.det); else starts.add(d.det);
-              update();
-              show(around);
-            } }, t('work.mark_start')));
-        });
-        fill(section, head, overview, nav, h('ol', { class: 'strip work-strip' }, cells));
-      }
-      show(item.det);
-      return section;
-    });
+    const body = h('div', {}, h('p', { class: 'muted' }, t('app.loading')));
+    const sendButton = h('button', { type: 'button', class: 'button big primary', disabled: true, hidden: mode === 'look' || mode === 'wrong' },
+      t('work.split.send', { count: 0 }), ' ', key('Enter'));
+    let sent = false;
+    const how = { flag: 'work.split.how_flag', switch: 'work.split.how_switch', look: 'work.split.how_look', wrong: 'work.wrong.how' }[mode];
+    const box = h('dialog', { class: 'panel-dialog split-dialog', 'aria-label': t('work.split.title') },
+      h('div', { class: 'panel-dialog-bar' },
+        h('h2', {}, t({ look: 'work.split.look_title', wrong: 'work.wrong.title' }[mode] || 'work.split.title')),
+        h('div', { class: 'actions' },
+          h('button', { type: 'button', class: `button small${skeletonOn() ? ' primary' : ''}`, onclick: () => setSkeleton(!skeletonOn()) }, t('work.show_poses'), ' ', key('K')),
+          h('button', { type: 'button', class: 'button', onclick: () => box.close() }, t(mode === 'look' ? 'crop.close' : 'work.split.cancel')))),
+      h('p', {}, t(how)), body, h('div', { class: 'answer-buttons' }, sendButton));
     function update() {
       sendButton.disabled = !starts.size;
       fill(sendButton, t('work.split.send', { count: starts.size }), ' ', key('Enter'));
     }
-    let sent = false;
     sendButton.addEventListener('click', async () => {
       if (!starts.size) return;
       sent = true;
@@ -201,12 +166,6 @@ export async function render(main, context) {
       if (mode === 'switch') await send({ choice: 'switch', starts: [...starts] });
       else await splitNow([...starts]);
     });
-    const how = { flag: 'work.split.how_flag', switch: 'work.split.how_switch', look: 'work.split.how_look' }[mode];
-    const box = h('dialog', { class: 'panel-dialog split-dialog', 'aria-label': t('work.split.title') },
-      h('div', { class: 'panel-dialog-bar' }, h('h2', {}, t(mode === 'look' ? 'work.split.look_title' : 'work.split.title')),
-        h('button', { type: 'button', class: 'button', onclick: () => box.close() }, t(mode === 'look' ? 'crop.close' : 'work.split.cancel'))),
-      h('p', {}, t(how)), sections,
-      mode === 'look' ? null : h('div', { class: 'answer-buttons' }, sendButton));
     box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.target.closest('button')) { e.preventDefault(); sendButton.click(); } });
     box.addEventListener('close', () => {
       box.remove();
@@ -214,6 +173,105 @@ export async function render(main, context) {
     });
     document.body.append(box);
     box.showModal();
+
+    // step 2: one tracklet, coarse strip then zoom
+    async function strip(item, lo = 0, hi = null, stack = []) {
+      const query = new URLSearchParams({ tracklet: String(item.tracklet), lo: String(lo), n: String(SPLIT_N) });
+      if (hi !== null) query.set('hi', String(hi));
+      const t0 = performance.now();
+      let data;
+      try { data = await api(recordingPath(context.recording, `/work/strip?${query}`), { quiet: true }); } catch (_) {
+        fill(body, h('p', { class: 'error' }, t('work.split.unavailable')));
+        return;
+      }
+      // close frames: one batched forward decode, then the images are cache hits; frames far apart (the coarse strip
+      // over a long tracklet) each need a seek: show the strip at once and let the images arrive as they are decoded
+      const spreadOut = data.dets.length > 1 && (data.hi - data.lo) / (data.dets.length - 1) > 10;
+      if (spreadOut) warmCrops(context.recording, data.dets.map((d) => d.det), 112);
+      else await warmCrops(context.recording, data.dets.map((d) => d.det), 112);
+      box.dataset.loadMs = String(Math.round(performance.now() - t0));
+      const dets = data.dets;
+      const cells = [];
+      dets.forEach((d, k) => {
+        const on = starts.has(d.det);
+        cells.push(h('li', { class: `strip-cell${on ? ' marked' : ''}${d.det === focus ? ' focus' : ''}` },
+          on ? h('span', { class: 'badge warn' }, t('work.starts_here')) : null,
+          h('de-crop', { recording: context.recording, det: String(d.det), w: '112', toggle: true }),
+          mode === 'look' || d.i === 0 ? null : h('button', { type: 'button', class: `button small${on ? ' primary' : ''}`, 'aria-pressed': String(on), onclick: () => {
+            if (starts.has(d.det)) starts.delete(d.det); else starts.add(d.det);
+            update();
+            strip(item, lo, data.hi, stack);
+          } }, t('work.mark_start'))));
+        const next = dets[k + 1];
+        if (next && next.i - d.i > 1) {
+          cells.push(h('li', { class: 'strip-gap' }, h('button', { type: 'button', class: 'button small zoom', title: t('work.split.zoom_title'),
+            onclick: () => strip(item, d.i, next.i, [...stack, [lo, data.hi]]) }, '🔍', h('span', { class: 'small-text' }, t('work.split.zoom', { count: next.i - d.i - 1 })))));
+        }
+      });
+      const back = stack.length ? h('button', { type: 'button', class: 'button small', onclick: () => {
+        const [plo, phi] = stack[stack.length - 1];
+        strip(item, plo, phi, stack.slice(0, -1));
+      } }, t('work.split.zoom_out')) : null;
+      fill(body,
+        tracklets && tracklets.length > 1 ? h('button', { type: 'button', class: 'button small', onclick: pick }, t('work.split.other_tracklet')) : null,
+        h('h3', {}, t('work.split.tracklet', { camera: data.tracklet.camera, count: data.total }), item.person ? h('span', { class: 'muted' }, ` · ${name(item.person)}`) : null),
+        h('p', { class: 'muted small-text' }, data.consecutive ? t('work.split.consecutive', { from: clockText(dets[0].t), to: clockText(dets[dets.length - 1].t) })
+          : t('work.split.spread', { from: clockText(dets[0].t), to: clockText(dets[dets.length - 1].t), count: data.hi - data.lo + 1 })),
+        h('div', { class: 'actions' }, back,
+          lo > 0 || data.hi < data.total - 1 ? h('button', { type: 'button', class: 'button small', onclick: () => strip(item, 0, null, []) }, t('work.split.whole')) : null),
+        h('ol', { class: 'strip work-strip zoom-strip' }, cells));
+    }
+
+    function zoomAround(item, at) {
+      const half = SPLIT_N; // about two strips' worth on each side of the suggested change
+      return strip(item, Math.max(0, at - half), Math.min(item.n - 1, at + half), at - half > 0 || at + half < item.n - 1 ? [[0, item.n - 1]] : []);
+    }
+
+    // step 1: which tracklet
+    async function pick() {
+      fill(body, h('p', { class: 'muted' }, t('work.split.ranking')));
+      const ids = tracklets.map((x) => x.tracklet).join(',');
+      const query = new URLSearchParams({ tracklets: ids, mode: mode === 'wrong' ? 'wrong' : 'switch' });
+      if (view.q) query.set('question', view.q.id);
+      let data;
+      try { data = await api(recordingPath(context.recording, `/work/suspects?${query}`), { quiet: true }); } catch (_) {
+        fill(body, h('p', { class: 'error' }, t('work.split.unavailable')));
+        return;
+      }
+      // thumbnails load lazily, in parallel: frames far apart in time gain nothing from one batched decode
+      fill(body, h('ul', { class: 'plain suspect-list' }, data.items.map((it) => h('li', { class: `suspect${it.suggested ? ' suggested' : ''}` },
+        h('div', { class: 'crops small' }, it.thumbs.map((d) => h('de-crop', { recording: context.recording, det: String(d), w: '64' }))),
+        h('div', { class: 'suspect-text' },
+          h('strong', {}, t('work.split.tracklet', { camera: it.camera, count: it.n })), ' ',
+          h('span', { class: 'muted' }, `${clockText(it.t0)}–${clockText(it.t1)}`, it.person ? ` · ${name(it.person)}` : ''),
+          it.suggested ? h('p', { class: 'suggestion' }, t('work.split.suggested'), ' ', it.reasons.map((r) => t(r.code, { ...r.values, time: clockText(r.values.t) })).join(' ')) : null),
+        h('button', { type: 'button', class: `button${it.suggested ? ' primary' : ''}`, onclick: () => {
+          if (mode === 'wrong') { sent = true; box.close(); send({ choice: 'wrong_person', tracklet: it.tracklet }); return; }
+          if (it.at !== null && it.at !== undefined) zoomAround(it, it.at); else strip(it);
+        } }, t(mode === 'wrong' ? 'work.wrong.this_one' : 'work.split.this_one'))))));
+    }
+
+    if (tracklets && tracklets.length > 1) pick();
+    else if (tracklets && tracklets.length === 1) {
+      const it = tracklets[0];
+      if (mode === 'wrong') pick(); else strip({ ...it, n: it.n });
+    } else {
+      // a flagged crop: its tracklet, zoomed around the crop
+      api(recordingPath(context.recording, `/work/step?det=${focus}&by=0`), { quiet: true }).then(async (stepInfo) => {
+        zoomAround({ tracklet: stepInfo.tracklet, n: stepInfo.n }, stepInfo.i);
+      }).catch(() => fill(body, h('p', { class: 'error' }, t('work.split.unavailable'))));
+    }
+  }
+
+  async function moveOut(det) {
+    let stepInfo;
+    try { stepInfo = await api(recordingPath(context.recording, `/work/step?det=${det}&by=0`), { quiet: true }); } catch (_) { return; }
+    const reply = await post('move-out', { question: view.q ? view.q.id : null, tracklet: stepInfo.tracklet });
+    if (!reply) return;
+    view.lastAnswer = reply.answer;
+    showResult(reply);
+    show(reply);
+    showProgress(context.recording);
   }
 
   async function splitNow(starts) {
@@ -296,17 +354,43 @@ export async function render(main, context) {
       undoButton());
   }
 
-  function statement(item, cropsA, cropsB) {
-    return h('div', { class: 'statement-card' },
-      h('p', {}, h('strong', {}, t(`work.said.${item.kind}`)), ' ', h('span', { class: 'muted' },
-        t(item.imported ? 'log.by_imported' : 'log.by', { name: item.author, when: new Date(item.ts).toLocaleString() }))),
-      cropsB ? h('div', { class: 'pair' }, h('div', { class: 'crops' }, cropsA.map((c) => tile(c.det, { width: 128 }))),
-        h('span', { class: 'pair-sep', 'aria-hidden': 'true' }, item.kind === 'same' ? '=' : '≠'),
-        h('div', { class: 'crops' }, cropsB.map((c) => tile(c.det, { width: 128 }))))
-        : h('div', { class: 'crops' }, (item.dets || []).slice(0, 6).map((d) => tile(d, { width: 96 }))));
+  // One side of a statement: its crops in time order, each with camera and time (the caption), and a marker where two
+  // neighbours are far apart in time ("6 minutes later").
+  const GAP_MARK_S = 60;
+  function side(crops, width) {
+    const sorted = [...crops].sort((x, y) => x.t - y.t);
+    const out = [];
+    sorted.forEach((c, k) => {
+      const prev = sorted[k - 1];
+      if (prev && prev.t >= 0 && c.t >= 0 && (c.t - prev.t) / 10 >= GAP_MARK_S) {
+        const minutes = Math.round((c.t - prev.t) / 600);
+        out.push(h('span', { class: 'time-gap' }, minutes >= 1 ? t('work.gap.minutes', { count: minutes }) : t('work.gap.seconds', { count: Math.round((c.t - prev.t) / 10) })));
+      }
+      out.push(tile(c.det, { width }));
+    });
+    return h('div', { class: 'crops side-crops' }, out);
   }
 
-  const CONFLICT_KEYS = { switch: '1', earlier_wrong: '2', mine_wrong: '3', same_anyway: '4' };
+  function statement(item, cropsA, cropsB) {
+    const head = h('p', {}, h('strong', {}, t(`work.said.${item.kind}`)), ' ', h('span', { class: 'muted' },
+      t(item.imported ? 'log.by_imported' : 'log.by', { name: item.author, when: new Date(item.ts).toLocaleString() })));
+    if (!cropsB) return h('div', { class: 'statement-card' }, head, h('div', { class: 'crops' }, (item.dets || []).slice(0, 6).map((d) => tile(d, { width: 96 }))));
+    const same = item.kind === 'same';
+    return h('div', { class: 'statement-card' }, head,
+      h('div', { class: 'sides' },
+        h('div', { class: 'side' }, h('h3', {}, t('work.side.a', { count: cropsA.length })), side(cropsA, 112)),
+        h('div', { class: 'side-sep', 'aria-hidden': 'true' }, same ? '=' : '≠'),
+        h('div', { class: 'side' }, h('h3', {}, t(same ? 'work.side.b_same' : 'work.side.b_different', { count: cropsB.length })), side(cropsB, 112))),
+      h('p', { class: 'muted small-text' }, t(same ? 'work.side.means_same' : 'work.side.means_different')));
+  }
+
+  const CONFLICT_KEYS = { switch: '1', wrong_person: '2', earlier_wrong: '3', mine_wrong: '4', same_anyway: '5' };
+  function chooseConflict(q, c) {
+    const list = (q.tracklets || []).map((x) => ({ ...x }));
+    if (c === 'switch') return splitOverlay({ tracklets: list, mode: 'switch' });
+    if (c === 'wrong_person') return splitOverlay({ tracklets: list, mode: 'wrong' });
+    return send({ choice: c });
+  }
 
   function paintConflict(q) {
     fill(sentence, t('work.q.conflict'));
@@ -321,9 +405,9 @@ export async function render(main, context) {
       h('div', {}, h('h2', {}, t('work.new_answer')), statement(q.statement, q.a, q.b.length ? q.b : null)),
       h('div', {}, h('h2', {}, q.earlier.length ? t('conflict.earlier', { count: q.earlier.length }) : t('work.the_cameras')),
         q.earlier.length ? q.earlier.map((e) => statement(e, null, null)) : h('p', {}, t(`conflict.explain.${q.kind}`)))), looks);
-    const choose = (c) => (c === 'switch' ? splitOverlay({ tracklets: (q.tracklets || []).map((x) => ({ ...x })), mode: 'switch' }) : send({ choice: c }));
+    const choose = (c) => chooseConflict(q, c);
     fill(buttons, q.choices.filter((c) => c !== 'unsure').map((c) => h('button', {
-      type: 'button', class: `button big${c === 'switch' ? ' primary' : ''}`, onclick: () => choose(c), onmouseenter: () => describe(c), onfocus: () => describe(c) },
+      type: 'button', class: `button big${c === 'switch' || c === 'wrong_person' ? ' primary' : ''}`, onclick: () => choose(c), onmouseenter: () => describe(c), onfocus: () => describe(c) },
     t(`work.conflict.${c}`, { count: q.earlier.length }), ' ', key(CONFLICT_KEYS[c]))),
     h('button', { type: 'button', class: 'button big', onclick: () => send({ choice: 'unsure' }) }, t('work.unsure'), ' ', key('U')),
     h('button', { type: 'button', class: 'button big', onclick: skip }, t('work.skip'), ' ', key('S')),
@@ -409,10 +493,10 @@ export async function render(main, context) {
     else dets.push(...q.a, ...q.b);
     // one sequential decode on the server; the images of the next question are then cache hits
     if (q.shape === 'same') {
-      warmCrops(context.recording, q.reference.crops.map((c) => c.det), REF_W, view.skeleton);
-      warmCrops(context.recording, q.candidates.flatMap((c) => c.crops).map((c) => c.det), TILE_W, view.skeleton);
+      warmCrops(context.recording, q.reference.crops.map((c) => c.det), REF_W, skeletonOn());
+      warmCrops(context.recording, q.candidates.flatMap((c) => c.crops).map((c) => c.det), TILE_W, skeletonOn());
     } else {
-      warmCrops(context.recording, dets.map((c) => c.det), q.shape === 'object' ? REF_W : 128, view.skeleton);
+      warmCrops(context.recording, dets.map((c) => c.det), q.shape === 'object' ? REF_W : 128, skeletonOn());
     }
   }
 
@@ -455,7 +539,9 @@ export async function render(main, context) {
     const lines = [h('strong', {}, summaryText(reply.summary))];
     for (const note of reply.notes || []) lines.push(' ', h('span', {}, summaryText(note)));
     const undoNow = reply.answer ? h('button', { type: 'button', class: 'button small', onclick: undoLast }, t('edit.undo')) : null;
-    fill(result, h('div', { class: 'result-line' }, lines, ' ', undoNow));
+    const held = (reply.held || []).length ? h('div', { class: 'held' }, h('p', {}, t('work.held_by', { count: reply.held.length })),
+      reply.held.map((e) => statement(e, null, null))) : null;
+    fill(result, h('div', { class: 'result-line' }, lines, ' ', undoNow), held);
   }
 
   let wanted = new URLSearchParams(location.search).get('question'); // a link from the Person page
@@ -588,8 +674,7 @@ export async function render(main, context) {
     const digit = /^Digit([1-9])$/.exec(event.code || '');
     const letter = (event.key || '').toUpperCase();
     let run = null;
-    if (letter === 'K') run = () => { view.skeleton = !view.skeleton; paintTop(view.progress); paint(); };
-    else if (event.key === 'Backspace') run = undoLast;
+    if (event.key === 'Backspace') run = undoLast;
     else if (q && letter === 'S') run = skip;
     else if (q && letter === 'U') run = () => send(q.shape === 'conflict' ? { choice: 'unsure' } : { unsure: true });
     else if (q && event.key === 'Enter' && !(event.target.closest && event.target.closest('button'))) run = submit;
@@ -600,7 +685,7 @@ export async function render(main, context) {
     else if (q && q.shape === 'conflict' && digit) {
       const choice = Object.entries(CONFLICT_KEYS).find(([, k]) => k === digit[1]);
       if (choice && q.choices.includes(choice[0])) {
-        run = () => (choice[0] === 'switch' ? splitOverlay({ tracklets: (q.tracklets || []).map((x) => ({ ...x })), mode: 'switch' }) : send({ choice: choice[0] }));
+        run = () => chooseConflict(q, choice[0]);
       }
     }
     if (run) { event.preventDefault(); run(); }

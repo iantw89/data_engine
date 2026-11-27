@@ -40,8 +40,8 @@ _R = r"/api/r/[^/]+"
 LABELER_API = [(methods.split(), re.compile(f"^{path}$")) for methods, path in (
     ("GET POST", r"/api/me"), ("POST", r"/api/logout"), ("GET", r"/api/recordings"),
     ("GET", _R + r"/(summary|crop|room|dets|frame)"),
-    ("GET", _R + r"/work/(next|progress|step)"),
-    ("POST", _R + r"/work/(answer|skip|undo|split)"),
+    ("GET", _R + r"/work/(next|progress|step|suspects|strip)"),
+    ("POST", _R + r"/work/(answer|skip|undo|split|move-out)"),
     ("POST", _R + r"/crops"),
     ("GET", _R + r"/(people|person/\d+|person/\d+/candidates|tracklet/\d+/strip|log)"),
     ("GET", _R + r"/done"),

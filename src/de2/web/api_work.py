@@ -9,6 +9,12 @@
 * ``POST split {question, starts}`` -> like answer: a crop flagged "someone else" cuts its tracklet at once.
 * ``POST undo {answer}`` -> ``{summary, next, upcoming, progress}``; 404 ``work.unknown_answer``.
 * ``GET progress`` -> ``questions.progress``.
+* ``POST move-out {question, tracklet}`` -> like answer: "this tracklet is not this person" (detach it from its person;
+  held by people's answers only: nothing changes and ``held`` lists those answers).
+* ``GET suspects?tracklets=&mode=switch|wrong&question=`` -> the tracklets as a compact list (camera, times, three
+  thumbnails), the likeliest first with the reasons in words (``de2.suspects``).
+* ``GET strip?tracklet=&lo=&hi=&n=`` -> ``n`` detections spread over positions lo..hi of a tracklet (the splitter's
+  coarse strip and each zoom step); ``consecutive`` when every detection of the interval is in it.
 * ``GET step?det=&by=`` -> the detection ``by`` places later (negative: earlier) in the same tracklet ``{det, t}``.
 * admin: ``GET set-aside`` -> questions answered "not sure" or skipped; ``POST set-aside/reopen {id}``.
 
@@ -26,6 +32,7 @@ from pydantic import BaseModel, Field
 
 from .. import questions
 from ..questions import BadAnswer, Engine, Stale, UnknownAnswer
+from ..state import OUT
 from . import api_state
 from .errors import AppError
 
@@ -168,6 +175,11 @@ class SplitBody(BaseModel):
     starts: list[int] = Field(..., min_length=1, max_length=50)
 
 
+class MoveBody(BaseModel):
+    question: str | None = Field(None, max_length=4000)
+    tracklet: int = Field(..., ge=0)
+
+
 class UndoBody(BaseModel):
     answer: str = Field(..., min_length=1, max_length=64)
 
@@ -201,7 +213,8 @@ def work_answer(request: Request, dataset: str, body: AnswerBody) -> dict:
     admin = _admin(request)
     out = _guard(eng.answer, body.question, body.answer, _user(request))
     reply = {"answer": out["answer"], "summary": out["summary"], "notes": out["notes"],
-             "auto": len(out["auto"]), "statuses": [o["status"] for o in out["outcomes"]]}
+             "auto": len(out["auto"]), "statuses": [o["status"] for o in out["outcomes"]],
+             "held": _held(st, out.get("held"))}
     if admin:
         reply["outcomes"] = out["outcomes"]
         reply["attached"] = out["auto"]
@@ -221,6 +234,96 @@ def work_split(request: Request, dataset: str, body: SplitBody) -> dict:
         reply["outcomes"] = out["outcomes"]
     reply.update(_next(st, eng, _user(request), admin))
     return reply
+
+
+def _held(st, ids) -> list:
+    return [api_state.entry(st, row) for row in (st.evidence(int(e)) for e in ids or ()) if row]
+
+
+@router.post("/move-out")
+def work_move_out(request: Request, dataset: str, body: MoveBody) -> dict:
+    """"This tracklet is not this person" (a conflict's choice, a same question's tile, the Person page)."""
+    st, eng = _engine(request, dataset)
+    admin = _admin(request)
+    out = _guard(eng.move_out, body.question, body.tracklet, _user(request))
+    reply = {"answer": out["answer"], "summary": out["summary"], "notes": out["notes"], "auto": len(out["auto"]),
+             "statuses": [o["status"] for o in out["outcomes"]], "held": _held(st, out["held"])}
+    if admin:
+        reply["outcomes"] = out["outcomes"]
+    reply.update(_next(st, eng, _user(request), admin))
+    return reply
+
+
+def _ends(st, tracklet: int) -> list[int]:
+    """Three thumbnails: near the start, the middle and the end (clear views where there are any)."""
+    d = np.asarray(st.dets_of(tracklet), np.int64)
+    if not len(d):
+        return []
+    good = st.det["clear"][d] & ((st.flags[d] & OUT) == 0)
+    out = []
+    for share in (0.0, 0.5, 1.0):
+        i = int(round(share * (len(d) - 1)))
+        pool = np.flatnonzero(good) if good.any() else np.arange(len(d))
+        j = int(pool[np.argmin(np.abs(pool - i))])
+        if int(d[j]) not in out:
+            out.append(int(d[j]))
+    return out
+
+
+@router.get("/suspects")
+def work_suspects(request: Request, dataset: str, tracklets: str = Query(..., min_length=1, max_length=2000),
+                  mode: str = Query("switch", pattern="^(switch|wrong)$"),
+                  question: str | None = Query(None, max_length=4000)) -> dict:
+    from .. import suspects
+    st, eng = _engine(request, dataset)
+    try:
+        ids = [int(x) for x in tracklets.split(",")][:20]
+    except ValueError:
+        raise AppError(422, "error.invalid", field="tracklets") from None
+    sides = ()
+    if question:
+        try:
+            q = eng.resolve(question)
+            if q["shape"] == "conflict":
+                sides = (q["a"], q["b"])
+        except (Stale, BadAnswer):
+            pass
+    ranked = (suspects.switch_rank if mode == "switch" else suspects.wrong_rank)(st, ids, sides)
+    admin = _admin(request)
+    items = []
+    for k, r in enumerate(ranked):
+        try:
+            ts = st.tracklet_summary(r["tracklet"])
+        except KeyError:
+            continue
+        item = {"tracklet": ts["id"], "camera": ts["camera"], "t0": ts["t0"], "t1": ts["t1"], "n": ts["n"],
+                "person": _person(st, ts["identity"]), "thumbs": _ends(st, ts["id"]), "at": r["at"],
+                "reasons": r["reasons"], "suggested": k == 0 and bool(r["reasons"])}
+        if admin:
+            item["score"] = r["score"]
+        items.append(item)
+    return {"items": items}
+
+
+@router.get("/strip")
+def work_strip(request: Request, dataset: str, tracklet: int = Query(..., ge=0), lo: int = Query(0, ge=0),
+               hi: int | None = Query(None, ge=0), n: int = Query(24, ge=2, le=60)) -> dict:
+    st = api_state._state(request, dataset)
+    try:
+        d = np.asarray(st.dets_of(tracklet), np.int64)
+        ts = st.tracklet_summary(tracklet)
+    except KeyError:
+        raise AppError(404, "tracklet.unknown") from None
+    total = len(d)
+    if not total:
+        raise AppError(404, "tracklet.unknown")
+    hi = total - 1 if hi is None else min(hi, total - 1)
+    lo = min(lo, hi)
+    idx = np.unique(np.linspace(lo, hi, min(n, hi - lo + 1)).round().astype(int))
+    return {"tracklet": {"id": ts["id"], "camera": ts["camera"], "t0": ts["t0"], "t1": ts["t1"], "n": total,
+                         "identity": ts["identity"]},
+            "lo": int(lo), "hi": int(hi), "total": total, "consecutive": len(idx) == hi - lo + 1,
+            "dets": [{"det": int(d[i]), "i": int(i), "t": int(st.det["t"][d[i]])} for i in idx]}
 
 
 @router.post("/skip")
@@ -254,7 +357,7 @@ def work_step(request: Request, dataset: str, det: int = Query(..., ge=0), by: i
     i = int(np.flatnonzero(d == det)[0])
     j = min(len(d) - 1, max(0, i + by))
     return {"det": int(d[j]), "t": int(st.det["t"][d[j]]), "first": j == 0, "last": j == len(d) - 1,
-            "tracklet": int(st.tracklet_of[det])}
+            "tracklet": int(st.tracklet_of[det]), "i": int(j), "n": int(len(d))}
 
 
 @router.get("/set-aside")

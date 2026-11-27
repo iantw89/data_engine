@@ -77,7 +77,7 @@ log = logging.getLogger(__name__)
 SHAPES = ("conflict", "same", "cut", "object")
 FLAGS = ("someone_else", "not_object", "mixed", "bad_pose")
 CHOICES = ("in", "out", "unsure")
-CONFLICT_CHOICES = ("switch", "earlier_wrong", "mine_wrong", "same_anyway", "unsure")
+CONFLICT_CHOICES = ("switch", "wrong_person", "earlier_wrong", "mine_wrong", "same_anyway", "unsure")
 GEOMETRIC = ("seen_apart", "two_poses")
 
 
@@ -612,7 +612,7 @@ class Engine:
         idents = {self._ident(x) for x in a + b} - {None}
         settles = float(sum(st.identity_summary(i)["n_clear"] for i in idents))
         earlier = [int(e) for e in c.get("evidence") or []]
-        choices = ["switch"] + (["earlier_wrong"] if earlier else []) + ["mine_wrong"]
+        choices = ["switch", "wrong_person"] + (["earlier_wrong"] if earlier else []) + ["mine_wrong"]
         if row["kind"] == "same" and c.get("kind") in GEOMETRIC:
             choices.append("same_anyway")
         choices.append("unsure")
@@ -627,12 +627,19 @@ class Engine:
             tl = int(st.tracklet_of[d])
             if tl >= 0 and tl not in tracklets:
                 tracklets[tl] = d
+        # then the other tracklets of the people involved (one of them may be the one in the wrong person), largest first
+        for i in sorted(idents):
+            for tl in sorted(st.tracklets_of(i), key=lambda x: -st.tracklet_summary(x)["n_clear"]):
+                if tl not in tracklets and len(tracklets) < 20:
+                    d = _spread(st, st.dets_of(tl), 1)
+                    if d:
+                        tracklets[tl] = d[0]
         return {"id": f"conflict:{row['id']}", "shape": "conflict", "evidence": row["id"], "kind": row["kind"],
                 "conflict": {"kind": c.get("kind"), "evidence": earlier,
                              "tracklet": (c.get("detail") or {}).get("tracklet")},
-                "a": a[:config.QUESTION_REF_CROPS], "b": b[:config.QUESTION_REF_CROPS], "reason": p.get("reason"),
+                "a": a[:16], "b": b[:16], "reason": p.get("reason"),
                 "author": row["author"], "ts": row["ts"], "source": row["source"], "choices": choices,
-                "tracklets": [{"tracklet": tl, "det": d} for tl, d in list(tracklets.items())[:12]],
+                "tracklets": [{"tracklet": tl, "det": d} for tl, d in tracklets.items()],
                 "settles": settles, "seconds": config.QUESTION_SECONDS["conflict"], "leverage": None}
 
     # ------------------------------------------------------------------ choosing
@@ -803,13 +810,16 @@ class Engine:
                 if summary.get("unsure_only"):
                     state = "unsure"
                     summary = {"code": "work.summary.unsure", "values": {}}
-            auto = _auto_attach(st, ops.detached(), author="machine")
-            if auto.get("outcome") is not None and auto["outcome"].status == "applied":
-                ops.auto.append(auto["outcome"].evidence_id)
+            if ops.moved:
+                auto = {"attached": self._after_move(ops, notes)}
+            else:
+                auto = _auto_attach(st, ops.detached(), author="machine")
+                if auto.get("outcome") is not None and auto["outcome"].status == "applied":
+                    ops.auto.append(auto["outcome"].evidence_id)
             if auto.get("attached"):
                 notes.append({"code": "work.note.auto", "values": {"count": len(auto["attached"])}})
             for o in ops.outcomes:
-                if o.status == "conflict":
+                if o.status == "conflict" and (st.evidence(o.evidence_id) or {}).get("status") == "conflict":
                     notes.append({"code": "work.note.conflict", "values": {}})
                     break
             evidence = {"answer": aid, "ids": [o.evidence_id for o in ops.outcomes], "auto": ops.auto,
@@ -824,7 +834,8 @@ class Engine:
                 self._sticky[user] = int(q["reference"]["crops"][0])
         if ops.outcomes or ops.auto:
             self._refill()
-        return {"answer": aid, "asked": row["id"], "question": q,
+        held = summary.pop("held", []) if isinstance(summary, dict) else []
+        return {"answer": aid, "asked": row["id"], "question": q, "held": held,
                 "outcomes": [_outcome(o) for o in ops.outcomes], "summary": summary, "notes": notes,
                 "auto": auto.get("attached") or []}
 
@@ -1008,6 +1019,20 @@ class Engine:
             ops.outcomes.append(o)
             return {"code": "work.summary.forced" if o.status != "conflict" else "work.summary.still_conflict",
                     "values": {"count": int(o.changes.get("dets", 0))}}
+        if v == "wrong_person":
+            tl = answer.get("tracklet")
+            if not isinstance(tl, int) or tl not in {x["tracklet"] for x in q.get("tracklets", [])}:
+                raise BadAnswer("tracklet")
+            summary = self._move_out(tl, ops, user, notes)
+            row = st.evidence(eid)
+            if row and row["status"] == "conflict" and summary.get("code") != "work.summary.held_by_people":
+                o = st.retry(eid, user)
+                ops.outcomes.append(o)
+                row = st.evidence(eid)
+            if summary.get("code") != "work.summary.held_by_people":
+                notes.insert(0, {"code": "work.note.both_hold" if row and row["status"] != "conflict"
+                                 else "work.note.still_conflict", "values": {}})
+            return summary
         if v == "switch":
             at = self._cuts(answer.get("starts"), ops)
             row = st.evidence(eid)
@@ -1038,6 +1063,69 @@ class Engine:
         if held == "conflict":
             return {"code": "work.summary.still_conflict", "values": {"count": 0}}
         return {"code": "work.summary.earlier_withdrawn", "values": {"count": len(q["conflict"]["evidence"])}}
+
+    def _move_out(self, tracklet: int, ops: "_Ops", user: str, notes: list) -> dict:
+        """"This tracklet is not this person": say_different(its crops, the rest of its person's representative crops,
+        odd='a'), which cuts the machine links that hold it; the auto-attach after the answer may place it elsewhere.
+        Held by people's answers only: nothing changes and the summary names the answers (``held``)."""
+        st = self.st
+        try:
+            own = st.identity_of(int(tracklet))
+        except KeyError:
+            raise BadAnswer("tracklet") from None
+        if own is None:
+            raise BadAnswer("tracklet")
+        mine = _spread(st, st.dets_of(int(tracklet)), config.QUESTION_CANDIDATE_CROPS)
+        rest_dets = np.concatenate([np.asarray(st.dets_of(t), np.int64) for t in st.tracklets_of(own) if t != tracklet]
+                                   or [np.zeros(0, np.int64)])
+        rest = _spread(st, rest_dets, config.QUESTION_REF_CROPS)
+        if not mine or not rest:
+            raise BadAnswer("tracklet")  # alone in its person already
+        o = ops.run("say_different", a=mine, b=rest, odd="a")
+        ops.moved.append(int(tracklet))
+        if o.status == "conflict":
+            held = [int(e) for e in (o.conflict or {}).get("evidence", [])]
+            ops.run("retract", evidence_id=o.evidence_id)  # an attempt only: it leaves no statement in conflict
+            return {"code": "work.summary.held_by_people", "values": {"person": own, "count": len(held)},
+                    "held": held}
+        ops.moved_from = own
+        return {"code": "work.summary.moved", "values": {"person": own, "count": int(o.changes.get("dets", 0))}}
+
+    def move_out(self, question_id, tracklet: int, user: str) -> dict:
+        """The same action outside a conflict (a same question's tile, the Person page's "Not this person")."""
+        st = self.st
+        aid = uuid.uuid4().hex[:12]
+        context = {"via": "work", "answer": aid, "question": question_id, "move_out": int(tracklet)}
+        notes: list = []
+        with st._lock:
+            ops = _Ops(st, user, context)
+            summary = self._move_out(int(tracklet), ops, user, notes)
+            held = summary.pop("held", [])
+            auto = self._after_move(ops, notes)
+            evidence = {"answer": aid, "ids": [o.evidence_id for o in ops.outcomes], "auto": ops.auto,
+                        "summary": summary, "notes": notes}
+            self._record("move", {"key": f"move:{int(tracklet)}", "dets": [], "question": question_id}, "answered",
+                         user, evidence)
+        self._refill()
+        return {"answer": aid, "outcomes": [_outcome(o) for o in ops.outcomes], "summary": summary, "notes": notes,
+                "auto": auto, "held": held}
+
+    def _after_move(self, ops: "_Ops", notes: list) -> list:
+        """Auto-attach what the operations detached and say where a moved tracklet went."""
+        st = self.st
+        auto = _auto_attach(st, ops.detached() | set(ops.moved), author="machine")
+        if auto.get("outcome") is not None and auto["outcome"].status == "applied":
+            ops.auto.append(auto["outcome"].evidence_id)
+        for t in ops.moved:
+            if ops.moved_from is None:
+                continue
+            now = st.identity_of(t)
+            if now is not None and len(st.tracklets_of(now)) > 1:
+                notes.append({"code": "work.note.attached_to", "values": {"person": now}})
+            else:
+                notes.append({"code": "work.note.alone", "values": {}})
+        ops.moved.clear()
+        return auto.get("attached") or []
 
     def _cuts(self, starts, ops: "_Ops") -> str:
         """Cut at each detection of `starts` (where a different person starts; several switches allowed). Returns
@@ -1112,7 +1200,7 @@ class Engine:
         st = self.st
         with st.lock:
             rows = [r for r in self._rows() if r["evidence"].get("answer") == answer_id]
-            main = [r for r in rows if r["shape"] in SHAPES + ("split",) and r["state"] in ("answered", "unsure")]
+            main = [r for r in rows if r["shape"] in SHAPES + ("split", "move") and r["state"] in ("answered", "unsure")]
             if not main:
                 raise UnknownAnswer(answer_id)
             ev = main[0]["evidence"]
@@ -1220,6 +1308,8 @@ class _Ops:
         self.requests: list[dict] = []
         self.pairs: list[dict] = []
         self.closed: list[dict] = []
+        self.moved: list[int] = []  # tracklets said not to be their person ("in the wrong person")
+        self.moved_from = None
 
     def run(self, op: str, **kw):
         st = self.st

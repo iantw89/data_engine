@@ -227,3 +227,29 @@ def test_labeler_reaches_done_but_not_admin_or_publish(rec):
     assert r.status_code in (200, 404)                                 # allowed (no video in the synthetic scene)
     app_js = (STATIC / "app.js").read_text(encoding="utf-8")
     assert "user.role === 'admin' ? ['admin', 'publish']" in app_js     # the tabs are the admin's only
+
+
+def test_handlers_with_an_optional_argument_are_wrapped():
+    """Regression: action(..., ops.join) passed the click event as the search text ("[object PointerEvent]")."""
+    import re
+    for path in (STATIC / "pages").glob("*.js"):
+        text = path.read_text(encoding="utf-8")
+        optional = set(re.findall(r"^\s+(?:async )?(\w+)\([^)]*=[^)]*\)\s*\{", text, re.M))
+        for name in optional:
+            bare = re.findall(rf"(?:onclick:\s*|action\([^;]*,\s*)(?:ops\.)?{name}\s*[,)}}]", text)
+            assert not bare, (path.name, name, bare)
+
+
+def test_strip_and_suspects_routes(rec):
+    data, st, truth = rec
+    c = client(data)
+    tl, switch = next(iter(truth.switches.items()))
+    n = len(st.dets_of(tl))
+    r = c.get(f"/api/r/syn/work/strip?tracklet={tl}&n=10").json()
+    assert r["total"] == n and len(r["dets"]) == min(10, n) and r["dets"][0]["i"] == 0 and r["dets"][-1]["i"] == n - 1
+    r2 = c.get(f"/api/r/syn/work/strip?tracklet={tl}&lo=3&hi=8&n=24").json()
+    assert r2["consecutive"] and [d["i"] for d in r2["dets"]] == list(range(3, 9))
+    s = c.get(f"/api/r/syn/work/suspects?tracklets={tl}&mode=switch").json()["items"]
+    assert s[0]["tracklet"] == tl and len(s[0]["thumbs"]) >= 1
+    w = c.get(f"/api/r/syn/work/suspects?tracklets={tl}&mode=wrong").json()["items"]
+    assert w and w[0]["tracklet"] == tl
