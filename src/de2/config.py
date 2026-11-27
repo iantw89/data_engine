@@ -233,3 +233,28 @@ REDETECT_MARGIN = 0.1
 REDETECT_LINK_IOU = 0.5
 # Appearance vectors of a matched detection are kept when its new box overlaps the old by IoU >= this.
 REDETECT_KEEP_VECTOR_IOU = 0.8
+
+# ---------------------------------------------------------------------------------------------------------------
+# embed.py (dense appearance vectors; appended by the embed builder, 2026-11-26). GPU, run only through the owner's
+# queue. Chunks of about EMBED_CHUNK_CROPS crops (consecutive frames of one camera; one done-marker each: 10-40 s of
+# work at the measured 200-870 crops/s for both models), at most EMBED_INFLIGHT_CHUNKS open at a time (their vectors
+# wait in memory: 2 x 34 MB each). EMBED_BATCH crops per model call (the old dense pass: 256), EMBED_PROCESSES
+# decode-and-cut processes (the old site throughput.cut_processes). EMBED_CROPS_PER_S_ESTIMATE: what --dry-run plans
+# with until a --limit trial measures the rate (old measurements: the model alone 1,700-1,800 crops/s at full
+# precision on a free GPU, 390-790 on a shared one; two models per crop; the old dense pass 868 crops/s with one).
+# EMBED_GPU_MEM_GB: the queue estimate. Live activations of one fast-reid R50-NL forward, measured on the CPU: 10.8 MB per
+# crop (2.8 GB at batch 256); the models run one after the other; + inputs (~0.4 GB) and weights (0.2 GB) = about
+# 3.5 GB. EMBED_MAX_GPU_GB: the hard cap (torch.cuda.set_per_process_memory_fraction): beyond it the job fails
+# loudly. (A first trial with cudnn.benchmark on peaked at 23 GB allocated: its algorithm search; now off by default.)
+# Ranking copy (de2.appearance / propose.links): EMBED_RANK_DIM dimensions of an uncentred truncated SVD fitted on
+# EMBED_PCA_SAMPLE vectors.
+# ---------------------------------------------------------------------------------------------------------------
+EMBED_CHUNK_CROPS = 8192
+EMBED_INFLIGHT_CHUNKS = 4
+EMBED_BATCH = 256
+EMBED_PROCESSES = 8
+EMBED_CROPS_PER_S_ESTIMATE = 400
+EMBED_GPU_MEM_GB = 6
+EMBED_MAX_GPU_GB = 8
+EMBED_RANK_DIM = 256
+EMBED_PCA_SAMPLE = 200_000

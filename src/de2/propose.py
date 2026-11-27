@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import json
 import math
 import threading
 import weakref
@@ -219,7 +220,8 @@ class _Index:
         self._pending: set = set()
         self._built = False
         self.vectors = _load_vectors(state)  # model -> (det, vec (k, D), cam, t)
-        self.crop_ident = {m: np.full(len(v[0]), -1, np.int64) for m, v in self.vectors.items()}
+        self._groups: dict = {}  # model -> (tracklet of each vector, order by tracklet, sorted tracklets)
+        self._presums: dict = {}  # model -> (tracklets of the vectors, usable, tracklets, sums) read before the lock
         self.app: dict[str, dict] = {m: {} for m in self.vectors}  # model -> identity -> vector indices (time order)
         self._pooled_vec: dict[str, dict] = {m: {} for m in self.vectors}  # model -> identity -> unit pooled mean
         self._pooled_cache: dict = {}
@@ -308,10 +310,15 @@ class _Index:
             vectors = _load_vectors(self.st)
             with self._lock:
                 self.vectors = vectors
-                self.crop_ident = {m: np.full(len(v[0]), -1, np.int64) for m, v in vectors.items()}
+                self._groups = {}
                 self.app = {m: {} for m in vectors}
                 self._pooled_vec = {m: {} for m in vectors}
                 self._pooled_cache = {}
+        if not built:  # every vector read once, per tracklet, without any lock (checked again under the lock)
+            for m in list(self.vectors):
+                tl = self._grouping(m)[0].copy()
+                usable = self._usable(m)
+                self._presums[m] = (tl, usable) + self._tracklet_sums(m, usable)
         with self.st.lock:
             with self._lock:
                 pending, built = self._pending, self._built
@@ -319,12 +326,14 @@ class _Index:
             if not built:
                 self._alloc(0)
                 for m in self.vectors:
-                    self.crop_ident[m][:] = -1
                     self.app[m], self._pooled_vec[m] = {}, {}
                 pending = {r["id"] for r in self.st.identities()}
-            self._update(pending)
+            self._update(pending, initial=not built)
 
-    def _update(self, ids: set) -> None:
+    def positions(self, identity: int, t0=None, t1=None):
+        return self.g.positions(int(identity), t0, t1)
+
+    def _update(self, ids: set, initial: bool = False) -> None:
         """Re-read the given identities (holding the State's lock)."""
         st, g = self.st, self.g
         members = {}
@@ -349,34 +358,86 @@ class _Index:
                     self.first[k], self.last[k] = s["first"], s["last"]
             members[i] = st.tracklets_of(i)
         for model in self.vectors:
-            self._appearance(model, ids, members)
+            self._appearance(model, ids, members, initial)
 
-    def _appearance(self, model: str, ids: set, members: dict) -> None:
-        det, vec, _, t = self.vectors[model]
-        cid = self.crop_ident[model]
+    def _grouping(self, model: str):
+        """The model's vectors grouped by the tracklet their detection is in now (regrouped when a cut moved one)."""
+        det = self.vectors[model][0]
         tl_of = self.st.tracklet_of
-        tl = np.where(det < len(tl_of), tl_of[np.minimum(det, len(tl_of) - 1)], -1)  # ids removed since: none
-        gone = np.isin(cid, np.fromiter(ids, np.int64, len(ids)))
-        affected = set(np.unique(cid[gone]).tolist()) | set(members)
-        cid[gone] = -1
-        tl_to_i = {x: i for i, tls in members.items() for x in tls}
-        if tl_to_i:
-            sel = np.flatnonzero(np.isin(tl, np.fromiter(tl_to_i, np.int64, len(tl_to_i)))
-                                 & ((self.st.flags[np.minimum(det, len(tl_of) - 1)] & OUT) == 0) & (t >= 0))
-            cid[sel] = [tl_to_i[x] for x in tl[sel].tolist()]
-        for i in affected:
-            sel = np.flatnonzero(cid == i)
-            if len(sel):
-                sel = sel[np.argsort(t[sel], kind="stable")]
-                self.app[model][i] = sel
-                s = np.asarray(vec[sel], np.float32).sum(axis=0)
-                norm = float(np.linalg.norm(s))
-                if norm > 1e-9:
-                    self._pooled_vec[model][i] = s / norm
-                else:
-                    self._pooled_vec[model].pop(i, None)
-            else:
+        tl = np.where(det < len(tl_of), tl_of[np.minimum(det, max(len(tl_of) - 1, 0))], -1)  # ids removed since: none
+        held = self._groups.get(model)
+        if held is None or not np.array_equal(held[0], tl):
+            order = np.argsort(tl, kind="stable")
+            held = self._groups[model] = (tl, order, tl[order])
+        return held
+
+    def _rows_of(self, model: str, tracklets) -> np.ndarray:
+        _, order, sorted_tl = self._groups[model]
+        parts = []
+        for x in tracklets:
+            lo, hi = np.searchsorted(sorted_tl, [x, x + 1])
+            if hi > lo:
+                parts.append(order[lo:hi])
+        return np.concatenate(parts) if parts else np.zeros(0, np.int64)
+
+    def _usable(self, model: str) -> np.ndarray:
+        det, _, _, t = self.vectors[model]
+        fl = self.st.flags
+        safe = np.minimum(det, max(len(fl) - 1, 0))
+        return (t >= 0) & (det < len(fl)) & ((fl[safe] & OUT) == 0)
+
+    def _tracklet_sums(self, model: str, usable: np.ndarray) -> tuple:
+        """(tracklets, sums (n, D) float32) of the usable vectors, streamed in row order (the dense vectors are a
+        memory map: read once, in blocks)."""
+        _, vec, _, _ = self.vectors[model]
+        tl = self._groups[model][0]
+        keys = np.unique(tl[usable & (tl >= 0)])
+        sums = np.zeros((len(keys), vec.shape[1]), np.float32)
+        for s in range(0, len(tl), 65536):
+            rows = np.arange(s, min(s + 65536, len(tl)))
+            rows = rows[usable[rows] & (tl[rows] >= 0)]
+            if not len(rows):
+                continue
+            pos = np.searchsorted(keys, tl[rows])
+            order = np.argsort(pos, kind="stable")
+            v = np.asarray(vec[rows[order]], np.float32)
+            p = pos[order]
+            first = np.flatnonzero(np.r_[True, p[1:] != p[:-1]])
+            sums[p[first]] += np.add.reduceat(v, first, axis=0)
+        return keys, sums
+
+    def _appearance(self, model: str, ids: set, members: dict, initial: bool = False) -> None:
+        """Vector indices (time order) and the unit pooled mean of each given identity (gone ones dropped)."""
+        _, vec, _, t = self.vectors[model]
+        tl = self._grouping(model)[0]
+        usable = self._usable(model)
+        sums = None
+        if initial:
+            pre = self._presums.pop(model, None)
+            sums = pre[2:] if pre is not None and np.array_equal(pre[0], tl) and np.array_equal(pre[1], usable) \
+                else self._tracklet_sums(model, usable)
+        for i in ids:
+            tls = members.get(i)
+            rows = self._rows_of(model, tls) if tls else np.zeros(0, np.int64)
+            rows = rows[usable[rows]]
+            if not len(rows):
                 self.app[model].pop(i, None)
+                self._pooled_vec[model].pop(i, None)
+                continue
+            rows = rows[np.argsort(t[rows], kind="stable")]
+            self.app[model][i] = rows
+            if sums is not None:
+                keys, table = sums
+                k = np.searchsorted(keys, np.asarray(sorted(tls), np.int64))
+                k = k[(k < len(keys))]
+                k = k[np.isin(keys[k], tls)]
+                s = table[k].sum(axis=0)
+            else:
+                s = np.asarray(vec[rows], np.float32).sum(axis=0)
+            norm = float(np.linalg.norm(s))
+            if norm > 1e-9:
+                self._pooled_vec[model][i] = s / norm
+            else:
                 self._pooled_vec[model].pop(i, None)
         self._pooled_cache.pop(model, None)
 
@@ -407,7 +468,7 @@ def _load_vectors(state: State) -> dict:
     for model, (det, vec) in appearance.load(state).items():
         keep = det < state.n_det  # ids removed by a retract since the cache was made
         if not keep.all():
-            det, vec = det[keep], np.asarray(vec)[keep]
+            det, vec = det[keep], (vec.subset(keep) if hasattr(vec, "subset") else np.asarray(vec)[keep])
         if len(det):
             out[model] = (det, vec, state.det["cam"][det].astype(np.int64), state.det["t"][det].astype(np.int64))
     if not out:  # older imports: the cluster index snapshot (the recording's model)
@@ -468,13 +529,14 @@ FEATURES = ["motion", "motion_known", "same_time", "log_gap", "sim_recording", "
             "samecam_recording", "sim_generic", "known_generic", "samecam_generic"]
 
 
-def pair_features(state: State, identity: int) -> tuple:
+def pair_features(state: State, identity: int, idx=None) -> tuple:
     """(Index, query position q, dict of arrays over every identity of the index): relation (``same``, ``after``,
-    ``before``), ``gap_s``, ``dist`` (m, NaN unknown), ``reach_bad``, ``apart`` and the model FEATURES."""
+    ``before``), ``gap_s``, ``dist`` (m, NaN unknown), ``reach_bad``, ``apart`` and the model FEATURES. ``idx``: an
+    index over other groups of tracklets (``_Groups``, fit_links) in place of the identities'."""
     from data_engine.solve.link_ranking import similarity
 
-    g = Geometry.of(state)
-    idx = _index(state, g)
+    if idx is None:
+        idx = _index(state, Geometry.of(state))
     q = idx.pos_of.get(int(identity))
     if q is None:
         return idx, None, None
@@ -512,11 +574,11 @@ def pair_features(state: State, identity: int) -> tuple:
     same_ids = np.flatnonzero(same & (idx.first_t >= 0)) if idx.first_t[q] >= 0 else np.zeros(0, np.int64)
     apart = np.zeros(n, bool)
     if len(same_ids):
-        pq = g.positions(int(identity))
+        pq = idx.positions(int(identity))
         mq = pq.measured
         tq, rq = pq.t[mq], pq.root[mq]
         for k in same_ids.tolist():
-            pk = g.positions(int(idx.ids[k]), int(q_t0), int(q_t1))
+            pk = idx.positions(int(idx.ids[k]), int(q_t0), int(q_t1))
             mk = pk.measured
             common, ia, ib = np.intersect1d(tq, pk.t[mk], assume_unique=True, return_indices=True)
             if len(common) >= config.APART_MIN_INSTANTS:
@@ -557,9 +619,9 @@ def pair_features(state: State, identity: int) -> tuple:
     return idx, q, F
 
 
-def link_logit(F: dict) -> np.ndarray:
+def link_logit(F: dict, model: dict | None = None) -> np.ndarray:
     """Log-odds of 'same object' from the features (config.LINK_MODEL: a logistic model fitted on human answers)."""
-    m = config.LINK_MODEL
+    m = model or config.LINK_MODEL
     z = np.full(len(F["gap_s"]), float(m["intercept"]))
     for name, coef in m["coef"].items():
         z += float(coef) * np.asarray(F[name], np.float64)
@@ -606,3 +668,202 @@ def _links(state: State, identity: int, limit: int) -> list[dict]:
                             "appearance": None if app is None else round(float(app), 4), "same_time": is_same},
                     "n_clear": int(idx.n_clear[k])})
     return out
+
+
+# --------------------------------------------------------------------------- refitting the link model (CPU)
+
+class _Groups(_Index):
+    """The links index over given groups of tracklets (key -> tracklets) in place of the state's identities: the
+    features as they would be if these groups were the identities (``fit_links``: before the human answers)."""
+
+    def __init__(self, state: State, g: Geometry, groups: dict, vectors: dict):
+        self.st, self.g = state, g
+        self._lock = threading.Lock()
+        self._pending, self._built = set(), True
+        self.vectors, self._groups, self._presums = vectors, {}, {}
+        self.app = {m: {} for m in vectors}
+        self._pooled_vec = {m: {} for m in vectors}
+        self._pooled_cache: dict = {}
+        self.members = {int(k): sorted(int(t) for t in v) for k, v in groups.items()}
+        self._alloc(0)
+        with state.lock:
+            trs = {t: state._tracklets[t] for tls in self.members.values() for t in tls}
+        for key, tls in self.members.items():
+            k = self._row(key)
+            rs = [trs[t] for t in tls if trs[t].n_ok > 0 and trs[t].t0_ok >= 0]
+            if not rs:
+                continue
+            self.valid[k] = True
+            self.t0[k], self.t1[k] = min(r.t0_ok for r in rs), max(r.t1_ok for r in rs)
+            self.n_clear[k], self.n_tracklets[k] = sum(r.nc_ok for r in rs), len(rs)
+            if len(rs) >= 2:
+                p = g.group_positions([r.id for r in rs])
+                m = np.flatnonzero(p.measured)
+                if len(m):
+                    self.first_t[k], self.last_t[k] = p.t[m[0]], p.t[m[-1]]
+                    self.first[k], self.last[k] = np.median(p.root[m[:3]], axis=0), np.median(p.root[m[-3:]], axis=0)
+        for model in vectors:
+            self._appearance(model, set(self.members), self.members, initial=True)
+
+    def refresh(self) -> None:
+        pass
+
+    def positions(self, key: int, t0=None, t1=None):
+        return self.g.group_positions(self.members[int(key)], t0, t1)
+
+
+def base_groups(state: State) -> dict:
+    """{group key: tracklets}: the tracklets in identities joined by the active machine ``same`` edges only, without
+    the old engine's links (``machine:import:link``) - the identities as they were before people answered."""
+    with state.lock:
+        edges = [(e.ta, e.tb) for e in state._edges.values()
+                 if e.active and e.kind == "same" and e.source.startswith("machine:") and e.source != "machine:import:link"]
+        tls = [t for t, r in state._tracklets.items() if r.identity is not None]
+    parent = {t: t for t in tls}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for a, b in edges:
+        if a in parent and b in parent:
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                parent[max(ra, rb)] = min(ra, rb)
+    groups: dict = {}
+    for t in tls:
+        groups.setdefault(find(t), []).append(t)
+    return groups
+
+
+def human_pairs(state: State, group_of: dict) -> list[tuple]:
+    """[(group a, group b, 1 same | 0 different)] from the human same / different statements in force whose two sides
+    lie in one base group each, different ones (pairs given both answers are dropped)."""
+    from .state import HUMAN_SOURCES
+
+    marks = ",".join("?" * len(HUMAN_SOURCES))
+    with state.lock:
+        rows = state._conn.execute(
+            "SELECT kind, payload FROM evidence WHERE kind IN ('same', 'different') AND status IN ('applied', 'noop') "
+            f"AND source IN ({marks})", HUMAN_SOURCES).fetchall()
+    tl_of = state.tracklet_of
+    labels: dict = {}
+    for kind, payload in rows:
+        p = json.loads(payload)
+        sides = []
+        for side in (p.get("a") or [], p.get("b") or []):
+            sides.append({group_of.get(int(tl_of[int(d)])) for d in side
+                          if 0 <= int(d) < len(tl_of) and tl_of[int(d)] >= 0})
+        if len(sides[0]) != 1 or len(sides[1]) != 1 or None in (sides[0] | sides[1]) or sides[0] == sides[1]:
+            continue
+        a, b = sorted((next(iter(sides[0])), next(iter(sides[1]))))
+        labels.setdefault((a, b), set()).add(1 if kind == "same" else 0)
+    return [(a, b, next(iter(v))) for (a, b), v in sorted(labels.items()) if len(v) == 1]
+
+
+def _fit_logistic(X: np.ndarray, y: np.ndarray, ridge: float = 1.0, steps: int = 50) -> np.ndarray:
+    """Weights (intercept first) of a logistic regression by Newton's method, an L2 penalty on the coefficients."""
+    A = np.c_[np.ones(len(X)), X]
+    w = np.zeros(A.shape[1])
+    pen = np.full(A.shape[1], ridge)
+    pen[0] = 0.0
+    for _ in range(steps):
+        p = 1.0 / (1.0 + np.exp(-(A @ w)))
+        grad = A.T @ (p - y) + pen * w
+        hess = (A * (p * (1 - p))[:, None]).T @ A + np.diag(pen) + 1e-9 * np.eye(len(w))
+        step = np.linalg.solve(hess, grad)
+        w -= step
+        if np.abs(step).max() < 1e-8:
+            break
+    return w
+
+
+def fit_links(states: list, seed: int = 0, log=print) -> dict:
+    """Refit config.LINK_MODEL on human answers only. Per workspace: the base groups (``base_groups``), the human
+    pairs between them, each pair's features with the larger group as the query (``pair_features`` over a ``_Groups``
+    index). Half of the queries (by seed) fit, the other half is held out: AUC of the pairs and top-3 / top-8 recall
+    of each "same" among the candidates links offers and a question shows (>= QUESTION_MIN_CLEAR clear detections;
+    other groups the query was said to be the same as are left out; a target links cannot offer is a miss), for
+    config.LINK_MODEL and the refit. The model returned is refit on all pairs."""
+    import time
+
+    from data_engine.reid import roc_auc
+
+    rows = []  # (dataset, query, target, label, features of the pair, features of every candidate, ok mask, target k)
+    vectors = {}
+    for st in states:
+        t = time.perf_counter()
+        groups = base_groups(st)
+        group_of = {tl: k for k, tls in groups.items() for tl in tls}
+        pairs = human_pairs(st, group_of)
+        g = Geometry.of(st)
+        live = _index(st, g)
+        vectors[st.ws.dataset] = {m: int(len(v[0])) for m, v in live.vectors.items()}
+        idx = _Groups(st, g, groups, live.vectors)
+        valid = {int(idx.ids[k]) for k in range(len(idx.ids)) if idx.valid[k]}
+        pairs = [x for x in pairs if x[0] in valid and x[1] in valid]
+        log(f"fit-links {st.ws.dataset}: {len(groups)} base groups "
+            f"({int((idx.valid & (idx.n_clear >= config.QUESTION_MIN_CLEAR)).sum())} with >= "
+            f"{config.QUESTION_MIN_CLEAR} clear), {len(pairs)} human pairs ({sum(x[2] for x in pairs)} same), vectors "
+            f"{vectors[st.ws.dataset]}; {time.perf_counter() - t:.1f} s")
+        by_query: dict = {}
+        same_of: dict = {}
+        for a, b, label in pairs:
+            qa, qb = (a, b) if idx.n_clear[idx.pos_of[a]] >= idx.n_clear[idx.pos_of[b]] else (b, a)
+            by_query.setdefault(qa, []).append((qb, label))
+            if label:
+                same_of.setdefault(a, set()).add(b)
+                same_of.setdefault(b, set()).add(a)
+        sizes = idx.n_clear >= config.QUESTION_MIN_CLEAR
+        for q, items in by_query.items():
+            _, _, F = pair_features(st, q, idx=idx)
+            if F is None:
+                continue
+            offered = F["others"] & ~F["reach_bad"] & ~F["apart"] & idx.valid  # what links can offer at all
+            ok = offered & sizes  # ... and a question shows
+            X = np.stack([np.asarray(F[name], np.float64) for name in FEATURES], axis=1)
+            for target, label in items:
+                kt = idx.pos_of[target]
+                mask = ok.copy()
+                mask[kt] = bool(offered[kt])  # a target links cannot offer is never ranked (a miss)
+                for other in same_of.get(q, ()):
+                    if other != target and other in idx.pos_of:
+                        mask[idx.pos_of[other]] = False
+                rows.append((st.ws.dataset, q, target, label, X[kt], X, mask, kt))
+    if not rows:
+        raise RuntimeError("fit_links.no_pairs: no human same / different pairs between base groups")
+    rng = np.random.default_rng(seed)
+    queries = sorted({(r[0], r[1]) for r in rows})
+    held = {qq for qq, u in zip(queries, rng.random(len(queries))) if u < 0.5}
+    test = np.array([(r[0], r[1]) in held for r in rows])
+    Xp = np.stack([r[4] for r in rows])
+    y = np.array([r[3] for r in rows], np.float64)
+
+    def as_model(w) -> dict:
+        return {"intercept": round(float(w[0]), 4), "coef": {n: round(float(c), 4) for n, c in zip(FEATURES, w[1:])}}
+
+    def metrics(model: dict, sel: np.ndarray) -> dict:
+        coef = np.array([float(model["coef"][f]) for f in FEATURES])
+        s = Xp @ coef + float(model["intercept"])
+        top3 = top8 = n = 0
+        for r, use in zip(rows, sel):
+            if not use or not r[3]:
+                continue
+            z = r[5] @ coef + float(model["intercept"])
+            rank = int((z[r[6]] > z[r[7]]).sum()) + 1 if r[6][r[7]] else 10 ** 9
+            n += 1
+            top3 += rank <= 3
+            top8 += rank <= 8
+        return {"pairs": int(sel.sum()), "same": int((sel & (y == 1)).sum()),
+                "auc": round(float(roc_auc(s[sel & (y == 1)], s[sel & (y == 0)])), 4),
+                "top3": round(top3 / max(n, 1), 4), "top8": round(top8 / max(n, 1), 4), "queries_with_same": n}
+
+    train = ~test
+    fitted = as_model(_fit_logistic(Xp[train], y[train]))
+    return {"pairs": {"total": int(len(rows)), "same": int(y.sum()), "train": int(train.sum()), "heldout": int(test.sum())},
+            "vectors": vectors, "seed": seed,
+            "heldout": {"config.LINK_MODEL": metrics(config.LINK_MODEL, test), "refit_on_train_half": metrics(fitted, test)},
+            "train": {"config.LINK_MODEL": metrics(config.LINK_MODEL, train), "refit_on_train_half": metrics(fitted, train)},
+            "model": as_model(_fit_logistic(Xp, y))}

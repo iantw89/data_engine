@@ -47,6 +47,7 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--language", default="en", choices=("en", "es"))
     _done_publish_recover_parsers(commands, common)
     _reconcile_parsers(commands, common)
+    _embed_parsers(commands, common)
     return parser
 
 
@@ -130,7 +131,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "user":
         return _user_add(args)
     return {"import": _import, "status": _status, "verify": _verify, "warm": _warm,
-            "serve": _serve, **DONE_PUBLISH_RECOVER, **RECONCILE}[args.command](args)
+            "serve": _serve, **DONE_PUBLISH_RECOVER, **RECONCILE, **EMBED}[args.command](args)
 
 
 # --------------------------------------------------------------------------- done / publish / recover (appended)
@@ -291,3 +292,61 @@ def _replace_detections(args) -> int:
 
 
 RECONCILE = {"reconcile": _reconcile, "replace-detections": _replace_detections}
+
+
+# --------------------------------------------------------------------------- embed / fit-links (appended)
+#   embed DATASET [--models recording,generic] [--limit N] [--batch B] [--decode gpu|cpu] [--out DIR] [--half]
+#         [--processes P] [--max-gpu-gb G] [--channels-last] [--benchmark] [--dry-run]       a vector for every clear view in a tracklet (GPU: only under gpuq run)
+#   fit-links DATASET [DATASET ...] [--seed S]   refit propose's link model on human answers (CPU); prints it
+def _embed_parsers(commands, common) -> None:
+    command = commands.add_parser("embed", parents=[common], help="dense appearance vectors (GPU; only under gpuq run)")
+    command.add_argument("dataset")
+    command.add_argument("--models", default="recording,generic", help="comma-separated: recording, generic")
+    command.add_argument("--limit", type=int, default=None, help="trial: the first N wanted frames of each camera")
+    command.add_argument("--batch", type=int, default=None)
+    command.add_argument("--decode", default="cpu", choices=("cpu", "gpu"))
+    command.add_argument("--out", type=Path, default=None, help="default <workspace>/cache/appearance/dense")
+    command.add_argument("--half", action="store_true", help="fp16 autocast (measured slower on a shared GPU)")
+    command.add_argument("--processes", type=int, default=None, help="decode-and-cut processes")
+    command.add_argument("--max-gpu-gb", type=float, default=None, help="hard cap of GPU memory (default 8)")
+    command.add_argument("--channels-last", action="store_true", help="NHWC models and inputs")
+    command.add_argument("--benchmark", action="store_true", help="cudnn.benchmark (after a warm-up at the fixed shape)")
+    command.add_argument("--dry-run", action="store_true", help="print the plan (CPU, nothing written)")
+    command = commands.add_parser("fit-links", parents=[common], help="refit the link model on human answers (CPU)")
+    command.add_argument("datasets", nargs="+")
+    command.add_argument("--seed", type=int, default=0)
+
+
+def _embed(args) -> int:
+    import json
+
+    from . import embed
+    ws = Workspace.of(args.dataset, args.data_root)
+    if not ws.det_npz.is_file():
+        print(f"{args.dataset}: no workspace at {ws.root}", file=sys.stderr)
+        return 1
+    models = [m.strip() for m in args.models.split(",") if m.strip()]
+    if args.dry_run:
+        print(json.dumps(embed.describe(ws, embed.plan(ws), models), indent=1))
+        return 0
+    summary = embed.run(ws, models, out=args.out, limit=args.limit, batch=args.batch, half=args.half,
+                        processes=args.processes, decode=args.decode, max_gpu_gb=args.max_gpu_gb,
+                        channels_last=args.channels_last, benchmark=args.benchmark,
+                        log=lambda m: print(m, flush=True))
+    print(json.dumps(summary, indent=1), flush=True)
+    return 0
+
+
+def _fit_links(args) -> int:
+    import json
+
+    from . import propose
+    from .state import State
+    states = [State.open(Workspace.of(d, args.data_root)) for d in args.datasets]
+    result = propose.fit_links(states, seed=args.seed, log=lambda m: print(m, file=sys.stderr, flush=True))
+    print(json.dumps({k: v for k, v in result.items() if k != "model"}, indent=1))
+    print("LINK_MODEL = " + json.dumps(result["model"]))
+    return 0
+
+
+EMBED = {"embed": _embed, "fit-links": _fit_links}

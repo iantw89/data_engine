@@ -7,7 +7,8 @@ The old engine embedded crops on demand into ``evidence/<dir>/<camera>.npz`` (``
 * the recording's own fine-tuned model (reid_finetune): ``appearance_cluster`` (solve/cluster_index.py) and
   ``appearance_links_recording`` (stages/solve.link_appearance).
 
-There is no dense pass (reid_finetune/dense.py "a vector for every kept detection") in any workspace. ``build`` maps
+The old engine has no dense pass in any workspace; de2's is ``de2.embed`` (``python -m de2 embed``: every clear view in
+a tracklet, both models), and ``load`` prefers its vectors per model. ``build`` maps
 the rows to det ids (row -> (frame, idx) of the generation-0 store -> the generation-0 det there, through
 ``de2.detstore``), keeps one unit vector per det and model and
 writes ``cache/appearance/<model>.{det,vec}.npy``; ``load`` memory-maps them (building them first when needed).
@@ -78,16 +79,22 @@ def build(ws, cameras: list, det_cam: np.ndarray) -> dict:
 
 
 def load(state) -> dict:
-    """{model: (det (k,) int64 sorted, vectors (k, D) float16 memory map)}; builds the cache on first use."""
+    """{model: (det (k,) int64, vectors (k, D))} per model: the dense pass's vectors (``de2.embed``: every clear view
+    in a tracklet; lazily memory-mapped, its ranking copy when there is one; det in (camera, frame) order) where they
+    exist, else the sparse cache above (det sorted, float16 memory map; built on first use)."""
+    from . import embed
+
+    out = embed.load_dense(state.ws, state.det)
+    if all(m in out for m in MODELS):
+        return out
     d = _dir(state.ws)
     if not (d / "sources.json").is_file():
         try:
             build(state.ws, state.cameras, state.det["cam"])
         except (FileNotFoundError, KeyError):
-            return {}
-    out = {}
+            return out
     for model in MODELS:
         p = d / f"{model}.det.npy"
-        if p.is_file():
+        if model not in out and p.is_file():
             out[model] = (np.load(p), np.load(d / f"{model}.vec.npy", mmap_mode="r"))
     return out
