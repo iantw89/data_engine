@@ -74,7 +74,7 @@ export async function render(main, context) {
     const open = item.status === 'open';
     const box = h('input', { type: 'checkbox', checked: view.chosen.has(item.id), disabled: !open, 'aria-label': t('reconcile.choose') });
     box.addEventListener('change', () => { if (box.checked) view.chosen.add(item.id); else view.chosen.delete(item.id); });
-    const crops = [item.a, item.b].map((det) => h('de-crop', { recording: context.recording, det: String(det), w: '128', skeleton: true, toggle: true }));
+    const crops = [item.a, item.b].map((det) => h('de-crop', { recording: context.recording, det: String(det) }));
     const ids = (item.identities || []).flatMap((id, i) => [i ? ', ' : '',
       h('a', { href: `/r/${encodeURIComponent(context.recording)}/people/${id}` }, t('identity.person', { n: String(id) }))]);
     return h('li', { class: `reconcile-item ${item.op}` },

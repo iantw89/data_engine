@@ -5,8 +5,12 @@
 * ``/login`` and ``/api/login``, ``/api/logout``, ``/api/me`` (GET, POST language), ``/api/users`` (admin): ``auth.py``
 * ``GET /api/recordings``: the recordings this user may see, each with ``summary`` (``recording_summary``)
 * ``GET /api/r/{dataset}/summary``; ``POST /api/r/{dataset}/labeler`` ``{name | null}`` (admin)
-* ``GET /api/r/{dataset}/crop``, ``/room`` (whole frame, box highlighted) and ``/frame``: JPEGs (``images.py``);
-  ``GET /api/r/{dataset}/dets?ids=`` captions (camera, sync instant) of detections
+* ``GET /api/r/{dataset}/crop?det=&h=`` (``h``: pixel height, rounded up to ``images.SIZES``), ``/room?det=&w=``
+  (whole frame, box highlighted) and ``/frame``: JPEGs without skeletons (``images.py``);
+  ``GET /api/r/{dataset}/dets?ids=``: captions (camera, sync instant) and ``pose`` (crop window, frame size, joints)
+  of detections, from which the browser draws the skeleton over any image (``static/crop.js``)
+* ``/static/...``: ``Cache-Control: no-cache`` (revalidated by ETag on every load), so that a changed file, ES-module
+  imports included, reaches the browser the first time the page is loaded after it changed
 * People, Person and Log (``people``, ``person/{id}``, ``log``, the direct edits): ``api_state.py``
 * Work (``work/next``, ``work/answer``, ``work/skip``, ``work/undo``, ``work/progress``, ...): ``api_work.py``;
   at start-up every recording is warmed in a background thread (``api_work.warm_all``)
@@ -38,13 +42,24 @@ from ..workspace import Workspace
 from . import api_admin, api_state, api_work, errors
 from .auth import Auth
 from .errors import AppError
-from .images import MAX_W, MIN_W, Images
+from .images import MAX_W, MIN_W, PAD, Images
 
 STATIC = Path(__file__).parent / "static"
 # Windows may map .js to text/plain from the registry; module scripts need a JavaScript type.
 mimetypes.add_type("text/javascript", ".js")
 mimetypes.add_type("application/json", ".json")
 mimetypes.add_type("text/css", ".css")
+
+
+class _Static(StaticFiles):
+    """Static files that the browser must revalidate before every use (``no-cache``; the ETag makes that a 304).
+    Without it a browser keeps an unchanged-looking module (``app.js`` imports ``pages/*.js``) for a heuristic time
+    after a server restart and runs the old code."""
+
+    async def get_response(self, path: str, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 _INSTANTS: dict = {}
@@ -148,43 +163,42 @@ def create_app(data_root: Path | str | None = None, dev: bool = False) -> FastAP
     # ------------------------------------------------------------------ images
     @app.get("/api/r/{dataset}/crop")
     def crop(request: Request, dataset: str, det: int = Query(..., ge=0),
-             w: int = Query(256, ge=MIN_W, le=MAX_W), skeleton: int = Query(0, ge=0, le=1),
-             pad: float = Query(0.25, ge=0.0, le=1.0)) -> Response:
+             h: int = Query(256, ge=MIN_W, le=MAX_W), pad: float = Query(PAD, ge=0.0, le=1.0)) -> Response:
         recording(request, dataset)
-        tag, _gen = images.crop_tag(dataset, det, w, bool(skeleton), pad)
+        tag, _gen = images.crop_tag(dataset, det, h, pad)
         headers = {"ETag": tag, "Cache-Control": "private, max-age=600"}
         if request.headers.get("if-none-match") == tag:
             return Response(status_code=304, headers=headers)
-        return Response(images.crop(dataset, det, w, bool(skeleton), pad), media_type="image/jpeg", headers=headers)
+        return Response(images.crop(dataset, det, h, pad), media_type="image/jpeg", headers=headers)
 
     @app.post("/api/r/{dataset}/crops")
     def crops(request: Request, dataset: str, body: dict = Body(...)) -> dict:
         """Render a batch of crops into the cache in one sequential decode per camera (strips, preloading); the page
-        then loads each with GET crop (a cache hit). Body: {dets: [id, ...] (<= 200), w, skeleton, pad}."""
+        then loads each with GET crop (a cache hit). Body: {dets: [id, ...] (<= 200), h, pad}."""
         recording(request, dataset)
         try:
             dets = [int(d) for d in body.get("dets") or []][:200]
-            width = int(body.get("w", 256))
-            skeleton = bool(body.get("skeleton", False))
-            pad = float(body.get("pad", 0.25))
+            height = int(body.get("h", 256))
+            pad = float(body.get("pad", PAD))
         except (TypeError, ValueError):
             raise AppError(422, "error.invalid", field="dets") from None
         table = images.table(dataset)
-        if not dets or any(d < 0 or d >= len(table) for d in dets) or not MIN_W <= width <= MAX_W or not 0 <= pad <= 1:
+        if not dets or any(d < 0 or d >= len(table) for d in dets) or not MIN_W <= height <= MAX_W or not 0 <= pad <= 1:
             raise AppError(422, "error.invalid", field="dets")
-        return images.crops(dataset, dets, width, skeleton, pad)
+        return images.crops(dataset, dets, height, pad)
 
     @app.get("/api/r/{dataset}/room")
     def room(request: Request, dataset: str, det: int = Query(..., ge=0),
-             w: int = Query(1280, ge=MIN_W, le=MAX_W), skeleton: int = Query(0, ge=0, le=1)) -> Response:
+             w: int = Query(1280, ge=MIN_W, le=MAX_W)) -> Response:
         """Room view: the detection's whole camera frame, its box highlighted, the frame's other detections faint."""
         recording(request, dataset)
-        data = images.room(dataset, det, w, bool(skeleton))
+        data = images.room(dataset, det, w)
         return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=600"})
 
     @app.get("/api/r/{dataset}/dets")
     def dets(request: Request, dataset: str, ids: str = Query(..., min_length=1, max_length=4000)) -> dict:
-        """Captions of detections: ``{det: {camera, t, frame}}`` (``t``: sync instant, -1 none), for up to 200 ids."""
+        """Captions and poses of detections, for up to 200 ids: ``{det: {camera, t, frame, pose}}`` (``t``: sync
+        instant, -1 none; ``pose``: ``images.pose_geometry``, absent when the observation cannot be read)."""
         recording(request, dataset)
         table = images.table(dataset)
         try:
@@ -192,11 +206,14 @@ def create_app(data_root: Path | str | None = None, dev: bool = False) -> FastAP
         except ValueError:
             raise AppError(422, "error.invalid", field="ids") from None
         t = _instants(Workspace.of(dataset, data_root))
+        poses = images.poses(dataset, wanted)
         out = {}
         for d in wanted:
             if 0 <= d < len(table):
                 out[str(d)] = {"camera": table.cameras[int(table.cam[d])], "frame": int(table.frame[d]),
                                "t": int(t[d]) if t is not None else -1}
+                if d in poses:
+                    out[str(d)]["pose"] = poses[d]
         return {"dets": out, "hz": SYNC_HZ}
 
     @app.get("/api/r/{dataset}/frame")
@@ -219,5 +236,5 @@ def create_app(data_root: Path | str | None = None, dev: bool = False) -> FastAP
     for path in ("/", "/help", "/r/{dataset}", "/r/{dataset}/{rest:path}"):
         app.add_api_route(path, shell, methods=["GET"], include_in_schema=False)
 
-    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    app.mount("/static", _Static(directory=STATIC), name="static")
     return app

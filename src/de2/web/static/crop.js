@@ -1,58 +1,134 @@
-// <de-crop recording="..." det="123" w="192" [skeleton] [toggle] [nocaption]>
+// <de-crop recording="..." det="123" [size="main|thumb|small"] [nocaption]>
 // A detection's image, everywhere in the application:
-// * a caption on the image: camera and time within the recording (m:ss.s), fetched in batches (GET .../dets?ids=)
-//   and following the `det` attribute (stepping along a tracklet moves it);
+// * size: ONE image-size setting for the whole application (small / medium / large / extra large, in the header,
+//   remembered per browser) sets the height of every image through CSS variables (--img-main for Work tiles and Person
+//   rows, --img-thumb for People lanes and strips, --img-small for lists); the crop is requested at that height times
+//   devicePixelRatio (GET .../crop?h=, rounded up to the server's sizes), so it is sharp, never an upscaled thumbnail;
+// * a caption on the image: camera and time within the recording (m:ss.s), fetched in batches with the pose
+//   (GET .../dets?ids=) and following the `det` attribute (stepping along a tracklet moves it);
+// * poses: the skeleton is drawn over the image (SVG, from the detection's keypoints), on by default and switched by
+//   key K (remembered); as in the old application it fades out while the pointer is over the person (the joints'
+//   box plus a margin) and comes back when the pointer leaves; on touch, press and hold the image to hide it;
 // * room view: ▣ on the image (or key C for every image on the page) switches between the crop and the whole camera
 //   frame with this detection's box highlighted and the frame's other detections drawn faintly (GET .../room);
-// * poses: key K (or setSkeleton) draws the keypoints on every image, dialogs included;
-// * magnifier: key L turns on a lens that follows the pointer at the video's own resolution;
-// * click (or Enter / Space) enlarges it in a dialog with the same switches; Escape closes it.
+// * magnifier: key L turns on a lens that follows the pointer at the video's own resolution, without the skeleton;
+// * click (or Enter / Space) enlarges it in a dialog with the same switches.
 // An image that cannot be had shows a short text instead (the server answers 404, never a fake image).
 import { t } from './i18n.js';
 import { recordingPath } from './api.js';
+import { modal } from './popup.js';
 
-const LARGE = 1024;
 const LENS_SIZE = 240;
-const state = { room: false, lens: false, skeleton: false };
+const LENS_CROP_H = 1024; // the magnifier's crop (its zoom is this over the shown height)
+const ROOM_W = 2048;
+const PAD = 0.25; // images.PAD
+const SIZES = [64, 96, 128, 160, 192, 224, 256, 320, 384, 448, 512, 640, 768, 1024, 1536, 2048]; // images.SIZES
+// image heights in CSS pixels per setting: [main, thumb, small]
+export const IMAGE_SIZES = { small: [140, 105, 70], medium: [200, 150, 100], large: [260, 195, 130], xlarge: [340, 255, 170] };
+const ROLES = { main: 0, thumb: 1, small: 2 };
+const SIZE_KEY = 'de2.image.size';
+const POSE_KEY = 'de2.poses';
+const OVER_MARGIN = 14; // px around the joints' box that count as "over the person" (old runner.js)
+const HOLD_MS = 450; // a touch held this long hides the skeleton and does not enlarge
+const COLOR = '#5ae65a'; // data_engine.render COLORS_BGR green
+const HALO = '#141414';
+const BONES = [[0, 1], [0, 2], [1, 3], [2, 4], [5, 6], [5, 7], [7, 9], [6, 8], [8, 10], [5, 11], [6, 12],
+  [11, 12], [11, 13], [13, 15], [12, 14], [14, 16]]; // data_engine.render.SKELETON
+
+function stored(key, fallback) {
+  try { const v = localStorage.getItem(key); return v === null ? fallback : v; } catch (_) { return fallback; }
+}
+function store(key, value) {
+  try { localStorage.setItem(key, value); } catch (_) { /* storage blocked */ }
+}
+
+const state = {
+  room: false, lens: false,
+  skeleton: stored(POSE_KEY, '1') !== '0',
+  size: stored(SIZE_KEY, 'medium') in IMAGE_SIZES ? stored(SIZE_KEY, 'medium') : 'medium',
+};
 const listeners = new Set();
 
-export function cropSource(recording, det, width, skeleton, room = false) {
-  const query = new URLSearchParams({ det: String(det), w: String(width), skeleton: skeleton ? '1' : '0' });
+function applySize() {
+  const [main, thumb, small] = IMAGE_SIZES[state.size];
+  const root = document.documentElement.style;
+  root.setProperty('--img-main', `${main}px`);
+  root.setProperty('--img-thumb', `${thumb}px`);
+  root.setProperty('--img-small', `${small}px`);
+}
+function applySkeleton() { document.documentElement.classList.toggle('poses-off', !state.skeleton); }
+applySize();
+applySkeleton();
+// a window moved to a screen of another pixel density (or zoomed): every image is requested again at its new size
+(function watchDensity() {
+  const query = matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+  query.addEventListener('change', () => {
+    for (const crop of document.querySelectorAll('de-crop')) crop.paint();
+    watchDensity();
+  }, { once: true });
+}());
+
+function snap(px) { return SIZES.find((s) => s >= px) || SIZES[SIZES.length - 1]; }
+
+export function roleHeight(role) { return IMAGE_SIZES[state.size][ROLES[role] ?? 0]; }
+
+// The height a crop of this role is requested at: shown height x devicePixelRatio, on the server's sizes.
+export function requestHeight(role) { return snap(Math.ceil(roleHeight(role) * (window.devicePixelRatio || 1))); }
+
+export function cropSource(recording, det, size, room = false) {
+  const query = new URLSearchParams(room ? { det: String(det), w: String(snap(size)) } : { det: String(det), h: String(snap(size)) });
   return `${recordingPath(recording, room ? '/room' : '/crop')}?${query}`;
 }
 
 // Render many crops on the server in one sequential decode (POST .../crops), so that the <de-crop> requests that
 // follow are cache hits: use it before showing a strip, and to preload the next question. Never throws.
-export async function warmCrops(recording, dets, width, skeleton = false) {
+export async function warmCrops(recording, dets, role = 'main') {
   const list = [...new Set(dets.map(Number))].slice(0, 200);
   if (!list.length) return;
   try {
     await fetch(recordingPath(recording, '/crops'), {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'de2' },
-      body: JSON.stringify({ dets: list, w: width, skeleton: Boolean(skeleton), pad: 0.25 }),
+      body: JSON.stringify({ dets: list, h: requestHeight(role), pad: PAD }),
     });
   } catch (_) { /* the images load one by one instead */ }
 }
 
 export function roomAll() { return state.room; }
 export function lensOn() { return state.lens; }
+export function skeletonOn() { return state.skeleton; }
+export function imageSize() { return state.size; }
 export function onViewChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 
-function changed() {
-  for (const crop of document.querySelectorAll('de-crop')) crop.mode = null;
-  for (const crop of document.querySelectorAll('de-crop')) crop.paint();
+function changed(repaint = true) {
+  if (repaint) {
+    for (const crop of document.querySelectorAll('de-crop')) crop.mode = null;
+    for (const crop of document.querySelectorAll('de-crop')) crop.paint();
+  }
   for (const fn of listeners) fn(state);
   if (!state.lens) hideLens();
 }
 
 export function setRoomAll(value) { state.room = Boolean(value); changed(); }
-export function setLens(value) { state.lens = Boolean(value); changed(); }
-export function skeletonOn() { return state.skeleton; }
-export function setSkeleton(value) { state.skeleton = Boolean(value); changed(); }
+export function setLens(value) { state.lens = Boolean(value); changed(false); }
+// the skeleton is an overlay: switching it needs no new image
+export function setSkeleton(value) {
+  state.skeleton = Boolean(value);
+  store(POSE_KEY, state.skeleton ? '1' : '0');
+  applySkeleton();
+  changed(false);
+}
+export function setImageSize(value) {
+  if (!(value in IMAGE_SIZES)) return;
+  state.size = value;
+  store(SIZE_KEY, value);
+  applySize();
+  for (const crop of document.querySelectorAll('de-crop')) crop.paint();
+  for (const fn of listeners) fn(state);
+}
 
-// ------------------------------------------------------------------ captions, fetched in batches
-const captions = new Map(); // `${recording}/${det}` -> {camera, t, frame} | Promise
+// ------------------------------------------------------------------ captions and poses, fetched in batches
+const infos = new Map(); // `${recording}/${det}` -> {camera, t, frame, pose} | null | {promise, resolve}
 const queued = new Map(); // recording -> Set(det)
 let timer = null;
 
@@ -77,9 +153,9 @@ function flush() {
         .then((data) => {
           for (const det of part) {
             const key = `${recording}/${det}`;
-            const waiting = captions.get(key);
+            const waiting = infos.get(key);
             const value = data.dets[String(det)] || null;
-            captions.set(key, value);
+            infos.set(key, value);
             if (waiting && waiting.resolve) waiting.resolve(value);
           }
         });
@@ -87,14 +163,15 @@ function flush() {
   }
 }
 
+// {camera, t, frame, pose} of a detection (null when unknown)
 export function caption(recording, det) {
   const key = `${recording}/${det}`;
-  const held = captions.get(key);
+  const held = infos.get(key);
   if (held && held.promise) return held.promise;
   if (held !== undefined) return Promise.resolve(held);
   let resolve;
   const promise = new Promise((r) => { resolve = r; });
-  captions.set(key, { promise, resolve });
+  infos.set(key, { promise, resolve });
   if (!queued.has(recording)) queued.set(recording, new Set());
   queued.get(recording).add(det);
   if (!timer) timer = setTimeout(flush, 0);
@@ -105,7 +182,107 @@ export function captionText(info) {
   return info ? `${info.camera} · ${clockText(info.t)}` : '';
 }
 
-// ------------------------------------------------------------------ magnifier
+// ------------------------------------------------------------------ the skeleton overlay
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function svgEl(tag, attrs) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  return node;
+}
+
+// The picture as drawn inside the <img> (object-fit: contain may letterbox it), relative to `layer`.
+function pictureRect(img, layer) {
+  const r = img.getBoundingClientRect();
+  const base = layer.getBoundingClientRect();
+  const w = img.clientWidth;
+  const h = img.clientHeight;
+  const nw = img.naturalWidth;
+  const nh = img.naturalHeight;
+  const s = nw && nh && w && h ? Math.min(w / nw, h / nh) : 1;
+  const width = nw && nh ? nw * s : w;
+  const height = nw && nh ? nh * s : h;
+  return { left: r.left - base.left + img.clientLeft + (w - width) / 2, top: r.top - base.top + img.clientTop + (h - height) / 2, width, height };
+}
+
+// Joints in fractions of the shown picture: of the crop window (crop view) or of the frame (room view).
+function joints(pose, room) {
+  const [x0, y0, x1, y1] = room ? [0, 0, pose.size[0], pose.size[1]] : pose.win;
+  return pose.kp.map((p) => (p ? [(p[0] - x0) / (x1 - x0), (p[1] - y0) / (y1 - y0)] : null));
+}
+
+// An SVG layer kept exactly over the picture of `img` inside `layer` (position: relative). draw(pose, room) draws
+// the skeleton the way data_engine.render.draw_skeleton does (dark halo under a thin coloured line, dots at the
+// joints); the pointer over the person (joints' box + margin) or a held touch hides it.
+function skeletonLayer(layer, img) {
+  const svg = svgEl('svg', { class: 'skel', 'aria-hidden': 'true', preserveAspectRatio: 'none' });
+  layer.append(svg);
+  let pose = null;
+  let room = false;
+  let held = 0;
+  function draw() {
+    svg.replaceChildren();
+    if (!pose || !img.naturalWidth || !img.isConnected) return;
+    const r = pictureRect(img, layer);
+    Object.assign(svg.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+    svg.setAttribute('viewBox', `0 0 ${r.width} ${r.height}`);
+    const side = Math.max(r.width, r.height);
+    const thick = Math.max(1, Math.round(side / 520));
+    const radius = Math.max(2, Math.round(side / 230));
+    const P = joints(pose, room).map((p) => (p ? [p[0] * r.width, p[1] * r.height] : null));
+    for (const [stroke, width] of [[HALO, thick + 2], [COLOR, thick]]) {
+      for (const [a, b] of BONES) {
+        if (P[a] && P[b]) svg.append(svgEl('line', { x1: P[a][0], y1: P[a][1], x2: P[b][0], y2: P[b][1], stroke, 'stroke-width': width }));
+      }
+    }
+    for (const p of P) {
+      if (!p) continue;
+      svg.append(svgEl('circle', { cx: p[0], cy: p[1], r: radius + 1, fill: HALO }));
+      svg.append(svgEl('circle', { cx: p[0], cy: p[1], r: radius, fill: COLOR }));
+    }
+  }
+  function over(clientX, clientY) {
+    if (!pose) return false;
+    const base = layer.getBoundingClientRect();
+    const r = pictureRect(img, layer);
+    const x = clientX - base.left - r.left;
+    const y = clientY - base.top - r.top;
+    if (x < 0 || y < 0 || x > r.width || y > r.height) return false;
+    const P = joints(pose, room).filter(Boolean);
+    if (!P.length) return false;
+    const xs = P.map((p) => p[0] * r.width);
+    const ys = P.map((p) => p[1] * r.height);
+    return x >= Math.min(...xs) - OVER_MARGIN && x <= Math.max(...xs) + OVER_MARGIN
+      && y >= Math.min(...ys) - OVER_MARGIN && y <= Math.max(...ys) + OVER_MARGIN;
+  }
+  const hide = (value) => svg.classList.toggle('hidden', value);
+  layer.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') hide(over(e.clientX, e.clientY)); });
+  layer.addEventListener('pointerleave', () => { if (!held) hide(false); });
+  // touch and pen: press and hold to see the person without the skeleton
+  layer.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse') return;
+    held = e.timeStamp;
+    hide(true);
+  });
+  const release = (e) => {
+    if (!held) return;
+    if (e.timeStamp - held >= HOLD_MS) layer.dataset.held = '1'; // the click that follows must not enlarge
+    held = 0;
+    hide(false);
+  };
+  layer.addEventListener('pointerup', release);
+  layer.addEventListener('pointercancel', release);
+  layer.addEventListener('contextmenu', (e) => { if (held) e.preventDefault(); });
+  layer.addEventListener('click', (e) => {
+    if (layer.dataset.held) { delete layer.dataset.held; e.preventDefault(); e.stopPropagation(); }
+  }, true);
+  if (window.ResizeObserver) new ResizeObserver(draw).observe(img);
+  img.addEventListener('load', draw);
+  return {
+    set(value, inRoom) { pose = value; room = inRoom; draw(); },
+  };
+}
+
+// ------------------------------------------------------------------ magnifier (the image without the skeleton)
 let lens = null;
 function hideLens() { if (lens) { lens.remove(); lens = null; } }
 
@@ -144,6 +321,7 @@ function attachLens(image, hiSource) {
 
 // ------------------------------------------------------------------ the enlarged view
 let dialog = null;
+let dialogSkeleton = null;
 
 function viewer() {
   if (dialog) return dialog;
@@ -152,10 +330,11 @@ function viewer() {
   dialog.innerHTML = '<div class="crop-dialog-bar"><span class="crop-dialog-caption"></span>'
     + '<label class="crop-toggle skeleton-toggle"><input type="checkbox"> <span></span></label>'
     + '<label class="crop-toggle room-toggle"><input type="checkbox"> <span></span></label>'
-    + '<button type="button" class="button crop-close"></button></div><img alt="">';
+    + '<button type="button" class="button crop-close"></button></div><div class="crop-dialog-stage"><img alt=""></div>';
   dialog.querySelector('.crop-close').addEventListener('click', () => dialog.close());
-  dialog.addEventListener('click', (event) => { if (event.target === dialog) dialog.close(); });
-  document.body.append(dialog);
+  dialog.querySelector('.skeleton-toggle input').addEventListener('change', (e) => setSkeleton(e.target.checked));
+  dialog.addEventListener('close', hideLens);
+  dialogSkeleton = skeletonLayer(dialog.querySelector('.crop-dialog-stage'), dialog.querySelector('img'));
   attachLens(dialog.querySelector('img'), () => dialog.dataset.hi || '');
   return dialog;
 }
@@ -163,30 +342,30 @@ function viewer() {
 function enlarge(crop) {
   const box = viewer();
   const image = box.querySelector('img');
-  const skeleton = box.querySelector('.skeleton-toggle input');
   const room = box.querySelector('.room-toggle input');
-  box.querySelector('.skeleton-toggle').hidden = false;
   box.querySelector('.skeleton-toggle span').textContent = t('crop.skeleton');
   box.querySelector('.room-toggle span').textContent = t('crop.room');
   box.querySelector('.crop-close').textContent = t('crop.close');
-  skeleton.checked = crop.hasAttribute('skeleton') || state.skeleton;
+  box.querySelector('.skeleton-toggle input').checked = state.skeleton;
   room.checked = crop.inRoom;
+  const det = crop.det;
+  const dpr = window.devicePixelRatio || 1;
   const show = () => {
-    image.src = cropSource(crop.recording, crop.det, room.checked ? 2048 : LARGE, skeleton.checked, room.checked);
-    box.dataset.hi = cropSource(crop.recording, crop.det, 2048, skeleton.checked, room.checked);
-    image.alt = t('crop.alt', { det: crop.det });
+    dialogSkeleton.set(null, room.checked);
+    image.src = room.checked ? cropSource(crop.recording, det, ROOM_W, true)
+      : cropSource(crop.recording, det, Math.min(2048, innerHeight * 0.82 * dpr));
+    box.dataset.hi = room.checked ? cropSource(crop.recording, det, ROOM_W, true) : cropSource(crop.recording, det, 2048);
+    image.alt = t('crop.alt', { det });
+    caption(crop.recording, det).then((info) => { if (info && info.pose) dialogSkeleton.set(info.pose, room.checked); });
   };
-  skeleton.onchange = show;
   room.onchange = show;
-  caption(crop.recording, crop.det).then((info) => { box.querySelector('.crop-dialog-caption').textContent = captionText(info); });
+  caption(crop.recording, det).then((info) => { box.querySelector('.crop-dialog-caption').textContent = captionText(info); });
   show();
-  const opener = document.activeElement;
-  box.onclose = () => { hideLens(); if (opener && opener.focus) opener.focus(); };
-  box.showModal();
+  modal(box, { remove: false });
 }
 
 class Crop extends HTMLElement {
-  static get observedAttributes() { return ['recording', 'det', 'w', 'skeleton']; }
+  static get observedAttributes() { return ['recording', 'det', 'size']; }
 
   constructor() {
     super();
@@ -195,40 +374,41 @@ class Crop extends HTMLElement {
 
   get recording() { return this.getAttribute('recording') || ''; }
   get det() { return Number(this.getAttribute('det')); }
+  get role() { const r = this.getAttribute('size'); return r in ROLES ? r : 'main'; }
   get inRoom() { return this.mode ? this.mode === 'room' : state.room; }
 
   connectedCallback() { this.paint(); }
   attributeChangedCallback() { if (this.isConnected) this.paint(); }
 
   paint() {
-    const width = Number(this.getAttribute('w') || 192);
     const room = this.inRoom;
-    const shownWidth = room ? Math.min(640, Math.max(2 * width, 320)) : width;
-    const skeleton = this.hasAttribute('skeleton') || state.skeleton;
+    const det = this.det;
+    const height = roleHeight(this.role);
+    const dpr = window.devicePixelRatio || 1;
     const frame = document.createElement('div');
     frame.className = `crop-frame${room ? ' room' : ''}`;
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'crop-button';
-    button.setAttribute('aria-label', t('crop.enlarge', { det: this.det }));
+    button.setAttribute('aria-label', t('crop.enlarge', { det }));
     const image = document.createElement('img');
+    image.className = 'crop-img';
     image.loading = 'lazy';
     image.decoding = 'async';
-    image.width = shownWidth;
-    // keeps its place while it loads (page rules may size loaded images by height)
-    Object.assign(image.style, { aspectRatio: room ? '4 / 3' : '1 / 2', width: `${Math.min(shownWidth, 120)}px` });
-    image.addEventListener('load', () => { image.style.aspectRatio = ''; image.style.width = ''; });
-    image.alt = t('crop.alt', { det: this.det });
-    image.src = cropSource(this.recording, this.det, room ? Math.min(2048, shownWidth * 2) : width, skeleton, room);
+    image.draggable = false;
+    image.style.aspectRatio = room ? '4 / 3' : '3 / 5'; // keeps its place while it loads
+    image.addEventListener('load', () => { image.style.aspectRatio = ''; });
+    image.alt = t('crop.alt', { det });
+    image.src = room ? cropSource(this.recording, det, Math.ceil(height * (4 / 3) * dpr), true)
+      : cropSource(this.recording, det, Math.ceil(height * dpr));
     image.addEventListener('error', () => {
       const missing = document.createElement('span');
       missing.className = 'crop-missing';
-      missing.style.width = `${width}px`;
       missing.textContent = t('crop.missing');
       image.replaceWith(missing);
       button.disabled = true;
     });
-    attachLens(image, () => cropSource(this.recording, this.det, room ? 2048 : LARGE, skeleton, room));
+    attachLens(image, () => (room ? cropSource(this.recording, det, ROOM_W, true) : cropSource(this.recording, det, LENS_CROP_H)));
     button.append(image);
     button.addEventListener('click', () => enlarge(this));
     const toggle = document.createElement('button');
@@ -244,15 +424,14 @@ class Crop extends HTMLElement {
       this.paint();
     });
     frame.append(button, toggle);
-    if (!this.hasAttribute('nocaption')) {
-      const text = document.createElement('span');
-      text.className = 'crop-caption';
-      const det = this.det;
-      caption(this.recording, det).then((info) => {
-        if (this.det === det) { text.textContent = captionText(info); frame.title = captionText(info); }
-      });
-      frame.append(text);
-    }
+    const skeleton = skeletonLayer(frame, image);
+    const text = this.hasAttribute('nocaption') ? null : document.createElement('span');
+    if (text) { text.className = 'crop-caption'; frame.append(text); }
+    caption(this.recording, det).then((info) => {
+      if (this.det !== det) return;
+      if (text) { text.textContent = captionText(info); frame.title = captionText(info); }
+      if (info && info.pose) skeleton.set(info.pose, room);
+    });
     this.replaceChildren(frame);
   }
 }
@@ -266,5 +445,9 @@ document.addEventListener('keydown', (event) => {
   const key = (event.key || '').toLowerCase();
   if (key === 'c') { event.preventDefault(); setRoomAll(!state.room); }
   else if (key === 'l') { event.preventDefault(); setLens(!state.lens); }
-  else if (key === 'k') { event.preventDefault(); setSkeleton(!state.skeleton); }
+  else if (key === 'k') {
+    event.preventDefault();
+    setSkeleton(!state.skeleton);
+    if (dialog && dialog.open) dialog.querySelector('.skeleton-toggle input').checked = state.skeleton;
+  }
 });

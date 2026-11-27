@@ -655,8 +655,10 @@
   "work.note.still_conflict": {"en": "The answers still disagree: it is asked again.", "es": "Las respuestas todavía no coinciden: se vuelve a preguntar."},
   "work.note.attached_to": {"en": "The machine attached it to Person {person}.", "es": "La máquina lo agregó a Persona {person}."},
   "work.note.alone": {"en": "It is on its own now.", "es": "Ahora está solo."},
-  "people.size": {"en": "Pictures", "es": "Imágenes"},
-  "people.size.small": {"en": "small", "es": "pequeñas"},
-  "people.size.medium": {"en": "medium", "es": "medianas"},
-  "people.size.large": {"en": "large", "es": "grandes"}
+  "size.label": {"en": "Pictures", "es": "Imágenes"},
+  "size.small": {"en": "small", "es": "pequeñas"},
+  "size.medium": {"en": "medium", "es": "medianas"},
+  "size.large": {"en": "large", "es": "grandes"},
+  "size.xlarge": {"en": "extra large", "es": "muy grandes"},
+  "popup.discard": {"en": "Close and lose what you marked here?", "es": "¿Cerrar y perder lo que has marcado aquí?"}
 }

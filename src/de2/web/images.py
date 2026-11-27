@@ -26,7 +26,7 @@ import cv2
 import numpy as np
 
 from data_engine.dataset import Dataset
-from data_engine.render import COLORS_BGR, GREY, MAX_UPSCALE, crop_window, draw_skeleton
+from data_engine.render import COLORS_BGR, GREY, JOINT_PEAK, MAX_UPSCALE, crop_window
 from data_engine.store import DetectionStore
 from data_engine.video import ExactReader, FrameSource, frame_times, index_cache_path
 
@@ -36,6 +36,10 @@ from .errors import AppError
 log = logging.getLogger("de2.web.images")
 
 MIN_W, MAX_W = 64, 2048
+# Sizes an image is rendered at (crops: height; room and frame: width). A request is rounded up to the next one, so the
+# browser can ask for "displayed size x devicePixelRatio" while the caches hold a handful of sizes per detection.
+SIZES = (64, 96, 128, 160, 192, 224, 256, 320, 384, 448, 512, 640, 768, 1024, 1536, 2048)
+PAD = 0.25                 # margin around the box of a crop (the crop route's default; the pose geometry's)
 JPEG_QUALITY = 86
 MEMORY_ITEMS = 1024        # rendered JPEGs kept in memory, all recordings together
 FRAME_CACHE = 16           # decoded frames kept per recording (a 2048x1536 frame is 9 MB)
@@ -166,24 +170,36 @@ def _encode(image: np.ndarray) -> bytes:
     return encoded.tobytes()
 
 
-def render_crop(image: np.ndarray, box, keypoints, width: int, skeleton: bool, pad: float) -> bytes:
+def snap(size: int) -> int:
+    """The rendered size for a requested one: the smallest of SIZES at least as large (MAX_W at most)."""
+    return next((s for s in SIZES if s >= size), MAX_W)
+
+
+def render_crop(image: np.ndarray, box, height: int, pad: float) -> bytes:
+    """The detection's window (crop_window) scaled to ``height`` pixels (upscaled at most MAX_UPSCALE times). No
+    skeleton: the browser draws it over the image from GET dets (``pose``), so it can hide it under the pointer."""
     height_px, width_px = image.shape[:2]
     x0, y0, x1, y1 = crop_window(box, width_px, height_px, pad=pad)
     crop = image[y0:y1, x0:x1]
-    scale = min(width / crop.shape[1], MAX_UPSCALE)
+    scale = min(height / crop.shape[0], MAX_UPSCALE)
     out_w, out_h = max(2, round(crop.shape[1] * scale)), max(2, round(crop.shape[0] * scale))
     canvas = cv2.resize(crop, (out_w, out_h), interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
-    if skeleton:
-        side = max(out_w, out_h)
-        points = np.concatenate([(np.asarray(keypoints[:, :2], float) - [x0, y0]) * scale, keypoints[:, 2:3]], axis=1)
-        draw_skeleton(canvas, points, COLORS_BGR["green"], thickness=max(1, round(side / 520)),
-                      radius=max(2, round(side / 230)))
     return _encode(canvas)
 
 
-def render_room(image: np.ndarray, box, keypoints, others, width: int, skeleton: bool) -> bytes:
+def pose_geometry(box, keypoints, width_px: int, height_px: int) -> dict:
+    """What the browser needs to draw a detection's skeleton over its crop or its room view: the crop window
+    ``win`` [x0, y0, x1, y1] (crop_window at PAD, exactly as render_crop cuts it), the frame ``size`` [w, h] and the
+    joints ``kp`` in frame pixels, ``None`` for a joint below JOINT_PEAK (not drawn, as data_engine.render)."""
+    x0, y0, x1, y1 = crop_window(box, width_px, height_px, pad=PAD)
+    kp = [[round(float(x), 1), round(float(y), 1)] if np.isfinite(x) and np.isfinite(y) and c >= JOINT_PEAK else None
+          for x, y, c in np.asarray(keypoints, float)[:, :3]]
+    return {"win": [int(x0), int(y0), int(x1), int(y1)], "size": [int(width_px), int(height_px)], "kp": kp}
+
+
+def render_room(image: np.ndarray, box, others, width: int) -> bytes:
     """The whole camera frame: the detection's box drawn bold, the frame's other detections faintly (the old
-    application's room view, data_engine.render._render with full=True)."""
+    application's room view, data_engine.render._render with full=True). The skeleton is the browser's (pose)."""
     scale = min(width / image.shape[1], 1.0)
     out_w, out_h = max(2, round(image.shape[1] * scale)), max(2, round(image.shape[0] * scale))
     canvas = cv2.resize(image, (out_w, out_h), interpolation=cv2.INTER_AREA) if scale < 1 else image.copy()
@@ -194,9 +210,6 @@ def render_room(image: np.ndarray, box, keypoints, others, width: int, skeleton:
     p0, p1 = (int(box[0] * scale), int(box[1] * scale)), (int(box[2] * scale), int(box[3] * scale))
     cv2.rectangle(canvas, p0, p1, (0, 0, 0), thin * 4 + 2)
     cv2.rectangle(canvas, p0, p1, color, thin * 3)
-    if skeleton:
-        points = np.concatenate([np.asarray(keypoints[:, :2], float) * scale, keypoints[:, 2:3]], axis=1)
-        draw_skeleton(canvas, points, color, thickness=thin * 2, radius=max(2, thin * 3))
     return _encode(canvas)
 
 
@@ -274,13 +287,13 @@ class Images:
                     self._inflight.pop(key, None)
         return hit
 
-    def crop_tag(self, dataset: str, det: int, width: int, skeleton: bool, pad: float) -> tuple[str, int]:
+    def crop_tag(self, dataset: str, det: int, height: int, pad: float) -> tuple[str, int]:
         """(ETag, gen) of a crop, without rendering it. 404 ``image.det_unknown`` for an id the table lacks."""
         table = self.table(dataset)
         if not 0 <= det < len(table):
             raise AppError(404, "image.det_unknown", det=int(det))
         gen = int(table.gen[det])
-        return f'"c{det}-{width}-{int(skeleton)}-{round(pad * 100)}-{gen}"', gen
+        return f'"c{det}-h{snap(height)}-{round(pad * 100)}-{gen}"', gen
 
     # ------------------------------------------------------------------ detections: where and what (one place)
     def _where(self, dataset: str, det: int) -> tuple[str, int, int]:
@@ -312,30 +325,50 @@ class Images:
             raise AppError(404, "image.det_unknown", det=int(det)) from exc
         return [b for d, b in zip(dets.tolist(), boxes) if d != int(det)]
 
-    # ------------------------------------------------------------------ crops
-    def _crop_key(self, dataset: str, det: int, width: int, skeleton: bool, pad: float):
-        width, pad = int(min(max(width, MIN_W), MAX_W)), round(float(pad), 2)
-        _tag, gen = self.crop_tag(dataset, det, width, skeleton, pad)
-        name = f"{det}_w{width}_s{int(skeleton)}_p{round(pad * 100)}_g{gen}.jpg"
-        disk = Workspace.of(dataset, self.data_root).cache / "crops" / f"{det // 10000:04d}" / name
-        return (dataset, "crop", det, width, bool(skeleton), pad, gen), disk, width, pad
+    # ------------------------------------------------------------------ poses (drawn by the browser)
+    def poses(self, dataset: str, dets) -> dict:
+        """{det: pose_geometry} for detections whose observation and camera are known (others left out)."""
+        from ..detstore import DetStore
+        table = self.table(dataset)
+        dets = [int(d) for d in dets if 0 <= int(d) < len(table)]
+        if not dets:
+            return {}
+        try:
+            source = self.source(dataset)
+            boxes, keypoints = DetStore.of(Workspace.of(dataset, self.data_root)).observations(dets)
+        except (AppError, KeyError, IndexError, FileNotFoundError, ValueError, OSError):
+            return {}
+        out = {}
+        for det, box, kp in zip(dets, boxes, keypoints):
+            info = source.dataset.cameras.get(table.cameras[int(table.cam[det])])
+            if info is not None:
+                out[det] = pose_geometry(box, kp, int(info.width), int(info.height))
+        return out
 
-    def crop(self, dataset: str, det: int, width: int, skeleton: bool, pad: float) -> bytes:
-        key, disk, width, pad = self._crop_key(dataset, det, width, skeleton, pad)
+    # ------------------------------------------------------------------ crops
+    def _crop_key(self, dataset: str, det: int, height: int, pad: float):
+        height, pad = snap(height), round(float(pad), 2)
+        _tag, gen = self.crop_tag(dataset, det, height, pad)
+        name = f"{det}_h{height}_p{round(pad * 100)}_g{gen}.jpg"
+        disk = Workspace.of(dataset, self.data_root).cache / "crops" / f"{det // 10000:04d}" / name
+        return (dataset, "crop", det, height, pad, gen), disk, height, pad
+
+    def crop(self, dataset: str, det: int, height: int, pad: float) -> bytes:
+        key, disk, height, pad = self._crop_key(dataset, det, height, pad)
         camera, frame, _ = self._where(dataset, det)
 
         def make() -> bytes:
-            box, keypoints = self._lookup(dataset, det)
-            return render_crop(self.source(dataset).image(camera, frame), box, keypoints, width, skeleton, pad)
+            box, _keypoints = self._lookup(dataset, det)
+            return render_crop(self.source(dataset).image(camera, frame), box, height, pad)
 
         return self._cached(key, make, disk)
 
-    def crops(self, dataset: str, dets, width: int, skeleton: bool, pad: float) -> dict:
+    def crops(self, dataset: str, dets, height: int, pad: float) -> dict:
         """Render many crops into the cache with as few seeks as possible: by camera, in frame order, one after the
         other on this thread (a strip is consecutive frames of one camera: one sequential decode). Returns counts."""
         todo, cached = [], 0
         for det in dict.fromkeys(int(d) for d in dets):
-            key, disk, w, p = self._crop_key(dataset, det, width, skeleton, pad)
+            key, disk, w, p = self._crop_key(dataset, det, height, pad)
             with self._lock:
                 hit = key in self._memory
             if hit or disk.is_file():
@@ -358,7 +391,7 @@ class Images:
             for camera, frame, det, key, disk, w, p in run:
                 try:
                     self._cached(key, lambda: render_crop(self.source(dataset).image(camera, frame),
-                                                          *self._lookup(dataset, det), w, skeleton, p), disk)
+                                                          self._lookup(dataset, det)[0], w, p), disk)
                 except AppError:
                     bad += 1
             return bad
@@ -370,10 +403,10 @@ class Images:
                 failed = sum(pool.map(render, runs))
         return {"rendered": len(todo) - failed, "cached": cached, "failed": failed}
 
-    def room(self, dataset: str, det: int, width: int, skeleton: bool) -> bytes:
+    def room(self, dataset: str, det: int, width: int) -> bytes:
         """The detection's whole camera frame with its box highlighted and the others drawn faintly."""
-        width = int(min(max(width, MIN_W), MAX_W))
-        _tag, gen = self.crop_tag(dataset, det, width, skeleton, 0.0)
+        width = snap(width)
+        _tag, gen = self.crop_tag(dataset, det, width, 0.0)
         table = self.table(dataset)
         camera, frame, index = table.cameras[int(table.cam[det])], int(table.frame[det]), int(table.idx[det])
 
@@ -381,14 +414,14 @@ class Images:
             source = self.source(dataset)
             if camera not in source.dataset.cameras:
                 raise AppError(404, "image.camera_unknown", camera=camera[:60])
-            box, keypoints = self._lookup(dataset, det)
+            box, _keypoints = self._lookup(dataset, det)
             others = self._others(dataset, det)
-            return render_room(source.image(camera, frame), box, keypoints, others, width, skeleton)
+            return render_room(source.image(camera, frame), box, others, width)
 
-        return self._cached((dataset, "room", det, width, bool(skeleton), gen), make)
+        return self._cached((dataset, "room", det, width, gen), make)
 
     def frame(self, dataset: str, camera: str, frame: int, width: int) -> bytes:
-        width = int(min(max(width, MIN_W), MAX_W))
+        width = snap(width)
         self.table(dataset)  # an imported recording only
         return self._cached((dataset, "frame", camera, int(frame), width),
                             lambda: render_frame(self.source(dataset).image(camera, int(frame)), width))

@@ -122,6 +122,26 @@ def test_every_route_requires_sign_in(root):
         assert c.get(public).status_code == 200, public
 
 
+def test_static_files_are_revalidated(root, tmp_path, monkeypatch):
+    """Every static file (ES-module imports included) is served no-cache with an ETag: after a change - and a server
+    restart - the browser's next load gets the new file, never a heuristically cached old one."""
+    from de2.web import app as app_module
+    static = tmp_path / "static"
+    static.mkdir()
+    for name in ("index.html", "login.html", "style.css"):
+        (static / name).write_text((app_module.STATIC / name).read_text(encoding="utf-8"), encoding="utf-8")
+    (static / "i18n.json").write_text((app_module.STATIC / "i18n.json").read_text(encoding="utf-8"), encoding="utf-8")
+    monkeypatch.setattr(app_module, "STATIC", static)
+    c = client(root)
+    first = c.get("/static/style.css")
+    assert first.status_code == 200 and first.headers["cache-control"] == "no-cache" and first.headers["etag"]
+    assert c.get("/static/style.css", headers={"If-None-Match": first.headers["etag"]}).status_code == 304
+    time.sleep(0.05)
+    (static / "style.css").write_text("/* changed */ body { color: red; }", encoding="utf-8")
+    again = c.get("/static/style.css", headers={"If-None-Match": first.headers["etag"]})
+    assert again.status_code == 200 and "changed" in again.text and again.headers["etag"] != first.headers["etag"]
+
+
 def test_changing_calls_need_the_header(root):
     c = client(root, "boss")
     is_error(c.post("/api/logout"), 403, "error.forbidden_origin")
@@ -319,7 +339,7 @@ def test_page_modules_exist():
 # --------------------------------------------------------------------------- images
 def test_crop_parameters_are_checked(root):
     c = client(root, "boss")
-    for query, field in (("w=10", "w"), ("w=5000", "w"), ("skeleton=2", "skeleton"), ("pad=1.5", "pad"), ("det=-1", "det")):
+    for query, field in (("h=10", "h"), ("h=5000", "h"), ("pad=1.5", "pad"), ("det=-1", "det")):
         r = c.get(f"/api/r/rec_a/crop?det=0&{query}" if not query.startswith("det") else f"/api/r/rec_a/crop?{query}")
         is_error(r, 422, "error.invalid")
         assert r.json()["values"]["field"] == field
@@ -364,24 +384,29 @@ def test_real_crops_from_golden(tmp_path):
     index_before = sorted(p.name for p in (GOLDEN / "frame_index").iterdir())
 
     started = time.perf_counter()
-    r = c.get("/api/r/golden/crop?det=1&w=256&skeleton=1")
+    r = c.get("/api/r/golden/crop?det=1&h=250")
     cold = time.perf_counter() - started
     assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg", r.text[:200]
     image = cv2.imdecode(np.frombuffer(r.content, np.uint8), cv2.IMREAD_COLOR)
-    assert image is not None and image.shape[1] <= 256
+    assert image is not None and image.shape[0] == 256  # h rounded up to images.SIZES
     assert "private" in r.headers["cache-control"] and r.headers["etag"]
     started = time.perf_counter()
-    again = c.get("/api/r/golden/crop?det=1&w=256&skeleton=1")
+    again = c.get("/api/r/golden/crop?det=1&h=250")
     warm = time.perf_counter() - started
     assert again.content == r.content
-    assert c.get("/api/r/golden/crop?det=1&w=256&skeleton=1", headers={"If-None-Match": r.headers["etag"]}).status_code == 304
+    assert c.get("/api/r/golden/crop?det=1&h=250", headers={"If-None-Match": r.headers["etag"]}).status_code == 304
     started = time.perf_counter()
-    near = c.get("/api/r/golden/crop?det=2&w=256")  # the next frame with a detection: same reader, short walk
+    near = c.get("/api/r/golden/crop?det=2&h=256")  # the next frame with a detection: same reader, short walk
     nearby = time.perf_counter() - started
     assert near.status_code == 200
     assert list((ws / "cache" / "crops").rglob("*.jpg"))
     whole = c.get("/api/r/golden/frame?cam=golden-0&frame=%d&w=640" % frames[0])
     assert whole.status_code == 200
     assert cv2.imdecode(np.frombuffer(whole.content, np.uint8), cv2.IMREAD_COLOR).shape[1] == 640
+    pose = c.get("/api/r/golden/dets?ids=1,2").json()["dets"]["1"]["pose"]
+    x0, y0, x1, y1 = pose["win"]
+    assert pose["size"] == [dataset.cameras["golden-0"].width, dataset.cameras["golden-0"].height]
+    assert abs((x1 - x0) / (y1 - y0) - image.shape[1] / image.shape[0]) < 0.02  # the window the crop was cut from
+    assert len(pose["kp"]) == 17 and any(pose["kp"])
     print(f"\ngolden crop: cold {cold * 1000:.0f} ms, warm {warm * 1000:.1f} ms, nearby frame {nearby * 1000:.0f} ms")
     assert sorted(p.name for p in (GOLDEN / "frame_index").iterdir()) == index_before  # the old workspace is only read

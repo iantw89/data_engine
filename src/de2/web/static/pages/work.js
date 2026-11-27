@@ -15,14 +15,13 @@ import { api, ApiError, h, recordingPath, toast } from '../api.js';
 import { t } from '../i18n.js';
 import { showProgress } from '../app.js';
 import { clockText, lensOn, onViewChange, roomAll, setLens, setRoomAll, setSkeleton, skeletonOn, warmCrops } from '../crop.js';
+import { hideMenu, modal, toggleMenu } from '../popup.js';
 import { clock, fill, personName, summaryText } from './person.js';
 
 const COACH_KEY = 'de2.work.coach.done';
 const STEP = 5; // detections per "a little earlier / later"
 const FLAG_NAMES = ['someone_else', 'not_object', 'mixed', 'bad_pose'];
 const SPLIT_N = 24; // crops per strip step (config.SPLIT_STRIP_CROPS)
-const TILE_W = 160;
-const REF_W = 176;
 
 let keyHandler = null;
 
@@ -84,9 +83,9 @@ export async function render(main, context) {
   // ------------------------------------------------------------------ a crop tile with its tools
   // Flags: "someone else" opens the split strip of the crop's tracklet at once (splitOverlay); the other three are
   // marked on the tile (with × to take them back), listed in the line above the buttons, and sent with the answer.
-  function tile(det, { width = TILE_W, side = null, onpick = null, picked = false, label = null } = {}) {
+  function tile(det, { size = 'main', side = null, onpick = null, picked = false, label = null } = {}) {
     let shown = det;
-    const image = h('de-crop', { recording: context.recording, det: String(det), w: String(width), toggle: true });
+    const image = h('de-crop', { recording: context.recording, det: String(det), size });
     const badge = h('span', { class: 'badge warn tile-flag' });
     function showFlag() {
       const f = view.flags[shown];
@@ -99,7 +98,7 @@ export async function render(main, context) {
       : view.q && view.q.shape === 'same' ? ['someone_else', 'wrong_person', ...FLAG_NAMES.slice(1)] : FLAG_NAMES;
     const menu = h('div', { class: 'tile-menu', hidden: true }, names.map((f) => h('button', {
       type: 'button', class: 'button small', onclick: () => {
-        menu.hidden = true;
+        hideMenu(menu);
         if (f === 'someone_else') {
           splitOverlay({ focus: shown, mode: 'flag' });
           return;
@@ -126,7 +125,7 @@ export async function render(main, context) {
       h('button', { type: 'button', class: 'button small', 'aria-label': t('work.earlier'), title: t('work.earlier'), onclick: () => step(-STEP) }, '◀'),
       h('button', { type: 'button', class: 'button small', 'aria-label': t('work.later'), title: t('work.later'), onclick: () => step(STEP) }, '▶'),
       h('button', { type: 'button', class: 'button small', 'aria-label': t('work.flag_image'), title: t('work.flag_image'), 'aria-expanded': 'false',
-        onclick: (e) => { menu.hidden = !menu.hidden; e.currentTarget.setAttribute('aria-expanded', String(!menu.hidden)); } }, '⚑'),
+        onclick: (e) => toggleMenu(menu, e.currentTarget) }, '⚑'),
       onpick ? h('button', { type: 'button', class: `button small${picked ? ' primary' : ''}`, 'aria-pressed': String(picked), onclick: () => onpick(shown) },
         label) : null);
     const cell = h('div', { class: `tile${picked ? ' picked' : ''}`, 'data-det': String(det), 'data-side': side || '' }, image, badge, tools, menu);
@@ -168,11 +167,9 @@ export async function render(main, context) {
     });
     box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.target.closest('button')) { e.preventDefault(); sendButton.click(); } });
     box.addEventListener('close', () => {
-      box.remove();
       if (!sent && mode === 'flag') toast(t('work.split.cancelled'));
     });
-    document.body.append(box);
-    box.showModal();
+    modal(box, { dirty: () => !sent && starts.size > 0 });
 
     // step 2: one tracklet, coarse strip then zoom
     async function strip(item, lo = 0, hi = null, stack = []) {
@@ -187,8 +184,8 @@ export async function render(main, context) {
       // close frames: one batched forward decode, then the images are cache hits; frames far apart (the coarse strip
       // over a long tracklet) each need a seek: show the strip at once and let the images arrive as they are decoded
       const spreadOut = data.dets.length > 1 && (data.hi - data.lo) / (data.dets.length - 1) > 10;
-      if (spreadOut) warmCrops(context.recording, data.dets.map((d) => d.det), 112);
-      else await warmCrops(context.recording, data.dets.map((d) => d.det), 112);
+      if (spreadOut) warmCrops(context.recording, data.dets.map((d) => d.det), 'thumb');
+      else await warmCrops(context.recording, data.dets.map((d) => d.det), 'thumb');
       box.dataset.loadMs = String(Math.round(performance.now() - t0));
       const dets = data.dets;
       const cells = [];
@@ -196,7 +193,7 @@ export async function render(main, context) {
         const on = starts.has(d.det);
         cells.push(h('li', { class: `strip-cell${on ? ' marked' : ''}${d.det === focus ? ' focus' : ''}` },
           on ? h('span', { class: 'badge warn' }, t('work.starts_here')) : null,
-          h('de-crop', { recording: context.recording, det: String(d.det), w: '112', toggle: true }),
+          h('de-crop', { recording: context.recording, det: String(d.det), size: 'thumb' }),
           mode === 'look' || d.i === 0 ? null : h('button', { type: 'button', class: `button small${on ? ' primary' : ''}`, 'aria-pressed': String(on), onclick: () => {
             if (starts.has(d.det)) starts.delete(d.det); else starts.add(d.det);
             update();
@@ -240,7 +237,7 @@ export async function render(main, context) {
       }
       // thumbnails load lazily, in parallel: frames far apart in time gain nothing from one batched decode
       fill(body, h('ul', { class: 'plain suspect-list' }, data.items.map((it) => h('li', { class: `suspect${it.suggested ? ' suggested' : ''}` },
-        h('div', { class: 'crops small' }, it.thumbs.map((d) => h('de-crop', { recording: context.recording, det: String(d), w: '64' }))),
+        h('div', { class: 'crops small' }, it.thumbs.map((d) => h('de-crop', { recording: context.recording, det: String(d), size: 'small' }))),
         h('div', { class: 'suspect-text' },
           h('strong', {}, t('work.split.tracklet', { camera: it.camera, count: it.n })), ' ',
           h('span', { class: 'muted' }, `${clockText(it.t0)}–${clockText(it.t1)}`, it.person ? ` · ${name(it.person)}` : ''),
@@ -300,7 +297,7 @@ export async function render(main, context) {
     const refBox = h('div', { class: 'reference' },
       h('h2', {}, name(ref.person)),
       h('p', { class: 'muted small-text' }, ref.person ? t('work.seen', { from: clock(ref.person.t0), to: clock(ref.person.t1) }) : ''),
-      h('div', { class: 'crops' }, ref.crops.map((c) => tile(c.det, { width: REF_W, side: 'ref' }))));
+      h('div', { class: 'crops' }, ref.crops.map((c) => tile(c.det, { side: 'ref' }))));
     const cands = h('ol', { class: 'candidate-tiles' }, q.candidates.map((c) => {
       const state = candidateState(c.n);
       return h('li', { class: `candidate-tile state-${state}`, 'data-n': String(c.n) },
@@ -326,7 +323,7 @@ export async function render(main, context) {
     fill(howto, t('work.how.cut'), ' ', t('work.where', { camera: q.camera, count: q.count }));
     const strip = h('ol', { class: 'strip work-strip' }, q.strip.map((c, i) => h('li', { class: `strip-cell${view.starts.has(c.det) ? ' marked' : ''}` },
       view.starts.has(c.det) ? h('span', { class: 'badge warn' }, t('work.starts_here')) : null,
-      tile(c.det, { width: 128, onpick: i === 0 ? null : (shown) => {
+      tile(c.det, { size: 'thumb', onpick: i === 0 ? null : (shown) => {
         if (view.starts.has(shown)) view.starts.delete(shown); else view.starts.add(shown);
         paint();
       }, picked: view.starts.has(c.det), label: t('work.mark_start') }),
@@ -343,7 +340,7 @@ export async function render(main, context) {
   function paintObject(q) {
     fill(sentence, t('work.q.object'));
     fill(howto, t('work.how.object'), ' ', t('work.where', { camera: q.camera, count: q.count }));
-    fill(body, h('div', { class: 'crops' }, q.crops.map((c) => tile(c.det, { width: REF_W }))),
+    fill(body, h('div', { class: 'crops' }, q.crops.map((c) => tile(c.det))),
       h('label', { class: 'crop-toggle' }, h('input', { type: 'checkbox', checked: view.oneCamera, onchange: (e) => { view.oneCamera = e.target.checked; describe(); } }),
         ' ', t('work.one_camera_only')));
     fill(buttons,
@@ -357,7 +354,7 @@ export async function render(main, context) {
   // One side of a statement: its crops in time order, each with camera and time (the caption), and a marker where two
   // neighbours are far apart in time ("6 minutes later").
   const GAP_MARK_S = 60;
-  function side(crops, width) {
+  function side(crops, size) {
     const sorted = [...crops].sort((x, y) => x.t - y.t);
     const out = [];
     sorted.forEach((c, k) => {
@@ -366,7 +363,7 @@ export async function render(main, context) {
         const minutes = Math.round((c.t - prev.t) / 600);
         out.push(h('span', { class: 'time-gap' }, minutes >= 1 ? t('work.gap.minutes', { count: minutes }) : t('work.gap.seconds', { count: Math.round((c.t - prev.t) / 10) })));
       }
-      out.push(tile(c.det, { width }));
+      out.push(tile(c.det, { size }));
     });
     return h('div', { class: 'crops side-crops' }, out);
   }
@@ -374,13 +371,13 @@ export async function render(main, context) {
   function statement(item, cropsA, cropsB) {
     const head = h('p', {}, h('strong', {}, t(`work.said.${item.kind}`)), ' ', h('span', { class: 'muted' },
       t(item.imported ? 'log.by_imported' : 'log.by', { name: item.author, when: new Date(item.ts).toLocaleString() })));
-    if (!cropsB) return h('div', { class: 'statement-card' }, head, h('div', { class: 'crops' }, (item.dets || []).slice(0, 6).map((d) => tile(d, { width: 96 }))));
+    if (!cropsB) return h('div', { class: 'statement-card' }, head, h('div', { class: 'crops' }, (item.dets || []).slice(0, 6).map((d) => tile(d, { size: 'thumb' }))));
     const same = item.kind === 'same';
     return h('div', { class: 'statement-card' }, head,
       h('div', { class: 'sides' },
-        h('div', { class: 'side' }, h('h3', {}, t('work.side.a', { count: cropsA.length })), side(cropsA, 112)),
+        h('div', { class: 'side' }, h('h3', {}, t('work.side.a', { count: cropsA.length })), side(cropsA, 'main')),
         h('div', { class: 'side-sep', 'aria-hidden': 'true' }, same ? '=' : '≠'),
-        h('div', { class: 'side' }, h('h3', {}, t(same ? 'work.side.b_same' : 'work.side.b_different', { count: cropsB.length })), side(cropsB, 112))),
+        h('div', { class: 'side' }, h('h3', {}, t(same ? 'work.side.b_same' : 'work.side.b_different', { count: cropsB.length })), side(cropsB, 'main'))),
       h('p', { class: 'muted small-text' }, t(same ? 'work.side.means_same' : 'work.side.means_different')));
   }
 
@@ -398,7 +395,7 @@ export async function render(main, context) {
     const looks = h('div', { class: 'conflict-tracklets' }, h('h2', {}, t('work.tracklets_involved')),
       h('p', { class: 'muted' }, t('work.tracklets_how')),
       h('ul', { class: 'plain tracklet-list' }, (q.tracklets || []).map((tl) => h('li', {},
-        h('de-crop', { recording: context.recording, det: String(tl.det), w: '72' }),
+        h('de-crop', { recording: context.recording, det: String(tl.det), size: 'small' }),
         h('span', {}, t('work.split.tracklet', { camera: tl.camera, count: tl.n }), tl.person ? ` · ${name(tl.person)}` : ''),
         h('button', { type: 'button', class: 'button small', onclick: () => splitOverlay({ tracklets: [{ ...tl }], mode: 'look' }) }, t('work.look_over_time'))))));
     fill(body, h('div', { class: 'conflict-layout' },
@@ -493,10 +490,9 @@ export async function render(main, context) {
     else dets.push(...q.a, ...q.b);
     // one sequential decode on the server; the images of the next question are then cache hits
     if (q.shape === 'same') {
-      warmCrops(context.recording, q.reference.crops.map((c) => c.det), REF_W, skeletonOn());
-      warmCrops(context.recording, q.candidates.flatMap((c) => c.crops).map((c) => c.det), TILE_W, skeletonOn());
+      warmCrops(context.recording, [...q.reference.crops, ...q.candidates.flatMap((c) => c.crops)].map((c) => c.det), 'main');
     } else {
-      warmCrops(context.recording, dets.map((c) => c.det), q.shape === 'object' ? REF_W : 128, skeletonOn());
+      warmCrops(context.recording, dets.map((c) => c.det), q.shape === 'cut' ? 'thumb' : 'main');
     }
   }
 
@@ -625,7 +621,7 @@ export async function render(main, context) {
     const list = h('ul', { class: 'log' }, data.items.length ? data.items.map((item) => h('li', { class: 'log-row' },
       h('div', { class: 'log-head' }, h('strong', {}, t(`work.shape.${item.shape}`)), h('span', { class: 'badge' }, t(`work.state.${item.state}`)),
         h('span', { class: 'muted' }, t('log.by', { name: item.by, when: new Date(item.ts).toLocaleString() }))),
-      h('div', { class: 'crops small' }, item.dets.map((d) => h('de-crop', { recording: context.recording, det: String(d), w: '64' }))),
+      h('div', { class: 'crops small' }, item.dets.map((d) => h('de-crop', { recording: context.recording, det: String(d), size: 'small' }))),
       h('button', { type: 'button', class: 'button small', onclick: async (e) => {
         try { await api(recordingPath(context.recording, '/work/set-aside/reopen'), { method: 'POST', body: { id: item.id } }); } catch (_) { return; }
         e.target.closest('li').remove();
@@ -635,9 +631,8 @@ export async function render(main, context) {
       h('div', { class: 'panel-dialog-bar' }, h('h2', {}, t('work.set_aside')),
         h('button', { type: 'button', class: 'button', onclick: () => box.close() }, t('crop.close'))),
       h('p', { class: 'muted' }, t('work.set_aside_how')), list);
-    box.addEventListener('close', () => { box.remove(); load(); });
-    document.body.append(box);
-    box.showModal();
+    box.addEventListener('close', () => load());
+    modal(box);
   }
 
   // ------------------------------------------------------------------ coach (first visit; Help re-opens)
@@ -660,9 +655,8 @@ export async function render(main, context) {
           ? h('button', { type: 'button', class: 'button primary', onclick: () => { box.close(); coach(step + 1); } }, t('work.coach.next'))
           : h('button', { type: 'button', class: 'button primary', onclick: close }, t('work.coach.done')),
         h('button', { type: 'button', class: 'button', onclick: close }, t('work.coach.dismiss'))));
-    box.addEventListener('close', () => { box.remove(); target?.classList.remove('coach-mark'); });
-    document.body.append(box);
-    box.showModal();
+    box.addEventListener('close', () => target?.classList.remove('coach-mark'));
+    modal(box);
   }
 
   // ------------------------------------------------------------------ keys

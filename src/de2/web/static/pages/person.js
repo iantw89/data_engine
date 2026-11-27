@@ -11,6 +11,7 @@ import { api, h, recordingPath, toast } from '../api.js';
 import { language, t } from '../i18n.js';
 import { showProgress } from '../app.js';
 import { warmCrops } from '../crop.js';
+import { hideMenu, modal, toggleMenu } from '../popup.js';
 
 // ------------------------------------------------------------------ shared helpers
 export function personName(p) {
@@ -48,8 +49,9 @@ export function fill(element, ...children) {
   element.replaceChildren(...children.flat(Infinity).filter((x) => x !== null && x !== undefined && x !== false));
 }
 
-export function crop(recording, det, width = 128, extra = {}) {
-  return h('de-crop', { recording, det: String(det), w: String(width), toggle: true, ...extra });
+// size: 'main' (Work tiles, Person rows), 'thumb' (People lanes, strips) or 'small' (lists); crop.js sets the heights
+export function crop(recording, det, size = 'main', extra = {}) {
+  return h('de-crop', { recording, det: String(det), size, ...extra });
 }
 
 function key(letter) {
@@ -62,16 +64,13 @@ export function action(icon, label, letter, onclick, attributes = {}) {
     h('span', { class: 'icon', 'aria-hidden': 'true' }, icon), h('span', {}, label), letter ? key(letter) : null);
 }
 
+// A panel dialog (popup.js modal: Escape, backdrop, focus). Set box.dirty = () => bool when it holds unsent input.
 export function dialog(title, ...children) {
   const box = h('dialog', { class: 'panel-dialog', 'aria-label': title },
     h('div', { class: 'panel-dialog-bar' }, h('h2', {}, title),
       h('button', { type: 'button', class: 'button', onclick: () => box.close() }, t('crop.close'))),
     ...children);
-  box.addEventListener('close', () => box.remove());
-  box.addEventListener('click', (event) => { if (event.target === box) box.close(); });
-  document.body.append(box);
-  box.showModal();
-  return box;
+  return modal(box, { dirty: () => Boolean(box.dirty && box.dirty()) });
 }
 
 function post(recording, route, body) {
@@ -143,7 +142,7 @@ function statementCard(context, item) {
   return h('li', { class: 'statement' },
     h('p', {}, h('strong', {}, said(item)), ' ', h('span', { class: 'muted' }, summaryText(item.summary))),
     h('p', { class: 'muted' }, t(item.imported ? 'log.by_imported' : 'log.by', { name: item.author, when: when(item.ts) })),
-    h('div', { class: 'crops small' }, item.dets.slice(0, 6).map((d) => crop(context.recording, d, 96))));
+    h('div', { class: 'crops small' }, item.dets.slice(0, 6).map((d) => crop(context.recording, d, 'small'))));
 }
 
 export function conflictPanel(context, route, body, answer, after) {
@@ -213,7 +212,7 @@ export async function openStrip(context, tracklet, around, after) {
       data = await api(recordingPath(context.recording, `/tracklet/${tracklet}/strip?${query}`));
     } catch (_) { box.close(); return; }
     const dets = data.dets;
-    await warmCrops(context.recording, dets.map((d) => d.det), 128); // one sequential decode, then cache hits
+    await warmCrops(context.recording, dets.map((d) => d.det), 'thumb'); // one sequential decode, then cache hits
     const nav = [];
     if (data.dense && data.first > 0) {
       nav.push(h('button', { type: 'button', class: 'button', onclick: () => show(dets[0].det) }, t('strip.earlier')));
@@ -226,7 +225,7 @@ export async function openStrip(context, tracklet, around, after) {
       h('p', { class: 'muted' }, t('strip.where', { camera: data.tracklet.camera, from: clock(dets[0]?.t), to: clock(dets[dets.length - 1]?.t), count: data.total })),
       h('div', { class: 'actions' }, nav),
       h('ol', { class: 'strip' }, dets.map((item, i) => h('li', { class: 'strip-cell' },
-        crop(context.recording, item.det, 128),
+        crop(context.recording, item.det, 'thumb'),
         h('span', { class: 'muted small-text' }, clock(item.t)),
         i > 0 || data.first > 0
           ? h('button', { type: 'button', class: 'button small', onclick: async () => {
@@ -264,6 +263,7 @@ export function renameDialog(context, person, after) {
       person.label ? h('button', { type: 'button', class: 'button', onclick: () => save(null) }, t('rename.clear')) : null));
   form.addEventListener('submit', (event) => { event.preventDefault(); save(input.value); });
   box = dialog(t('rename.title', { name: personName(person) }), form);
+  box.dirty = () => input.value !== (person.label || '');
   input.focus();
   input.select();
 }
@@ -280,14 +280,14 @@ export function logRow(context, item, after) {
       h('span', { class: 'muted' }, `#${item.id}`)),
     h('p', { class: 'log-summary' }, summaryText(item.summary)),
     h('p', { class: 'muted' }, who),
-    item.dets.length ? h('div', { class: 'crops small' }, item.dets.map((d) => crop(context.recording, d, 64))) : null);
+    item.dets.length ? h('div', { class: 'crops small' }, item.dets.map((d) => crop(context.recording, d, 'small'))) : null);
   if (item.undo) {
     row.append(h('div', { class: 'actions' }, h('button', { type: 'button', class: 'button', onclick: () => {
       let box = null;
       box = dialog(t('undo.title'),
         h('p', {}, t('undo.what')),
         h('p', {}, h('strong', {}, summaryText(item.summary))),
-        h('div', { class: 'crops small' }, item.dets.map((d) => crop(context.recording, d, 96))),
+        h('div', { class: 'crops small' }, item.dets.map((d) => crop(context.recording, d, 'small'))),
         h('p', { class: 'muted' }, t('undo.how')),
         h('div', { class: 'actions' },
           h('button', { type: 'button', class: 'button primary', onclick: async () => {
@@ -423,18 +423,16 @@ export async function render(main, context) {
 
   function cropCell(tracklet, sample) {
     const flags = FLAG_KEYS.filter(([bit]) => sample.flags & bit).map(([, k]) => h('span', { class: 'badge warn' }, t(k)));
+    const then = (run) => () => { hideMenu(menu); run(); };
     const menu = h('div', { class: 'crop-menu', hidden: true },
-      action('✂', t('edit.split'), 'S', () => ops.split(tracklet, sample.det)),
-      action('🦴', t('edit.bad_pose'), 'B', () => ops.rejectDet(sample.det, 'bad_pose')),
-      action('👥', t('edit.mixed'), 'M', () => ops.rejectDet(sample.det, 'mixed')),
-      action('🚫', t('edit.not_object_det'), 'P', () => ops.rejectDet(sample.det, 'not_object')));
+      action('✂', t('edit.split'), 'S', then(() => ops.split(tracklet, sample.det))),
+      action('🦴', t('edit.bad_pose'), 'B', then(() => ops.rejectDet(sample.det, 'bad_pose'))),
+      action('👥', t('edit.mixed'), 'M', then(() => ops.rejectDet(sample.det, 'mixed'))),
+      action('🚫', t('edit.not_object_det'), 'P', then(() => ops.rejectDet(sample.det, 'not_object'))));
     const more = h('button', { type: 'button', class: 'button small more', 'aria-expanded': 'false',
-      'aria-label': t('edit.image_actions'), onclick: () => {
-        menu.hidden = !menu.hidden;
-        more.setAttribute('aria-expanded', String(!menu.hidden));
-      } }, '⋯');
+      'aria-label': t('edit.image_actions'), onclick: () => toggleMenu(menu, more) }, '⋯');
     return h('div', { class: 'crop-cell', 'data-det': String(sample.det) },
-      crop(context.recording, sample.det, 128),
+      crop(context.recording, sample.det, 'main'),
       h('div', { class: 'crop-foot' }, h('span', { class: 'muted small-text' }, clock(sample.t)), more), flags, menu);
   }
 
@@ -595,7 +593,7 @@ function joinDialog(context, person, after, query = '') {
   let timer = null;
   function option(c, suggested) {
     return h('li', { class: 'candidate' },
-      h('div', { class: 'crops small' }, c.thumbs.map((d) => crop(context.recording, d, 96))),
+      h('div', { class: 'crops small' }, c.thumbs.map((d) => crop(context.recording, d, 'small'))),
       h('div', {}, h('strong', {}, personName(c)), suggested && c.p !== null && c.p !== undefined
         ? h('span', { class: 'badge' }, t('join.probability', { p: Math.round(c.p * 100) })) : null,
       h('p', { class: 'muted' }, t('join.facts', { count: c.n, from: clock(c.t0), to: clock(c.t1) }))),

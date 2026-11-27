@@ -11,13 +11,6 @@ import { t } from '../i18n.js';
 import { action, axis, clock, crop, fill, personName, renameDialog, runEdit } from './person.js';
 
 const PAGE = 50;
-// Thumbnail size (crop width; person crops are about twice as tall): remembered per browser.
-const SIZES = { small: 48, medium: 76, large: 104 };
-const SIZE_KEY = 'de2.people.thumbs';
-function storedSize() {
-  try { const v = localStorage.getItem(SIZE_KEY); if (v in SIZES) return v; } catch (_) { /* storage blocked */ }
-  return 'medium';
-}
 
 export function progressText(progress) {
   if (!progress) return '';
@@ -25,7 +18,7 @@ export function progressText(progress) {
 }
 
 export async function render(main, context) {
-  const view = { size: storedSize(), min_clear: null, sort: 'size', q: '', shown: PAGE, selecting: false, selected: new Map() };
+  const view = { min_clear: null, sort: 'size', q: '', shown: PAGE, selecting: false, selected: new Map() };
   const root = h('div', { class: 'people-page' });
   main.append(root);
   let data = null;
@@ -99,7 +92,7 @@ export async function render(main, context) {
     }
     return h('li', { class: 'lane' },
       check,
-      p.reps.length ? h('div', { class: `lane-thumbs size-${view.size}` }, p.reps.map((d) => crop(context.recording, d, SIZES[view.size])))
+      p.reps.length ? h('div', { class: 'lane-thumbs' }, p.reps.map((d) => crop(context.recording, d, 'thumb')))
         : h('span', { class: 'crop-missing' }, '–'),
       h('div', { class: 'lane-name' },
         h('a', { href }, personName(p)),
@@ -138,14 +131,7 @@ export async function render(main, context) {
       clearTimeout(timer);
       timer = setTimeout(async () => { view.q = search.value.trim(); await refresh(); document.querySelector('.people-page input[type=search]')?.focus(); }, 300);
     });
-    const size = h('select', {}, Object.keys(SIZES).map((k) => h('option', { value: k, selected: k === view.size }, t(`people.size.${k}`))));
-    size.addEventListener('change', () => {
-      view.size = size.value;
-      try { localStorage.setItem(SIZE_KEY, view.size); } catch (_) { /* storage blocked */ }
-      paint();
-    });
     return h('div', { class: 'controls' },
-      h('label', { class: 'field inline' }, h('span', {}, t('people.size')), size),
       h('label', { class: 'field inline' }, h('span', {}, t('people.min_clear')), min),
       h('label', { class: 'field inline' }, h('span', {}, t('people.sort')), sort),
       h('label', { class: 'field inline' }, h('span', {}, t('people.search')), search),

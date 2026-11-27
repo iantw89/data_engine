@@ -2,7 +2,8 @@
 // Each page is a module in pages/ that exports render(main, context); context = {recording, params, user, dev, navigate}.
 import { LANGUAGES, browserLanguage, language, loadCatalog, setLanguage, t, translate } from './i18n.js';
 import { api, h } from './api.js';
-import './crop.js';
+import { IMAGE_SIZES, imageSize, setImageSize } from './crop.js';
+import { closeAll } from './popup.js';
 
 const context = { user: null, dev: false };
 
@@ -44,6 +45,14 @@ function languageSwitch() {
   return h('label', { class: 'language' }, select);
 }
 
+// The one image-size setting of the application (crop.js), on every page.
+function sizeSwitch() {
+  const select = h('select', { id: 'image-size', 'aria-label': t('size.label') },
+    Object.keys(IMAGE_SIZES).map((code) => h('option', { value: code, selected: code === imageSize() }, t(`size.${code}`))));
+  select.addEventListener('change', () => setImageSize(select.value));
+  return h('label', { class: 'language' }, h('span', { class: 'muted small-text' }, t('size.label')), select);
+}
+
 function header(recording, tab) {
   const user = context.user;
   const left = [h('a', { class: 'brand', href: '/' }, t('app.name'))];
@@ -66,7 +75,7 @@ function header(recording, tab) {
   const bar = document.getElementById('header');
   bar.replaceChildren(
     h('div', { class: 'header-row' }, h('div', { class: 'header-left' }, left),
-      h('div', { class: 'header-right' }, languageSwitch(), who, signOut)),
+      h('div', { class: 'header-right' }, sizeSwitch(), languageSwitch(), who, signOut)),
     h('nav', { class: 'tabs', 'aria-label': t('nav.label') }, tabs),
   );
   if (recording) showProgress(recording);
@@ -88,6 +97,7 @@ export async function showProgress(recording) {
 export async function route() {
   const path = location.pathname;
   const main = document.getElementById('main');
+  closeAll(); // menus and dialogs belong to the page they were opened on
   for (const entry of ROUTES) {
     const match = path.match(entry.pattern);
     if (!match) continue;
