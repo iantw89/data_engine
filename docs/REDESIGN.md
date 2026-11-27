@@ -212,3 +212,99 @@ under `C:\data_engine_data\_next\app.sqlite3`; roles admin and labeler; one labe
 Reconcile with a reviewable difference; replacing detections (`gen`); comparison against the old solution and
 the golden @refix reference; publishing whole recordings; measured machine join rules; recovery of missed
 detections as first-class detections.
+
+## 12. Edit tools (owner's decisions of 2026-11-27; replaces sections 8 and 9 wherever they differ)
+
+Why: the edit surfaces grew by rounds of fixes (Work shapes, conflict panel, split picker, Person buttons, People
+join), each with its own option set, routes and undo. There are three things a person can change, so there are
+three tools, and one server path per action. Nothing here may be solved by a special case in one page.
+
+### 12.1 What a person can say
+
+* **Detection verdict** (any image, anywhere, always the same set): `not_object` (not a person), `mixed` (two
+  people in one pose), `bad_pose` (right person, keypoints wrong: no rays, box and identity kept), `unusable`
+  (NEW flag 16: the image is too blurry / small / hidden to judge - still a person, so NEVER a training negative;
+  out of identities, never used as evidence, reference image or appearance, and left out of publication
+  altogether), and `fine` (clears an earlier verdict). The latest verdict on a detection wins.
+* **Not sure** is not a verdict: it is about the decision, not the detection. Nothing is recorded as evidence; it
+  is remembered (`asked`) so the same thing is not put the same way again.
+* **Tracklet, intrinsic**: it changes person at these detections (`cut`, several allowed); it is not a person
+  (`not_object` for the tracklet); it is one person all the way.
+* **Membership**: ONE relation between two sides, each of which the person saw as ONE object:
+  "these tracklets ARE this person" / "these tracklets ARE NOT this person" / "these two people are one" / "are
+  not one". Never a bag of pairs. "Someone else" on a single image is a membership statement about its tracklet.
+* **Identity**: rename.
+
+Every membership statement stores WHAT THE PERSON SAW: per side the detection ids that were on the screen
+(`seen`), the objects they stood for then (tracklet ids, identity id) and the state version. The statement takes
+effect on whole tracklets, but its warrant is the seen detections: after a later cut it stays with the pieces
+that contain seen detections; a piece without one carries no human statement. The server never substitutes
+representative detections the person did not see, and refuses an edit whose seen detections no longer lie in
+the objects named (the page is stale: reload).
+
+### 12.2 Later answer wins, after a preview - there are no held statements
+
+`State.preview(edit)` computes, without changing anything, what the edit would do: identities merged / split,
+detections changing identity (count), machine links cut or re-activated, and what stands against it. Then
+`State.commit(edit, accept)` applies it as ONE atomic answer (all of it or nothing; one answer id; one undo).
+
+| What stands against the new statement | Preview shows | Commit |
+|---|---|---|
+| nothing | the effect | applied |
+| machine links only | what splits off or joins | machine links cut (min cut) / a machine `different` gives way |
+| ONE earlier human statement about the same two objects | a warning with that statement, who, when, the images it saw. If the two statements saw DIFFERENT detections of one tracklet: "both may be right: the tracklet changes person between them", with the split offered first | with `accept`, the earlier statement is SUPERSEDED whole (status `superseded`, `superseded_by`); it stays in the log and comes back when the answer is undone |
+| SEVERAL earlier human statements that only together contradict it (a chain: A=B, B!=C, now A=C) | the chain: its tracklets and links, each link a statement | BLOCKS until the person names which link gives way (or splits a tracklet of the chain); that choice is part of the same answer |
+| measured geometry (seen apart, two poses of one camera) | a warning with an instant where both are visible | with `accept`: same anyway |
+
+Consequences: the status `conflict`, `retry`, the automatic retries of held statements and the stand-alone
+conflict question are REMOVED. A statement is `applied`, `noop`, `superseded` or `retracted`. Undo of an answer
+restores everything the answer caused: statements it superseded come back, machine links it cut come back, cuts
+re-join. A prompt raised BECAUSE OF a statement (12.4 `cause`) is answered against that statement: a reply that
+contradicts it supersedes it - the person is never asked to arbitrate between a question and its own follow-up.
+Guards: the preview always states the size of the effect; a multi-target edit that overrides earlier answers
+lists them and needs an explicit accept; the same pair flipped twice is flagged for a second opinion; an
+override of ANOTHER person's statement is listed for review (`State.overrides()`).
+Machine rules never override a human statement; a machine proposal a human statement forbids is dropped
+silently. Re-attachment after a detach or cut is suggested per GROUP that left together (tracklets that leave
+together keep the links they have among themselves) and never merges two existing identities as a side effect.
+
+### 12.3 One edit path  (`de2/edits.py`; routes `POST /api/r/{ds}/edit/preview`, `/edit/commit`, `/edit/undo`)
+
+The catalogue of actions per level (12.1), validation, translation to State operations, the follow-up
+(suggested assignment of what was detached or cut off: the machine commits only where `propose.decisive` holds,
+otherwise the suggestion is returned for the person to confirm or change inline), and the plain-language result.
+Every page and prompt calls it; the routes it replaces (`work/answer`'s per-shape handlers, `work/split`,
+`work/move-out`, `say-same`, `say-different`, `cut`, `reject`, `retract`, `retry`, `rename`) are deleted once
+ported. A test enumerates that every context offers the full action set of the level and that each action has
+exactly one server implementation.
+
+### 12.4 Prompts instead of question shapes  (`de2/questions.py`)
+
+A prompt is `{id, sentence (i18n key + values), tool, targets, focus, cause}`: the machine opening the right
+tool on the right objects. Kinds: compare an identity with candidates (the identity tool's "same person as…"
+with a reference and candidates, each in / out / not sure); look at a tracklet that may change person (tracklet
+tool focused on the split, zoomed at the suggested place); is this a person (tracklet tool); a reconcile item
+(later). Leverage ordering, the `asked` memory for not sure / skip, and keeping one reference until it is built
+stay as they are. `asked` rows are per ANSWER (never overwritten in place by a repeat).
+
+### 12.5 The three tools in the page  (`static/tools/detection.js`, `tracklet.js`, `identity.js`)
+
+* One component per level, used by every page; pages only compose them. The tracklet tool is always
+  multi-select. A TRACK is a container, not an edit unit: an identity is shown as its few tracks (time-contiguous
+  stretches), each expandable into its tracklets per camera; selecting a track selects its tracklets.
+* Decision support, the same in all three. ALWAYS VISIBLE: the images at the user's size, camera and time on
+  each, the object's name, the preview line of what the pending edit will do. ONE KEY AWAY: skeleton (K),
+  room view (C), magnifier (L), earlier / later along the tracklet (, .), enlarge, the whole tracklet over time.
+  FOLDED AWAY, opened on demand: earlier statements about this object, the chain, the machine's reasons and
+  scores, ids (admin). Nothing in the folded part is needed for the common decision.
+* One set of hotkeys for all tools, shown on the buttons and in a "?" sheet; every action reachable by keyboard.
+* A first-time labeler (possibly Spanish only) must be able to work from the prompt sentence and the buttons.
+
+### 12.6 Import: only what maps exactly
+
+The importer keeps an old human answer only when it maps onto 12.1 exactly: a detection verdict on detections
+that exist; a cut inside one tracklet; a membership statement whose two sides were each ONE object on the old
+screen, whose shown images are known from the old task payload, and which no other imported statement
+contradicts (directly or through a chain) - of a contradicted pair of answers both are dropped. Everything else
+is dropped and counted in the import report. No hints are kept. The old machine grouping is imported as machine
+links as before. Statements made in de2 itself are replayed after a re-import.
