@@ -56,6 +56,11 @@ Order: conflicts (newest first); then the cut questions a person asked for (a "t
 "someone else": they hold a statement back or are a known mix); then same and object questions by leverage =
 (clear detections expected to be settled) / (expected seconds) (``config.QUESTION_*``), the reference a user is
 building kept first while its leverage is at least ``QUESTION_STICKY_SHARE`` of the best.
+
+Prompts (docs/REDESIGN.md 12.4; the new path, beside the shapes above until the pages are ported; see the section
+"prompts" at the end): ``next_prompt(state, user)``, ``prompt_options``, ``resolve_prompt``, ``prompt_skip``,
+``prompt_unsure``, ``prompt_answered``, ``record_unsure``, ``answer_undone``. Kinds ``compare`` / ``change`` /
+``person``; no conflict prompt.
 """
 from __future__ import annotations
 
@@ -1414,3 +1419,284 @@ def reopen(state: State, asked_id: int) -> dict:
 
 def progress(state: State) -> dict:
     return Engine.of(state).progress()
+
+
+# --------------------------------------------------------------------------- prompts (docs/REDESIGN.md 12.4)
+# A prompt is the machine opening the right tool on the right objects; the person answers it with ordinary edits
+# (de2.edits, ``prompt`` = its id) or says not sure / skips it. There is no conflict prompt: nothing made through
+# State.commit is ever held. Kinds and ids:
+# * ``compare:<ref dets>;<cand 1 dets>;...`` - the identity tool's "same person as..." with a reference and up to
+#   QUESTION_MAX_CANDIDATES candidates (the same question's candidates: unattached tracklets whose best attach is the
+#   reference, then propose.links); each candidate in (same_as) / out (apart) / not sure.
+# * ``change:<first>,<last>,<at>`` - the tracklet tool focused on Split, zoomed at ``at``: a tracklet that may change
+#   person (de2.suspects.switch_rank names a reason; config.PROMPT_CHANGE_*), or one a "someone else" flag of the old
+#   Work page asked about (an open ``cut.request``).
+# * ``person:<first>,<last>`` - the tracklet tool: is this a person (an unattached tracklet with no attach candidate)?
+# Leverage ordering, the sticky reference and the ``asked`` memory are the questions' (Engine). ``asked`` rows are
+# per ANSWER: every answer, not sure or skip writes NEW rows (anchors carry ``answer``: the answer id or a key unique to
+# that reply) and never updates an earlier one; ``anchors.key`` is the question id the Engine sets aside by
+# (``same:...`` for compare, ``object:...`` for person, the prompt id for change), so that the old Work page and the
+# prompts set aside the same things while both exist.
+PROMPT_KINDS = ("compare", "change", "person")
+_PROMPT_SHAPE = {"compare": "same", "person": "object", "change": "change"}
+
+
+def _prompt_kind(prompt_id: str) -> tuple[str, str]:
+    kind, _, rest = str(prompt_id).partition(":")
+    if kind not in PROMPT_KINDS or not rest:
+        raise BadAnswer("prompt")
+    return kind, rest
+
+
+def _prompt_key(prompt_id: str) -> str:
+    kind, rest = _prompt_kind(prompt_id)
+    return {"compare": "same:", "person": "object:", "change": "change:"}[kind] + rest
+
+
+def _compare_prompt(q: dict) -> dict:
+    ref = q["reference"]
+    cands = [{"n": c["n"], "kind": c.get("kind", "identity"), "identity": c["identity"],
+              "tracklet": c.get("tracklet"), "seen": list(c["crops"])} for c in q["candidates"]]
+    return {"id": "compare:" + q["id"].partition(":")[2], "kind": "compare", "tool": "identity",
+            "sentence": {"code": "prompt.compare", "values": {"identity": ref["identity"], "count": len(cands)}},
+            "targets": {"identity": ref["identity"], "seen": list(ref["crops"]), "candidates": cands},
+            "focus": None, "cause": None, "leverage": q.get("leverage"),
+            "details": {"leverage": q.get("leverage"), "settles": q.get("settles"), "seconds": q.get("seconds"),
+                        "candidates": [{"n": c["n"], "identity": c["identity"], "tracklet": c.get("tracklet"),
+                                        "p": round(float(c["p"]), 3) if c.get("p") is not None else None,
+                                        "n_clear": c.get("n_clear"), "why": c.get("why")} for c in q["candidates"]]}}
+
+
+def _person_prompt(q: dict) -> dict:
+    return {"id": "person:" + q["id"].partition(":")[2], "kind": "person", "tool": "tracklet",
+            "sentence": {"code": "prompt.person", "values": {"camera": q["camera"], "count": q["n"]}},
+            "targets": {"tracklets": [q["tracklet"]], "identity": q["identity"], "seen": list(q["crops"])},
+            "focus": None, "cause": None, "leverage": q.get("leverage"),
+            "details": {"leverage": q.get("leverage"), "settles": q.get("settles"), "seconds": q.get("seconds"),
+                        "tracklet": q["tracklet"], "identity": q["identity"]}}
+
+
+def _change_prompt(eng: Engine, tl: int, at: int, rank: dict, source: dict | None = None) -> dict:
+    st = eng.st
+    d = st.dets_of(tl)
+    s = st.tracklet_summary(tl)
+    index = int(np.flatnonzero(d == at)[0])
+    score = float(rank.get("score") or 0.0)
+    clear = st.det["clear"][d] & ((st.flags[d] & OUT) == 0)
+    smaller = int(min(clear[:index].sum(), clear[index:].sum()))  # what a switch there would settle
+    settles = float(smaller) * (1.0 if source else min(1.0, score))
+    seconds = config.QUESTION_SECONDS["cut"]
+    return {"id": f"change:{int(d[0])},{int(d[-1])},{int(at)}", "kind": "change", "tool": "tracklet",
+            "sentence": {"code": "prompt.change", "values": {"camera": s["camera"], "t": int(st.det["t"][at])}},
+            "targets": {"tracklets": [tl], "identity": s["identity"], "seen": eng._strip(tl, at)},
+            "focus": {"tracklet": tl, "at": int(at), "index": index, "reasons": list(rank.get("reasons") or [])},
+            "cause": None, "leverage": round(settles / seconds, 3),
+            "details": {"leverage": round(settles / seconds, 3), "settles": settles, "seconds": seconds,
+                        "score": score, "tracklet": tl, "source": source or {}}}
+
+
+def _change_options(eng: Engine, user, aside: set) -> list[dict]:
+    """Tracklets that may change person (see above), best first by leverage."""
+    from . import edits, suspects
+    st = eng.st
+    cache = eng.__dict__.setdefault("_change_rank", {})
+    answered = {r["anchors"].get("key") for r in eng._rows("change", ("answered",))}
+    out, seen = [], set()
+    with st.lock:
+        for r in eng._rows("cut.request", ("open",)):  # asked for by a "someone else" flag of the old Work page
+            hint = int(r["anchors"]["dets"][0])
+            tl = int(st.tracklet_of[hint])
+            if tl < 0 or len(st.dets_of(tl)) < 2 or int(st.dets_of(tl)[0]) == hint:
+                continue
+            q = _change_prompt(eng, tl, hint, {"reasons": [], "score": 1.0}, {"request": r["id"]})
+            if q["id"] not in aside and q["id"] not in answered and tl not in seen:
+                seen.add(tl)
+                out.append(q)
+        one = edits._one_object_tracklets(st)
+        pool = []
+        for r in st.identities(config.QUESTION_MIN_CLEAR)[:config.PROMPT_CHANGE_IDENTITIES]:
+            for tl in st.tracklets_of(r["id"]):
+                s = st.tracklet_summary(tl)
+                if s["n"] >= config.PROMPT_CHANGE_MIN_DETS and tl not in one and tl not in seen:
+                    pool.append((s["n_clear"], tl))
+        pool.sort(key=lambda x: (-x[0], x[1]))
+        budget = config.PROMPT_CHANGE_SCAN
+        for _n, tl in pool:
+            d = st.dets_of(tl)
+            key = (tl, int(d[0]), int(d[-1]), len(d))
+            rank = cache.get(key)
+            if rank is None:
+                if budget <= 0:
+                    continue
+                budget -= 1
+                try:
+                    rank = suspects.switch_rank(st, [tl])[0]
+                except Exception:  # a ranking failing never blocks the prompts
+                    log.exception("switch_rank failed for tracklet %s", tl)
+                    rank = {"reasons": [], "at": None, "score": 0.0}
+                cache[key] = rank
+            if not rank["reasons"] or rank["at"] is None or rank["at"] <= 0 or rank["at"] >= len(d) \
+                    or float(rank.get("score") or 0.0) < config.PROMPT_CHANGE_MIN_SCORE:
+                continue
+            q = _change_prompt(eng, tl, int(d[rank["at"]]), rank)
+            if q["id"] not in aside and q["id"] not in answered:
+                out.append(q)
+    return out
+
+
+def prompt_options(state: State, user: str | None) -> list[dict]:
+    """Every prompt considered now, the one to put first first (leverage; the sticky reference kept first)."""
+    eng = Engine.of(state)
+    t0 = time.perf_counter()
+    aside = eng._set_aside_keys(user)
+    sticky_det = eng._sticky.get(user) if user is not None else None
+    sticky_ref = eng._ident(sticky_det) if sticky_det is not None else None
+    same, sticky = eng._same_options(user, sticky_ref)
+    compares = [_compare_prompt(q) for q in same if q["id"] not in aside]
+    busy = {i for q in same for i in [q["reference"]["identity"]] + [c["identity"] for c in q["candidates"]]}
+    persons = [_person_prompt(q) for q in eng._object_options(user, aside) if q["identity"] not in busy]
+    changes = _change_options(eng, user, aside)
+    rest = sorted(compares + persons + changes, key=lambda p: -(p["leverage"] or 0.0))
+    if sticky is not None and sticky["id"] not in aside and rest:
+        sp = _compare_prompt(sticky)
+        if sp["leverage"] >= config.QUESTION_STICKY_SHARE * (rest[0]["leverage"] or 0.0):
+            rest = [sp] + [p for p in rest if p["id"] != sp["id"]]
+    eng.timings["prompt_ms"] = round(1000 * (time.perf_counter() - t0), 1)
+    return rest
+
+
+def next_prompt(state: State, user: str | None) -> dict | None:
+    """The prompt to put to `user` now: {id, kind, sentence, tool, targets, focus, cause, leverage, details}."""
+    opts = prompt_options(state, user)
+    return opts[0] if opts else None
+
+
+def resolve_prompt(state: State, prompt_id: str) -> dict:
+    """The prompt with this id as the state describes it now; Stale when it no longer fits; BadAnswer when it is
+    not a prompt id."""
+    eng = Engine.of(state)
+    kind, rest = _prompt_kind(prompt_id)
+    if kind == "compare":
+        q = eng.resolve("same:" + rest)
+        return _compare_prompt(q)
+    if kind == "person":
+        return _person_prompt(eng.resolve("object:" + rest))
+    try:
+        first, last, at = _ints(rest)
+    except ValueError:
+        raise BadAnswer("prompt") from None
+    st = state
+    if not (0 <= min(first, last, at) and max(first, last, at) < st.n_det):
+        raise BadAnswer("prompt")
+    tl = int(st.tracklet_of[first])
+    d = st.dets_of(tl) if tl >= 0 else []
+    if tl < 0 or int(d[0]) != first or int(d[-1]) != last or int(st.tracklet_of[at]) != tl or at == first:
+        raise Stale(prompt_id)
+    return _change_prompt(eng, tl, at, {"reasons": [], "score": 0.0})
+
+
+def prompt_cause(state: State, prompt_id: str) -> int | None:
+    """The statement a prompt was raised because of (12.4 ``cause``); None for every kind so far."""
+    return None
+
+
+def _new_rows(eng: Engine, shape: str, anchors: dict, state_: str, user, evidence=None) -> list[int]:
+    return [eng._record(shape, anchors, state_, user, evidence)["id"]]
+
+
+def prompt_answered(state: State, prompt_id: str, user: str, answer_id: int) -> list[int]:
+    """Remember that `answer_id` answered this prompt (a NEW asked row); a compare keeps its reference sticky."""
+    eng = Engine.of(state)
+    try:
+        kind, rest = _prompt_kind(prompt_id)
+    except BadAnswer:
+        return []
+    with state.lock:
+        ids = _new_rows(eng, _PROMPT_SHAPE[kind], {"key": _prompt_key(prompt_id), "prompt": prompt_id,
+                                                   "answer": int(answer_id)}, "answered", user,
+                        {"answer": int(answer_id)})
+        if kind == "compare":
+            try:
+                first = _ints(rest.split(";")[0])[0]
+                eng._sticky[user] = int(first)
+            except (ValueError, IndexError):
+                pass
+        if kind == "change":
+            try:
+                first = _ints(rest)[0]
+                tl = int(state.tracklet_of[first])
+            except (ValueError, IndexError):
+                tl = -1
+            for r in eng._rows("cut.request", ("open",)):  # the old Work page's request is answered too
+                if tl >= 0 and int(state.tracklet_of[int(r["anchors"]["dets"][0])]) == tl:
+                    eng._set_state(r, "done")
+    return ids
+
+
+def prompt_unsure(state: State, prompt_id: str, user: str, candidates=None) -> list[int]:
+    """"Not sure" about a prompt (all of it, or the compare candidates numbered in `candidates`): new asked rows,
+    never evidence. Stale / BadAnswer as resolve_prompt."""
+    eng = Engine.of(state)
+    p = resolve_prompt(state, prompt_id)
+    key = uuid.uuid4().hex[:12]
+    ids = []
+    with state.lock:
+        if p["kind"] == "compare":
+            ref = p["targets"]["seen"]
+            wanted = None if candidates is None else {int(n) for n in candidates}
+            for c in p["targets"]["candidates"]:
+                if wanted is None or c["n"] in wanted:
+                    ids += _new_rows(eng, "same.pair", {"a": ref, "b": c["seen"], "answer": key}, "unsure", user)
+            if wanted is not None and not ids:
+                raise BadAnswer("candidates")
+        if candidates is None:
+            ids += _new_rows(eng, _PROMPT_SHAPE[p["kind"]], {"key": _prompt_key(prompt_id), "prompt": prompt_id,
+                                                             "answer": key}, "unsure", user)
+    return ids
+
+
+def prompt_skip(state: State, prompt_id: str, user: str) -> list[int]:
+    """Set a prompt aside for this user (new asked rows; a compare's reference stops being sticky)."""
+    eng = Engine.of(state)
+    p = resolve_prompt(state, prompt_id)
+    key = uuid.uuid4().hex[:12]
+    ids = []
+    with state.lock:
+        if p["kind"] == "compare":
+            for c in p["targets"]["candidates"]:
+                ids += _new_rows(eng, "same.pair", {"a": p["targets"]["seen"], "b": c["seen"], "answer": key},
+                                 "skipped", user)
+            eng._sticky.pop(user, None)
+        ids += _new_rows(eng, _PROMPT_SHAPE[p["kind"]], {"key": _prompt_key(prompt_id), "prompt": prompt_id,
+                                                         "answer": key}, "skipped", user)
+    return ids
+
+
+def record_unsure(state: State, user: str, prompt_id: str | None, request: dict) -> list[int]:
+    """A not-sure request of the edit tools (de2.edits): with another identity a ``same.pair`` row (the pair is not
+    offered to this user again), else the whole prompt (when one is named) or an ``edit.unsure`` row."""
+    eng = Engine.of(state)
+    key = uuid.uuid4().hex[:12]
+    other = request.get("other") or {}
+    with state.lock:
+        if other.get("seen") and request.get("seen"):
+            return _new_rows(eng, "same.pair", {"a": list(request["seen"]), "b": list(other["seen"]),
+                                                "answer": key}, "unsure", user)
+    if prompt_id:
+        try:
+            return prompt_unsure(state, prompt_id, user)
+        except (Stale, BadAnswer, KeyError):
+            pass
+    with state.lock:
+        return _new_rows(eng, "edit.unsure", {"level": request["level"], "targets": list(request["targets"]),
+                                              "seen": list(request.get("seen") or []), "answer": key},
+                         "unsure", user)
+
+
+def answer_undone(state: State, answer_id: int) -> None:
+    """The answer was undone: the asked rows it wrote are marked ``undone`` (its prompt can come again)."""
+    eng = Engine.of(state)
+    with state.lock:
+        for r in eng._rows(states=("answered",)):
+            if r["anchors"].get("answer") == int(answer_id):
+                eng._set_state(r, "undone")

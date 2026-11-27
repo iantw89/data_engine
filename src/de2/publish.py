@@ -9,7 +9,8 @@ pure: ``aligned_indices`` / ``build_alignment`` / ``positions_agreement`` (frame
 (two_d_tracklets, one file per camera), ``build_tracks`` (three_d_tracks), ``write_json`` and the provenance records.
 Mapping from the state:
 
-* 2D: every kept detection that is not flagged ``not_object`` / ``mixed`` / ``retired``, with its de2 tracklet as the
+* 2D: every kept detection without a flag of ``state.OUT`` (``not_object`` / ``mixed`` / ``retired`` / ``unusable``:
+  an unusable image is still a person but is left out of publication altogether), with its de2 tracklet as the
   camera-local tracklet (dense ids per camera, as the old worker numbers them). ``bad_pose`` detections are published
   and keep their identity; they give no 3D. Recovered detections (``de2.recover``'s store) are published with the
   recover provenance and their own tracklets, as the old worker publishes its recovered poses.
@@ -38,7 +39,7 @@ from pathlib import Path
 import numpy as np
 
 from . import config
-from .state import NOT_OBJECT, MIXED, OUT, RETIRED, State
+from .state import OUT, State
 
 DRAFTS_DIR = "drafts"
 KINDS = ("frame_alignment", "two_d_tracklets", "three_d_tracks")
@@ -145,7 +146,7 @@ def _positions(state: State, geometry) -> dict:
 def _row_tables(state: State, c: int, n_rows: int, lo: int):
     """Per store row of camera c (det ids lo..lo+n_rows-1): published?, tracklet (-1), identity (-1)."""
     d = np.arange(lo, lo + n_rows)
-    kept = state.det["kept"][d] & ((state.flags[d] & (NOT_OBJECT | MIXED | RETIRED)) == 0)
+    kept = state.det["kept"][d] & ((state.flags[d] & OUT) == 0)  # unusable ones are left out altogether (12.1)
     atom = state.tracklet_of[d].astype(np.int64)
     ident_of_tl = {}
     ident = np.full(n_rows, -1, np.int64)

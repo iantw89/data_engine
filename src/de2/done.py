@@ -77,6 +77,22 @@ def _ident(st: State, det: int) -> int | None:
     return st.identity_of(tl)
 
 
+def _outcome_dets(st: State, evidence_id: int) -> list[int]:
+    """The detections an operation's statements name: every row of an answer (State.commit: the seen detections of
+    its membership statements, verdicts, cuts) or the one row of an old operation (its sides, at, machine edges)."""
+    from .edits import seen_of
+    rows = [st._row_to_evidence(r) for r in st._conn.execute(
+        "SELECT * FROM evidence WHERE id=? OR answer=? ORDER BY id", (int(evidence_id), int(evidence_id)))]
+    dets: list = []
+    for row in rows:
+        p = row.get("payload") or {}
+        dets += seen_of(row)
+        if row["kind"] == "verdict":
+            dets += list(p.get("dets") or [])[:10000]
+        dets += [x for e in (p.get("edges") or [])[:10000] if isinstance(e, (list, tuple)) for x in e[:2]]
+    return [int(d) for d in dict.fromkeys(dets)]
+
+
 # --------------------------------------------------------------------------- per-state cache
 class _Cache:
     """Per identity: the suspicions inside it (geometry); dropped for the identities each operation touches."""
@@ -110,11 +126,8 @@ class _Cache:
             # the identities their detections are in now
             st = self.st
             with st.lock:
-                row = st.evidence(outcome.evidence_id) or {}
-                p = row.get("payload") or {}
-                dets = [x for k in ("a", "b", "dets") for x in (p.get(k) or [])] + ([p["at"]] if "at" in p else [])
-                dets += [x for e in (p.get("edges") or [])[:10000] for x in e[:2]]
-                touched |= {i for i in (_ident(st, d) for d in dets) if i is not None}
+                touched |= {i for i in (_ident(st, d) for d in _outcome_dets(st, outcome.evidence_id))
+                            if i is not None}
         with self._lock:
             if outcome.status == "reset" or ch.get("detections") or ch.get("reset"):
                 self.suspicions.clear(), self.static.clear(), self.candidates.clear()

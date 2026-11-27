@@ -739,23 +739,31 @@ def base_groups(state: State) -> dict:
 
 
 def human_pairs(state: State, group_of: dict) -> list[tuple]:
-    """[(group a, group b, 1 same | 0 different)] from the human same / different statements in force whose two sides
-    lie in one base group each, different ones (pairs given both answers are dropped)."""
+    """[(group a, group b, 1 same | 0 different)] from the human statements in force - membership statements made
+    through State.commit (kind ``member``: belong / not_belong, sides = the detections they SAW) and the old same /
+    different ones - whose two sides lie in one base group each, different ones (pairs given both answers are
+    dropped). This is where the link model's negatives (label 0) are formed: only from a person saying "not the same";
+    a detection flagged in ``state.OUT`` (an ``unusable`` image above all: still a person, never a negative) is not
+    counted on either side, and verdicts never make pairs."""
     from .state import HUMAN_SOURCES
 
     marks = ",".join("?" * len(HUMAN_SOURCES))
     with state.lock:
         rows = state._conn.execute(
-            "SELECT kind, payload FROM evidence WHERE kind IN ('same', 'different') AND status IN ('applied', 'noop') "
-            f"AND source IN ({marks})", HUMAN_SOURCES).fetchall()
-    tl_of = state.tracklet_of
+            "SELECT kind, payload FROM evidence WHERE kind IN ('same', 'different', 'member') "
+            f"AND status IN ('applied', 'noop') AND source IN ({marks})", HUMAN_SOURCES).fetchall()
+    tl_of, flags = state.tracklet_of, state.flags
     labels: dict = {}
     for kind, payload in rows:
         p = json.loads(payload)
+        if kind == "member":
+            kind = "same" if p.get("relation") == "same" else "different"
         sides = []
         for side in (p.get("a") or [], p.get("b") or []):
+            if isinstance(side, dict):
+                side = side.get("seen") or []
             sides.append({group_of.get(int(tl_of[int(d)])) for d in side
-                          if 0 <= int(d) < len(tl_of) and tl_of[int(d)] >= 0})
+                          if 0 <= int(d) < len(tl_of) and tl_of[int(d)] >= 0 and not flags[int(d)] & OUT})
         if len(sides[0]) != 1 or len(sides[1]) != 1 or None in (sides[0] | sides[1]) or sides[0] == sides[1]:
             continue
         a, b = sorted((next(iter(sides[0])), next(iter(sides[1]))))

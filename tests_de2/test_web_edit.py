@@ -1,0 +1,348 @@
+"""The edit tools' routes (de2/web/api_edit.py) over HTTP: the catalogue from every context, the four rows of the 12.2
+table, multi-select answers and undo, stale pages, unusable verdicts, prompts, role scoping and what a labeler sees.
+Accounts are throwaway ones in a temporary data root."""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from de2 import edits, publish, questions
+from de2.questions import Engine
+from de2.state import UNUSABLE, State
+from de2.web.app import STATIC, create_app
+from de2.web.auth import Book
+from synthetic import make_scene, make_tiny, state_hash
+from test_questions import fake_links
+from de2.workspace import Workspace
+
+PASSWORD = "correct horse battery"
+POST = {"X-Requested-With": "de2"}
+CATALOG = json.loads((STATIC / "i18n.json").read_text(encoding="utf-8"))
+SPANS = [(0, 0, 9), (1, 0, 9), (2, 0, 9), (3, 0, 9), (0, 20, 29), (1, 20, 29)]
+
+
+def known(code: str) -> bool:
+    return code in CATALOG or f"{code}.other" in CATALOG
+
+
+@pytest.fixture()
+def rec(tmp_path: Path):
+    data = tmp_path / "data"
+    data.mkdir()
+    with Book(data) as book:
+        book.add_user("boss", PASSWORD, "admin")
+        book.add_user("ana", PASSWORD, "labeler", language="es")
+        book.add_user("ben", PASSWORD, "labeler")
+        book.assign("tiny", "ana", by="boss")
+    st, d = make_tiny(data, SPANS, edges=[(1, 2, 0.9)], name="tiny")
+    make_tiny(data, SPANS, name="other")
+    return data, st, d
+
+
+def client(data: Path, who: str = "boss") -> TestClient:
+    c = TestClient(create_app(data), follow_redirects=False)
+    r = c.post("/api/login", json={"name": who, "password": PASSWORD}, headers=POST)
+    assert r.status_code == 200, r.text
+    return c
+
+
+def call(c, route, body, status=200, ds="tiny"):
+    r = c.post(f"/api/r/{ds}/{route}", json=body, headers=POST)
+    assert r.status_code == status, (route, r.status_code, r.text)
+    out = r.json()
+    if status != 200:
+        assert set(out) == {"code", "values"} and known(out["code"]), out
+    return out
+
+
+def side(st, d, t, k=0):
+    return {"level": "identity", "targets": [st.identity_of(t)], "seen": [d[t][k]]}
+
+
+def same_as(st, d, x, y, kx=0, ky=0, **top):
+    return {"level": "identity", "action": "same_as", "targets": [st.identity_of(x)], "seen": [d[x][kx]],
+            "other": {"identity": st.identity_of(y), "seen": [d[y][ky]]}, **top}
+
+
+def apart(st, d, x, y, kx=0, ky=0, **top):
+    return {"level": "identity", "action": "apart", "targets": [st.identity_of(x)], "seen": [d[x][kx]],
+            "other": {"identity": st.identity_of(y), "seen": [d[y][ky]]}, **top}
+
+
+def not_this(st, d, t, other, kt=0, ko=0, **top):
+    """Tracklet t is not the person it is in (with tracklet `other`, seen at its ko-th detection)."""
+    return {"level": "tracklet", "action": "not_this", "targets": [t], "seen": {str(t): [d[t][kt]]},
+            "identity": st.identity_of(t), "rest": [d[other][ko]], **top}
+
+
+def no_internals(payload) -> None:
+    text = json.dumps(payload)
+    assert '"score"' not in text and '"details"' not in text and '"p":' not in text, text[:400]
+    assert not re.search(r"[A-Za-z]:\\\\|/home/|/Users/|\.npz|\.sqlite", text), text[:400]
+
+
+# --------------------------------------------------------------------------- catalogue
+def test_catalogue_is_the_same_from_every_context(rec):
+    data, st, d = rec
+    boss, ana = client(data), client(data, "ana")
+    a = boss.get("/api/r/tiny/edit/catalogue").json()
+    b = ana.get("/api/r/tiny/edit/catalogue").json()
+    c = boss.get("/api/r/other/edit/catalogue").json()
+    assert a == b == c == json.loads(json.dumps(edits.catalogue()))
+    for lv in a["levels"]:
+        assert all(known(x["label"]) for x in a["actions"][lv])
+
+
+# --------------------------------------------------------------------------- the 12.2 table
+def test_nothing_against_applies_and_preview_changes_nothing(rec):
+    data, st, d = rec
+    c = client(data)
+    h = state_hash(st)
+    p = call(c, "edit/preview", same_as(st, d, 0, 1))
+    assert state_hash(st) == h and p["against"] == [] and p["effect"]["dets"] == 10 and p["effect"]["merged"] == 1
+    assert p["sentence"]["code"] == "edit.effect.same_as" and known(p["sentence"]["code"])
+    out = call(c, "edit/commit", same_as(st, d, 0, 1))
+    assert out["answer"] and out["result"]["code"] == "edit.result.same_as" and st.identity_of(0) == st.identity_of(1)
+
+
+def test_direct_override_needs_accept_then_supersedes_and_undo_restores(rec):
+    data, st, d = rec
+    c = client(data)
+    first = call(c, "edit/commit", same_as(st, d, 0, 4))
+    h = state_hash(st)
+    body = not_this(st, d, 0, 4)
+    p = call(c, "edit/preview", body)
+    [item] = [i for i in p["against"] if i["kind"] == "statement"]
+    assert item["evidence"] == first["answer"] and item["author"] == "boss" and item["ts"]
+    assert item["said"]["code"] == "edit.said.belong" and {x["det"] for x in item["seen"]} == {d[0][0], d[4][0]}
+    assert p["needs_accept"] and p["accept"] == [first["answer"]] and not item["differing_views"]
+    refused = call(c, "edit/commit", body, 409)
+    assert refused["code"] == "edit.needs_accept" and refused["values"]["preview"]["against"][0]["evidence"] == \
+        first["answer"]
+    assert state_hash(st) == h
+    out = call(c, "edit/commit", {**body, "accept": p["accept"]})
+    assert [s["evidence"] for s in out["superseded"]] == [first["answer"]]
+    assert st.evidence(first["answer"])["status"] == "superseded" and st.identity_of(0) != st.identity_of(4)
+    u = call(c, "edit/undo", {"answer": out["answer"]})
+    assert [r["evidence"] for r in u["restored"]] == [first["answer"]] and state_hash(st) == h
+    assert st.evidence(first["answer"])["status"] == "applied"
+    st.verify()
+
+
+def test_differing_views_offers_the_split(rec):
+    data, st, d = rec
+    c = client(data)
+    first = call(c, "edit/commit", same_as(st, d, 0, 4, kx=1))  # saw tracklet 0 at its 2nd detection
+    p = call(c, "edit/preview", not_this(st, d, 0, 4, kt=8))  # now sees it at its 9th
+    [item] = [i for i in p["against"] if i["kind"] == "statement"]
+    assert item["differing_views"] and item["offer_split"]["tracklet"] == 0
+    assert item["offer_split"]["between"] == [d[0][8], d[0][1]] and item["offer_split"]["camera"] == "cam0"
+    # the split first, then the new statement: both hold, nothing superseded (one answer)
+    out = call(c, "edit/commit", {"requests": [
+        {"level": "tracklet", "action": "split", "targets": [0], "at": [d[0][5]], "seen": {"0": [d[0][1], d[0][8]]}},
+        not_this(st, d, 0, 4, kt=8)]})
+    assert out["superseded"] == [] and st.evidence(first["answer"])["status"] == "applied"
+    assert st.identity_of(0) == st.identity_of(4) != st.identity_of(st.tracklet_of_det(d[0][8]))
+    st.verify()
+
+
+def test_chain_needs_give_way(rec):
+    data, st, d = rec
+    c = client(data)
+    ab = call(c, "edit/commit", same_as(st, d, 0, 4))
+    bc = call(c, "edit/commit", apart(st, d, 4, 3))
+    cd = call(c, "edit/commit", same_as(st, d, 3, 5))
+    h = state_hash(st)
+    body = same_as(st, d, 0, 5)
+    p = call(c, "edit/preview", body)
+    [chain] = [i for i in p["against"] if i["kind"] == "chain"]
+    assert p["needs_choice"] and p["blocked"]
+    ids = [x["evidence"] for x in chain["links"]]
+    assert set(ids) == {ab["answer"], bc["answer"], cd["answer"], None}
+    assert all(len(t["dets"]) >= 1 and t["camera"] for t in chain["tracklets"])
+    assert [x["may_give_way"] for x in chain["links"]] == [x["evidence"] is not None for x in chain["links"]]
+    assert chain["links"][-1]["relation"] == "different" and all(x["from"] == k for k, x in enumerate(chain["links"]))
+    assert call(c, "edit/commit", {**body, "accept": True}, 409)["code"] == "edit.needs_choice"
+    assert state_hash(st) == h
+    out = call(c, "edit/commit", {**body, "give_way": [bc["answer"]]})
+    assert [s["evidence"] for s in out["superseded"]] == [bc["answer"]]
+    assert st.identity_of(0) == st.identity_of(3) == st.identity_of(5)
+    st.verify()
+
+
+def test_geometry_needs_accept(rec):
+    data, st, d = rec
+    c = client(data)
+    State.checks.append(lambda s, ta, tb: {"kind": "seen_apart", "detail": {
+        "t": 3, "instants": 7, "distance_m": 1.4, "example": {"a": [d[0][3]], "b": [d[1][3]]}}}
+        if 1 in ta + tb else None)
+    p = call(c, "edit/preview", same_as(st, d, 0, 1))
+    [g] = p["against"]
+    assert g["kind"] == "geometry" and g["sentence"] == {"code": "edit.geometry.seen_apart",
+                                                         "values": {"instants": 7, "distance_m": 1.4}}
+    assert g["t"] == 3 and [x["det"] for x in g["dets"]] == [d[0][3], d[1][3]] and p["accept"] == ["geometry"]
+    assert call(c, "edit/commit", same_as(st, d, 0, 1), 409)["code"] == "edit.needs_accept"
+    call(c, "edit/commit", {**same_as(st, d, 0, 1), "accept": ["geometry"]})
+    assert st.identity_of(0) == st.identity_of(1)
+
+
+# --------------------------------------------------------------------------- multi-select, stale, verdicts
+def test_multi_select_not_this_is_one_answer_with_one_undo(rec):
+    data, st, d = rec
+    c = client(data, "ana")
+    call(c, "edit/commit", same_as(st, d, 0, 1))
+    call(c, "edit/commit", same_as(st, d, 1, 3))
+    x = st.identity_of(0)
+    h = state_hash(st)
+    body = {"level": "tracklet", "action": "not_this", "targets": [0, 2], "seen": {"0": [d[0][2]], "2": [d[2][2]]},
+            "identity": x, "rest": [d[1][2], d[3][2]]}
+    p = call(c, "edit/preview", body)
+    assert p["needs_accept"] and {i["kind"] for i in p["against"]} == {"statement"}  # the two earlier answers
+    out = call(c, "edit/commit", {**body, "accept": p["accept"]})
+    rows = [r for r in st.log(limit=20) if r["answer"] == out["answer"]]
+    assert len(rows) == 1 and rows[0]["kind"] == "member"
+    assert st.identity_of(1) == st.identity_of(3) and st.identity_of(0) not in (None, st.identity_of(1))
+    no_internals(out)
+    call(c, "edit/undo", {"answer": out["answer"]})
+    assert state_hash(st) == h
+    st.verify()
+
+
+def test_a_stale_page_is_refused(rec):
+    data, st, d = rec
+    c = client(data)
+    x = st.identity_of(1)
+    page = {"level": "tracklet", "action": "not_this", "targets": [2], "seen": {"2": [d[2][8]]}, "identity": x,
+            "rest": [d[1][0]]}
+    call(c, "edit/commit", {"level": "tracklet", "action": "split", "targets": [2], "at": [d[2][5]]})
+    r = call(c, "edit/preview", page, 409)
+    assert r["code"] == "edit.stale"
+    assert call(c, "edit/commit", page, 409)["code"] == "edit.stale"
+    assert call(c, "edit/commit", {"level": "tracklet", "action": "bogus", "targets": [1]}, 422)["code"] == \
+        "edit.unknown_action"
+    assert call(c, "edit/commit", {"level": "identity", "action": "same_as", "targets": [x]}, 422)["code"] == \
+        "edit.needs_other"
+
+
+def test_unusable_verdict_applies_at_once_and_leaves_publication(rec):
+    data, st, d = rec
+    c = client(data, "ana")
+    out = call(c, "edit/commit", {"level": "detection", "action": "unusable", "targets": d[1]})
+    assert out["answer"] and out["result"] == {"code": "edit.result.verdict.unusable", "values": {"count": 10}}
+    assert all(st.flags[x] == UNUSABLE for x in d[1]) and st.identity_of(1) is None
+    kept, _atom, _ident = publish._row_tables(st, 1, 10, d[1][0])
+    assert not kept.any()
+    call(c, "edit/undo", {"answer": out["answer"]})
+    assert not st.flags[d[1]].any() and st.identity_of(1) == st.identity_of(2)
+
+
+# --------------------------------------------------------------------------- reads
+def test_reads_of_the_folded_layer(rec):
+    data, st, d = rec
+    c = client(data, "ana")
+    a = call(c, "edit/commit", same_as(st, d, 0, 1))
+    x = st.identity_of(1)
+    v = c.get(f"/api/r/tiny/edit/person/{x}?per=3").json()
+    assert v["person"]["id"] == x and v["tracks"][0]["cameras"]
+    assert all(len(t["samples"]) == 3 and {"det", "camera", "t"} <= set(t["samples"][0])
+               for cam in v["tracks"][0]["cameras"] for t in cam["tracklets"])
+    about = c.get("/api/r/tiny/edit/about?tracklets=0").json()["statements"]
+    assert [s["evidence"] for s in about] == [a["answer"]] and about[0]["mine"]
+    assert c.get(f"/api/r/tiny/edit/about?identity={x}").json()["statements"][0]["evidence"] == a["answer"]
+    r = c.get("/api/r/tiny/edit/reasons?tracklet=1").json()
+    assert r["machine"] and r["people"]["code"] == "edit.reason.people"
+    se = c.get(f"/api/r/tiny/edit/someone-else?det={d[2][3]}").json()
+    assert se["tracklet"] == 2 and se["split_first"] is False
+    items = c.get("/api/r/tiny/edit/split-suggest?tracklets=1,2").json()["items"]
+    assert {i["tracklet"] for i in items} == {1, 2}
+    for payload in (v, about, r, se, items):
+        no_internals(payload)
+    assert c.get("/api/r/tiny/edit/person/999").status_code == 404
+
+
+# --------------------------------------------------------------------------- roles
+def test_role_scoping(rec):
+    data, st, d = rec
+    boss, ana, ben = client(data), client(data, "ana"), client(data, "ben")
+    out = call(ana, "edit/commit", same_as(st, d, 0, 1))
+    assert ana.get("/api/r/other/edit/catalogue").status_code == 404  # not her recording
+    assert ben.get("/api/r/tiny/edit/catalogue").status_code == 404
+    r = ana.get("/api/r/tiny/edit/overrides")
+    assert r.status_code == 403 and r.json()["code"] == "auth.admin_only"
+    assert boss.get("/api/r/tiny/edit/overrides").json()["overrides"] == []
+    with Book(data) as book:  # give the recording to ben: he may not undo ana's answer, the admin may
+        book.assign("tiny", "ben", by="boss")
+    assert call(ben, "edit/undo", {"answer": out["answer"]}, 403)["code"] == "edit.not_yours"
+    call(boss, "edit/undo", {"answer": out["answer"]})
+    p = call(ana, "edit/preview", same_as(st, d, 0, 1), 404)
+    assert p["code"] == "recording.unknown"
+    for route in ("edit/preview", "edit/commit", "edit/undo", "prompt/skip", "prompt/unsure"):
+        r = ben.post(f"/api/r/tiny/{route}", json={}, headers=POST)
+        assert r.status_code != 403, route  # reachable by a labeler (the body is what is wrong)
+    assert ben.post("/api/r/tiny/edit/commit", json={}).status_code == 403  # no X-Requested-With
+
+
+def test_override_of_another_person_is_listed_for_review(rec):
+    data, st, d = rec
+    ana, boss = client(data, "ana"), client(data)
+    first = call(ana, "edit/commit", same_as(st, d, 0, 4))
+    p = call(boss, "edit/preview", not_this(st, d, 0, 4))
+    assert {"kind": "other_author", "evidence": first["answer"], "author": "ana"} in p["against"]
+    assert [i for i in p["against"] if i["kind"] == "statement"][0]["other_author"]
+    out = call(boss, "edit/commit", {**not_this(st, d, 0, 4), "accept": True})
+    [o] = boss.get("/api/r/tiny/edit/overrides?other_only=true").json()["overrides"]
+    assert (o["evidence"], o["by"], o["author"], o["by_author"]) == (first["answer"], out["answer"], "ana", "boss")
+
+
+# --------------------------------------------------------------------------- prompts
+@pytest.fixture()
+def prompts(tmp_path: Path, monkeypatch):
+    data = tmp_path / "data"
+    data.mkdir()
+    with Book(data) as book:
+        book.add_user("boss", PASSWORD, "admin")
+        book.add_user("ana", PASSWORD, "labeler")
+        book.assign("syn", "ana", by="boss")
+    scene = make_scene(seed=3, n_people=5)
+    st = State.create(Workspace("syn", data / "syn"), scene.det, scene.tracklet_of, scene.tracklets, (),
+                      source={"synthetic": True})
+    monkeypatch.setattr(questions, "_links", fake_links(scene.truth))
+    monkeypatch.setattr(questions, "_attach", lambda st, tl: [])
+    monkeypatch.setattr(Engine, "background", False)
+    Engine.of(st).warm()
+    return data, st, scene.truth
+
+
+def test_prompts_over_http(prompts):
+    data, st, truth = prompts
+    ana, boss = client(data, "ana"), client(data)
+    r = ana.get("/api/r/syn/prompt/next").json()
+    assert r["ready"] and r["prompt"]["kind"] == "compare" and "details" not in r["prompt"]
+    p = r["prompt"]
+    assert known(p["sentence"]["code"]) and p["tool"] == "identity"
+    assert {"det", "camera", "t"} == set(p["targets"]["seen"][0]) and p["targets"]["candidates"][0]["seen"]
+    no_internals(r["prompt"])
+    assert "details" in boss.get("/api/r/syn/prompt/next").json()["prompt"]
+    s = call(ana, "prompt/unsure", {"prompt": p["id"], "candidates": [1]}, ds="syn")
+    assert s["asked"] and s["ready"]
+    s2 = call(ana, "prompt/skip", {"prompt": p["id"]}, ds="syn")
+    assert s2["prompt"] is None or s2["prompt"]["id"] != p["id"]
+    assert call(ana, "prompt/skip", {"prompt": "conflict:3"}, 422, ds="syn")["code"] == "edit.bad_request"
+
+
+def test_getting_ready_does_not_block(prompts, monkeypatch):
+    data, st, truth = prompts
+    import threading
+    gate = threading.Event()
+    Engine._by_state.pop(st, None)
+    monkeypatch.setattr(questions, "_warm_geometry", lambda s: gate.wait(10))
+    monkeypatch.setattr(Engine, "background", True)
+    try:
+        r = client(data, "ana").get("/api/r/syn/prompt/next").json()
+        assert r["ready"] is False and r["prompt"] is None and r["status"]["stage"] in ("waiting", "geometry")
+    finally:
+        gate.set()

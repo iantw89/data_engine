@@ -14,6 +14,9 @@
 * People, Person and Log (``people``, ``person/{id}``, ``log``, the direct edits): ``api_state.py``
 * Work (``work/next``, ``work/answer``, ``work/skip``, ``work/undo``, ``work/progress``, ...): ``api_work.py``;
   at start-up every recording is warmed in a background thread (``api_work.warm_all``)
+* the edit tools (``edit/catalogue``, ``edit/preview``, ``edit/commit``, ``edit/undo``, ``edit/overrides``, the reads
+  ``edit/person/{id}``, ``edit/about``, ``edit/reasons``, ``edit/someone-else``, ``edit/split-suggest``) and prompts
+  (``prompt/next``, ``prompt/skip``, ``prompt/unsure``): ``api_edit.py`` (the one edit path, ``de2.edits``)
 * pages: ``/``, ``/help``, ``/r/{dataset}/...`` all serve ``static/index.html``; ``static/app.js`` routes on the client
 
 Seams for the parts other modules provide:
@@ -225,6 +228,8 @@ def create_app(data_root: Path | str | None = None, dev: bool = False) -> FastAP
 
     app.include_router(api_state.router)
     app.include_router(api_work.router)
+    from . import api_edit  # the edit tools' one path and prompts (de2.edits, docs/REDESIGN.md section 12)
+    app.include_router(api_edit.router)
     app.include_router(api_admin.router)
     from . import api_publish  # done / publish drafts (de2.done, de2.publish)
     app.include_router(api_publish.router)

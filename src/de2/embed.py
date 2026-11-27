@@ -65,7 +65,7 @@ REC_BYTES = INPUT_HW[0] * INPUT_HW[1] * 3
 MASK_BYTES = INPUT_HW[0] * INPUT_HW[1]
 FIELDS = ("frame_of_row", "start", "boxes", "keypoints", "kept", "depth", "bad")  # dense._camera_context reads these
 MODELS = ("recording", "generic")
-BAD_POSE, RETIRED = 4, 8  # de2.state flags (not imported: the cutting processes stay light)
+from .state import BAD_POSE, OUT, RETIRED  # noqa: E402 - the state's flag bits (one definition)
 
 
 # --------------------------------------------------------------------------- paths and small files
@@ -124,7 +124,8 @@ def plan(ws, chunk_crops: int | None = None) -> dict:
 
     chunk_crops = int(chunk_crops or config.EMBED_CHUNK_CROPS)
     cols, tracklet_of, flags = read_table(ws)
-    wanted = cols["clear"].astype(bool) & (tracklet_of >= 0) & (flags == 0)
+    # clear views in a tracklet with no flag: nothing in state.OUT (unusable included) and no bad pose
+    wanted = cols["clear"].astype(bool) & (tracklet_of >= 0) & ((flags & (OUT | BAD_POSE)) == 0)
     recovered = int((wanted & (cols["store"] != 0)).sum())  # the de2 recovered store: not embedded here
     sel = np.flatnonzero(wanted & (cols["store"] == 0))
     sel = sel[np.lexsort((sel, cols["frame"][sel], cols["cam"][sel]))]

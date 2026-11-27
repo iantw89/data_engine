@@ -1,0 +1,1163 @@
+"""The ONE edit path of the pages (docs/REDESIGN.md section 12.3): catalogue, translation of what a page knows into
+``State`` edit actions, preview / commit / undo, and the plain-language result with the follow-up.
+
+Catalogue (``catalogue()``; ``GET /api/r/{ds}/edit/catalogue``): per level the full action set of 12.1, each
+``{id, label, hint, key, needs, multi, records, route?}`` in a fixed hotkey order. ``label`` / ``hint`` are i18n keys
+(``edit.<level>.<id>`` / ``edit.<level>.<id>_hint``); ``records``: ``evidence`` (a statement), ``asked`` (not sure:
+remembered, never evidence) or ``route`` (``someone_else`` on one image is not a verdict: it opens the tracklet tool's
+``not_this`` on the image's tracklet, Split first when the tracklet has >= ``config.EDIT_SPLIT_FIRST_DETS``
+detections: ``GET edit/someone-else?det=``). ``needs``: what the request must carry besides targets and seen.
+
+======== level ======== id (key) ================ State actions =========================================
+detection   fine 1, not_object 2, mixed 3,      verdict (applied at once: commit with accept=True)
+            bad_pose 4, unusable 5
+            someone_else 6                       none (route: tracklet / not_this)
+tracklet    not_this 1                           not_belong(targets | the rest of their identity seen on screen)
+            belongs 2                            [not_belong(targets | rest)] + belong(targets | other)
+                                                 (other.new: [not_belong(...)] + belong among the targets)
+            not_person 3                         tracklet_not_object
+            split 4 (one target)                 cut
+            one_person 5                         one_object per target
+            not_sure 6                           none (asked)
+identity    same_as J                            belong(identity | other)
+            apart X                              not_belong(identity | other)
+            rename R                             rename
+            not_sure N                           none (asked; with ``other``: a ``same.pair`` row)
+
+Request (what the PAGE knows; one request, or ``{requests: [...], ...}`` = several requests as ONE edit = one answer):
+``{level, action, targets: [tracklet ids | detection ids | [identity id]], seen: {"<target>": [det, ...]} | [det, ...]
+(the detections that were on screen per target; taken exactly as sent), identity: id | null (the identity the
+targets were shown in), rest: [det] (detections of that identity outside the targets that were on screen),
+other: {identity: id | null, tracklets: [id] | null, seen: [det], new: bool} (the object the statement is about),
+at: [det] (split), label: str | null (rename), cause: evidence id | null (the answer a follow-up confirms),
+prompt: prompt id | null, version: int | null, accept: true | [evidence id | "geometry"], give_way: [evidence id]}``.
+``prompt``, ``accept``, ``give_way``, ``cause`` and ``version`` are read from the top level of a batch.
+
+Preview (``preview(state, request, user, admin=False)``; changes nothing):
+``{version, sentence: {code, values}, parts: [{code, values}] (one per request of a batch), effect: {dets, merged,
+split, cut, groups, identities}, machine: {cut, reactivated, sentence | null}, against: [item], keeps: [{identity,
+label, side}], needs_accept, needs_choice, blocked, flipped, accept: [what to send back to accept], split: null |
+{tracklet, camera, parts: [{k, first, last, n, t0, t1, stays, seen_by}], why: {code, values}}, notes: [{code,
+values}]}``. An item is one of
+``{kind: 'statement', evidence, author, ts, statement, said, seen: [{det, camera, t}], other_author, differing_views,
+offer_split: null | {tracklet, camera, between: [det, det], t: [t, t]}, gives_way}``,
+``{kind: 'chain', tracklets: [{tracklet, camera, t0, t1, dets: [{det, camera, t}]}], links: [{from, to, evidence,
+relation, author, ts, said, new, machine, may_give_way}], gives_way: [ids]}`` (link i joins tracklets[i] and
+tracklets[(i+1) % n]; the last one is the closing ``different``),
+``{kind: 'geometry', check, sentence, t, camera, dets: [{det, camera, t}], gives_way}``,
+``{kind: 'other_author', evidence, author}``, ``{kind: 'flipped', times}``.
+
+Commit (``commit(state, request, user, admin=False)``): ``{answer (id for Undo; null for not sure only), statements,
+superseded: [{evidence, author, ts, statement}], result: {code, values}, effect, follow_up: [group], asked: [asked
+row ids], version, prompt}``; group = ``{group (its identity), tracklets: [{id, camera, t0, t1, n, thumbs}], from,
+t0, t1, suggestion: null | {identity, label, thumbs}, why: {code, values}, alternatives: [{identity, label, thumbs,
+why}], auto}``. Suggestions come from ``propose.attach`` summed over the group's tracklets (groups with 3D overlap),
+else ``propose.links`` (``config.EDIT_LINK_MIN_P``). The machine commits only where ``propose.decisive`` holds, per
+group, as one ``add_machine_edges('attach', ..., no_bridge=True, context={'after': answer})`` (``auto: true``);
+otherwise the page confirms or changes the suggestion with an ordinary ``belongs`` request (``cause`` = this answer).
+Groups made of the targets of ``belongs`` with ``new`` are left alone (the person chose).
+
+Undo (``undo(state, answer, user, admin=False)``): the machine attaches made as this answer's follow-up go first
+(``retract_edges``), then ``State.undo``; refused as a whole when State refuses. A labeler undoes only their own
+answers (``edit.not_yours``).
+
+Errors: ``EditError(code, **values)`` (``edit.*``; ``Stale`` = ``edit.stale``) and the State's ``NeedsAccept`` /
+``NeedsChoice`` (their ``.plan``: ``present`` it). Nothing returned to a labeler carries a score; ``admin=True`` adds
+``details`` (scores, rules).
+
+Reads for the folded-away layer: ``person_tracks`` (an identity as tracks -> cameras -> tracklets with evenly spread
+usable detections), ``statements_about`` (earlier human statements whose seen detections lie in given tracklets),
+``machine_reasons`` (the active machine links that hold a tracklet in its identity, in plain words), ``someone_else``,
+``split_suggest`` (which tracklet of a selection is likeliest to change person, and where: ``de2.suspects``).
+"""
+from __future__ import annotations
+
+import json
+import logging
+import uuid
+from collections import defaultdict
+
+import numpy as np
+
+from . import config
+from .state import HUMAN_SOURCES, OUT, VERDICTS, EditError, NeedsAccept, NeedsChoice, Stale, State
+
+log = logging.getLogger(__name__)
+
+__all__ = ["LEVELS", "CATALOGUE", "STATE_ACTIONS", "catalogue", "translate", "preview", "commit", "undo", "present",
+           "person_tracks", "statements_about", "machine_reasons", "someone_else", "split_suggest", "dets_info",
+           "EditError", "Stale", "NeedsAccept", "NeedsChoice"]
+
+LEVELS = ("detection", "tracklet", "identity")
+VERDICT_ACTIONS = ("fine", "not_object", "mixed", "bad_pose", "unusable")
+assert set(VERDICT_ACTIONS) == set(VERDICTS)
+
+
+def _a(level, id_, key, needs=(), multi=True, records="evidence", hint=False, route=None) -> dict:
+    out = {"id": id_, "label": f"edit.{level}.{id_}", "hint": f"edit.{level}.{id_}_hint" if hint else None,
+           "key": key, "needs": list(needs), "multi": multi, "records": records}
+    if route:
+        out["route"] = route
+    return out
+
+
+CATALOGUE = {
+    "detection": [
+        _a("detection", "fine", "1", hint=True),
+        _a("detection", "not_object", "2"),
+        _a("detection", "mixed", "3"),
+        _a("detection", "bad_pose", "4", hint=True),
+        _a("detection", "unusable", "5", hint=True),
+        _a("detection", "someone_else", "6", multi=False, records="route", hint=True,
+           route={"level": "tracklet", "action": "not_this", "split_first_min_dets": config.EDIT_SPLIT_FIRST_DETS}),
+    ],
+    "tracklet": [
+        _a("tracklet", "not_this", "1", needs=("identity", "rest")),
+        _a("tracklet", "belongs", "2", needs=("other",)),
+        _a("tracklet", "not_person", "3"),
+        _a("tracklet", "split", "4", needs=("at",), multi=False, hint=True),
+        _a("tracklet", "one_person", "5"),
+        _a("tracklet", "not_sure", "6", records="asked"),
+    ],
+    "identity": [
+        _a("identity", "same_as", "J", needs=("other",), multi=False),
+        _a("identity", "apart", "X", needs=("other",), multi=False),
+        _a("identity", "rename", "R", needs=("label",), multi=False),
+        _a("identity", "not_sure", "N", multi=False, records="asked"),
+    ],
+}
+
+# the State edit actions each catalogue action may produce (the only server implementation of each action)
+STATE_ACTIONS = {**{("detection", v): ("verdict",) for v in VERDICT_ACTIONS},
+                 ("detection", "someone_else"): (),
+                 ("tracklet", "not_this"): ("not_belong",),
+                 ("tracklet", "belongs"): ("not_belong", "belong"),
+                 ("tracklet", "not_person"): ("tracklet_not_object",),
+                 ("tracklet", "split"): ("cut",),
+                 ("tracklet", "one_person"): ("one_object",),
+                 ("tracklet", "not_sure"): (),
+                 ("identity", "same_as"): ("belong",),
+                 ("identity", "apart"): ("not_belong",),
+                 ("identity", "rename"): ("rename",),
+                 ("identity", "not_sure"): ()}
+
+# machine rules said in plain words
+RULE_REASONS = {"machine:import:assoc": "edit.reason.assoc", "machine:import:link": "edit.reason.link",
+                "machine:attach": "edit.reason.attach"}
+LABEL_MAX = 60
+
+
+def catalogue() -> dict:
+    """The action set of every level (the same for every page and prompt)."""
+    return {"levels": list(LEVELS), "actions": {lv: [dict(a) for a in CATALOGUE[lv]] for lv in LEVELS},
+            "verdicts": list(VERDICT_ACTIONS)}
+
+
+def _entry(level, action) -> dict:
+    if level not in CATALOGUE:
+        raise EditError("edit.unknown_level", level=str(level)[:20])
+    for a in CATALOGUE[level]:
+        if a["id"] == action:
+            return a
+    raise EditError("edit.unknown_action", action=str(action)[:40])
+
+
+# --------------------------------------------------------------------------- requests
+def _ints(x, field, limit) -> list[int]:
+    if x is None:
+        return []
+    if isinstance(x, (int, np.integer)) and not isinstance(x, bool):
+        x = [x]
+    if not isinstance(x, (list, tuple)) or len(x) > limit:
+        raise EditError("edit.bad_request", field=field)
+    out = []
+    for v in x:
+        if isinstance(v, bool) or not isinstance(v, (int, np.integer)):
+            raise EditError("edit.bad_request", field=field)
+        out.append(int(v))
+    return list(dict.fromkeys(out))
+
+
+def _opt_int(x, field):
+    if x is None:
+        return None
+    if isinstance(x, bool) or not isinstance(x, (int, np.integer)):
+        raise EditError("edit.bad_request", field=field)
+    return int(x)
+
+
+def _parse_one(body: dict) -> dict:
+    if not isinstance(body, dict):
+        raise EditError("edit.bad_request", field="request")
+    level, action = body.get("level"), body.get("action")
+    entry = _entry(level, action)
+    targets = _ints(body.get("targets"), "targets", config.EDIT_MAX_TARGETS)
+    if not targets:
+        raise EditError("edit.no_targets")
+    if not entry["multi"] and len(targets) > 1:
+        raise EditError("edit.one_target", action=action)
+    seen = body.get("seen")
+    per: dict = {}
+    if isinstance(seen, dict):
+        for k, v in seen.items():
+            try:
+                t = int(k)
+            except (TypeError, ValueError):
+                raise EditError("edit.bad_request", field="seen") from None
+            if t not in targets:
+                raise EditError("edit.bad_request", field="seen")
+            per[t] = _ints(v, "seen", config.EDIT_MAX_DETS)
+        flat = list(dict.fromkeys(d for t in targets for d in per.get(t, [])))
+    else:
+        flat = _ints(seen, "seen", config.EDIT_MAX_DETS)
+    other = body.get("other")
+    if other is not None:
+        if not isinstance(other, dict):
+            raise EditError("edit.bad_request", field="other")
+        other = {"identity": _opt_int(other.get("identity"), "other"),
+                 "tracklets": _ints(other.get("tracklets"), "other", config.EDIT_MAX_TARGETS) or None,
+                 "seen": _ints(other.get("seen"), "other", config.EDIT_MAX_DETS), "new": other.get("new") is True}
+    label = body.get("label")
+    if label is not None and not isinstance(label, str):
+        raise EditError("edit.bad_label")
+    if label is not None:
+        label = " ".join(label.split())[:LABEL_MAX] or None
+    return {"level": level, "action": action, "entry": entry, "targets": targets, "per": per, "seen": flat,
+            "identity": _opt_int(body.get("identity"), "identity"),
+            "rest": _ints(body.get("rest"), "rest", config.EDIT_MAX_DETS), "other": other,
+            "at": _ints(body.get("at"), "at", config.EDIT_MAX_DETS), "label": label}
+
+
+def parse(body) -> tuple[list[dict], dict]:
+    """(requests, top-level fields) of a request body."""
+    if not isinstance(body, dict):
+        raise EditError("edit.bad_request", field="request")
+    if "requests" in body:
+        items = body["requests"]
+        if not isinstance(items, list) or not items or len(items) > 50:
+            raise EditError("edit.bad_request", field="requests")
+        reqs = [_parse_one(r) for r in items]
+    else:
+        reqs = [_parse_one(body)]
+    accept = body.get("accept", False)
+    if accept is not True and accept is not False and accept is not None:
+        if not isinstance(accept, list) or len(accept) > 500:
+            raise EditError("edit.bad_request", field="accept")
+        for x in accept:
+            if x != "geometry" and (isinstance(x, bool) or not isinstance(x, (int, np.integer))):
+                raise EditError("edit.bad_request", field="accept")
+        accept = [x if x == "geometry" else int(x) for x in accept]
+    prompt = body.get("prompt")
+    if prompt is not None and (not isinstance(prompt, str) or len(prompt) > 4000):
+        raise EditError("edit.bad_request", field="prompt")
+    top = {"accept": accept or False, "give_way": _ints(body.get("give_way"), "give_way", 100),
+           "cause": _opt_int(body.get("cause"), "cause"), "prompt": prompt,
+           "version": _opt_int(body.get("version"), "version")}
+    return reqs, top
+
+
+# --------------------------------------------------------------------------- translation (one handler per action)
+def _need_seen(r) -> list[int]:
+    if not r["seen"]:
+        raise EditError("edit.nothing_seen", what="targets")
+    if r["per"]:
+        missing = [t for t in r["targets"] if not r["per"].get(t)]
+        if missing:
+            raise EditError("edit.unseen_tracklet", tracklets=missing)
+    return r["seen"]
+
+
+def _side(r) -> dict:
+    return {"tracklets": list(r["targets"]), "identity": r["identity"], "seen": _need_seen(r)}
+
+
+def _rest(r) -> dict:
+    return {"tracklets": None, "identity": r["identity"], "seen": list(r["rest"])}
+
+
+def _other(r, allow_new=False) -> dict:
+    o = r["other"]
+    if not o or (not o["seen"] and not (allow_new and o["new"])):
+        raise EditError("edit.needs_other", action=r["action"])
+    return {"tracklets": o["tracklets"], "identity": o["identity"], "seen": list(o["seen"])}
+
+
+def _seen_by_tracklet(st, r) -> dict:
+    """The seen detections per target tracklet: as sent per target, or a flat list partitioned by where each one
+    lies now (the State refuses a detection outside the named tracklets)."""
+    if r["per"]:
+        return {t: list(r["per"][t]) for t in r["targets"]}
+    out: dict = defaultdict(list)
+    for d in _need_seen(r):
+        t = int(st.tracklet_of[d]) if 0 <= d < st.n_det else -1
+        out[t if t in r["targets"] else -1].append(d)
+    if out.get(-1):
+        raise Stale(det=out[-1][0])
+    missing = [t for t in r["targets"] if not out.get(t)]
+    if missing:
+        raise EditError("edit.unseen_tracklet", tracklets=missing)
+    return dict(out)
+
+
+def _verdict(st, r) -> list:
+    return [{"action": "verdict", "dets": list(r["targets"]), "verdict": r["action"]}]
+
+
+def _route(st, r) -> list:
+    raise EditError("edit.use_tracklet_tool", det=r["targets"][0])
+
+
+def _not_this(st, r) -> list:
+    if r["identity"] is None:
+        raise EditError("edit.needs_identity")
+    if not r["rest"]:
+        raise EditError("edit.nothing_left", identity=r["identity"])
+    return [{"action": "not_belong", "a": _side(r), "b": _rest(r)}]
+
+
+def _belongs(st, r) -> list:
+    o = r["other"]
+    if not o:
+        raise EditError("edit.needs_other", action=r["action"])
+    acts = []
+    leave = r["identity"] is not None and bool(r["rest"])
+    if o["new"]:
+        if leave:
+            acts.append({"action": "not_belong", "a": _side(r), "b": _rest(r)})
+        if len(r["targets"]) > 1:  # the targets are one object together
+            by = _seen_by_tracklet(st, r)
+            first, others = r["targets"][0], r["targets"][1:]
+            acts.append({"action": "belong", "a": {"tracklets": [first], "identity": None, "seen": by[first]},
+                         "b": {"tracklets": others, "identity": None,
+                               "seen": [d for t in others for d in by[t]]}})
+        if not acts:
+            raise EditError("edit.nothing_to_do")
+        return acts
+    side_b = _other(r)
+    if o["identity"] is None and not o["tracklets"]:
+        raise EditError("edit.needs_other", action=r["action"])
+    if r["identity"] is not None and o["identity"] == r["identity"]:
+        raise EditError("edit.same_person", identity=r["identity"])
+    if leave:
+        acts.append({"action": "not_belong", "a": _side(r), "b": _rest(r)})
+    acts.append({"action": "belong", "a": _side(r), "b": side_b})
+    return acts
+
+
+def _not_person(st, r) -> list:
+    return [{"action": "tracklet_not_object", "tracklets": list(r["targets"]), "seen": _need_seen(r)}]
+
+
+def _split(st, r) -> list:
+    if not r["at"]:
+        raise EditError("edit.needs_at")
+    t = r["targets"][0]
+    return [{"action": "cut", "tracklet": t, "at": list(r["at"]), "seen": list(r["seen"] or r["at"])}]
+
+
+def _one_person(st, r) -> list:
+    by = _seen_by_tracklet(st, r)
+    return [{"action": "one_object", "tracklet": t, "seen": by[t]} for t in r["targets"]]
+
+
+def _identity_side(r) -> dict:
+    return {"tracklets": None, "identity": r["targets"][0], "seen": _need_seen(r)}
+
+
+def _same_as(st, r) -> list:
+    b = _other(r)
+    if r["other"]["identity"] is None:
+        raise EditError("edit.needs_other", action=r["action"])
+    if r["other"]["identity"] == r["targets"][0]:
+        raise EditError("edit.same_person", identity=r["targets"][0])
+    return [{"action": "belong", "a": _identity_side(r), "b": b}]
+
+
+def _apart(st, r) -> list:
+    b = _other(r)
+    if r["other"]["identity"] is None:
+        raise EditError("edit.needs_other", action=r["action"])
+    if r["other"]["identity"] == r["targets"][0]:
+        raise EditError("edit.same_person", identity=r["targets"][0])
+    return [{"action": "not_belong", "a": _identity_side(r), "b": b}]
+
+
+def _rename(st, r) -> list:
+    return [{"action": "rename", "identity": r["targets"][0], "label": r["label"]}]
+
+
+def _unsure(st, r) -> list:
+    return []
+
+
+HANDLERS = {**{("detection", v): _verdict for v in VERDICT_ACTIONS},
+            ("detection", "someone_else"): _route,
+            ("tracklet", "not_this"): _not_this, ("tracklet", "belongs"): _belongs,
+            ("tracklet", "not_person"): _not_person, ("tracklet", "split"): _split,
+            ("tracklet", "one_person"): _one_person, ("tracklet", "not_sure"): _unsure,
+            ("identity", "same_as"): _same_as, ("identity", "apart"): _apart, ("identity", "rename"): _rename,
+            ("identity", "not_sure"): _unsure}
+
+
+def translate(st: State, reqs: list[dict]) -> tuple[list[dict], list[dict]]:
+    """(State edit actions of all the requests in order, the not-sure requests)."""
+    acts, unsure = [], []
+    for r in reqs:
+        out = HANDLERS[(r["level"], r["action"])](st, r)
+        if r["entry"]["records"] == "asked":
+            unsure.append(r)
+        acts += out
+    return acts, unsure
+
+
+# --------------------------------------------------------------------------- small reads
+def _version(st) -> int:
+    with st.lock:
+        return int(st._conn.execute("SELECT COALESCE(MAX(id), 0) FROM evidence").fetchone()[0])
+
+
+def dets_info(st, dets) -> list[dict]:
+    """[{det, camera, t}] of detection ids (what a page needs to show and caption an image)."""
+    out = []
+    cam, t = st.det["cam"], st.det["t"]
+    for d in dets:
+        d = int(d)
+        if 0 <= d < st.n_det:
+            out.append({"det": d, "camera": st.cameras[int(cam[d])], "t": int(t[d])})
+    return out
+
+
+def _samples(st, tracklet: int, n: int) -> list[int]:
+    """n usable detections (no flag that puts it outside identities) of a tracklet, evenly over its time."""
+    d = np.asarray(st.dets_of(int(tracklet)), np.int64)
+    if not len(d) or n <= 0:
+        return []
+    ok = d[(st.flags[d] & OUT) == 0]
+    pool = ok if len(ok) else d
+    idx = np.unique(np.linspace(0, len(pool) - 1, min(n, len(pool))).round().astype(int))
+    return [int(pool[i]) for i in idx]
+
+
+def _tracklet_brief(st, t: int, thumbs: int) -> dict:
+    s = st.tracklet_summary(int(t))
+    return {"id": int(t), "camera": s["camera"], "t0": s["t0"], "t1": s["t1"], "n": s["n"],
+            "thumbs": _samples(st, t, thumbs)}
+
+
+def _person_brief(st, identity) -> dict | None:
+    if identity is None:
+        return None
+    try:
+        r = st.identity_summary(int(identity))
+    except KeyError:
+        return None
+    from .questions import _spread
+    dets = np.concatenate([np.asarray(st.dets_of(t), np.int64) for t in st.tracklets_of(r["id"])] or
+                          [np.zeros(0, np.int64)])
+    return {"identity": r["id"], "label": r["label"], "thumbs": _spread(st, dets, config.EDIT_GROUP_THUMBS)}
+
+
+def seen_of(row: dict) -> list[int]:
+    """The detections a human statement saw (old statements: the detections it named)."""
+    p = row.get("payload") or {}
+    kind = row["kind"]
+    out: list = []
+    if kind == "member" or (kind in ("same", "different") and not p.get("rule")):
+        for k in ("a", "b"):
+            v = p.get(k)
+            out += list(v.get("seen") or []) if isinstance(v, dict) else list(v or [])
+    elif kind == "verdict":
+        out = list(p.get("seen") or p.get("dets") or [])
+    elif kind == "one_object":
+        out = list(p.get("seen") or [])
+    elif kind == "tracklet_cut":
+        out = list(p.get("seen") or []) + list(p.get("at") or [])
+    elif kind == "label":
+        out = [p["anchor"]] if p.get("anchor") is not None else []
+    elif kind == "cut":
+        out = [p["at"]] if p.get("at") is not None else []
+    elif kind == "reject":
+        out = list(p.get("dets") or [])
+    return [int(d) for d in dict.fromkeys(out)]
+
+
+def describe_statement(row: dict) -> dict:
+    """What a human statement said, in words: {code, values} (i18n)."""
+    p = row.get("payload") or {}
+    kind = row["kind"]
+    if kind == "member":
+        sides = [p.get("a") or {}, p.get("b") or {}]
+        values = {"count": len(sides[0].get("tracklets") or []), "other": len(sides[1].get("tracklets") or []),
+                  "identity": sides[0].get("identity"), "target": sides[1].get("identity")}
+        return {"code": "edit.said.belong" if p.get("relation") == "same" else "edit.said.not_belong",
+                "values": {k: v for k, v in values.items() if v is not None}}
+    if kind in ("same", "different"):
+        return {"code": "edit.said.belong" if kind == "same" else "edit.said.not_belong", "values": {}}
+    if kind == "verdict":
+        if p.get("tracklets"):
+            return {"code": "edit.said.not_person", "values": {"count": len(p["tracklets"])}}
+        v = p.get("verdict") if p.get("verdict") in VERDICTS else "other"
+        return {"code": f"edit.said.verdict.{v}", "values": {"count": len(p.get("dets") or [])}}
+    if kind == "reject":
+        v = p.get("reason") if p.get("reason") in VERDICTS else "other"
+        return {"code": f"edit.said.verdict.{v}", "values": {"count": len(p.get("dets") or [])}}
+    if kind == "one_object":
+        return {"code": "edit.said.one_object", "values": {}}
+    if kind in ("tracklet_cut", "cut"):
+        return {"code": "edit.said.cut", "values": {"count": len(p.get("at") or []) if kind == "tracklet_cut" else 1}}
+    if kind == "label":
+        return {"code": "edit.said.rename", "values": {"label": p.get("label") or ""}}
+    if kind == "undo":
+        return {"code": "edit.said.undo", "values": {"target": p.get("target")}}
+    return {"code": "edit.said.other", "values": {}}
+
+
+def _row(st, evidence_id) -> dict | None:
+    return st.evidence(int(evidence_id)) if evidence_id is not None else None
+
+
+def _statement_item(st, row: dict, user: str, shown: int = config.EDIT_SEEN_SHOWN) -> dict:
+    return {"evidence": row["id"], "answer": row.get("answer"), "kind": row["kind"], "author": row["author"],
+            "ts": row["ts"], "status": row["status"], "imported": row["source"] == "import:human",
+            "mine": row["author"] == user, "said": describe_statement(row),
+            "seen": dets_info(st, seen_of(row)[:shown])}
+
+
+# --------------------------------------------------------------------------- presenting a plan
+def _sentence(st, reqs, plan, done: bool) -> tuple[dict, list]:
+    """The plain sentence of the effect (future in a preview, past after a commit) and one per request."""
+    eff = (plan or {}).get("effect") or {}
+    dets = int(eff.get("dets") or 0)
+    stem = "edit.result." if done else "edit.effect."
+    parts = []
+    for r in reqs:
+        a, n = r["action"], len(r["targets"])
+        v: dict = {"count": n, "dets": dets}
+        if r["level"] == "detection":
+            code, v = f"{stem}verdict.{a}", {"count": n}
+        elif a == "not_this":
+            code, v = f"{stem}not_this", {**v, "identity": r["identity"]}
+        elif a == "belongs":
+            new = bool(r["other"] and r["other"]["new"])
+            if new:
+                code = f"{stem}belongs_new"
+            else:
+                code = f"{stem}belongs" if r["identity"] is not None else f"{stem}joins"
+                v = {**v, "identity": r["identity"], "target": r["other"]["identity"]}
+        elif a == "not_person":
+            code = f"{stem}not_person"
+        elif a == "split":
+            code, v = f"{stem}split", {"count": len(r["at"]), "parts": len(r["at"]) + 1, "dets": dets}
+        elif a == "one_person":
+            code = f"{stem}one_person"
+        elif a in ("same_as", "apart"):
+            code = f"{stem}{a}"
+            v = {"identity": r["targets"][0], "target": (r["other"] or {}).get("identity"), "dets": dets}
+        elif a == "rename":
+            code = f"{stem}rename" if r["label"] else f"{stem}unname"
+            v = {"identity": r["targets"][0], "label": r["label"]}
+        else:
+            code, v = f"{stem}not_sure", {}
+        parts.append({"code": code, "values": {k: x for k, x in v.items() if x is not None}})
+    if len(parts) == 1:
+        return parts[0], parts
+    return {"code": f"{stem}many", "values": {"count": len(parts), "dets": dets}}, parts
+
+
+def _edge_time(st, edge_id) -> int | None:
+    e = st._edges.get(int(edge_id))
+    return None if e is None else int(st.det["t"][e.a])
+
+
+def _machine(st, plan, admin) -> dict:
+    m = (plan or {}).get("machine") or {"cut": [], "reactivated": []}
+    cut, back = m.get("cut") or [], m.get("reactivated") or []
+    times = sorted({t for t in (_edge_time(st, e["id"]) for e in cut) if t is not None and t >= 0})
+    out = {"cut": len(cut), "reactivated": len(back),
+           "sentence": {"code": "edit.machine.cut", "values": {"count": len(cut), "times": times[:4]}}
+           if cut else None}
+    if back:
+        out["back_sentence"] = {"code": "edit.machine.back", "values": {"count": len(back)}}
+    if admin:
+        out["details"] = m
+    return out
+
+
+def _chain_tracklet(st, t) -> dict:
+    try:
+        s = st.tracklet_summary(int(t))
+    except KeyError:
+        return {"tracklet": int(t), "camera": None, "t0": None, "t1": None, "dets": []}
+    return {"tracklet": int(t), "camera": s["camera"], "t0": s["t0"], "t1": s["t1"],
+            "dets": dets_info(st, _samples(st, t, config.EDIT_CHAIN_DETS))}
+
+
+def _against(st, item, user, plan) -> dict | None:
+    kind = item["kind"]
+    if kind == "statement":
+        row = _row(st, item["evidence"]) or {"id": item["evidence"], "kind": item.get("statement"), "payload": {},
+                                              "author": item.get("author"), "ts": item.get("ts"), "status": None,
+                                              "source": None}
+        out = {"kind": "statement", "evidence": int(item["evidence"]), "author": item.get("author"),
+               "ts": item.get("ts"), "statement": item.get("statement"), "said": describe_statement(row),
+               "seen": dets_info(st, seen_of(row)[:config.EDIT_SEEN_SHOWN]),
+               "other_author": item.get("author") != user, "differing_views": bool(item.get("differing_views")),
+               "offer_split": None, "gives_way": bool(item.get("gives_way"))}
+        look = item.get("look")
+        if item.get("differing_views") and look:
+            info = dets_info(st, look)
+            t = int(st.tracklet_of[look[0]]) if 0 <= look[0] < st.n_det else item.get("tracklet")
+            out["offer_split"] = {"tracklet": t, "camera": info[0]["camera"] if info else None,
+                                  "between": [int(x) for x in look], "t": [x["t"] for x in info]}
+        return out
+    if kind == "chain":
+        tls = [_chain_tracklet(st, t) for t in item["tracklets"]]
+        links = []
+        n = len(tls)
+        for i, link in enumerate(item["links"]):
+            row = _row(st, link.get("evidence"))
+            links.append({"from": i, "to": (i + 1) % n, "evidence": link.get("evidence"),
+                          "relation": link.get("relation"), "author": link.get("author"), "ts": link.get("ts"),
+                          "said": describe_statement(row) if row else None, "new": bool(link.get("new")),
+                          "machine": False, "may_give_way": not link.get("new")})
+        return {"kind": "chain", "tracklets": tls, "links": links, "gives_way": list(item.get("gives_way") or [])}
+    if kind == "geometry":
+        detail = item.get("detail") or {}
+        ex = detail.get("example") or {}
+        a, b = list(ex.get("a") or []), list(ex.get("b") or [])
+        pair, camera = [], detail.get("camera")
+        cam = st.det["cam"]
+        for x in a:  # an instant and a camera where both are visible
+            match = [y for y in b if int(cam[y]) == int(cam[x])]
+            if match:
+                pair, camera = [x, match[0]], st.cameras[int(cam[x])]
+                break
+        if not pair:
+            pair = ([a[0]] if a else []) + ([b[0]] if b else [])
+        values = {"instants": detail.get("instants")}
+        if detail.get("distance_m") is not None:
+            values["distance_m"] = detail["distance_m"]
+        return {"kind": "geometry", "check": item.get("check"),
+                "sentence": {"code": f"edit.geometry.{item.get('check')}", "values": values},
+                "t": detail.get("t"), "camera": camera, "dets": dets_info(st, pair),
+                "gives_way": bool(item.get("gives_way"))}
+    if kind == "other_author":
+        return {"kind": "other_author", "evidence": int(item["evidence"]), "author": item.get("author")}
+    return None
+
+
+def _split_parts(st, act) -> dict | None:
+    """The parts a cut makes, with the ids they get in the dry run (the earlier part keeps the tracklet id; the next
+    ones get the next free tracklet ids in time order, as State._do_cut makes them)."""
+    t = int(act["tracklet"])
+    try:
+        d = np.asarray(st.dets_of(t), np.int64)
+    except KeyError:
+        return None
+    frame = st.det["frame"]
+    points = sorted({int(frame[x]) for x in act["at"] if 0 <= x < st.n_det and int(st.tracklet_of[x]) == t})
+    points = [f for f in points if f > int(frame[d[0]])]
+    if not points:
+        return None
+    nxt = int(st._next_tracklet)
+    bounds = [-1] + points + [1 << 62]
+    parts = []
+    for k in range(len(bounds) - 1):
+        sel = d[(frame[d] >= bounds[k]) & (frame[d] < bounds[k + 1])] if k else d[frame[d] < bounds[1]]
+        if not len(sel):
+            continue
+        tt = st.det["t"][sel]
+        tt = tt[tt >= 0]
+        parts.append({"k": len(parts) + 1, "id": t if not parts else nxt + len(parts) - 1, "first": int(sel[0]),
+                      "last": int(sel[-1]), "n": int(len(sel)), "t0": int(tt.min()) if len(tt) else -1,
+                      "t1": int(tt.max()) if len(tt) else -1, "dets": sel})
+    s = st.tracklet_summary(t)
+    return {"tracklet": t, "camera": s["camera"], "identity": s["identity"], "parts": parts}
+
+
+def _split_report(st, info, plan) -> dict | None:
+    if info is None or plan is None:
+        return None
+    leaving = {t for g in plan["effect"].get("groups") or [] for t in g["tracklets"]}
+    about = statements_about(st, [info["tracklet"]], user=None, raw=True)
+    parts, any_seen = [], False
+    for p in info["parts"]:
+        seen_by = [r["id"] for r in about if r["kind"] == "member" and np.isin(seen_of(r), p["dets"]).any()]
+        stays = info["identity"] is not None and p["id"] not in leaving
+        parts.append({k: v for k, v in p.items() if k not in ("dets", "id")} | {"stays": stays, "seen_by": seen_by})
+        any_seen |= bool(stays and seen_by)
+    if plan.get("blocked"):
+        why = {"code": "edit.split.blocked", "values": {}}
+    elif any_seen:
+        why = {"code": "edit.split.kept_seen", "values": {}}
+    else:
+        why = {"code": "edit.split.kept_larger", "values": {}}
+    return {"tracklet": info["tracklet"], "camera": info["camera"], "parts": parts, "why": why}
+
+
+def present(st, plan: dict | None, reqs: list[dict], user: str, admin: bool = False, done: bool = False,
+            split: dict | None = None, unsure=()) -> dict:
+    """What a page shows of a plan (see the module docstring)."""
+    sentence, parts = _sentence(st, reqs, plan, done)
+    plan = plan or {}
+    eff = plan.get("effect") or {}
+    against = []
+    accept = []
+    for item in plan.get("against") or []:
+        x = _against(st, item, user, plan)
+        if x is not None:
+            against.append(x)
+        if item["kind"] == "statement":
+            accept.append(int(item["evidence"]))
+        elif item["kind"] == "geometry":
+            accept.append("geometry")
+    if (plan.get("flipped") or 0) >= 2:
+        against.append({"kind": "flipped", "times": int(plan["flipped"])})
+    notes = []
+    statuses = [a.get("status") for a in plan.get("actions") or []]
+    if statuses and all(s == "noop" for s in statuses):
+        notes.append({"code": "edit.note.no_change", "values": {}})
+    if unsure:
+        notes.append({"code": "edit.note.not_sure", "values": {"count": len(unsure)}})
+    out = {"version": _version(st), "sentence": sentence, "parts": parts if len(parts) > 1 else [],
+           "effect": {"dets": int(eff.get("dets") or 0), "merged": len(eff.get("merged") or []),
+                      "split": len(eff.get("split") or []), "cut": len(eff.get("cut") or []),
+                      "groups": len(eff.get("groups") or []), "identities": list(eff.get("identities") or [])},
+           "machine": _machine(st, plan, admin), "against": against,
+           "keeps": [{k: v for k, v in x.items() if k != "evidence"} for x in plan.get("keeps") or []],
+           "needs_accept": bool(plan.get("needs_accept")), "needs_choice": bool(plan.get("needs_choice")),
+           "blocked": bool(plan.get("blocked")), "flipped": int(plan.get("flipped") or 0),
+           "accept": list(dict.fromkeys(accept)), "split": _split_report(st, split, plan) if split else None,
+           "notes": notes}
+    if admin:
+        out["details"] = {"actions": plan.get("actions"), "superseded": plan.get("superseded"),
+                          "against": plan.get("against")}
+    return out
+
+
+# --------------------------------------------------------------------------- preview / commit / undo
+def _context(st, top) -> dict:
+    ctx = {"via": "edit"}
+    cause = top["cause"]
+    if top["prompt"]:
+        ctx["prompt"] = top["prompt"]
+        from . import questions
+        pc = questions.prompt_cause(st, top["prompt"])
+        cause = cause if cause is not None else pc
+    if cause is not None:
+        ctx["cause"] = int(cause)
+    if top["version"] is not None:
+        ctx["version"] = top["version"]
+    return ctx
+
+
+def _single_split(st, reqs, acts) -> dict | None:
+    if len(reqs) == 1 and reqs[0]["action"] == "split" and len(acts) == 1:
+        return _split_parts(st, acts[0])
+    return None
+
+
+def preview(st: State, body, user: str, admin: bool = False) -> dict:
+    """What the request would do (nothing changes). EditError / Stale for an invalid or stale request."""
+    reqs, top = parse(body)
+    with st.lock:
+        acts, unsure = translate(st, reqs)
+        plan = None
+        split = None
+        if acts:
+            split = _single_split(st, reqs, acts)
+            plan = st.preview(acts, user, give_way=top["give_way"] or None, context=_context(st, top))
+        return present(st, plan, reqs, user, admin, split=split, unsure=unsure)
+
+
+def _verdicts_only(reqs) -> bool:
+    return all(r["level"] == "detection" for r in reqs)
+
+
+def _excluded_groups(st, reqs) -> set:
+    """Tracklets whose group the person placed themselves: belongs with a new person (the targets are the new
+    person and the rest stays who it was, whichever side keeps the identity id)."""
+    out = set()
+    for r in reqs:
+        if r["action"] == "belongs" and r["other"] and r["other"]["new"]:
+            out |= set(r["targets"])
+            out |= {int(st.tracklet_of[d]) for d in r["rest"] if 0 <= d < st.n_det} - {-1}
+    return out
+
+
+def commit(st: State, body, user: str, admin: bool = False) -> dict:
+    """Apply the request as ONE answer, then the follow-up. Raises EditError / Stale / NeedsAccept / NeedsChoice."""
+    reqs, top = parse(body)
+    from . import questions
+    with st.lock:
+        acts, unsure = translate(st, reqs)
+        exclude = _excluded_groups(st, reqs)
+        answer = None
+        result_plan = None
+        if acts:
+            accept = True if _verdicts_only(reqs) else top["accept"]
+            answer = st.commit(acts, user, accept=accept, give_way=top["give_way"] or None,
+                               context=_context(st, top))
+            result_plan = answer.plan
+        asked = []
+        for r in unsure:
+            asked += questions.record_unsure(st, user, top["prompt"], r)
+        if answer is not None and top["prompt"]:
+            asked += questions.prompt_answered(st, top["prompt"], user, answer.answer)
+        follow = follow_up(st, answer, admin, exclude) if answer is not None else []
+        out = present(st, result_plan, reqs, user, admin, done=True, unsure=unsure)
+        superseded = []
+        for s in (answer.superseded if answer else []):
+            row = st.evidence(int(s)) or {}
+            superseded.append({"evidence": int(s), "author": row.get("author"), "ts": row.get("ts"),
+                               "statement": row.get("kind")})
+        reply = {"answer": answer.answer if answer else None, "statements": list(answer.statements) if answer else [],
+                 "superseded": superseded, "result": out["sentence"], "parts": out["parts"],
+                 "effect": out["effect"], "machine": out["machine"], "follow_up": follow, "asked": asked,
+                 "notes": out["notes"], "version": _version(st), "prompt": top["prompt"]}
+        if admin:
+            reply["details"] = out.get("details")
+    _refill(st)
+    return reply
+
+
+def _refill(st) -> None:
+    from .questions import Engine
+    eng = Engine._by_state.get(st)
+    if eng is not None:
+        eng._refill()
+
+
+def _auto_rows(st, answer_id: int) -> list[int]:
+    """The machine attach rows made as the follow-up of this answer, still in force."""
+    with st.lock:
+        rows = st._conn.execute(
+            "SELECT id, payload FROM evidence WHERE kind='same' AND source='machine:attach' AND status IN "
+            "('applied','noop') AND payload LIKE ?", (f'%"after": {int(answer_id)}%',)).fetchall()
+    out = []
+    for eid, payload in rows:
+        ctx = (json.loads(payload or "{}").get("context") or {})
+        if ctx.get("after") == int(answer_id):
+            out.append(int(eid))
+    return out
+
+
+def undo(st: State, answer_id, user: str, admin: bool = False) -> dict:
+    """Undo one answer (and the machine attaches of its follow-up) in one step."""
+    answer_id = _opt_int(answer_id, "answer")
+    with st.lock:
+        row = st.evidence(answer_id) if answer_id is not None else None
+        if row is None or row.get("answer") != answer_id:
+            raise EditError("edit.unknown_answer", answer=answer_id)
+        if not admin and row["author"] != user:
+            raise EditError("edit.not_yours", answer=answer_id, author=row["author"])
+        edge_ids = []
+        for eid in _auto_rows(st, answer_id):
+            edge_ids += [e["id"] for e in st.edges_of_evidence(eid) if e["active"]]
+        unlink = st.retract_edges(edge_ids, user, context={"via": "edit", "undo": answer_id}) if edge_ids else None
+        try:
+            a = st.undo(answer_id, user, context={"via": "edit"})
+        except BaseException:
+            if unlink is not None and unlink.status == "applied":
+                st.retract(unlink.evidence_id, user, context={"via": "edit", "undo_failed": answer_id})
+            raise
+        from . import questions
+        questions.answer_undone(st, answer_id)
+        extra = (a.outcomes[0].changes if a.outcomes else {}) or {}
+        restored = list(extra.get("restored") or [])
+        reply = {"answer": a.answer, "undid": answer_id,
+                 "result": {"code": "edit.result.undone", "values": {"dets": int(a.plan["effect"]["dets"]),
+                                                                     "restored": len(restored)}},
+                 "restored": [_statement_item(st, r, user) for r in (st.evidence(x) for x in restored) if r],
+                 "rejoined": len(extra.get("rejoined") or []), "machine_undone": len(edge_ids),
+                 "version": _version(st)}
+    _refill(st)
+    return reply
+
+
+# --------------------------------------------------------------------------- the follow-up (detached groups)
+def _geometry(st):
+    """The recording's Geometry when it is built (seam; never builds it: nothing waits for the warm-up)."""
+    from .geometry3d import Geometry
+    if getattr(st, "_de2_no_geometry", False):
+        return None
+    with Geometry._lock_of:
+        return Geometry._by_state.get(st)
+
+
+def _attach(st, tracklet: int) -> list[dict]:
+    """propose.attach of one tracklet, every candidate (seam)."""
+    from . import propose
+    return propose.attach(st, int(tracklet), limit=0)
+
+
+def _links(st, identity: int) -> list[dict]:
+    """propose.links of an identity (seam)."""
+    from . import propose
+    return propose.links(st, int(identity), limit=config.EDIT_ALTERNATIVES + 1)
+
+
+def _said_apart(st, a: int, b: int) -> bool:
+    try:
+        return any(e["source"] == "human" for e in st.edges_between(int(a), int(b), "different"))
+    except KeyError:
+        return False
+
+
+def group_candidates(st, group: dict) -> list[dict]:
+    """Attach candidates of a group: propose.attach summed over its tracklets (an identity a person said it is not is
+    left out): [{identity, score, n_compared, n_match, n_overlap, anchor}], best first."""
+    me = int(group["identity"])
+    agg: dict = {}
+    for tl in group["tracklets"]:
+        for c in _attach(st, tl):
+            z = int(c["identity"])
+            if z == me:
+                continue
+            a = agg.setdefault(z, {"identity": z, "n_compared": 0, "n_match": 0, "n_overlap": 0, "anchor": None,
+                                   "_best": -1})
+            a["n_compared"] += int(c["n_compared"])
+            a["n_match"] += int(c["n_match"])
+            a["n_overlap"] += int(c.get("n_overlap") or 0)
+            if c.get("anchor") and int(c["n_match"]) > a["_best"]:
+                a["anchor"], a["_best"] = list(c["anchor"]), int(c["n_match"])
+    out = []
+    for z, a in agg.items():
+        if _said_apart(st, me, z):
+            continue
+        a.pop("_best")
+        a["score"] = round(a["n_match"] / max(a["n_compared"], 1), 4)
+        out.append(a)
+    out.sort(key=lambda x: (-x["n_match"], -x["score"], x["identity"]))
+    return out
+
+
+def follow_up(st, answer, admin: bool = False, exclude=()) -> list[dict]:
+    """Per detached group its suggested assignment; the machine commits the decisive ones (see the module
+    docstring)."""
+    from . import propose
+    groups = []
+    with st.lock:
+        for g in answer.detached or []:
+            if g["identity"] not in st._identities or set(g["tracklets"]) & set(exclude):
+                continue
+            groups.append({"identity": int(g["identity"]), "tracklets": sorted(int(t) for t in g["tracklets"]
+                                                                                if t in st._tracklets),
+                           "from": [int(x) for x in g.get("from") or []]})
+        if not groups:
+            return []
+        geo = _geometry(st)
+        items, edges = [], []
+        for g in groups:
+            briefs = [_tracklet_brief(st, t, config.EDIT_GROUP_THUMBS) for t in g["tracklets"]]
+            times = [b for b in briefs if b["t0"] >= 0]
+            item = {"group": g["identity"], "tracklets": briefs, "from": g["from"],
+                    "t0": min((b["t0"] for b in times), default=-1), "t1": max((b["t1"] for b in times), default=-1),
+                    "suggestion": None, "why": {"code": "edit.why.not_ready" if geo is None else "edit.why.none",
+                                                "values": {}},
+                    "alternatives": [], "auto": False}
+            details: dict = {}
+            if geo is not None:
+                try:
+                    cands = group_candidates(st, g)
+                except Exception:  # a proposer failing never fails the answer that is already committed
+                    log.exception("attach failed for group %s", g["identity"])
+                    cands = []
+                details["attach"] = cands
+                if cands:
+                    best = cands[0]
+                    item["suggestion"] = _person_brief(st, best["identity"])
+                    item["why"] = {"code": "edit.why.attach", "values": {"instants": best["n_match"],
+                                                                         "of": best["n_compared"]}}
+                    for c in cands[1:1 + config.EDIT_ALTERNATIVES]:
+                        alt = _person_brief(st, c["identity"])
+                        if alt:
+                            alt["why"] = {"code": "edit.why.attach", "values": {"instants": c["n_match"],
+                                                                                "of": c["n_compared"]}}
+                            item["alternatives"].append(alt)
+                    if propose.decisive(cands) and best["anchor"]:
+                        edges.append((item, (int(best["anchor"][0]), int(best["anchor"][1]), float(best["score"]))))
+                else:
+                    try:
+                        found = [x for x in _links(st, g["identity"]) if not _said_apart(st, g["identity"],
+                                                                                         x["identity"])]
+                    except Exception:
+                        log.exception("links failed for group %s", g["identity"])
+                        found = []
+                    details["links"] = found
+                    found = [x for x in found if (x.get("p") or 0) >= config.EDIT_LINK_MIN_P]
+                    for k, x in enumerate(found[:1 + config.EDIT_ALTERNATIVES]):
+                        why = x.get("why") or {}
+                        values = {k2: why[k2] for k2 in ("gap_s", "distance_m") if why.get(k2) is not None}
+                        code = "edit.why.link_same_time" if why.get("same_time") else \
+                            "edit.why.link" if "distance_m" in values else "edit.why.link_gap"
+                        brief = _person_brief(st, x["identity"])
+                        if brief is None:
+                            continue
+                        if item["suggestion"] is None:
+                            item["suggestion"], item["why"] = brief, {"code": code, "values": values}
+                        else:
+                            brief["why"] = {"code": code, "values": values}
+                            item["alternatives"].append(brief)
+            if admin:
+                item["details"] = details
+            items.append(item)
+        if edges:
+            o = st.add_machine_edges("attach", [e for _, e in edges], author="machine",
+                                     context={"after": int(answer.answer)}, no_bridge=True)
+            bad = {(int(a), int(b)) for a, b, _s, _k in o.changes.get("skipped") or []}
+            for item, (a, b, _s) in edges:
+                item["auto"] = (a, b) not in bad and o.status in ("applied", "noop")
+                if item["auto"]:
+                    now = st.identity_of(st.tracklet_of_det(a)) if st.tracklet_of_det(a) >= 0 else None
+                    item["suggestion"] = _person_brief(st, now) or item["suggestion"]
+        return items
+
+
+# --------------------------------------------------------------------------- reads for the tools
+def _one_object_tracklets(st) -> set:
+    """Tracklets holding seen detections of an 'one object all the way' statement in force."""
+    with st.lock:
+        out = set()
+        for seen in st._one_obj.values():
+            out |= {int(t) for t in np.unique(st.tracklet_of[np.asarray(seen, np.int64)]) if t >= 0}
+        return out
+
+
+def person_tracks(st, identity: int, per: int = config.EDIT_PERSON_SAMPLES) -> dict:
+    """An identity as its tracks (containers) -> cameras -> tracklets, each tracklet with ``per`` usable detections
+    evenly over its time. KeyError when the identity does not exist."""
+    from .questions import _spread
+    with st.lock:
+        r = st.identity_summary(int(identity))
+        one = _one_object_tracklets(st)
+        members = st.tracklets_of(r["id"])
+        in_track = set()
+        tracks = []
+        for tr in st.tracks_of(r["id"]):
+            cams: dict = defaultdict(list)
+            for t in tr["tracklets"]:
+                in_track.add(t)
+                s = st.tracklet_summary(t)
+                cams[s["camera"]].append({"id": t, "t0": s["t0"], "t1": s["t1"], "n": s["n"], "n_ok": s["n_ok"],
+                                          "n_clear": s["n_clear"], "one_person": t in one,
+                                          "samples": dets_info(st, _samples(st, t, per))})
+            tracks.append({"k": tr["k"], "t0": tr["t0"], "t1": tr["t1"], "n": sum(x["n"] for v in cams.values()
+                                                                                for x in v),
+                           "tracklets": len(tr["tracklets"]),
+                           "cameras": [{"camera": c, "tracklets": sorted(v, key=lambda x: (x["t0"], x["id"]))}
+                                       for c, v in sorted(cams.items())]})
+        untimed = []
+        for t in members:
+            if t not in in_track:
+                s = st.tracklet_summary(t)
+                untimed.append({"id": t, "camera": s["camera"], "n": s["n"], "one_person": t in one,
+                                "samples": dets_info(st, _samples(st, t, per))})
+        dets = np.concatenate([np.asarray(st.dets_of(t), np.int64) for t in members] or [np.zeros(0, np.int64)])
+        cameras = sorted({st.tracklet_summary(t)["camera"] for t in members})
+        reps = _spread(st, dets, config.EDIT_PERSON_SAMPLES)
+    return {"person": {"id": r["id"], "label": r["label"], "cls": r["cls"], "n": r["n"], "n_clear": r["n_clear"],
+                       "t0": r["t0"], "t1": r["t1"], "tracklets": len(members), "cameras": cameras,
+                       "reps": dets_info(st, reps)},
+            "tracks": tracks, "untimed": untimed, "hz": config.SYNC_HZ, "version": _version(st)}
+
+
+def statements_about(st, tracklets, user=None, include_superseded: bool = True, limit: int = 50,
+                     raw: bool = False) -> list:
+    """Earlier human statements whose seen detections lie in these tracklets now, newest first."""
+    tls = np.asarray(sorted({int(t) for t in tracklets}), np.int64)
+    states = ("applied", "noop", "superseded") if include_superseded else ("applied", "noop")
+    marks = ",".join("?" * len(HUMAN_SOURCES))
+    with st.lock:
+        rows = [st._row_to_evidence(r) for r in st._conn.execute(
+            f"SELECT * FROM evidence WHERE source IN ({marks}) AND status IN ({','.join('?' * len(states))}) "
+            "AND kind <> 'undo' ORDER BY id DESC", (*HUMAN_SOURCES, *states))]
+        tl_of = st.tracklet_of
+        out = []
+        for row in rows:
+            d = np.asarray([x for x in seen_of(row) if 0 <= x < st.n_det], np.int64)
+            if len(d) and np.isin(tl_of[d], tls).any():
+                out.append(row if raw else _statement_item(st, row, user))
+                if len(out) >= limit:
+                    break
+    return out
+
+
+def machine_reasons(st, tracklet: int, admin: bool = False) -> dict:
+    """Why the machine put a tracklet where it is: its active machine links within its identity, in plain words,
+    and how many statements by people hold it there. KeyError when the tracklet does not exist."""
+    with st.lock:
+        t = int(tracklet)
+        s = st.tracklet_summary(t)
+        me = st.identity_of(t)
+        links, human = [], set()
+        for eid in sorted(st._adj.get(t, ())):
+            e = st._edges[eid]
+            if not e.active or e.kind != "same":
+                continue
+            o = e.other(t)
+            if me is None or st.identity_of(o) != me:
+                continue
+            if e.source == "human":
+                human.add(e.evidence)
+                continue
+            mine, theirs = (e.a, e.b) if e.ta == t else (e.b, e.a)
+            other = st.tracklet_summary(o)
+            item = {"sentence": {"code": RULE_REASONS.get(e.source, "edit.reason.machine"),
+                                 "values": {"camera": other["camera"], "t": int(st.det["t"][theirs])}},
+                    "other": {"tracklet": o, "camera": other["camera"], "t0": other["t0"], "t1": other["t1"]},
+                    "dets": dets_info(st, [mine, theirs])}
+            if admin:
+                item["details"] = {"rule": e.source, "score": e.score, "edge": e.id, "evidence": e.evidence}
+            links.append(item)
+    return {"tracklet": t, "camera": s["camera"], "identity": me, "machine": links,
+            "people": {"code": "edit.reason.people", "values": {"count": len(human)}} if human else None}
+
+
+def someone_else(st, det: int) -> dict:
+    """"Someone else" on one image: its tracklet, and whether the page opens Split first (a long tracklet), with
+    where it likeliest changes person."""
+    with st.lock:
+        det = int(det)
+        if not 0 <= det < st.n_det or int(st.tracklet_of[det]) < 0:
+            raise EditError("edit.no_tracklet", det=det)
+        t = int(st.tracklet_of[det])
+        s = st.tracklet_summary(t)
+        out = {"det": det, "tracklet": t, "identity": s["identity"], "camera": s["camera"], "t0": s["t0"],
+               "t1": s["t1"], "n": s["n"], "split_first": s["n"] >= config.EDIT_SPLIT_FIRST_DETS, "at": None,
+               "reasons": []}
+    if out["split_first"]:
+        ranked = split_suggest(st, [t])
+        if ranked:
+            out["at"], out["reasons"] = ranked[0]["at"], ranked[0]["reasons"]
+    return out
+
+
+def split_suggest(st, tracklets, admin: bool = False) -> list[dict]:
+    """The tracklets of a selection, the likeliest to change person first, each with where (``at``: a detection)
+    and the reasons in words (de2.suspects.switch_rank)."""
+    from . import suspects
+    ids = [int(t) for t in tracklets][:config.EDIT_MAX_TARGETS]
+    ranked = suspects.switch_rank(st, ids)
+    out = []
+    with st.lock:
+        for k, r in enumerate(ranked):
+            try:
+                s = st.tracklet_summary(r["tracklet"])
+            except KeyError:
+                continue
+            d = st.dets_of(r["tracklet"])
+            at = int(d[r["at"]]) if r["at"] is not None and r["at"] < len(d) else None
+            item = {"tracklet": s["id"], "camera": s["camera"], "t0": s["t0"], "t1": s["t1"], "n": s["n"],
+                    "identity": s["identity"], "thumbs": dets_info(st, _samples(st, s["id"], 3)), "at": at,
+                    "at_t": int(st.det["t"][at]) if at is not None else None, "reasons": r["reasons"],
+                    "suggested": k == 0 and bool(r["reasons"])}
+            if admin:
+                item["score"] = r["score"]
+            out.append(item)
+    return out
+
+
+def new_answer_key() -> str:
+    """A key unique to one answer (asked rows are per answer, never overwritten in place)."""
+    return uuid.uuid4().hex[:12]

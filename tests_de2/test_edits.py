@@ -1,0 +1,379 @@
+"""de2.edits (docs/REDESIGN.md 12.3): the catalogue, one State path per action, preview changes nothing, multi-target
+answers, the follow-up of detached groups, unusable detections, prompts (12.4) and their asked memory."""
+import json
+
+import numpy as np
+import pytest
+
+from de2 import config, edits, propose, publish, questions, suspects
+from de2.questions import Engine
+from de2.state import EDIT_KINDS, OUT, UNUSABLE, VERDICTS, EditError, NeedsAccept, Stale, State
+from de2.web.app import STATIC
+from synthetic import fingerprint, make_scene, make_tiny, state_hash
+from test_questions import fake_links
+from de2.workspace import Workspace
+
+CATALOG = json.loads((STATIC / "i18n.json").read_text(encoding="utf-8"))
+SPANS = [(0, 0, 9), (1, 0, 9), (2, 0, 9), (3, 0, 9), (0, 20, 29), (1, 20, 29)]
+EDGES = [(0, 1, 0.9), (1, 2, 0.9), (2, 3, 0.9)]
+
+
+def known(code):
+    return code in CATALOG or f"{code}.other" in CATALOG
+
+
+def scene(tmp_path, name="tiny", edges=EDGES):
+    """Person X = tracklets 0..3 (machine links 0-1-2-3, four cameras at once); 4 and 5 alone, later."""
+    return make_tiny(tmp_path, SPANS, edges=edges, name=name)
+
+
+def requests(st, d) -> dict:
+    """A valid request for every catalogue action on the scene above."""
+    x, y, z = st.identity_of(0), st.identity_of(4), st.identity_of(5)
+    tl = lambda ts, k=0: {"level": "tracklet", "targets": ts, "seen": {str(t): [d[t][k]] for t in ts}}  # noqa: E731
+    out = {("detection", v): {"level": "detection", "action": v, "targets": [d[4][2], d[4][3]]}
+           for v in edits.VERDICT_ACTIONS}
+    out[("detection", "someone_else")] = {"level": "detection", "action": "someone_else", "targets": [d[0][2]]}
+    out[("tracklet", "not_this")] = {**tl([0]), "action": "not_this", "identity": x, "rest": [d[1][0], d[2][0]]}
+    out[("tracklet", "belongs")] = {**tl([0]), "action": "belongs", "identity": x, "rest": [d[1][0]],
+                                    "other": {"identity": y, "seen": [d[4][0]]}}
+    out[("tracklet", "not_person")] = {**tl([3]), "action": "not_person"}
+    out[("tracklet", "split")] = {**tl([3]), "action": "split", "at": [d[3][5]], "seen": {"3": d[3]}}
+    out[("tracklet", "one_person")] = {**tl([1, 2]), "action": "one_person"}
+    out[("tracklet", "not_sure")] = {**tl([1]), "action": "not_sure", "identity": x}
+    out[("identity", "same_as")] = {"level": "identity", "action": "same_as", "targets": [y], "seen": [d[4][1]],
+                                    "other": {"identity": z, "seen": [d[5][1]]}}
+    out[("identity", "apart")] = {"level": "identity", "action": "apart", "targets": [x], "seen": [d[0][1]],
+                                  "other": {"identity": y, "seen": [d[4][1]]}}
+    out[("identity", "rename")] = {"level": "identity", "action": "rename", "targets": [x], "label": " Ana  B "}
+    out[("identity", "not_sure")] = {"level": "identity", "action": "not_sure", "targets": [x], "seen": [d[0][1]],
+                                     "other": {"identity": y, "seen": [d[4][1]]}}
+    return out
+
+
+# --------------------------------------------------------------------------- the catalogue
+def test_catalogue_is_complete_and_has_one_implementation_per_action():
+    cat = edits.catalogue()
+    assert cat["levels"] == ["detection", "tracklet", "identity"]
+    keys = {(lv, a["id"]) for lv in cat["levels"] for a in cat["actions"][lv]}
+    assert keys == set(edits.HANDLERS) == set(edits.STATE_ACTIONS)
+    assert set(cat["verdicts"]) == set(VERDICTS)  # every detection verdict of 12.1
+    assert {a["id"] for a in cat["actions"]["detection"]} == set(VERDICTS) | {"someone_else"}
+    assert [a["id"] for a in cat["actions"]["tracklet"]] == ["not_this", "belongs", "not_person", "split",
+                                                            "one_person", "not_sure"]
+    assert [a["id"] for a in cat["actions"]["identity"]] == ["same_as", "apart", "rename", "not_sure"]
+    for lv in cat["levels"]:
+        hot = [a["key"] for a in cat["actions"][lv]]
+        assert len(set(hot)) == len(hot)
+        for a in cat["actions"][lv]:
+            assert known(a["label"]) and (a["hint"] is None or known(a["hint"])), a
+    se = next(a for a in cat["actions"]["detection"] if a["id"] == "someone_else")
+    assert se["records"] == "route" and se["route"] == {"level": "tracklet", "action": "not_this",
+                                                        "split_first_min_dets": config.EDIT_SPLIT_FIRST_DETS}
+    assert edits.catalogue() == cat  # the same every time it is asked for
+
+
+OLD_PATH = ("say_same", "say_different", "cut", "reject", "retract", "retry", "rename")
+
+
+@pytest.mark.parametrize("key", sorted(edits.STATE_ACTIONS))
+def test_each_action_reaches_exactly_one_state_path(tmp_path, monkeypatch, key):
+    st, d = scene(tmp_path)
+    req = requests(st, d)[key]
+    for name in OLD_PATH:  # the old operations are never used by the edit path
+        monkeypatch.setattr(State, name, lambda *a, **k: (_ for _ in ()).throw(AssertionError("old path")))
+    if key == ("detection", "someone_else"):
+        with pytest.raises(EditError) as e:
+            edits.commit(st, req, "u")
+        assert e.value.code == "edit.use_tracklet_tool"
+        return
+    reqs, _ = edits.parse(req)
+    acts, unsure = edits.translate(st, reqs)
+    assert {a["action"] for a in acts} <= set(edits.STATE_ACTIONS[key])
+    assert bool(unsure) == (not edits.STATE_ACTIONS[key])
+    h, before = state_hash(st), st.log(limit=1)[0]["id"]
+    p = edits.preview(st, req, "u")
+    assert state_hash(st) == h and known(p["sentence"]["code"]), p["sentence"]
+    out = edits.commit(st, req, "u")
+    assert known(out["result"]["code"]), out["result"]
+    rows = [r for r in st.log(limit=50) if r["id"] > before]
+    assert {r["kind"] for r in rows} <= set(EDIT_KINDS) | {"same"}  # 'same': only a machine attach of the follow-up
+    assert all(r["source"] == "human" for r in rows if r["kind"] != "same")
+    if acts:
+        assert out["answer"] is not None and {r["answer"] for r in rows if r["kind"] != "same"} == {out["answer"]}
+    else:
+        assert out["answer"] is None and out["asked"] and not rows  # not sure: never evidence
+    st.verify()
+
+
+def test_preview_never_changes_anything(tmp_path):
+    st, d = scene(tmp_path)
+    reqs = requests(st, d)
+    f = fingerprint(st)
+    for key, req in reqs.items():
+        if key == ("detection", "someone_else"):
+            continue
+        edits.preview(st, req, "u")
+        assert fingerprint(st) == f, key
+    st.verify()
+
+
+def test_seen_is_taken_as_sent_and_stale_pages_are_refused(tmp_path):
+    st, d = scene(tmp_path)
+    x = st.identity_of(0)
+    with pytest.raises(EditError) as e:  # a target without a seen detection
+        edits.preview(st, {"level": "tracklet", "action": "not_this", "targets": [0, 1], "seen": {"0": [d[0][0]]},
+                           "identity": x, "rest": [d[2][0]]}, "u")
+    assert e.value.code == "edit.unseen_tracklet"
+    req = {"level": "tracklet", "action": "not_this", "targets": [3], "seen": {"3": [d[3][8]]}, "identity": x,
+           "rest": [d[0][0]]}
+    edits.commit(st, {"level": "tracklet", "action": "split", "targets": [3], "at": [d[3][5]]}, "u")
+    with pytest.raises(Stale):  # detection 8 of tracklet 3 lies in the new part now
+        edits.preview(st, req, "u")
+    with pytest.raises(EditError) as e:
+        edits.preview(st, {"level": "tracklet", "action": "not_this", "targets": [0], "seen": {"0": [d[0][0]]},
+                           "identity": x}, "u")
+    assert e.value.code == "edit.nothing_left"
+    with pytest.raises(EditError) as e:
+        edits.preview(st, {"level": "tracklet", "action": "split", "targets": [0, 1], "at": [d[0][3]]}, "u")
+    assert e.value.code == "edit.one_target"
+
+
+def test_multi_select_not_this_is_one_answer_with_one_undo(tmp_path):
+    st, d = scene(tmp_path)
+    x = st.identity_of(0)
+    h = state_hash(st)
+    req = {"level": "tracklet", "action": "not_this", "targets": [0, 3], "seen": {"0": [d[0][1]], "3": [d[3][1]]},
+           "identity": x, "rest": [d[1][1], d[2][1]]}
+    p = edits.preview(st, req, "u")
+    assert p["sentence"] == {"code": "edit.effect.not_this", "values": {"count": 2, "dets": 20, "identity": x}}
+    out = edits.commit(st, req, "u")
+    rows = [r for r in st.log(limit=10) if r["answer"] == out["answer"]]
+    assert len(rows) == 1 and rows[0]["kind"] == "member" and rows[0]["payload"]["relation"] == "different"
+    assert st.identity_of(1) == st.identity_of(2) and st.identity_of(0) not in (st.identity_of(1), None)
+    assert len(out["follow_up"]) == 2  # 0 and 3 left as two groups (no link between them)
+    u = edits.undo(st, out["answer"], "u")
+    assert state_hash(st) == h and u["undid"] == out["answer"]
+    st.verify()
+
+
+def test_belongs_leaves_and_joins_in_one_answer(tmp_path):
+    st, d = scene(tmp_path)
+    x, y = st.identity_of(0), st.identity_of(4)
+    out = edits.commit(st, requests(st, d)[("tracklet", "belongs")], "u")
+    assert st.identity_of(0) == st.identity_of(4) != x and st.identity_of(1) == x
+    assert [r["kind"] for r in st.log(limit=5) if r["answer"] == out["answer"]] == ["member", "member"]
+    new = edits.commit(st, {"level": "tracklet", "action": "belongs", "targets": [2, 3],
+                            "seen": {"2": [d[2][0]], "3": [d[3][0]]}, "identity": x, "rest": [d[1][0]],
+                            "other": {"new": True}}, "u")
+    assert st.identity_of(2) == st.identity_of(3) != st.identity_of(1)
+    assert new["follow_up"] == []  # the person placed that group themselves
+    st.verify()
+
+
+def test_split_reports_the_part_that_stays(tmp_path):
+    st, d = scene(tmp_path)
+    x = st.identity_of(0)
+    # an earlier answer saw tracklet 3 late (detection 8): after a cut at 5 the late part keeps the person
+    edits.commit(st, {"level": "identity", "action": "same_as", "targets": [x], "seen": [d[3][8]],
+                      "other": {"identity": st.identity_of(4), "seen": [d[4][0]]}}, "u")
+    p = edits.preview(st, {"level": "tracklet", "action": "split", "targets": [3], "at": [d[3][5]],
+                           "seen": {"3": d[3]}}, "u")
+    parts = p["split"]["parts"]
+    assert [x["n"] for x in parts] == [5, 5] and p["split"]["why"]["code"] in ("edit.split.kept_seen",
+                                                                             "edit.split.kept_larger")
+    assert sum(x["stays"] for x in parts) == 1
+    assert p["split"]["parts"][1]["seen_by"] and not p["split"]["parts"][0]["seen_by"]
+
+
+# --------------------------------------------------------------------------- the follow-up
+class _G:
+    """A stand-in Geometry (edits._geometry only asks whether there is one)."""
+
+
+def fake_attach(table):
+    """tracklet -> [(identity, n_match, n_compared, anchor det there)]."""
+    def attach(st, tl):
+        out = []
+        for ident, n_match, n_compared, other in table.get(int(tl), ()):
+            out.append({"identity": ident, "score": round(n_match / n_compared, 4), "n_compared": n_compared,
+                        "n_match": n_match, "n_overlap": 0, "anchor": [int(st.dets_of(tl)[0]), int(other)]})
+        return out
+    return attach
+
+
+def test_detached_groups_get_per_group_suggestions_and_never_bridge(tmp_path, monkeypatch):
+    st, d = scene(tmp_path)
+    x, y, z = st.identity_of(0), st.identity_of(4), st.identity_of(5)
+    monkeypatch.setattr(edits, "_geometry", lambda s: _G())
+    monkeypatch.setattr(edits, "_links", lambda s, i: [])
+    # tracklet 0: decisive for y; tracklet 3: z and y close (not decisive)
+    monkeypatch.setattr(edits, "_attach", fake_attach({0: [(y, 9, 10, d[4][0])],
+                                                       3: [(z, 6, 10, d[5][0]), (y, 6, 10, d[4][1])]}))
+    out = edits.commit(st, {"level": "tracklet", "action": "not_this", "targets": [0, 3],
+                            "seen": {"0": [d[0][1]], "3": [d[3][1]]}, "identity": x,
+                            "rest": [d[1][1], d[2][1]]}, "u")
+    by = {g["tracklets"][0]["id"]: g for g in out["follow_up"]}
+    assert set(by) == {0, 3}
+    assert by[0]["auto"] and st.identity_of(0) == st.identity_of(4)
+    assert by[0]["suggestion"]["identity"] == st.identity_of(4)
+    assert by[0]["why"] == {"code": "edit.why.attach", "values": {"instants": 9, "of": 10}}
+    assert not by[3]["auto"] and by[3]["suggestion"]["identity"] in (y, z) and st.identity_of(3) not in (y, z)
+    assert by[3]["alternatives"] and all(known(a["why"]["code"]) for a in by[3]["alternatives"])
+    assert st.identity_of(4) != st.identity_of(5)
+    assert "details" not in by[0] and "score" not in json.dumps(out)
+    # the page confirms the suggestion for 3 with an ordinary belongs (cause = that answer)
+    g3 = st.identity_of(3)
+    conf = edits.commit(st, {"level": "tracklet", "action": "belongs", "targets": [3], "seen": {"3": [d[3][2]]},
+                             "identity": g3, "other": {"identity": z, "seen": [d[5][2]]}, "cause": out["answer"]}, "u")
+    assert st.identity_of(3) == st.identity_of(5) != st.identity_of(4) and conf["answer"]
+    # undo of the first answer: the machine attach of its follow-up goes first, so y and x do not merge
+    edits.undo(st, conf["answer"], "u")
+    u = edits.undo(st, out["answer"], "u")
+    assert u["machine_undone"] == 1
+    assert st.identity_of(0) == st.identity_of(1) == st.identity_of(3) != st.identity_of(4)
+    assert st.identity_of(3) != st.identity_of(5)
+    st.verify()
+
+
+def test_a_group_is_never_attached_to_two_identities(tmp_path, monkeypatch):
+    st, d = make_tiny(tmp_path, [(0, 0, 9), (1, 0, 9), (2, 0, 9), (3, 0, 9), (4, 0, 9), (0, 20, 29), (1, 20, 29)],
+                      edges=[(0, 1, 0.9), (1, 2, 0.1), (2, 3, 0.9), (3, 4, 0.9)])
+    x, y, z = st.identity_of(0), st.identity_of(5), st.identity_of(6)
+    monkeypatch.setattr(edits, "_geometry", lambda s: _G())
+    monkeypatch.setattr(edits, "_links", lambda s, i: [])
+    monkeypatch.setattr(edits, "_attach", fake_attach({0: [(y, 9, 10, d[5][0])], 1: [(z, 9, 10, d[6][0])]}))
+    out = edits.commit(st, {"level": "tracklet", "action": "not_this", "targets": [0, 1],
+                            "seen": {"0": [d[0][1]], "1": [d[1][1]]}, "identity": x,
+                            "rest": [d[2][1], d[3][1], d[4][1]]}, "u")
+    [g] = out["follow_up"]  # 0 and 1 left together, with the link between them
+    assert sorted(t["id"] for t in g["tracklets"]) == [0, 1] and not g["auto"]  # y and z tie: not decisive
+    assert st.identity_of(5) != st.identity_of(6)
+    assert sum(st.identity_of(0) == i for i in (y, z)) <= 1 and st.identity_of(0) == st.identity_of(1)
+    st.verify()
+
+
+def test_no_geometry_means_no_suggestion_and_no_wait(tmp_path):
+    st, d = scene(tmp_path)
+    out = edits.commit(st, requests(st, d)[("tracklet", "not_this")], "u")
+    [g] = out["follow_up"]
+    assert g["suggestion"] is None and g["why"]["code"] == "edit.why.not_ready" and not g["auto"]
+
+
+# --------------------------------------------------------------------------- unusable (12.1)
+def test_unusable_leaves_identities_publication_appearance_and_pairs(tmp_path):
+    st, d = scene(tmp_path)
+    x = st.identity_of(0)
+    edits.commit(st, {"level": "identity", "action": "apart", "targets": [x], "seen": [d[0][4]],
+                      "other": {"identity": st.identity_of(4), "seen": [d[4][4]]}}, "u")
+    edits.commit(st, {"level": "detection", "action": "unusable", "targets": d[0]}, "u")
+    assert all(st.flags[k] == UNUSABLE for k in d[0]) and st.identity_of(0) is None
+    lo = int(np.searchsorted(st.det["cam"], 0))
+    kept, atom, ident = publish._row_tables(st, 0, int((st.det["cam"] == 0).sum()), lo)
+    assert not kept[np.asarray(d[0]) - lo].any()  # left out of publication altogether
+    assert not len(suspects._usable(st, 0))  # never used as appearance
+    groups = propose.base_groups(st)
+    group_of = {t: k for k, ts in groups.items() for t in ts}
+    group_of[0] = -7  # even where its tracklet had a group, an unusable detection makes no pair (no negative)
+    assert propose.human_pairs(st, group_of) == []
+    assert (st.flags[d[0]] & OUT).all()
+    st.verify()
+
+
+# --------------------------------------------------------------------------- reads
+def test_reads_for_the_tools(tmp_path):
+    st, d = scene(tmp_path)
+    x = st.identity_of(0)
+    a = edits.commit(st, {"level": "tracklet", "action": "one_person", "targets": [1], "seen": {"1": [d[1][3]]}}, "u")
+    v = edits.person_tracks(st, x, per=4)
+    assert v["person"]["id"] == x and v["person"]["tracklets"] == 4
+    [tr] = v["tracks"]
+    cams = {c["camera"]: c["tracklets"] for c in tr["cameras"]}
+    assert set(cams) == {"cam0", "cam1", "cam2", "cam3"} and cams["cam1"][0]["one_person"]
+    assert all(len(t["samples"]) == 4 for c in cams.values() for t in c)
+    about = edits.statements_about(st, [1], user="u")
+    assert [s["evidence"] for s in about] == [a["answer"]] and about[0]["mine"]
+    assert about[0]["said"]["code"] == "edit.said.one_object" and about[0]["seen"][0]["det"] == d[1][3]
+    r = edits.machine_reasons(st, 1)
+    assert len(r["machine"]) == 2 and all(known(m["sentence"]["code"]) for m in r["machine"])
+    assert "details" not in r["machine"][0] and "score" in edits.machine_reasons(st, 1, admin=True)["machine"][0][
+        "details"]
+    se = edits.someone_else(st, d[2][4])
+    assert se["tracklet"] == 2 and se["identity"] == x and not se["split_first"]
+    with pytest.raises(EditError):
+        edits.someone_else(st, st.n_det - 1 if st.tracklet_of[st.n_det - 1] < 0 else -1)
+
+
+# --------------------------------------------------------------------------- prompts (12.4)
+@pytest.fixture()
+def syn(tmp_path, monkeypatch):
+    sc = make_scene(seed=3, n_people=5)
+    st = State.create(Workspace("syn", tmp_path / "syn"), sc.det, sc.tracklet_of, sc.tracklets, (),
+                      source={"synthetic": True})
+    monkeypatch.setattr(questions, "_links", fake_links(sc.truth))
+    monkeypatch.setattr(questions, "_attach", lambda st, tl: [])
+    monkeypatch.setattr(Engine, "background", False)
+    Engine.of(st).warm()
+    return st, sc.truth
+
+
+def test_prompts_have_the_shape_and_no_conflict_kind(syn):
+    st, truth = syn
+    p = questions.next_prompt(st, "ana")
+    assert p["kind"] == "compare" and p["tool"] == "identity" and p["cause"] is None
+    assert set(p) >= {"id", "sentence", "tool", "targets", "focus", "cause", "details"}
+    assert known(p["sentence"]["code"]) and p["targets"]["candidates"]
+    assert questions.resolve_prompt(st, p["id"])["id"] == p["id"]
+    kinds = {q["kind"] for q in questions.prompt_options(st, "ana")}
+    assert kinds <= set(questions.PROMPT_KINDS)
+
+
+def test_prompt_answer_unsure_and_skip_write_new_rows_per_answer(syn):
+    st, truth = syn
+    p = questions.next_prompt(st, "ana")
+    n0 = len(st.asked_get())
+    a = questions.prompt_unsure(st, p["id"], "ana", candidates=[1])
+    b = questions.prompt_unsure(st, p["id"], "ana", candidates=[1])
+    assert len(a) == len(b) == 1 and a != b  # the same reply twice: two rows, nothing overwritten
+    assert len(st.asked_get()) == n0 + 2
+    ref = p["targets"]["seen"]
+    c1 = p["targets"]["candidates"][0]
+    other = [q for q in questions.prompt_options(st, "ana") if q["kind"] == "compare"
+             and q["targets"]["identity"] == p["targets"]["identity"]]
+    assert all(c["identity"] != c1["identity"] for q in other for c in q["targets"]["candidates"])
+    # answering a candidate through the edit path records the answer for the prompt and keeps the reference
+    q = questions.next_prompt(st, "ana")
+    c = q["targets"]["candidates"][0]
+    same = truth.person_of_det[c["seen"][0]] == truth.person_of_det[q["targets"]["seen"][0]]
+    out = edits.commit(st, {"level": "identity", "action": "same_as" if same else "apart",
+                            "targets": [q["targets"]["identity"]], "seen": q["targets"]["seen"],
+                            "other": {"identity": c["identity"], "seen": c["seen"]}, "prompt": q["id"]}, "ana")
+    rows = [r for r in st.asked_get(state="answered") if r["anchors"].get("answer") == out["answer"]]
+    assert len(rows) == 1 and rows[0]["anchors"]["prompt"] == q["id"]
+    assert (st.evidence(out["answer"])["payload"]["context"] or {}).get("prompt") == q["id"]
+    edits.undo(st, out["answer"], "ana")
+    assert st.asked_get(asked_id=rows[0]["id"])[0]["state"] == "undone"
+    s1 = questions.prompt_skip(st, q["id"], "ana")
+    assert questions.next_prompt(st, "ana") is None or questions.next_prompt(st, "ana")["id"] != q["id"]
+    assert s1 and len(st.asked_get()) > n0 + 2
+    with pytest.raises(questions.BadAnswer):
+        questions.resolve_prompt(st, "conflict:12")
+
+
+def test_change_prompts_follow_suspects(syn, monkeypatch):
+    st, truth = syn
+    tl = max(st._tracklets, key=lambda t: st.tracklet_summary(t)["n"])
+    n = len(st.dets_of(tl))
+    monkeypatch.setattr(suspects, "switch_rank", lambda s, ts, sides=(): [
+        {"tracklet": int(t), "score": 0.9 if int(t) == tl else 0.0, "at": n // 2 if int(t) == tl else None,
+         "reasons": [{"code": "suspect.jump", "values": {"t": 1}}] if int(t) == tl else []} for t in ts])
+    monkeypatch.setattr(config, "PROMPT_CHANGE_SCAN", 10_000)
+    monkeypatch.setattr(config, "PROMPT_CHANGE_IDENTITIES", 10_000)
+    assert st.identity_of(tl) in {r["id"] for r in st.identities(config.QUESTION_MIN_CLEAR)}
+    found = [p for p in questions.prompt_options(st, "ana") if p["kind"] == "change"]
+    [p] = found
+    assert p["tool"] == "tracklet" and p["focus"]["tracklet"] == tl and p["focus"]["at"] == int(st.dets_of(tl)[n // 2])
+    assert questions.resolve_prompt(st, p["id"])["id"] == p["id"]
+    out = edits.commit(st, {"level": "tracklet", "action": "split", "targets": [tl], "at": [p["focus"]["at"]],
+                            "seen": {str(tl): p["targets"]["seen"]}, "prompt": p["id"]}, "ana")
+    assert out["answer"] and not [q for q in questions.prompt_options(st, "ana") if q["id"] == p["id"]]

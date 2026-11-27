@@ -36,7 +36,7 @@ import numpy as np
 COLS = ("cam", "frame", "idx", "gen", "store")
 REBUILD_SHARE = 0.02  # rebuild the base copy when more than this share of the table differs from it
 STORES_KEPT = 4       # generation stores (one camera each) kept loaded for on-demand reads
-RETIRED = 8
+from .state import RETIRED  # noqa: E402 - the state's flag bit (one definition)
 
 
 def stores(ws) -> dict[int, str]:

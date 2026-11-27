@@ -46,6 +46,11 @@ LABELER_API = [(methods.split(), re.compile(f"^{path}$")) for methods, path in (
     ("GET", _R + r"/(people|person/\d+|person/\d+/candidates|tracklet/\d+/strip|log)"),
     ("GET", _R + r"/done"),
     ("POST", _R + r"/(say-same|say-different|cut|reject|retract|retry|rename)"),
+    # the edit tools (api_edit.py): edit/overrides is the admin's
+    ("GET", _R + r"/edit/(catalogue|person/\d+|about|reasons|someone-else|split-suggest)"),
+    ("POST", _R + r"/edit/(preview|commit|undo)"),
+    ("GET", _R + r"/prompt/next"),
+    ("POST", _R + r"/prompt/(skip|unsure)"),
 )]
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS recording_labeler (

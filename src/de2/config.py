@@ -277,3 +277,35 @@ SUSPECT_ATTACH_SHOWN = 0.5
 SUSPECT_BOTH_SIDES = 0.5
 # Work page splitter: crops per strip (coarse over the whole tracklet, then each zoom step).
 SPLIT_STRIP_CROPS = 24
+
+# ---------------------------------------------------------------------------------------------------------------
+# edits.py / prompts (docs/REDESIGN.md section 12; appended by the edit-tools server builder, 2026-11-27)
+# ---------------------------------------------------------------------------------------------------------------
+# "Someone else" on one image routes to the tracklet tool ("not this person" on its tracklet); a tracklet with at least
+# EDIT_SPLIT_FIRST_DETS detections opens Split first (a long tracklet more likely changes person than is all wrong).
+EDIT_SPLIT_FIRST_DETS = 60
+# What a page is shown: detections per earlier statement, per tracklet of a chain, per tracklet of a person's tracks
+# view (evenly spread usable ones), per tracklet of a detached group; alternatives besides the suggestion per group.
+EDIT_SEEN_SHOWN = 6
+EDIT_CHAIN_DETS = 2
+EDIT_PERSON_SAMPLES = 8
+EDIT_GROUP_THUMBS = 2
+EDIT_ALTERNATIVES = 3
+# A group with no 3D overlap is suggested its best propose.links candidate when p >= EDIT_LINK_MIN_P (never committed
+# by the machine: a link is a guess, an attach that propose.decisive holds is a measurement).
+EDIT_LINK_MIN_P = QUESTION_MIN_P
+# The most targets / detections one request may name.
+EDIT_MAX_TARGETS = 500
+EDIT_MAX_DETS = 5000
+# Prompts (12.4) "a tracklet that may change person": tracklets with >= PROMPT_CHANGE_MIN_DETS detections of the
+# PROMPT_CHANGE_IDENTITIES largest identities are ranked by de2.suspects.switch_rank, at most PROMPT_CHANGE_SCAN new
+# tracklets per prompt/next call (the ranks are cached per tracklet, so the list fills over a few calls and a call
+# stays fast). One is asked only when suspects names a reason and its score (appearance change 1 - cos +
+# SUSPECT_JUMP_WEIGHT x min(1, jump / 2)) is at least PROMPT_CHANGE_MIN_SCORE: a box jump alone scores at most 0.5 and
+# is not enough (scratch golden @refix, 2026-11-27: 231 long tracklets of the 8 largest identities have a box jump
+# above SUSPECT_JUMP_SHOWN - occlusions - against 8 compare prompts). Leverage = the clear detections of the smaller
+# side of the suggested place x min(1, score) / QUESTION_SECONDS["cut"] (a switch settles the part that leaves).
+PROMPT_CHANGE_MIN_DETS = QUESTION_CUT_MIN_DETS
+PROMPT_CHANGE_IDENTITIES = QUESTION_REFERENCES
+PROMPT_CHANGE_SCAN = 24
+PROMPT_CHANGE_MIN_SCORE = 0.6

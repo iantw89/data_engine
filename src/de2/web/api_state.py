@@ -37,7 +37,7 @@ from pydantic import BaseModel, Field
 
 from .. import config
 from .. import workspace as workspaces
-from ..state import OUT, REASONS, is_human
+from ..state import EDIT_KINDS, OUT, REASONS, is_human
 from ..workspace import Workspace
 from .errors import AppError
 
@@ -207,6 +207,9 @@ def _machine(rule: str, count: int) -> dict:
 def describe(kind: str, status: str, payload: dict | None, result: dict | None) -> dict:
     """What a statement changed, in words: {code, values} (an i18n key of static/i18n.json)."""
     payload, result = payload or {}, result or {}
+    if kind in EDIT_KINDS:  # a statement made through State.commit (or its undo): what it said
+        from .. import edits
+        return edits.describe_statement({"kind": kind, "payload": payload})
     conflict = result.get("conflict")
     if status == "conflict" and conflict:
         return {"code": f"summary.conflict.{conflict['kind']}", "values": {}}
@@ -252,11 +255,20 @@ def describe(kind: str, status: str, payload: dict | None, result: dict | None) 
 def _named_dets(payload: dict | None) -> list[int]:
     p = payload or {}
     found: list[int] = []
-    if "at" in p:
-        found.append(p["at"])
+    at = p.get("at")
+    if isinstance(at, list):  # an edit's cut: the points
+        found += at[:NAMED_DETS]
+    elif at is not None:
+        found.append(at)
+    if p.get("seen") and not isinstance(p.get("a"), dict):  # an edit's verdict / one_object: what was seen
+        found += list(p["seen"])[:NAMED_DETS]
     for key in ("a", "b", "dets"):
         v = p.get(key) or []
-        found += v[:NAMED_DETS // 2 if key in ("a", "b") else NAMED_DETS]
+        if isinstance(v, dict):  # a membership statement's side: the detections it saw
+            v = v.get("seen") or []
+        found += list(v)[:NAMED_DETS // 2 if key in ("a", "b") else NAMED_DETS]
+    if p.get("anchor") is not None:
+        found.append(p["anchor"])
     return [int(d) for d in dict.fromkeys(found)][:NAMED_DETS]
 
 
@@ -272,7 +284,12 @@ def entry(st, row: dict) -> dict:
     item = {"id": row["id"], "ts": row["ts"], "author": row["author"], "source": row["source"], "kind": row["kind"],
             "status": row["status"], "imported": row["source"] == "import:human", "human": is_human(row["source"]),
             "summary": describe(row["kind"], row["status"], p, row["result"]), "dets": dets, "target": target,
-            "undo": is_human(row["source"]) and row["status"] == "applied" and row["kind"] != "retract"}
+            "undo": is_human(row["source"]) and row["status"] == "applied" and row["kind"] != "retract"
+            and row.get("answer") is None,
+            # a statement made through State.commit is undone as its whole answer (POST edit/undo {answer})
+            "answer": row.get("answer"),
+            "undo_answer": row.get("answer") if row.get("answer") == row["id"] and row["kind"] != "undo"
+            and row["status"] in ("applied", "noop") and is_human(row["source"]) else None}
     if row["kind"] == "reject":
         item["reason"] = p.get("reason")
     if row["kind"] == "same" and p.get("force"):
@@ -352,10 +369,13 @@ def _touching(st, identity: int) -> list[int]:
             for eid in st._adj.get(t, ()):
                 found.add(st._edges[eid].evidence)
         tl_of = st.tracklet_of
-        for eid, (dets, _bit) in st._rejects.items():
+        for eid, held in st._rejects.items():  # (dets, bit, latest-wins) of every verdict / rejection in force
+            dets = held[0]
             if len(dets) and members.intersection(np.unique(tl_of[dets]).tolist()):
                 found.add(eid)
     found.discard(None)
+    from .. import edits  # statements that only saw it (one_object, a not_belong that changed nothing, ...)
+    found |= {r["id"] for r in edits.statements_about(st, members, include_superseded=False, limit=200, raw=True)}
     return sorted(found, reverse=True)
 
 
@@ -461,7 +481,8 @@ def strip(request: Request, dataset: str, tracklet: int, around: int | None = Qu
 @router.get("/log")
 def evidence_log(request: Request, dataset: str, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
                  author: str | None = Query(None, max_length=80),
-                 kind: str | None = Query(None, pattern="^(same|different|cut|reject|retract)$")) -> dict:
+                 kind: str | None = Query(None, pattern="^(same|different|cut|reject|retract|verdict|tracklet_cut|"
+                                                        "one_object|member|label|undo)$")) -> dict:
     st = _state(request, dataset)
     where, args = [], []
     if author:
