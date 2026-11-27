@@ -8,7 +8,9 @@ below (prompts). Errors are ``{code, values}``: 409 ``edit.stale`` (the page is 
 Edits
 * ``GET edit/catalogue`` -> ``edits.catalogue()``: the action set of every level (every page renders this one).
 * ``POST edit/preview`` request -> preview (nothing changes).
-* ``POST edit/commit`` request -> result (one answer), with the follow-up of detached groups.
+* ``POST edit/commit`` request -> result (one answer) at once; the follow-up of detached groups comes after
+  (``follow_up_pending``): ``GET edit/follow-up?answer=`` -> ``{answer, pending, groups, seconds}``, or in a later
+  commit's ``follow_ups_ready``.
 * ``POST edit/undo {answer}`` -> ``{answer (the undo's id), undid, result, restored, rejoined, machine_undone,
   version}``.
 * ``GET edit/overrides?author=&other_only=`` (admin) -> the supersessions, newest first (``State.overrides``).
@@ -63,6 +65,11 @@ def _user(request: Request) -> str:
     return request.state.user["name"]
 
 
+def _lang(request: Request) -> str:
+    """The reader's language (names in sentences: "Person 12" / "Persona 12")."""
+    return (request.state.user or {}).get("language") or "en"
+
+
 def _clean(values: dict) -> dict:
     return json.loads(json.dumps(values, default=lambda x: x.item() if hasattr(x, "item") else
                                  (sorted(x) if isinstance(x, (set, frozenset)) else str(x))))
@@ -112,20 +119,27 @@ def edit_catalogue(request: Request, dataset: str) -> dict:
 @router.post("/edit/preview")
 def edit_preview(request: Request, dataset: str, body: dict = Body(...)) -> dict:
     st = api_state._state(request, dataset)
-    return _guard(st, lambda: edits.preview(st, body, _user(request), _admin(request)))
+    return _guard(st, lambda: edits.preview(st, body, _user(request), _admin(request), _lang(request)))
 
 
 @router.post("/edit/commit")
 def edit_commit(request: Request, dataset: str, body: dict = Body(...)) -> dict:
     st = api_state._state(request, dataset)
-    return _guard(st, lambda: edits.commit(st, body, _user(request), _admin(request)), _reqs(body), _user(request),
-                  _admin(request))
+    return _guard(st, lambda: edits.commit(st, body, _user(request), _admin(request), _lang(request)), _reqs(body),
+                  _user(request), _admin(request))
 
 
 @router.post("/edit/undo")
 def edit_undo(request: Request, dataset: str, body: dict = Body(...)) -> dict:
     st = api_state._state(request, dataset)
-    return _guard(st, lambda: edits.undo(st, body.get("answer"), _user(request), _admin(request)))
+    return _guard(st, lambda: edits.undo(st, body.get("answer"), _user(request), _admin(request), _lang(request)))
+
+
+@router.get("/edit/follow-up")
+def edit_follow_up(request: Request, dataset: str, answer: int = Query(..., ge=1)) -> dict:
+    """The follow-up of an answer (computed after its commit): {answer, pending, groups, seconds}."""
+    st = api_state._state(request, dataset)
+    return _guard(st, lambda: edits.follow_up_of(st, answer, _admin(request)))
 
 
 @router.get("/edit/overrides")
@@ -205,7 +219,7 @@ def _dets(st, dets) -> list[dict]:
     return edits.dets_info(st, dets)
 
 
-def present_prompt(st, p: dict | None, admin: bool) -> dict | None:
+def present_prompt(st, p: dict | None, admin: bool, lang: str = "en", user: str | None = None) -> dict | None:
     """A prompt as a page shows it: every detection id with its camera and instant; ``details`` for an admin."""
     if p is None:
         return None
@@ -216,8 +230,11 @@ def present_prompt(st, p: dict | None, admin: bool) -> dict | None:
     focus = p.get("focus")
     if focus and focus.get("at") is not None:
         focus = dict(focus, at=_dets(st, [focus["at"]])[0] if _dets(st, [focus["at"]]) else None)
-    out = {"id": p["id"], "kind": p["kind"], "tool": p["tool"], "sentence": p["sentence"], "targets": t,
-           "focus": focus, "cause": p.get("cause")}
+    sentence = dict(p["sentence"], values=dict(p["sentence"]["values"]))
+    if sentence["values"].get("identity") is not None:
+        sentence["values"]["identity_name"] = edits.person_name(st, sentence["values"]["identity"], lang)
+    out = {"id": p["id"], "kind": p["kind"], "tool": p["tool"], "sentence": sentence, "targets": t,
+           "focus": focus, "cause": p.get("cause"), "said": questions.prompt_said(st, p["id"], user)}
     if admin:
         out["details"] = p.get("details")
     return out
@@ -229,8 +246,11 @@ def _next(request: Request, st) -> dict:
         return {"ready": False, "status": dict(eng.status), "prompt": None, "upcoming": None, "progress": None}
     admin = _admin(request)
     opts = questions.prompt_options(st, _user(request))
-    return {"ready": True, "status": dict(eng.status), "prompt": present_prompt(st, opts[0] if opts else None, admin),
-            "upcoming": present_prompt(st, opts[1] if len(opts) > 1 else None, admin), "progress": eng.progress()}
+    lang = _lang(request)
+    return {"ready": True, "status": dict(eng.status),
+            "prompt": present_prompt(st, opts[0] if opts else None, admin, lang, _user(request)),
+            "upcoming": present_prompt(st, opts[1] if len(opts) > 1 else None, admin, lang, _user(request)),
+            "progress": eng.progress()}
 
 
 @router.get("/prompt/next")

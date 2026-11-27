@@ -26,6 +26,10 @@ from .state import BAD_POSE, OUT, State
 
 
 # --------------------------------------------------------------------------- attach
+# Called between the candidates an attach measures: background callers (de2.edits' follow-up) set it to wait while
+# an answer is being applied (de2.edits.pause_for_answers); nothing by default.
+PAUSE = None
+
 
 def _tracklet_obs(state: State, tracklet: int):
     """The tracklet's usable detections: one per instant (time order), with t >= 0 and no flag."""
@@ -50,7 +54,7 @@ def _human_different(state: State, tracklet: int, own: int | None, other: int) -
 
 
 def _overlapping(state: State, g: Geometry, t0: int, t1: int) -> list[int]:
-    idx = _index(state, g)
+    idx = _index(state, g, geometry=False)  # time spans only: no identity's positions are triangulated for this
     with state.lock:  # the index's updates are applied under the State's lock
         sel = idx.valid & (idx.t0 <= t1) & (idx.t1 >= t0) & (idx.n_tracklets >= 2)
         return idx.ids[sel].tolist()
@@ -75,13 +79,15 @@ def _vote(g: Geometry, c: int, d: np.ndarray, joints: np.ndarray):
     return comparable, match
 
 
-def attach(state: State, tracklet: int, limit: int = 5, candidates=None) -> list[dict]:
+def attach(state: State, tracklet: int, limit: int = 5, candidates=None, exclude=()) -> list[dict]:
     """Identities whose projected 3D pose the tracklet's detections match:
     ``[{identity, score, n_compared, n_match, anchor: [tracklet det, identity det]}]``, best first (most matching
     instants, then score = n_match / n_compared). The tracklet's own identity is a candidate (measured without the
     tracklet) when it holds other tracklets. Excluded: identities with a detection in the tracklet's camera at
     TWO_POSES_MIN_INSTANTS instants or more that is not a double detection of the tracklet's, and identities with
-    an active human ``different`` to the tracklet."""
+    an active human ``different`` to the tracklet. ``exclude``: identities not to measure at all (de2.edits: the
+    group's own identity and those a person said it is not - measuring the own one triangulates the identity without
+    the tracklet, the slow part of an attach)."""
     g = Geometry.of(state)
     tracklet = int(tracklet)
     summary = state.tracklet_summary(tracklet)
@@ -94,8 +100,13 @@ def attach(state: State, tracklet: int, limit: int = 5, candidates=None) -> list
     t0, t1 = int(t[0]), int(t[-1])
     own = state.identity_of(tracklet)
     cands = _overlapping(state, g, t0, t1) if candidates is None else list(candidates)
+    skip = {int(x) for x in exclude}
     out = []
     for i in cands:
+        if int(i) in skip:
+            continue
+        if PAUSE is not None:
+            PAUSE()
         if i == own:
             rest = [x for x in state.tracklets_of(i) if x != tracklet]
             if not rest:
@@ -218,6 +229,7 @@ class _Index:
         self.st, self.g = state, g
         self._lock = threading.Lock()
         self._pending: set = set()
+        self._geo_pending: set = set()  # identities whose 3D summary is still to be read again (refresh)
         self._built = False
         self.vectors = _load_vectors(state)  # model -> (det, vec (k, D), cam, t)
         self._groups: dict = {}  # model -> (tracklet of each vector, order by tracklet, sorted tracklets)
@@ -294,13 +306,17 @@ class _Index:
             with self._lock:
                 self._pending |= {int(i) for i in ids}
 
-    def refresh(self) -> None:
+    def refresh(self, geometry: bool = True) -> None:
+        """Bring the index up to date with the operations since. ``geometry=False`` (propose.attach: it needs only
+        the identities' time spans) updates the spans now and leaves the 3D summaries of the identities touched -
+        the slow part: their positions triangulated again - for the next full refresh (propose.links)."""
         with self._lock:
             pending, built = set(self._pending), self._built
-        if built and not pending:
+            geo = set(self._geo_pending) if geometry else set()
+        if built and not pending and not geo:
             return
         # the Geometry summaries (positions) first, without any lock: the slow part on first use
-        for i in (pending if built else [r["id"] for r in self.st.identities()]):
+        for i in ((pending | geo) if built and geometry else [] if built else [r["id"] for r in self.st.identities()]):
             try:
                 self.g.summary(int(i))
             except KeyError:
@@ -323,18 +339,24 @@ class _Index:
             with self._lock:
                 pending, built = self._pending, self._built
                 self._pending, self._built = set(), True
+                if geometry or not built:
+                    pending |= self._geo_pending
+                    self._geo_pending = set()
+                else:
+                    self._geo_pending |= pending
             if not built:
                 self._alloc(0)
                 for m in self.vectors:
                     self.app[m], self._pooled_vec[m] = {}, {}
                 pending = {r["id"] for r in self.st.identities()}
-            self._update(pending, initial=not built)
+            self._update(pending, initial=not built, geometry=geometry or not built)
 
     def positions(self, identity: int, t0=None, t1=None):
         return self.g.positions(int(identity), t0, t1)
 
-    def _update(self, ids: set, initial: bool = False) -> None:
-        """Re-read the given identities (holding the State's lock)."""
+    def _update(self, ids: set, initial: bool = False, geometry: bool = True) -> None:
+        """Re-read the given identities (holding the State's lock); without ``geometry`` their first / last measured
+        positions are left as they were (refresh keeps them pending)."""
         st, g = self.st, self.g
         members = {}
         for i in sorted(ids):
@@ -349,6 +371,9 @@ class _Index:
             self.valid[k] = True
             self.t0[k], self.t1[k], self.n_clear[k], self.n_tracklets[k] = r["t0"], r["t1"], r["n_clear"], \
                 r["n_tracklets"]
+            members[i] = st.tracklets_of(i)
+            if not geometry:
+                continue
             self.first_t[k] = self.last_t[k] = -1
             self.first[k] = self.last[k] = np.nan
             if r["n_tracklets"] >= 2:  # one tracklet = one camera: never measured in 3D
@@ -356,7 +381,6 @@ class _Index:
                 if s["n_measured"]:
                     self.first_t[k], self.last_t[k] = s["t_first"], s["t_last"]
                     self.first[k], self.last[k] = s["first"], s["last"]
-            members[i] = st.tracklets_of(i)
         for model in self.vectors:
             self._appearance(model, ids, members, initial)
 
@@ -486,12 +510,12 @@ _indexes: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 _indexes_lock = threading.Lock()
 
 
-def _index(state: State, g: Geometry) -> _Index:
+def _index(state: State, g: Geometry, geometry: bool = True) -> _Index:
     with _indexes_lock:
         idx = _indexes.get(state)
         if idx is None or idx.g is not g:
             idx = _indexes[state] = _Index(state, g)
-    idx.refresh()
+    idx.refresh(geometry)
     return idx
 
 
@@ -705,7 +729,7 @@ class _Groups(_Index):
         for model in vectors:
             self._appearance(model, set(self.members), self.members, initial=True)
 
-    def refresh(self) -> None:
+    def refresh(self, geometry: bool = True) -> None:
         pass
 
     def positions(self, key: int, t0=None, t1=None):

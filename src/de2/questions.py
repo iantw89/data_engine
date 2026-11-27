@@ -118,19 +118,20 @@ def _geometry(st: State):
 
 
 def _links(st: State, identity: int) -> list[dict]:
-    with st.lock:
-        if _geometry(st) is None:
-            return []
-        from . import propose
-        return propose.links(st, identity, limit=2 * config.QUESTION_MAX_CANDIDATES)
+    # The proposers are called WITHOUT the state's lock: they take it themselves for their short consistent reads
+    # (propose._Index.refresh, propose.links' ranking) and triangulate outside it (the Geometry never holds its own
+    # lock while calling into the State), so a background refill never holds up an answer for seconds.
+    if _geometry(st) is None:
+        return []
+    from . import propose
+    return propose.links(st, identity, limit=2 * config.QUESTION_MAX_CANDIDATES)
 
 
 def _attach(st: State, tracklet: int) -> list[dict]:
-    with st.lock:
-        if _geometry(st) is None:
-            return []
-        from . import propose
-        return propose.attach(st, tracklet)
+    if _geometry(st) is None:
+        return []
+    from . import propose
+    return propose.attach(st, tracklet)
 
 
 def _auto_attach(st: State, tracklets, author: str) -> dict:
@@ -212,6 +213,9 @@ def _spread(st: State, dets: np.ndarray, k: int) -> list[int]:
     return out
 
 
+_STALE = threading.local()  # .ok: this thread takes the cached rankings as they are (prompt/next)
+
+
 class Engine:
     """Caches and warm-up of one State's questions. ``Engine.of(state)``."""
 
@@ -234,6 +238,7 @@ class Engine:
         self._memo: dict = {}
         self._dirty_links: set = set()
         self._dirty_attach: set = set()
+        self._same_memo: dict = {}           # (reference, candidates) -> same question: kept until one is touched
         self._load_asked()
         self._unsubscribe = st.subscribe(self._on_outcome)
 
@@ -308,9 +313,12 @@ class Engine:
                             self._dirty_links -= set(links)
                             self._dirty_attach -= set(attach)
                         return
+                    from .edits import pause_for_answers  # an answer being applied goes first
                     for i in todo:
+                        pause_for_answers()
                         self._links_of(i, stale_ok=False)
                     for tl in todo_attach:
+                        pause_for_answers()
                         self._attach_of(tl, stale_ok=False)
                     with self._lock:
                         self._dirty_links -= set(links) - set(todo)
@@ -338,6 +346,17 @@ class Engine:
         with self.st.lock, self._lock:  # the state's lock first (see the lock order above)
             self._version += 1
             self._memo = {}
+            if ch.get("reset") or ch.get("detections"):
+                self._same_memo.clear()
+            gone = touched | {int(x) for pair in ch.get("merged", ()) + ch.get("split", ()) for x in pair}
+            for key in [k for k, held in self._same_memo.items() if held[0] & gone]:
+                del self._same_memo[key]
+            pools = self.__dict__.get("_change_pool")
+            if pools is not None:
+                if ch.get("reset") or ch.get("detections"):
+                    pools.clear()
+                for i in gone:
+                    pools.pop(int(i), None)
             if not touched and not cut:
                 return
             for i in list(self._links):
@@ -380,8 +399,9 @@ class Engine:
         return out
 
     def _attach_of(self, tl: int, stale_ok: bool | None = None) -> list | None:
-        """Attach candidates of a lone tracklet; None when not known yet (only while a refill runs)."""
-        stale_ok = self._refilling() if stale_ok is None else stale_ok
+        """Attach candidates of a lone tracklet; None when not known yet (only while a refill runs, or for a
+        prompt: it never waits for one)."""
+        stale_ok = (self._refilling() or getattr(_STALE, "ok", False)) if stale_ok is None else stale_ok
         with self._lock:
             v = self._attach.get(tl)
             dirty = tl in self._dirty_attach
@@ -402,8 +422,8 @@ class Engine:
         return v
 
     def _links_of(self, identity: int, stale_ok: bool | None = None) -> list:
-        """propose.links of an identity ([] when not known yet, only while a refill runs)."""
-        stale_ok = self._refilling() if stale_ok is None else stale_ok
+        """propose.links of an identity ([] when not known yet, only while a refill runs, or for a prompt)."""
+        stale_ok = (self._refilling() or getattr(_STALE, "ok", False)) if stale_ok is None else stale_ok
         with self._lock:
             v = self._links.get(identity)
             dirty = identity in self._dirty_links
@@ -462,12 +482,17 @@ class Engine:
 
     def _set_aside_keys(self, user: str | None) -> set:
         """Question ids this user answered unsure or skipped (plus every answered object question)."""
-        keys = set()
+        latest: dict = {}  # (key, by) -> the latest row (old rows are updated in place, new ones appended)
         for r in self._rows():
             key = r["anchors"].get("key")
             if not key:
                 continue
-            if r["state"] in ("unsure", "skipped") and (user is None or r["by"] == user):
+            k = (key, r["by"])
+            if k not in latest or (r["ts"] or "", r["id"]) >= (latest[k]["ts"] or "", latest[k]["id"]):
+                latest[k] = r
+        keys = set()
+        for (key, by), r in latest.items():
+            if r["state"] in ("unsure", "skipped") and (user is None or by == user):
                 keys.add(key)
             elif r["state"] == "answered" and r["shape"] == "object":
                 keys.add(key)
@@ -695,7 +720,7 @@ class Engine:
         if sticky_ref is not None:
             cands = self.candidates(sticky_ref, user, excluded)
             if cands:
-                sticky = self._same(sticky_ref, cands)
+                sticky = self._same_cached(sticky_ref, cands)
         for r in self.st.identities(config.QUESTION_MIN_CLEAR):
             if len(found) >= config.QUESTION_REFERENCES:
                 break
@@ -705,8 +730,25 @@ class Engine:
                 continue
             cands = self.candidates(r["id"], user, excluded)
             if cands:
-                found.append(self._same(r["id"], cands))
+                found.append(self._same_cached(r["id"], cands))
         return found, sticky
+
+    def _same_cached(self, ref: int, cands: list[dict]) -> dict:
+        """_same, kept while neither the reference nor a candidate is touched by an operation (prompt/next does not
+        pick the crops of people untouched since the last call again: the slow part of a call)."""
+        key = (ref, tuple((c["kind"], c["identity"], c.get("tracklet"), round(float(c["p"]), 4)) for c in cands))
+        with self._lock:
+            held = self._same_memo.get(key)
+            version = self._version
+        if held is not None:
+            return held[1]
+        q = self._same(ref, cands)
+        with self._lock:
+            if self._version == version:
+                if len(self._same_memo) > 4096:
+                    self._same_memo.clear()
+                self._same_memo[key] = ({ref} | {c["identity"] for c in cands}, q)
+        return q
 
     def options(self, user: str | None) -> list[dict]:
         """Every open question considered now, the one to ask first first."""
@@ -1433,8 +1475,9 @@ def progress(state: State) -> dict:
 #   Work page asked about (an open ``cut.request``).
 # * ``person:<first>,<last>`` - the tracklet tool: is this a person (an unattached tracklet with no attach candidate)?
 # Leverage ordering, the sticky reference and the ``asked`` memory are the questions' (Engine). ``asked`` rows are
-# per ANSWER: every answer, not sure or skip writes NEW rows (anchors carry ``answer``: the answer id or a key unique to
-# that reply) and never updates an earlier one; ``anchors.key`` is the question id the Engine sets aside by
+# per ANSWER (State.asked_add, append only; State.asked_said reads them back): every answer, not sure, skip or undo
+# writes NEW rows and never updates an earlier one - the latest row per (key, user) says what holds; an undo appends
+# ``undone``. Prompt rows have anchors ``{key, prompt}``; ``anchors.key`` is the question id the Engine sets aside by
 # (``same:...`` for compare, ``object:...`` for person, the prompt id for change), so that the old Work page and the
 # prompts set aside the same things while both exist.
 PROMPT_KINDS = ("compare", "change", "person")
@@ -1477,6 +1520,7 @@ def _person_prompt(q: dict) -> dict:
 
 
 def _change_prompt(eng: Engine, tl: int, at: int, rank: dict, source: dict | None = None) -> dict:
+    from . import edits
     st = eng.st
     d = st.dets_of(tl)
     s = st.tracklet_summary(tl)
@@ -1487,9 +1531,11 @@ def _change_prompt(eng: Engine, tl: int, at: int, rank: dict, source: dict | Non
     settles = float(smaller) * (1.0 if source else min(1.0, score))
     seconds = config.QUESTION_SECONDS["cut"]
     return {"id": f"change:{int(d[0])},{int(d[-1])},{int(at)}", "kind": "change", "tool": "tracklet",
-            "sentence": {"code": "prompt.change", "values": {"camera": s["camera"], "t": int(st.det["t"][at])}},
+            "sentence": {"code": "prompt.change", "values": {"camera": s["camera"], "t": int(st.det["t"][at]),
+                                                             "time": _clock(int(st.det["t"][at]))}},
             "targets": {"tracklets": [tl], "identity": s["identity"], "seen": eng._strip(tl, at)},
-            "focus": {"tracklet": tl, "at": int(at), "index": index, "reasons": list(rank.get("reasons") or [])},
+            "focus": {"tracklet": tl, "at": int(at), "index": index,
+                      "reasons": edits.timed_reasons(rank.get("reasons") or [])},
             "cause": None, "leverage": round(settles / seconds, 3),
             "details": {"leverage": round(settles / seconds, 3), "settles": settles, "seconds": seconds,
                         "score": score, "tracklet": tl, "source": source or {}}}
@@ -1500,7 +1546,12 @@ def _change_options(eng: Engine, user, aside: set) -> list[dict]:
     from . import edits, suspects
     st = eng.st
     cache = eng.__dict__.setdefault("_change_rank", {})
-    answered = {r["anchors"].get("key") for r in eng._rows("change", ("answered",))}
+    latest: dict = {}
+    for r in eng._rows("change"):
+        k = r["anchors"].get("key")
+        if k not in latest or (r["ts"] or "", r["id"]) >= (latest[k]["ts"] or "", latest[k]["id"]):
+            latest[k] = r
+    answered = {k for k, r in latest.items() if r["state"] == "answered"}
     out, seen = [], set()
     with st.lock:
         for r in eng._rows("cut.request", ("open",)):  # asked for by a "someone else" flag of the old Work page
@@ -1513,17 +1564,23 @@ def _change_options(eng: Engine, user, aside: set) -> list[dict]:
                 seen.add(tl)
                 out.append(q)
         one = edits._one_object_tracklets(st)
+        pools = eng.__dict__.setdefault("_change_pool", {})  # identity -> its long tracklets (dropped when touched)
         pool = []
         for r in st.identities(config.QUESTION_MIN_CLEAR)[:config.PROMPT_CHANGE_IDENTITIES]:
-            for tl in st.tracklets_of(r["id"]):
-                s = st.tracklet_summary(tl)
-                if s["n"] >= config.PROMPT_CHANGE_MIN_DETS and tl not in one and tl not in seen:
-                    pool.append((s["n_clear"], tl))
+            mine = pools.get(r["id"])
+            if mine is None:
+                mine = []
+                for tl in st.tracklets_of(r["id"]):
+                    s = st.tracklet_summary(tl)
+                    if s["n"] >= config.PROMPT_CHANGE_MIN_DETS:
+                        d = st.dets_of(tl)
+                        mine.append((s["n_clear"], tl, (tl, int(d[0]), int(d[-1]), len(d))))
+                pools[r["id"]] = mine
+            pool += [x for x in mine if x[1] not in one and x[1] not in seen]
         pool.sort(key=lambda x: (-x[0], x[1]))
         budget = config.PROMPT_CHANGE_SCAN
-        for _n, tl in pool:
-            d = st.dets_of(tl)
-            key = (tl, int(d[0]), int(d[-1]), len(d))
+        made = eng.__dict__.setdefault("_change_made", {})  # (tracklet key, at) -> the prompt
+        for _n, tl, key in pool:
             rank = cache.get(key)
             if rank is None:
                 if budget <= 0:
@@ -1535,10 +1592,12 @@ def _change_options(eng: Engine, user, aside: set) -> list[dict]:
                     log.exception("switch_rank failed for tracklet %s", tl)
                     rank = {"reasons": [], "at": None, "score": 0.0}
                 cache[key] = rank
-            if not rank["reasons"] or rank["at"] is None or rank["at"] <= 0 or rank["at"] >= len(d) \
+            if not rank["reasons"] or rank["at"] is None or rank["at"] <= 0 or rank["at"] >= key[3] \
                     or float(rank.get("score") or 0.0) < config.PROMPT_CHANGE_MIN_SCORE:
                 continue
-            q = _change_prompt(eng, tl, int(d[rank["at"]]), rank)
+            q = made.get((key, rank["at"]))
+            if q is None:
+                q = made[(key, rank["at"])] = _change_prompt(eng, tl, int(st.dets_of(tl)[rank["at"]]), rank)
             if q["id"] not in aside and q["id"] not in answered:
                 out.append(q)
     return out
@@ -1548,6 +1607,18 @@ def prompt_options(state: State, user: str | None) -> list[dict]:
     """Every prompt considered now, the one to put first first (leverage; the sticky reference kept first)."""
     eng = Engine.of(state)
     t0 = time.perf_counter()
+    with eng._lock:
+        dirty = bool(eng._dirty_links or eng._dirty_attach)
+    if dirty:  # what an answer made stale is ranked again in the background; this call uses what is known
+        eng._refill()
+    _STALE.ok = True
+    try:
+        return _prompt_options(eng, user, t0)
+    finally:
+        _STALE.ok = False
+
+
+def _prompt_options(eng: Engine, user, t0) -> list[dict]:
     aside = eng._set_aside_keys(user)
     sticky_det = eng._sticky.get(user) if user is not None else None
     sticky_ref = eng._ident(sticky_det) if sticky_det is not None else None
@@ -1600,8 +1671,30 @@ def prompt_cause(state: State, prompt_id: str) -> int | None:
     return None
 
 
-def _new_rows(eng: Engine, shape: str, anchors: dict, state_: str, user, evidence=None) -> list[int]:
-    return [eng._record(shape, anchors, state_, user, evidence)["id"]]
+def _new_rows(eng: Engine, shape: str, anchors: dict, state_: str, user, answer=None, evidence=None) -> list[int]:
+    """One NEW asked row (State.asked_add: append only, per answer; never an update of an earlier one), also added
+    to the Engine's memory so that the questions and prompts see it at once."""
+    st = eng.st
+    ts = _now()
+    rid = st.asked_add(shape, anchors, state_, user, answer=answer, evidence=evidence, ts=ts)
+    with eng._lock:
+        eng._asked.append({"id": rid, "shape": shape, "anchors": anchors, "state": state_, "by": user, "ts": ts,
+                           "evidence": evidence or {}, "answer": answer})
+    return [rid]
+
+
+def _prompt_anchors(prompt_id: str) -> dict:
+    return {"key": _prompt_key(prompt_id), "prompt": prompt_id}
+
+
+def prompt_said(state: State, prompt_id: str, user: str | None, limit: int = 3) -> list[dict]:
+    """What this user said about this prompt before, newest first: [{state, ts, answer}] (State.asked_said)."""
+    try:
+        anchors = _prompt_anchors(prompt_id)
+    except BadAnswer:
+        return []
+    return [{"state": r["state"], "ts": r["ts"], "answer": r.get("answer")}
+            for r in state.asked_said(anchors, by=user, limit=limit)]
 
 
 def prompt_answered(state: State, prompt_id: str, user: str, answer_id: int) -> list[int]:
@@ -1612,9 +1705,8 @@ def prompt_answered(state: State, prompt_id: str, user: str, answer_id: int) -> 
     except BadAnswer:
         return []
     with state.lock:
-        ids = _new_rows(eng, _PROMPT_SHAPE[kind], {"key": _prompt_key(prompt_id), "prompt": prompt_id,
-                                                   "answer": int(answer_id)}, "answered", user,
-                        {"answer": int(answer_id)})
+        ids = _new_rows(eng, _PROMPT_SHAPE[kind], _prompt_anchors(prompt_id), "answered", user,
+                        answer=int(answer_id), evidence={"answer": int(answer_id)})
         if kind == "compare":
             try:
                 first = _ints(rest.split(";")[0])[0]
@@ -1638,7 +1730,6 @@ def prompt_unsure(state: State, prompt_id: str, user: str, candidates=None) -> l
     never evidence. Stale / BadAnswer as resolve_prompt."""
     eng = Engine.of(state)
     p = resolve_prompt(state, prompt_id)
-    key = uuid.uuid4().hex[:12]
     ids = []
     with state.lock:
         if p["kind"] == "compare":
@@ -1646,12 +1737,11 @@ def prompt_unsure(state: State, prompt_id: str, user: str, candidates=None) -> l
             wanted = None if candidates is None else {int(n) for n in candidates}
             for c in p["targets"]["candidates"]:
                 if wanted is None or c["n"] in wanted:
-                    ids += _new_rows(eng, "same.pair", {"a": ref, "b": c["seen"], "answer": key}, "unsure", user)
+                    ids += _new_rows(eng, "same.pair", {"a": ref, "b": c["seen"]}, "unsure", user)
             if wanted is not None and not ids:
                 raise BadAnswer("candidates")
         if candidates is None:
-            ids += _new_rows(eng, _PROMPT_SHAPE[p["kind"]], {"key": _prompt_key(prompt_id), "prompt": prompt_id,
-                                                             "answer": key}, "unsure", user)
+            ids += _new_rows(eng, _PROMPT_SHAPE[p["kind"]], _prompt_anchors(prompt_id), "unsure", user)
     return ids
 
 
@@ -1659,16 +1749,13 @@ def prompt_skip(state: State, prompt_id: str, user: str) -> list[int]:
     """Set a prompt aside for this user (new asked rows; a compare's reference stops being sticky)."""
     eng = Engine.of(state)
     p = resolve_prompt(state, prompt_id)
-    key = uuid.uuid4().hex[:12]
     ids = []
     with state.lock:
         if p["kind"] == "compare":
             for c in p["targets"]["candidates"]:
-                ids += _new_rows(eng, "same.pair", {"a": p["targets"]["seen"], "b": c["seen"], "answer": key},
-                                 "skipped", user)
+                ids += _new_rows(eng, "same.pair", {"a": p["targets"]["seen"], "b": c["seen"]}, "skipped", user)
             eng._sticky.pop(user, None)
-        ids += _new_rows(eng, _PROMPT_SHAPE[p["kind"]], {"key": _prompt_key(prompt_id), "prompt": prompt_id,
-                                                         "answer": key}, "skipped", user)
+        ids += _new_rows(eng, _PROMPT_SHAPE[p["kind"]], _prompt_anchors(prompt_id), "skipped", user)
     return ids
 
 
@@ -1676,12 +1763,11 @@ def record_unsure(state: State, user: str, prompt_id: str | None, request: dict)
     """A not-sure request of the edit tools (de2.edits): with another identity a ``same.pair`` row (the pair is not
     offered to this user again), else the whole prompt (when one is named) or an ``edit.unsure`` row."""
     eng = Engine.of(state)
-    key = uuid.uuid4().hex[:12]
     other = request.get("other") or {}
     with state.lock:
         if other.get("seen") and request.get("seen"):
-            return _new_rows(eng, "same.pair", {"a": list(request["seen"]), "b": list(other["seen"]),
-                                                "answer": key}, "unsure", user)
+            return _new_rows(eng, "same.pair", {"a": list(request["seen"]), "b": list(other["seen"])}, "unsure",
+                             user)
     if prompt_id:
         try:
             return prompt_unsure(state, prompt_id, user)
@@ -1689,14 +1775,15 @@ def record_unsure(state: State, user: str, prompt_id: str | None, request: dict)
             pass
     with state.lock:
         return _new_rows(eng, "edit.unsure", {"level": request["level"], "targets": list(request["targets"]),
-                                              "seen": list(request.get("seen") or []), "answer": key},
-                         "unsure", user)
+                                              "seen": list(request.get("seen") or [])}, "unsure", user)
 
 
 def answer_undone(state: State, answer_id: int) -> None:
-    """The answer was undone: the asked rows it wrote are marked ``undone`` (its prompt can come again)."""
+    """The answer was undone: a NEW row ``undone`` follows each row it wrote (the latest row of a prompt says what
+    holds for it: its prompt can come again)."""
     eng = Engine.of(state)
     with state.lock:
         for r in eng._rows(states=("answered",)):
-            if r["anchors"].get("answer") == int(answer_id):
-                eng._set_state(r, "undone")
+            if (r.get("answer") or (r.get("evidence") or {}).get("answer")) == int(answer_id):
+                _new_rows(eng, r["shape"], r["anchors"], "undone", r["by"], answer=int(answer_id),
+                          evidence={"answer": int(answer_id), "undone": True})

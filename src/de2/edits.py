@@ -47,15 +47,22 @@ tracklets[(i+1) % n]; the last one is the closing ``different``),
 ``{kind: 'geometry', check, sentence, t, camera, dets: [{det, camera, t}], gives_way}``,
 ``{kind: 'other_author', evidence, author}``, ``{kind: 'flipped', times}``.
 
-Commit (``commit(state, request, user, admin=False)``): ``{answer (id for Undo; null for not sure only), statements,
-superseded: [{evidence, author, ts, statement}], result: {code, values}, effect, follow_up: [group], asked: [asked
-row ids], version, prompt}``; group = ``{group (its identity), tracklets: [{id, camera, t0, t1, n, thumbs}], from,
-t0, t1, suggestion: null | {identity, label, thumbs}, why: {code, values}, alternatives: [{identity, label, thumbs,
-why}], auto}``. Suggestions come from ``propose.attach`` summed over the group's tracklets (groups with 3D overlap),
-else ``propose.links`` (``config.EDIT_LINK_MIN_P``). The machine commits only where ``propose.decisive`` holds, per
-group, as one ``add_machine_edges('attach', ..., no_bridge=True, follows=answer)`` (``auto: true``);
+Commit (``commit(state, request, user, admin=False, lang='en')``) returns as soon as the State commit is done:
+``{answer (id for Undo; null for not sure only), statements, superseded: [{evidence, author, ts, statement}], result:
+{code, values}, effect, follow_up: [group], follow_up_pending, follow_ups_ready: [{answer, pending, groups,
+seconds}] (earlier answers' follow-ups finished since, each delivered once), asked: [asked row ids], version,
+prompt}``; group = ``{group (its identity), tracklets: [{id, camera, t0, t1, n, thumbs}], from, t0, t1, pending,
+suggestion: null | {identity, label, thumbs}, why: {code, values}, alternatives: [{identity, label, thumbs, why}],
+auto}``. While ``pending`` the suggestion is computed in the background (``FollowUps``); ``GET edit/follow-up?answer=``
+(``follow_up_of``) gives it. Suggestions come from ``propose.attach`` summed over the group's
+``config.EDIT_GROUP_ATTACH_TRACKLETS`` largest tracklets (groups with 3D overlap), else ``propose.links``
+(``config.EDIT_LINK_MIN_P``). The machine commits only where ``propose.decisive`` holds, per group, as one
+``add_machine_edges('attach', ..., no_bridge=True, follows=answer)`` (``auto: true``) after a guard (FollowUps);
 otherwise the page confirms or changes the suggestion with an ordinary ``belongs`` request (``cause`` = this answer).
 Groups made of the targets of ``belongs`` with ``new`` are left alone (the person chose).
+Sentences name people as ``identity_name`` / ``target_name`` ("Ana (Person 12)", in ``lang``) beside the ids, and
+instants as ``time`` (m:ss.s) beside ``t``. A preview of a ``belong`` always has the geometric check (built on
+demand, ``_checks_ready``), or says ``edit.note.no_geometry`` when the recording has no 3D.
 
 Undo (``undo(state, answer, user, admin=False)``): ``State.undo``, which withdraws the machine attaches made as this
 answer's follow-up in the same transaction, and refuses (``edit.undo_blocked``, why ``answered_after``) while a later
@@ -74,8 +81,12 @@ usable detections), ``statements_about`` (earlier human statements whose seen de
 from __future__ import annotations
 
 import logging
+import queue
+import threading
+import time
 import uuid
-from collections import defaultdict
+import weakref
+from collections import OrderedDict, defaultdict, deque
 
 import numpy as np
 
@@ -695,10 +706,58 @@ def _split_report(st, info, plan) -> dict | None:
     return {"tracklet": info["tracklet"], "camera": info["camera"], "parts": parts, "why": why}
 
 
+_PERSON: dict = {}
+
+
+def person_name(st, identity, lang: str = "en", label=None) -> str:
+    """How a sentence names a person: "Ana (Person 12)" when it has a label, else "Person 12" (i18n key
+    ``identity.person`` in the reader's language)."""
+    if not _PERSON:
+        import json as _json
+        from pathlib import Path
+        cat = _json.loads((Path(__file__).parent / "web" / "static" / "i18n.json").read_text(encoding="utf-8"))
+        _PERSON.update(cat.get("identity.person") or {"en": "Person {n}"})
+    plain = (_PERSON.get(lang) or _PERSON["en"]).replace("{n}", str(identity))
+    if label is None and identity is not None and st.has_identity(identity):
+        label = st.identity_summary(int(identity))["label"]
+    return f"{label} ({plain})" if label else plain
+
+
+def clock(t) -> str:
+    """A sync instant as m:ss.s of the recording ('-' for none)."""
+    from .questions import _clock
+    return _clock(int(t)) if t is not None else "-"
+
+
+def _named(st, s: dict, lang: str, labels: dict) -> dict:
+    """A sentence with the people it names spelled out (``identity_name``, ``target_name``) and its instant as a
+    time (``time``): the ids stay in the values."""
+    v = dict(s["values"])
+    for k in ("identity", "target"):
+        if v.get(k) is not None:
+            v[f"{k}_name"] = person_name(st, v[k], lang, labels.get(v[k]))
+    if v.get("t") is not None and "time" not in v:
+        v["time"] = clock(v["t"])
+    return {"code": s["code"], "values": v}
+
+
+def _labels(st, reqs) -> dict:
+    """The labels of the people a request names, as they are now (a result names them as they were asked)."""
+    labels = {}
+    for r in reqs:
+        for i in [r.get("identity"), *(r["targets"] if r["level"] == "identity" else []),
+                  (r.get("other") or {}).get("identity")]:
+            if i is not None and i not in labels and st.has_identity(i):
+                labels[i] = st.identity_summary(int(i))["label"]
+    return labels
+
+
 def present(st, plan: dict | None, reqs: list[dict], user: str, admin: bool = False, done: bool = False,
-            split: dict | None = None, unsure=()) -> dict:
+            split: dict | None = None, unsure=(), lang: str = "en", labels: dict | None = None) -> dict:
     """What a page shows of a plan (see the module docstring)."""
     sentence, parts = _sentence(st, reqs, plan, done)
+    labels = _labels(st, reqs) if labels is None else labels
+    sentence, parts = _named(st, sentence, lang, labels), [_named(st, p, lang, labels) for p in parts]
     plan = plan or {}
     eff = plan.get("effect") or {}
     against = []
@@ -736,6 +795,34 @@ def present(st, plan: dict | None, reqs: list[dict], user: str, admin: bool = Fa
 
 
 # --------------------------------------------------------------------------- preview / commit / undo
+# An answer feels immediate only if the background work (the follow-up, the questions' refill) does not compete for
+# the interpreter while it is being applied: they call pause_for_answers() between their steps (propose.PAUSE inside
+# an attach), which waits while a preview, commit or undo is running.
+_busy = [0]
+_busy_lock = threading.Lock()
+_idle = threading.Event()
+_idle.set()
+
+
+class _Answering:
+    def __enter__(self):
+        with _busy_lock:
+            _busy[0] += 1
+            _idle.clear()
+
+    def __exit__(self, *exc):
+        with _busy_lock:
+            _busy[0] -= 1
+            if not _busy[0]:
+                _idle.set()
+
+
+def pause_for_answers(limit: float = 1.0) -> None:
+    """Background work: wait (at most `limit` s) while an answer is being previewed, committed or undone."""
+    if not _idle.is_set():
+        _idle.wait(limit)
+
+
 def _context(st, top) -> dict:
     ctx = {"via": "edit"}
     cause = top["cause"]
@@ -757,17 +844,35 @@ def _single_split(st, reqs, acts) -> dict | None:
     return None
 
 
-def preview(st: State, body, user: str, admin: bool = False) -> dict:
+def _checks_ready(st, acts) -> bool:
+    """The geometric checks answer every belong, never silently missing: the check is registered here, and the
+    Geometry is built when it is not yet (1.3 s once on felix; the warm-up at server start normally did it). A check
+    then answers from the cached positions plus a torso-only triangulation bounded to the two objects' common
+    instants (felix, cold, 30 pairs of the 12 largest people: median 6 ms, max 287 ms). False when the recording has
+    no geometry at all (no calibration): the preview says so (``edit.note.no_geometry``)."""
+    if not any(a.get("action") == "belong" for a in acts):
+        return True
+    from . import geometry3d
+    geometry3d.register()
+    with st.lock:
+        return geometry3d.Geometry.maybe(st) is not None
+
+
+def preview(st: State, body, user: str, admin: bool = False, lang: str = "en") -> dict:
     """What the request would do (nothing changes). EditError / Stale for an invalid or stale request."""
     reqs, top = parse(body)
-    with st.lock:
+    with _Answering(), st.lock:
         acts, unsure = translate(st, reqs)
         plan = None
         split = None
+        ready = _checks_ready(st, acts)
         if acts:
             split = _single_split(st, reqs, acts)
             plan = st.preview(acts, user, give_way=top["give_way"] or None, context=_context(st, top))
-        return present(st, plan, reqs, user, admin, split=split, unsure=unsure)
+        out = present(st, plan, reqs, user, admin, split=split, unsure=unsure, lang=lang)
+        if not ready:
+            out["notes"].append({"code": "edit.note.no_geometry", "values": {}})
+        return out
 
 
 def _verdicts_only(reqs) -> bool:
@@ -785,40 +890,73 @@ def _excluded_groups(st, reqs) -> set:
     return out
 
 
-def commit(st: State, body, user: str, admin: bool = False) -> dict:
-    """Apply the request as ONE answer, then the follow-up. Raises EditError / Stale / NeedsAccept / NeedsChoice."""
+def commit(st: State, body, user: str, admin: bool = False, lang: str = "en") -> dict:
+    """Apply the request as ONE answer and return at once; the follow-up of the groups it detached is computed
+    afterwards (FollowUps: ``follow_up_pending``, ``GET edit/follow-up``). Raises EditError / Stale / NeedsAccept /
+    NeedsChoice."""
     reqs, top = parse(body)
     from . import questions
-    with st.lock:
+    ms = {"start": time.perf_counter()}
+    with _Answering(), st.lock:
+        ms["locked"] = time.perf_counter()
         acts, unsure = translate(st, reqs)
         exclude = _excluded_groups(st, reqs)
         answer = None
         result_plan = None
+        _checks_ready(st, acts)
+        labels = _labels(st, reqs)
         if acts:
             accept = True if _verdicts_only(reqs) else top["accept"]
             answer = st.commit(acts, user, accept=accept, give_way=top["give_way"] or None,
                                context=_context(st, top))
             result_plan = answer.plan
+        ms["committed"] = time.perf_counter()
         asked = []
         for r in unsure:
             asked += questions.record_unsure(st, user, top["prompt"], r)
         if answer is not None and top["prompt"]:
             asked += questions.prompt_answered(st, top["prompt"], user, answer.answer)
-        follow = follow_up(st, answer, admin, exclude) if answer is not None else []
-        out = present(st, result_plan, reqs, user, admin, done=True, unsure=unsure)
+        groups = detached_groups(st, answer, exclude) if answer is not None else []
+        out = present(st, result_plan, reqs, user, admin, done=True, unsure=unsure, lang=lang, labels=labels)
         superseded = []
         for s in (answer.superseded if answer else []):
             row = st.evidence(int(s)) or {}
             superseded.append({"evidence": int(s), "author": row.get("author"), "ts": row.get("ts"),
                                "statement": row.get("kind")})
+        items = [_blank_item(st, g) for g in groups]
         reply = {"answer": answer.answer if answer else None, "statements": list(answer.statements) if answer else [],
                  "superseded": superseded, "result": out["sentence"], "parts": out["parts"],
-                 "effect": out["effect"], "machine": out["machine"], "follow_up": follow, "asked": asked,
-                 "notes": out["notes"], "version": _version(st), "prompt": top["prompt"]}
+                 "effect": out["effect"], "machine": out["machine"], "follow_up": [], "follow_up_pending": False,
+                 "asked": asked, "notes": out["notes"], "version": _version(st), "prompt": top["prompt"]}
         if admin:
             reply["details"] = out.get("details")
+    fu = FollowUps.of(st)
+    if answer is not None:  # outside the state's lock: a background thread computes, inline mode computes here
+        fu.submit(answer.answer, user, groups, items)
+        done = fu.get(answer.answer, admin)
+        reply["follow_up"], reply["follow_up_pending"] = done["groups"], done["pending"]
+        if not done["pending"]:
+            reply["version"] = _version(st)
+    reply["follow_ups_ready"] = fu.ready_for(user, admin, skip={reply["answer"]})
     _refill(st)
+    if admin:  # where the time went (ms): waiting for the lock, the State commit, the rest
+        t, s = time.perf_counter(), ms["start"]
+        reply.setdefault("details", {})["ms"] = {
+            "lock": round(1000 * (ms["locked"] - s), 1),
+            "state": round(1000 * (ms.get("committed", ms["locked"]) - ms["locked"]), 1),
+            "total": round(1000 * (t - s), 1)}
     return reply
+
+
+def follow_up_of(st: State, answer_id, admin: bool = False) -> dict:
+    """The follow-up of an answer: {answer, pending, groups, seconds}; an answer this process has no follow-up for
+    (made before a restart, or nothing detached) has none: pending false, no groups."""
+    answer_id = _opt_int(answer_id, "answer")
+    row = st.evidence(answer_id) if answer_id is not None else None
+    if row is None or row.get("answer") != answer_id:
+        raise EditError("edit.unknown_answer", answer=answer_id)
+    got = FollowUps.of(st).get(answer_id, admin)
+    return got or {"answer": answer_id, "pending": False, "groups": [], "seconds": None}
 
 
 def _refill(st) -> None:
@@ -828,16 +966,17 @@ def _refill(st) -> None:
         eng._refill()
 
 
-def undo(st: State, answer_id, user: str, admin: bool = False) -> dict:
+def undo(st: State, answer_id, user: str, admin: bool = False, lang: str = "en") -> dict:
     """Undo one answer (and the machine attaches of its follow-up, State.undo takes them along) in one step."""
     answer_id = _opt_int(answer_id, "answer")
-    with st.lock:
+    with _Answering(), st.lock:
         row = st.evidence(answer_id) if answer_id is not None else None
         if row is None or row.get("answer") != answer_id:
             raise EditError("edit.unknown_answer", answer=answer_id)
         if not admin and row["author"] != user:
             raise EditError("edit.not_yours", answer=answer_id, author=row["author"])
         a = st.undo(answer_id, user, context={"via": "edit"})
+        FollowUps.of(st).cancel(answer_id)  # still computing: it is dropped (the guard would drop it too)
         from . import questions
         questions.answer_undone(st, answer_id)
         extra = (a.outcomes[0].changes if a.outcomes else {}) or {}
@@ -862,10 +1001,10 @@ def _geometry(st):
         return Geometry._by_state.get(st)
 
 
-def _attach(st, tracklet: int) -> list[dict]:
-    """propose.attach of one tracklet, every candidate (seam)."""
+def _attach(st, tracklet: int, exclude=()) -> list[dict]:
+    """propose.attach of one tracklet, every candidate but those in `exclude` (seam)."""
     from . import propose
-    return propose.attach(st, int(tracklet), limit=0)
+    return propose.attach(st, int(tracklet), limit=0, exclude=exclude)
 
 
 def _links(st, identity: int) -> list[dict]:
@@ -882,14 +1021,18 @@ def _said_apart(st, a: int, b: int) -> bool:
 
 
 def group_candidates(st, group: dict) -> list[dict]:
-    """Attach candidates of a group: propose.attach summed over its tracklets (an identity a person said it is not is
-    left out): [{identity, score, n_compared, n_match, n_overlap, anchor}], best first."""
+    """Attach candidates of a group: propose.attach summed over its config.EDIT_GROUP_ATTACH_TRACKLETS largest
+    tracklets, never measuring the group's own identity or one a person said it is not (left out):
+    [{identity, score, n_compared, n_match, n_overlap, anchor}], best first."""
     me = int(group["identity"])
+    apart = {int(x) for x in group.get("from") or [] if _said_apart(st, me, x)}
+    ranked = sorted(group["tracklets"], key=lambda t: (-st.tracklet_summary(t)["n_clear"], t))
     agg: dict = {}
-    for tl in group["tracklets"]:
-        for c in _attach(st, tl):
+    for tl in ranked[:config.EDIT_GROUP_ATTACH_TRACKLETS]:
+        pause_for_answers()
+        for c in _attach(st, tl, {me} | apart):
             z = int(c["identity"])
-            if z == me:
+            if z == me or z in apart:
                 continue
             a = agg.setdefault(z, {"identity": z, "n_compared": 0, "n_match": 0, "n_overlap": 0, "anchor": None,
                                    "_best": -1})
@@ -909,87 +1052,283 @@ def group_candidates(st, group: dict) -> list[dict]:
     return out
 
 
-def follow_up(st, answer, admin: bool = False, exclude=()) -> list[dict]:
-    """Per detached group its suggested assignment; the machine commits the decisive ones (see the module
-    docstring)."""
-    from . import propose
-    groups = []
+def detached_groups(st, answer, exclude=()) -> list[dict]:
+    """The groups an answer detached that the follow-up looks after: [{identity, tracklets, from}] (under the lock)."""
+    out = []
     with st.lock:
         for g in answer.detached or []:
             if not st.has_identity(g["identity"]) or set(g["tracklets"]) & set(exclude):
                 continue
-            groups.append({"identity": int(g["identity"]), "tracklets": sorted(int(t) for t in g["tracklets"]
-                                                                                if st.has_tracklet(t)),
-                           "from": [int(x) for x in g.get("from") or []]})
+            out.append({"identity": int(g["identity"]),
+                        "tracklets": sorted(int(t) for t in g["tracklets"] if st.has_tracklet(t)),
+                        "from": [int(x) for x in g.get("from") or []]})
+    return out
+
+
+def _blank_item(st, g) -> dict:
+    """What the page shows of a group at once: its tracklets, the suggestion still pending."""
+    briefs = [_tracklet_brief(st, t, config.EDIT_GROUP_THUMBS) for t in g["tracklets"]]
+    times = [b for b in briefs if b["t0"] >= 0]
+    return {"group": g["identity"], "tracklets": briefs, "from": g["from"],
+            "t0": min((b["t0"] for b in times), default=-1), "t1": max((b["t1"] for b in times), default=-1),
+            "suggestion": None, "why": {"code": "edit.why.pending", "values": {}}, "alternatives": [], "auto": False,
+            "pending": True}
+
+
+def _suggest(st, g, item) -> tuple | None:
+    """Fill a group's suggestion (WITHOUT the state's lock: the proposers take it for their short reads and
+    triangulate outside it). Returns the decisive attach edge (a, b, score) or None."""
+    from . import propose
+    item.update(pending=False, suggestion=None, alternatives=[], auto=False)
+    details: dict = {}
+    item["details"] = details
+    if _geometry(st) is None:
+        item["why"] = {"code": "edit.why.not_ready", "values": {}}
+        return None
+    item["why"] = {"code": "edit.why.none", "values": {}}
+    try:
+        cands = group_candidates(st, g)
+    except Exception:  # a proposer failing never fails the answer, which is already committed
+        log.exception("attach failed for group %s", g["identity"])
+        cands = []
+    details["attach"] = cands
+    if cands:
+        best = cands[0]
+        item["suggestion"] = _person_brief(st, best["identity"])
+        item["why"] = {"code": "edit.why.attach", "values": {"instants": best["n_match"], "of": best["n_compared"]}}
+        for c in cands[1:1 + config.EDIT_ALTERNATIVES]:
+            alt = _person_brief(st, c["identity"])
+            if alt:
+                alt["why"] = {"code": "edit.why.attach", "values": {"instants": c["n_match"], "of": c["n_compared"]}}
+                item["alternatives"].append(alt)
+        if propose.decisive(cands) and best["anchor"]:
+            return int(best["anchor"][0]), int(best["anchor"][1]), float(best["score"])
+        return None
+    try:
+        found = [x for x in _links(st, g["identity"]) if not _said_apart(st, g["identity"], x["identity"])]
+    except Exception:
+        log.exception("links failed for group %s", g["identity"])
+        found = []
+    details["links"] = found
+    for x in [x for x in found if (x.get("p") or 0) >= config.EDIT_LINK_MIN_P][:1 + config.EDIT_ALTERNATIVES]:
+        why = x.get("why") or {}
+        values = {k: why[k] for k in ("gap_s", "distance_m") if why.get(k) is not None}
+        code = "edit.why.link_same_time" if why.get("same_time") else \
+            "edit.why.link" if "distance_m" in values else "edit.why.link_gap"
+        brief = _person_brief(st, x["identity"])
+        if brief is None:
+            continue
+        if item["suggestion"] is None:
+            item["suggestion"], item["why"] = brief, {"code": code, "values": values}
+        else:
+            brief["why"] = {"code": code, "values": values}
+            item["alternatives"].append(brief)
+    return None
+
+
+def _public(item: dict, admin: bool) -> dict:
+    out = {k: v for k, v in item.items() if k != "details"}
+    if admin and "details" in item:
+        out["details"] = item["details"]
+    return out
+
+
+class FollowUps:
+    """The follow-up of the answers of one State, computed AFTER the commit (``commit`` returns at once with the
+    groups and ``pending``): one background thread per recording takes the answers in order. Before the machine's
+    decisive attach is committed (``add_machine_edges('attach', ..., follows=answer)``, so that undo takes it) the
+    guard checks, under the state's lock, that the answer is in force, that each group is still exactly what it was
+    and that no operation since the computation began touched the group or the identities suggested; a group that
+    changed is dropped (``why: edit.why.changed``), one whose surroundings changed is computed again (at most
+    ``config.EDIT_FOLLOWUP_RETRIES`` times, then shown without the machine's attach). ``FollowUps.background =
+    False`` computes inline (tests)."""
+
+    background = True
+    _by_state: "weakref.WeakKeyDictionary" = None  # set below
+    _lock_of = threading.Lock()
+
+    def __init__(self, st: State):
+        self.st = st
+        self._lock = threading.Lock()
+        self._results: "OrderedDict[int, dict]" = OrderedDict()
+        self._log: deque = deque(maxlen=4096)  # (evidence id, identities touched) of the outcomes
+        self._queue: "queue.Queue" = queue.Queue()
+        self._thread: threading.Thread | None = None
+        self.timings: deque = deque(maxlen=2000)  # seconds from commit to suggestion
+        self._unsubscribe = st.subscribe(self._on_outcome)
+
+    @classmethod
+    def of(cls, st: State) -> "FollowUps":
+        with cls._lock_of:
+            f = cls._by_state.get(st)
+            if f is None:
+                f = cls._by_state[st] = cls(st)
+            return f
+
+    def _on_outcome(self, outcome) -> None:
+        ch = outcome.changes or {}
+        ids = set(ch.get("identities", ())) | {int(i) for i, _, _ in ch.get("ranges", ())}
+        ids |= {int(x) for pair in ch.get("merged", ()) + ch.get("split", ()) for x in pair}
+        with self._lock:
+            self._log.append((int(outcome.evidence_id or 0), ids, bool(ch.get("reset") or ch.get("detections"))))
+
+    def _touched_after(self, version: int) -> tuple[set, bool]:
+        with self._lock:
+            rows = [x for x in self._log if x[0] > version]
+        return set().union(*[x[1] for x in rows]) if rows else set(), any(x[2] for x in rows)
+
+    def submit(self, answer: int, user: str, groups: list[dict], items: list[dict]) -> dict:
+        res = {"answer": int(answer), "user": user, "pending": bool(groups), "groups": items, "delivered": False,
+               "started": time.perf_counter(), "cancelled": False}
+        with self._lock:
+            self._results[int(answer)] = res
+            while len(self._results) > config.EDIT_FOLLOWUP_KEPT:
+                self._results.popitem(last=False)
         if not groups:
-            return []
-        geo = _geometry(st)
-        items, edges = [], []
-        for g in groups:
-            briefs = [_tracklet_brief(st, t, config.EDIT_GROUP_THUMBS) for t in g["tracklets"]]
-            times = [b for b in briefs if b["t0"] >= 0]
-            item = {"group": g["identity"], "tracklets": briefs, "from": g["from"],
-                    "t0": min((b["t0"] for b in times), default=-1), "t1": max((b["t1"] for b in times), default=-1),
-                    "suggestion": None, "why": {"code": "edit.why.not_ready" if geo is None else "edit.why.none",
-                                                "values": {}},
-                    "alternatives": [], "auto": False}
-            details: dict = {}
-            if geo is not None:
-                try:
-                    cands = group_candidates(st, g)
-                except Exception:  # a proposer failing never fails the answer that is already committed
-                    log.exception("attach failed for group %s", g["identity"])
-                    cands = []
-                details["attach"] = cands
-                if cands:
-                    best = cands[0]
-                    item["suggestion"] = _person_brief(st, best["identity"])
-                    item["why"] = {"code": "edit.why.attach", "values": {"instants": best["n_match"],
-                                                                         "of": best["n_compared"]}}
-                    for c in cands[1:1 + config.EDIT_ALTERNATIVES]:
-                        alt = _person_brief(st, c["identity"])
-                        if alt:
-                            alt["why"] = {"code": "edit.why.attach", "values": {"instants": c["n_match"],
-                                                                                "of": c["n_compared"]}}
-                            item["alternatives"].append(alt)
-                    if propose.decisive(cands) and best["anchor"]:
-                        edges.append((item, (int(best["anchor"][0]), int(best["anchor"][1]), float(best["score"]))))
-                else:
-                    try:
-                        found = [x for x in _links(st, g["identity"]) if not _said_apart(st, g["identity"],
-                                                                                         x["identity"])]
-                    except Exception:
-                        log.exception("links failed for group %s", g["identity"])
-                        found = []
-                    details["links"] = found
-                    found = [x for x in found if (x.get("p") or 0) >= config.EDIT_LINK_MIN_P]
-                    for k, x in enumerate(found[:1 + config.EDIT_ALTERNATIVES]):
-                        why = x.get("why") or {}
-                        values = {k2: why[k2] for k2 in ("gap_s", "distance_m") if why.get(k2) is not None}
-                        code = "edit.why.link_same_time" if why.get("same_time") else \
-                            "edit.why.link" if "distance_m" in values else "edit.why.link_gap"
-                        brief = _person_brief(st, x["identity"])
-                        if brief is None:
-                            continue
-                        if item["suggestion"] is None:
-                            item["suggestion"], item["why"] = brief, {"code": code, "values": values}
-                        else:
-                            brief["why"] = {"code": code, "values": values}
-                            item["alternatives"].append(brief)
-            if admin:
-                item["details"] = details
-            items.append(item)
-        if edges:
-            o = st.add_machine_edges("attach", [e for _, e in edges], author="machine",
-                                     context={"after": int(answer.answer)}, no_bridge=True,
-                                     follows=int(answer.answer))
-            bad = {(int(a), int(b)) for a, b, _s, _k in o.changes.get("skipped") or []}
-            for item, (a, b, _s) in edges:
-                item["auto"] = (a, b) not in bad and o.status in ("applied", "noop")
-                if item["auto"]:
-                    now = st.identity_of(st.tracklet_of_det(a)) if st.tracklet_of_det(a) >= 0 else None
-                    item["suggestion"] = _person_brief(st, now) or item["suggestion"]
-        return items
+            return res
+        job = (int(answer), groups, res)
+        if not self.background:
+            self._work(job)
+            return res
+        self._queue.put(job)
+        with self._lock:
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._loop, name=f"de2-followup-{self.st.ws.dataset}",
+                                                daemon=True)
+                self._thread.start()
+        return res
+
+    def _loop(self) -> None:
+        while True:
+            try:
+                job = self._queue.get(timeout=60)
+            except queue.Empty:
+                with self._lock:
+                    if self._queue.empty():
+                        self._thread = None
+                        return
+                continue
+            try:
+                self._work(job)
+            except Exception:
+                log.exception("follow-up of answer %s failed", job[0])
+                with self._lock:
+                    job[2]["pending"] = False
+                    for item in job[2]["groups"]:
+                        if item.get("pending"):
+                            item.update(pending=False, why={"code": "edit.why.none", "values": {}})
+
+    def cancel(self, answer: int) -> None:
+        """The answer was undone (or replaced): its follow-up, if still pending, is dropped."""
+        with self._lock:
+            res = self._results.get(int(answer))
+            if res is not None and res["pending"]:
+                res["cancelled"] = True
+
+    def _intact(self, g) -> bool:
+        st = self.st
+        return st.has_identity(g["identity"]) and sorted(st.tracklets_of(g["identity"])) == g["tracklets"]
+
+    def _work(self, job) -> None:
+        answer, groups, res = job
+        st = self.st
+        items = {it["group"]: it for it in res["groups"]}
+        todo = list(groups)
+        for attempt in range(config.EDIT_FOLLOWUP_RETRIES + 1):
+            if res["cancelled"] or not todo:
+                break
+            v0 = st.version()
+            computed = []
+            for g in todo:
+                item = dict(items[g["identity"]])
+                if not self._intact(g):
+                    computed.append((g, item, None, False))
+                    continue
+                computed.append((g, item, _suggest(st, g, item), True))
+            with st.lock:
+                touched, reset = self._touched_after(v0)
+                row = st.evidence(answer) or {}
+                in_force = row.get("status") in ("applied", "noop") and not res["cancelled"]
+                again, edges = [], []
+                for g, item, edge, ok in computed:
+                    involved = {g["identity"]} | {x["identity"] for x in [item.get("suggestion")] +
+                                                  item.get("alternatives", []) if x}
+                    if not in_force or not ok or not self._intact(g):
+                        item.update(pending=False, suggestion=None, alternatives=[], auto=False,
+                                    why={"code": "edit.why.changed", "values": {}})
+                    elif (reset or involved & touched) and attempt < config.EDIT_FOLLOWUP_RETRIES:
+                        again.append(g)
+                        continue
+                    elif edge is not None and not (reset or involved & touched):
+                        edges.append((item, edge))
+                    with self._lock:
+                        items[g["identity"]].clear()
+                        items[g["identity"]].update(item)
+                if edges and in_force:
+                    o = st.add_machine_edges("attach", [e for _, e in edges], author="machine",
+                                             context={"after": int(answer)}, no_bridge=True, follows=int(answer))
+                    bad = {(int(a), int(b)) for a, b, _s, _k in o.changes.get("skipped") or []}
+                    for item, (a, b, _s) in edges:
+                        auto = (a, b) not in bad and o.status in ("applied", "noop")
+                        with self._lock:
+                            target = items[item["group"]]
+                            target["auto"] = auto
+                            if auto:
+                                t = st.tracklet_of_det(a)
+                                now = st.identity_of(t) if t >= 0 else None
+                                target["suggestion"] = _person_brief(st, now) or target["suggestion"]
+            todo = again
+        with self._lock:
+            for it in res["groups"]:
+                if it.get("pending"):
+                    it.update(pending=False, why={"code": "edit.why.changed", "values": {}})
+            res["pending"] = False
+            res["seconds"] = round(time.perf_counter() - res["started"], 3)
+            self.timings.append(res["seconds"])
+
+    def get(self, answer: int, admin: bool = False) -> dict | None:
+        with self._lock:
+            res = self._results.get(int(answer))
+            if res is None:
+                return None
+            if not res["pending"]:
+                res["delivered"] = True
+            return {"answer": res["answer"], "pending": res["pending"],
+                    "groups": [_public(dict(it), admin) for it in res["groups"]], "seconds": res.get("seconds")}
+
+    def ready_for(self, user: str, admin: bool = False, skip=()) -> list[dict]:
+        """Finished follow-ups of this user's answers not delivered yet (each delivered once)."""
+        out = []
+        with self._lock:
+            for a, res in self._results.items():
+                if res["user"] == user and not res["pending"] and not res["delivered"] and a not in skip \
+                        and res["groups"]:
+                    res["delivered"] = True
+                    out.append({"answer": a, "pending": False, "seconds": res.get("seconds"),
+                                "groups": [_public(dict(it), admin) for it in res["groups"]]})
+        return out
+
+    def wait(self, answer: int, timeout: float = 30.0) -> bool:
+        """For tools and tests: wait until the follow-up of `answer` is done."""
+        end = time.perf_counter() + timeout
+        while time.perf_counter() < end:
+            with self._lock:
+                res = self._results.get(int(answer))
+                if res is None or not res["pending"]:
+                    return True
+            time.sleep(0.01)
+        return False
+
+
+FollowUps._by_state = weakref.WeakKeyDictionary()
+
+
+def _install_pause() -> None:
+    from . import propose
+    propose.PAUSE = pause_for_answers
+
+
+_install_pause()
 
 
 # --------------------------------------------------------------------------- reads for the tools
@@ -1076,7 +1415,8 @@ def machine_reasons(st, tracklet: int, admin: bool = False) -> dict:
             mine, theirs = (e["a"], e["b"]) if e["ta"] == t else (e["b"], e["a"])
             other = st.tracklet_summary(o)
             item = {"sentence": {"code": RULE_REASONS.get(e["source"], "edit.reason.machine"),
-                                 "values": {"camera": other["camera"], "t": int(st.det["t"][theirs])}},
+                                 "values": {"camera": other["camera"], "t": int(st.det["t"][theirs]),
+                                            "time": clock(int(st.det["t"][theirs]))}},
                     "other": {"tracklet": o, "camera": other["camera"], "t0": other["t0"], "t1": other["t1"]},
                     "dets": dets_info(st, [mine, theirs])}
             if admin:
@@ -1102,8 +1442,15 @@ def someone_else(st, det: int) -> dict:
     if out["split_first"]:
         ranked = split_suggest(st, [t])
         if ranked:
-            out["at"], out["reasons"] = ranked[0]["at"], ranked[0]["reasons"]
+            out["at"], out["reasons"] = ranked[0]["at"], timed_reasons(ranked[0]["reasons"])
     return out
+
+
+def timed_reasons(reasons) -> list[dict]:
+    """suspects' reasons ({code, values: {t}}) with the instant also as m:ss.s (``time``)."""
+    return [{"code": r["code"], "values": {**r["values"], **({"time": clock(r["values"]["t"])}
+                                                            if r["values"].get("t") is not None else {})}}
+            for r in reasons]
 
 
 def split_suggest(st, tracklets, admin: bool = False) -> list[dict]:
@@ -1123,7 +1470,7 @@ def split_suggest(st, tracklets, admin: bool = False) -> list[dict]:
             at = int(d[r["at"]]) if r["at"] is not None and r["at"] < len(d) else None
             item = {"tracklet": s["id"], "camera": s["camera"], "t0": s["t0"], "t1": s["t1"], "n": s["n"],
                     "identity": s["identity"], "thumbs": dets_info(st, _samples(st, s["id"], 3)), "at": at,
-                    "at_t": int(st.det["t"][at]) if at is not None else None, "reasons": r["reasons"],
+                    "at_t": int(st.det["t"][at]) if at is not None else None, "reasons": timed_reasons(r["reasons"]),
                     "suggested": k == 0 and bool(r["reasons"])}
             if admin:
                 item["score"] = r["score"]

@@ -294,6 +294,14 @@ EDIT_ALTERNATIVES = 3
 # A group with no 3D overlap is suggested its best propose.links candidate when p >= EDIT_LINK_MIN_P (never committed
 # by the machine: a link is a guess, an attach that propose.decisive holds is a measurement).
 EDIT_LINK_MIN_P = QUESTION_MIN_P
+# The follow-up is computed after the commit (a background thread per recording): an attach measures the group's
+# EDIT_GROUP_ATTACH_TRACKLETS largest tracklets (by clear detections; felix 2026-11-27: one detach left a group of 498
+# tracklets, 19 s to measure them all), never the group's own identity nor one a person said it is not. When the
+# objects involved changed while it was computed it is computed again, at most EDIT_FOLLOWUP_RETRIES times; results of
+# the last EDIT_FOLLOWUP_KEPT answers are kept for GET edit/follow-up.
+EDIT_GROUP_ATTACH_TRACKLETS = 6
+EDIT_FOLLOWUP_RETRIES = 2
+EDIT_FOLLOWUP_KEPT = 500
 # The most targets / detections one request may name.
 EDIT_MAX_TARGETS = 500
 EDIT_MAX_DETS = 5000
@@ -307,5 +315,5 @@ EDIT_MAX_DETS = 5000
 # side of the suggested place x min(1, score) / QUESTION_SECONDS["cut"] (a switch settles the part that leaves).
 PROMPT_CHANGE_MIN_DETS = QUESTION_CUT_MIN_DETS
 PROMPT_CHANGE_IDENTITIES = QUESTION_REFERENCES
-PROMPT_CHANGE_SCAN = 24
+PROMPT_CHANGE_SCAN = 8  # about 3 ms each on felix (2026-11-27): a prompt/next call stays well under 300 ms
 PROMPT_CHANGE_MIN_SCORE = 0.6

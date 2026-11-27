@@ -48,6 +48,7 @@ LABELER_API = [(methods.split(), re.compile(f"^{path}$")) for methods, path in (
     ("POST", _R + r"/(say-same|say-different|cut|reject|retract|retry|rename)"),
     # the edit tools (api_edit.py): edit/overrides is the admin's
     ("GET", _R + r"/edit/(catalogue|person/\d+|about|reasons|someone-else|split-suggest)"),
+    ("GET", _R + r"/edit/follow-up"),
     ("POST", _R + r"/edit/(preview|commit|undo)"),
     ("GET", _R + r"/prompt/next"),
     ("POST", _R + r"/prompt/(skip|unsure)"),

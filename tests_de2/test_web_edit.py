@@ -29,6 +29,11 @@ def known(code: str) -> bool:
     return code in CATALOG or f"{code}.other" in CATALOG
 
 
+@pytest.fixture(autouse=True)
+def _inline_follow_ups(monkeypatch):
+    monkeypatch.setattr(edits.FollowUps, "background", False)
+
+
 @pytest.fixture()
 def rec(tmp_path: Path):
     data = tmp_path / "data"
@@ -255,6 +260,9 @@ def test_reads_of_the_folded_layer(rec):
     assert c.get(f"/api/r/tiny/edit/about?identity={x}").json()["statements"][0]["evidence"] == a["answer"]
     r = c.get("/api/r/tiny/edit/reasons?tracklet=1").json()
     assert r["machine"] and r["people"]["code"] == "edit.reason.people"
+    f = c.get(f"/api/r/tiny/edit/follow-up?answer={a['answer']}").json()
+    assert f == {"answer": a["answer"], "pending": False, "groups": [], "seconds": None}
+    assert c.get("/api/r/tiny/edit/follow-up?answer=999999").json()["code"] == "edit.unknown_answer"
     se = c.get(f"/api/r/tiny/edit/someone-else?det={d[2][3]}").json()
     assert se["tracklet"] == 2 and se["split_first"] is False
     items = c.get("/api/r/tiny/edit/split-suggest?tracklets=1,2").json()["items"]

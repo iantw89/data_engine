@@ -22,6 +22,12 @@ def known(code):
     return code in CATALOG or f"{code}.other" in CATALOG
 
 
+@pytest.fixture(autouse=True)
+def _inline_follow_ups(monkeypatch):
+    """The follow-up computed inline (the server computes it in a background thread; tested below)."""
+    monkeypatch.setattr(edits.FollowUps, "background", False)
+
+
 def scene(tmp_path, name="tiny", edges=EDGES):
     """Person X = tracklets 0..3 (machine links 0-1-2-3, four cameras at once); 4 and 5 alone, later."""
     return make_tiny(tmp_path, SPANS, edges=edges, name=name)
@@ -146,7 +152,8 @@ def test_multi_select_not_this_is_one_answer_with_one_undo(tmp_path):
     req = {"level": "tracklet", "action": "not_this", "targets": [0, 3], "seen": {"0": [d[0][1]], "3": [d[3][1]]},
            "identity": x, "rest": [d[1][1], d[2][1]]}
     p = edits.preview(st, req, "u")
-    assert p["sentence"] == {"code": "edit.effect.not_this", "values": {"count": 2, "dets": 20, "identity": x}}
+    assert p["sentence"] == {"code": "edit.effect.not_this", "values": {"count": 2, "dets": 20, "identity": x,
+                                                                        "identity_name": f"Person {x}"}}
     out = edits.commit(st, req, "u")
     rows = [r for r in st.log(limit=10) if r["answer"] == out["answer"]]
     assert len(rows) == 1 and rows[0]["kind"] == "member" and rows[0]["payload"]["relation"] == "different"
@@ -193,7 +200,7 @@ class _G:
 
 def fake_attach(table):
     """tracklet -> [(identity, n_match, n_compared, anchor det there)]."""
-    def attach(st, tl):
+    def attach(st, tl, exclude=()):
         out = []
         for ident, n_match, n_compared, other in table.get(int(tl), ()):
             out.append({"identity": ident, "score": round(n_match / n_compared, 4), "n_compared": n_compared,
@@ -348,11 +355,15 @@ def test_prompt_answer_unsure_and_skip_write_new_rows_per_answer(syn):
     out = edits.commit(st, {"level": "identity", "action": "same_as" if same else "apart",
                             "targets": [q["targets"]["identity"]], "seen": q["targets"]["seen"],
                             "other": {"identity": c["identity"], "seen": c["seen"]}, "prompt": q["id"]}, "ana")
-    rows = [r for r in st.asked_get(state="answered") if r["anchors"].get("answer") == out["answer"]]
-    assert len(rows) == 1 and rows[0]["anchors"]["prompt"] == q["id"]
+    anchors = {"key": "same:" + q["id"].partition(":")[2], "prompt": q["id"]}
+    rows = st.asked_said(anchors, by="ana")
+    assert [(r["state"], r["answer"]) for r in rows] == [("answered", out["answer"])]
+    assert questions.prompt_said(st, q["id"], "ana")[0]["state"] == "answered"
     assert (st.evidence(out["answer"])["payload"]["context"] or {}).get("prompt") == q["id"]
     edits.undo(st, out["answer"], "ana")
-    assert st.asked_get(asked_id=rows[0]["id"])[0]["state"] == "undone"
+    after = st.asked_said(anchors, by="ana")  # append only: the answer's row stays, an 'undone' row follows it
+    assert [(r["state"], r["answer"]) for r in after] == [("undone", out["answer"]), ("answered", out["answer"])]
+    assert st.asked_get(asked_id=rows[0]["id"])[0]["state"] == "answered"
     s1 = questions.prompt_skip(st, q["id"], "ana")
     assert questions.next_prompt(st, "ana") is None or questions.next_prompt(st, "ana")["id"] != q["id"]
     assert s1 and len(st.asked_get()) > n0 + 2
@@ -377,3 +388,128 @@ def test_change_prompts_follow_suspects(syn, monkeypatch):
     out = edits.commit(st, {"level": "tracklet", "action": "split", "targets": [tl], "at": [p["focus"]["at"]],
                             "seen": {str(tl): p["targets"]["seen"]}, "prompt": p["id"]}, "ana")
     assert out["answer"] and not [q for q in questions.prompt_options(st, "ana") if q["id"] == p["id"]]
+
+
+# --------------------------------------------------------------------------- the follow-up after the commit
+def _decisive_scene(tmp_path, monkeypatch, attach):
+    st, d = scene(tmp_path)
+    monkeypatch.setattr(edits.FollowUps, "background", True)
+    monkeypatch.setattr(edits, "_geometry", lambda s: _G())
+    monkeypatch.setattr(edits, "_links", lambda s, i: [])
+    monkeypatch.setattr(edits, "_attach", attach)
+    return st, d
+
+
+def test_commit_returns_at_once_and_the_follow_up_comes_after(tmp_path, monkeypatch):
+    import time
+    calls = []
+
+    def slow(st, tl, exclude=()):
+        calls.append(tl)
+        time.sleep(0.4)
+        return fake_attach({0: [(st.identity_of(4), 9, 10, d[4][0])]})(st, tl)
+
+    st, d = _decisive_scene(tmp_path, monkeypatch, slow)
+    x = st.identity_of(0)
+    t = time.perf_counter()
+    out = edits.commit(st, requests(st, d)[("tracklet", "not_this")], "u")
+    assert time.perf_counter() - t < 0.3  # the State commit only
+    assert out["follow_up_pending"] and out["follow_up"][0]["pending"]
+    assert out["follow_up"][0]["why"]["code"] == "edit.why.pending" and out["follow_up"][0]["suggestion"] is None
+    assert edits.FollowUps.of(st).wait(out["answer"], 10)
+    got = edits.follow_up_of(st, out["answer"])
+    [g] = got["groups"]
+    assert not got["pending"] and g["auto"] and st.identity_of(0) == st.identity_of(4) != x
+    assert "details" not in g and "details" in edits.follow_up_of(st, out["answer"], admin=True)["groups"][0]
+    assert st.followups(out["answer"])  # committed as the answer's follow-up
+    edits.undo(st, out["answer"], "u")  # the machine's attach goes with the answer
+    assert st.identity_of(0) == x and st.identity_of(4) != x
+    st.verify()
+
+
+def test_follow_up_is_computed_again_when_the_suggested_person_changed(tmp_path, monkeypatch):
+    seen = []
+
+    def attach(st, tl, exclude=()):
+        y = st.identity_of(4)
+        seen.append(y)
+        if len(seen) == 1:  # meanwhile someone renames the person it would go to: computed again
+            edits.commit(st, {"level": "identity", "action": "rename", "targets": [y], "label": "Bo"}, "v")
+        return fake_attach({0: [(y, 9, 10, d[4][0])]})(st, tl)
+
+    st, d = _decisive_scene(tmp_path, monkeypatch, attach)
+    out = edits.commit(st, requests(st, d)[("tracklet", "not_this")], "u")
+    assert edits.FollowUps.of(st).wait(out["answer"], 10)
+    [g] = edits.follow_up_of(st, out["answer"])["groups"]
+    assert len(seen) == 2 and g["auto"] and g["suggestion"]["label"] == "Bo"
+    assert st.identity_of(0) == st.identity_of(4)
+    st.verify()
+
+
+def test_follow_up_of_an_undone_answer_is_dropped(tmp_path, monkeypatch):
+    import threading
+    gate, started = threading.Event(), threading.Event()
+
+    def attach(st, tl, exclude=()):
+        started.set()
+        gate.wait(10)
+        return fake_attach({0: [(st.identity_of(4) or 0, 9, 10, d[4][0])]})(st, tl)
+
+    st, d = _decisive_scene(tmp_path, monkeypatch, attach)
+    h = state_hash(st)
+    out = edits.commit(st, requests(st, d)[("tracklet", "not_this")], "u")
+    assert started.wait(10)
+    edits.undo(st, out["answer"], "u")
+    gate.set()
+    assert edits.FollowUps.of(st).wait(out["answer"], 10)
+    [g] = edits.follow_up_of(st, out["answer"])["groups"]
+    assert not g["auto"] and g["why"]["code"] == "edit.why.changed" and g["suggestion"] is None
+    assert state_hash(st) == h  # no machine attach was made
+    st.verify()
+
+
+def test_ready_follow_ups_come_with_the_next_answer(tmp_path, monkeypatch):
+    st, d = _decisive_scene(tmp_path, monkeypatch, fake_attach({}))
+    first = edits.commit(st, requests(st, d)[("tracklet", "not_this")], "u")
+    assert edits.FollowUps.of(st).wait(first["answer"], 10)
+    nxt = edits.commit(st, {"level": "identity", "action": "rename", "targets": [st.identity_of(4)], "label": "Z"},
+                       "u")
+    assert [x["answer"] for x in nxt["follow_ups_ready"]] == [first["answer"]]
+    assert edits.commit(st, {"level": "identity", "action": "rename", "targets": [st.identity_of(4)], "label": "Y"},
+                        "u")["follow_ups_ready"] == []  # delivered once
+
+
+def test_group_attach_measures_few_tracklets_and_never_the_own_or_said_apart(tmp_path, monkeypatch):
+    st, d = scene(tmp_path)
+    monkeypatch.setattr(config, "EDIT_GROUP_ATTACH_TRACKLETS", 1)
+    asked = []
+    monkeypatch.setattr(edits, "_attach", lambda s, tl, exclude=(): asked.append((tl, set(exclude))) or [])
+    x = st.identity_of(1)
+    edits.group_candidates(st, {"identity": x, "tracklets": [1, 2, 3], "from": []})
+    assert len(asked) == 1 and asked[0][1] == {x}
+
+
+# --------------------------------------------------------------------------- names, times, checks
+def test_sentences_name_people_by_label_and_times(tmp_path):
+    st, d = scene(tmp_path)
+    x, y = st.identity_of(0), st.identity_of(4)
+    edits.commit(st, {"level": "identity", "action": "rename", "targets": [x], "label": "Ana"}, "u")
+    p = edits.preview(st, {"level": "identity", "action": "same_as", "targets": [x], "seen": [d[0][0]],
+                           "other": {"identity": y, "seen": [d[4][0]]}}, "u", lang="es")
+    v = p["sentence"]["values"]
+    assert v["identity_name"] == f"Ana (Persona {x})" and v["target_name"] == f"Persona {y}"
+    out = edits.commit(st, {"level": "identity", "action": "same_as", "targets": [x], "seen": [d[0][0]],
+                            "other": {"identity": y, "seen": [d[4][0]]}}, "u")
+    assert out["result"]["values"]["identity_name"] == f"Ana (Person {x})"  # named as when asked
+    r = edits.machine_reasons(st, 1)
+    assert all(m["sentence"]["values"]["time"].count(":") == 1 for m in r["machine"])
+    assert edits.clock(12) == "0:01.2"
+
+
+def test_a_preview_says_when_the_position_check_cannot_be_made(tmp_path):
+    st, d = scene(tmp_path)
+    p = edits.preview(st, requests(st, d)[("identity", "same_as")], "u")
+    assert {"code": "edit.note.no_geometry", "values": {}} in p["notes"]
+    assert known("edit.note.no_geometry")
+    p = edits.preview(st, requests(st, d)[("identity", "apart")], "u")  # not a belong: no check needed
+    assert all(n["code"] != "edit.note.no_geometry" for n in p["notes"])
