@@ -53,13 +53,14 @@ row ids], version, prompt}``; group = ``{group (its identity), tracklets: [{id, 
 t0, t1, suggestion: null | {identity, label, thumbs}, why: {code, values}, alternatives: [{identity, label, thumbs,
 why}], auto}``. Suggestions come from ``propose.attach`` summed over the group's tracklets (groups with 3D overlap),
 else ``propose.links`` (``config.EDIT_LINK_MIN_P``). The machine commits only where ``propose.decisive`` holds, per
-group, as one ``add_machine_edges('attach', ..., no_bridge=True, context={'after': answer})`` (``auto: true``);
+group, as one ``add_machine_edges('attach', ..., no_bridge=True, follows=answer)`` (``auto: true``);
 otherwise the page confirms or changes the suggestion with an ordinary ``belongs`` request (``cause`` = this answer).
 Groups made of the targets of ``belongs`` with ``new`` are left alone (the person chose).
 
-Undo (``undo(state, answer, user, admin=False)``): the machine attaches made as this answer's follow-up go first
-(``retract_edges``), then ``State.undo``; refused as a whole when State refuses. A labeler undoes only their own
-answers (``edit.not_yours``).
+Undo (``undo(state, answer, user, admin=False)``): ``State.undo``, which withdraws the machine attaches made as this
+answer's follow-up in the same transaction, and refuses (``edit.undo_blocked``, why ``answered_after``) while a later
+answer given in reply to it (cause = this answer) is in force. A labeler undoes only their own answers
+(``edit.not_yours``).
 
 Errors: ``EditError(code, **values)`` (``edit.*``; ``Stale`` = ``edit.stale``) and the State's ``NeedsAccept`` /
 ``NeedsChoice`` (their ``.plan``: ``present`` it). Nothing returned to a labeler carries a score; ``admin=True`` adds
@@ -72,7 +73,6 @@ usable detections), ``statements_about`` (earlier human statements whose seen de
 """
 from __future__ import annotations
 
-import json
 import logging
 import uuid
 from collections import defaultdict
@@ -413,7 +413,7 @@ def translate(st: State, reqs: list[dict]) -> tuple[list[dict], list[dict]]:
 # --------------------------------------------------------------------------- small reads
 def _version(st) -> int:
     with st.lock:
-        return int(st._conn.execute("SELECT COALESCE(MAX(id), 0) FROM evidence").fetchone()[0])
+        return st.version()
 
 
 def dets_info(st, dets) -> list[dict]:
@@ -565,8 +565,8 @@ def _sentence(st, reqs, plan, done: bool) -> tuple[dict, list]:
 
 
 def _edge_time(st, edge_id) -> int | None:
-    e = st._edges.get(int(edge_id))
-    return None if e is None else int(st.det["t"][e.a])
+    e = st.edge(edge_id)
+    return None if e is None else int(st.det["t"][e["a"]])
 
 
 def _machine(st, plan, admin) -> dict:
@@ -659,7 +659,7 @@ def _split_parts(st, act) -> dict | None:
     points = [f for f in points if f > int(frame[d[0]])]
     if not points:
         return None
-    nxt = int(st._next_tracklet)
+    nxt = st.next_tracklet_id()
     bounds = [-1] + points + [1 << 62]
     parts = []
     for k in range(len(bounds) - 1):
@@ -828,22 +828,8 @@ def _refill(st) -> None:
         eng._refill()
 
 
-def _auto_rows(st, answer_id: int) -> list[int]:
-    """The machine attach rows made as the follow-up of this answer, still in force."""
-    with st.lock:
-        rows = st._conn.execute(
-            "SELECT id, payload FROM evidence WHERE kind='same' AND source='machine:attach' AND status IN "
-            "('applied','noop') AND payload LIKE ?", (f'%"after": {int(answer_id)}%',)).fetchall()
-    out = []
-    for eid, payload in rows:
-        ctx = (json.loads(payload or "{}").get("context") or {})
-        if ctx.get("after") == int(answer_id):
-            out.append(int(eid))
-    return out
-
-
 def undo(st: State, answer_id, user: str, admin: bool = False) -> dict:
-    """Undo one answer (and the machine attaches of its follow-up) in one step."""
+    """Undo one answer (and the machine attaches of its follow-up, State.undo takes them along) in one step."""
     answer_id = _opt_int(answer_id, "answer")
     with st.lock:
         row = st.evidence(answer_id) if answer_id is not None else None
@@ -851,16 +837,7 @@ def undo(st: State, answer_id, user: str, admin: bool = False) -> dict:
             raise EditError("edit.unknown_answer", answer=answer_id)
         if not admin and row["author"] != user:
             raise EditError("edit.not_yours", answer=answer_id, author=row["author"])
-        edge_ids = []
-        for eid in _auto_rows(st, answer_id):
-            edge_ids += [e["id"] for e in st.edges_of_evidence(eid) if e["active"]]
-        unlink = st.retract_edges(edge_ids, user, context={"via": "edit", "undo": answer_id}) if edge_ids else None
-        try:
-            a = st.undo(answer_id, user, context={"via": "edit"})
-        except BaseException:
-            if unlink is not None and unlink.status == "applied":
-                st.retract(unlink.evidence_id, user, context={"via": "edit", "undo_failed": answer_id})
-            raise
+        a = st.undo(answer_id, user, context={"via": "edit"})
         from . import questions
         questions.answer_undone(st, answer_id)
         extra = (a.outcomes[0].changes if a.outcomes else {}) or {}
@@ -869,7 +846,7 @@ def undo(st: State, answer_id, user: str, admin: bool = False) -> dict:
                  "result": {"code": "edit.result.undone", "values": {"dets": int(a.plan["effect"]["dets"]),
                                                                      "restored": len(restored)}},
                  "restored": [_statement_item(st, r, user) for r in (st.evidence(x) for x in restored) if r],
-                 "rejoined": len(extra.get("rejoined") or []), "machine_undone": len(edge_ids),
+                 "rejoined": len(extra.get("rejoined") or []), "machine_undone": int(extra.get("followup_edges") or 0),
                  "version": _version(st)}
     _refill(st)
     return reply
@@ -939,10 +916,10 @@ def follow_up(st, answer, admin: bool = False, exclude=()) -> list[dict]:
     groups = []
     with st.lock:
         for g in answer.detached or []:
-            if g["identity"] not in st._identities or set(g["tracklets"]) & set(exclude):
+            if not st.has_identity(g["identity"]) or set(g["tracklets"]) & set(exclude):
                 continue
             groups.append({"identity": int(g["identity"]), "tracklets": sorted(int(t) for t in g["tracklets"]
-                                                                                if t in st._tracklets),
+                                                                                if st.has_tracklet(t)),
                            "from": [int(x) for x in g.get("from") or []]})
         if not groups:
             return []
@@ -1004,7 +981,8 @@ def follow_up(st, answer, admin: bool = False, exclude=()) -> list[dict]:
             items.append(item)
         if edges:
             o = st.add_machine_edges("attach", [e for _, e in edges], author="machine",
-                                     context={"after": int(answer.answer)}, no_bridge=True)
+                                     context={"after": int(answer.answer)}, no_bridge=True,
+                                     follows=int(answer.answer))
             bad = {(int(a), int(b)) for a, b, _s, _k in o.changes.get("skipped") or []}
             for item, (a, b, _s) in edges:
                 item["auto"] = (a, b) not in bad and o.status in ("applied", "noop")
@@ -1019,7 +997,7 @@ def _one_object_tracklets(st) -> set:
     """Tracklets holding seen detections of an 'one object all the way' statement in force."""
     with st.lock:
         out = set()
-        for seen in st._one_obj.values():
+        for seen in st.one_object_marks().values():
             out |= {int(t) for t in np.unique(st.tracklet_of[np.asarray(seen, np.int64)]) if t >= 0}
         return out
 
@@ -1067,11 +1045,8 @@ def statements_about(st, tracklets, user=None, include_superseded: bool = True, 
     """Earlier human statements whose seen detections lie in these tracklets now, newest first."""
     tls = np.asarray(sorted({int(t) for t in tracklets}), np.int64)
     states = ("applied", "noop", "superseded") if include_superseded else ("applied", "noop")
-    marks = ",".join("?" * len(HUMAN_SOURCES))
     with st.lock:
-        rows = [st._row_to_evidence(r) for r in st._conn.execute(
-            f"SELECT * FROM evidence WHERE source IN ({marks}) AND status IN ({','.join('?' * len(states))}) "
-            "AND kind <> 'undo' ORDER BY id DESC", (*HUMAN_SOURCES, *states))]
+        rows = st.statements(HUMAN_SOURCES, states)
         tl_of = st.tracklet_of
         out = []
         for row in rows:
@@ -1091,24 +1066,22 @@ def machine_reasons(st, tracklet: int, admin: bool = False) -> dict:
         s = st.tracklet_summary(t)
         me = st.identity_of(t)
         links, human = [], set()
-        for eid in sorted(st._adj.get(t, ())):
-            e = st._edges[eid]
-            if not e.active or e.kind != "same":
-                continue
-            o = e.other(t)
+        for e in st.edges_of_tracklet(t, active=True, kind="same"):
+            o = e["other"]
             if me is None or st.identity_of(o) != me:
                 continue
-            if e.source == "human":
-                human.add(e.evidence)
+            if e["source"] == "human":
+                human.add(e["evidence"])
                 continue
-            mine, theirs = (e.a, e.b) if e.ta == t else (e.b, e.a)
+            mine, theirs = (e["a"], e["b"]) if e["ta"] == t else (e["b"], e["a"])
             other = st.tracklet_summary(o)
-            item = {"sentence": {"code": RULE_REASONS.get(e.source, "edit.reason.machine"),
+            item = {"sentence": {"code": RULE_REASONS.get(e["source"], "edit.reason.machine"),
                                  "values": {"camera": other["camera"], "t": int(st.det["t"][theirs])}},
                     "other": {"tracklet": o, "camera": other["camera"], "t0": other["t0"], "t1": other["t1"]},
                     "dets": dets_info(st, [mine, theirs])}
             if admin:
-                item["details"] = {"rule": e.source, "score": e.score, "edge": e.id, "evidence": e.evidence}
+                item["details"] = {"rule": e["source"], "score": e["score"], "edge": e["id"],
+                                   "evidence": e["evidence"]}
             links.append(item)
     return {"tracklet": t, "camera": s["camera"], "identity": me, "machine": links,
             "people": {"code": "edit.reason.people", "values": {"count": len(human)}} if human else None}

@@ -39,8 +39,9 @@ def test_real_workspace_copy_migrates_and_verifies(tmp_path, name):
     ws = Workspace(name, dst)
     st = State.open(ws)
     cols = {r[1] for r in st._conn.execute("PRAGMA table_info(evidence)")}
-    assert {"answer", "superseded_by"} <= cols and before <= cols
-    assert st.meta_get("schema_version") == "2"
+    assert {"answer", "superseded_by", "follows"} <= cols and before <= cols
+    assert st.meta_get("schema_version") == "3"
+    assert {"answer", "appended"} <= {r[1] for r in st._conn.execute("PRAGMA table_info(asked)")}
     assert st._conn.execute("SELECT COUNT(*) FROM evidence").fetchone()[0] == n_rows
     assert st._conn.execute("SELECT COUNT(*) FROM evidence WHERE answer IS NOT NULL").fetchone()[0] == 0
     st.verify()

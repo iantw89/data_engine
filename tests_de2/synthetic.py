@@ -189,12 +189,29 @@ def state_hash(st: State) -> str:
     import hashlib
     import json as _json
     with st.lock:
-        tl = {t: st.dets_of(t).tolist() for t in sorted(st._tracklets)}
-        idents = sorted((sorted(st._members[i]), st._identities[i].label) for i in st._identities)
-        edges = sorted((e.kind, e.a, e.b, e.ta, e.tb, e.source, e.score, e.evidence)
+        first = {t: int(st.dets_of(t)[0]) if len(st.dets_of(t)) else -t - 1 for t in st._tracklets}
+        tl = sorted(st.dets_of(t).tolist() for t in st._tracklets)  # tracklets by content (ids may be new)
+        idents = sorted((sorted(first[t] for t in st._members[i]), st._identities[i].label) for i in st._identities)
+        key = {}  # a statement by what it says, not by its row id (a redo makes new rows saying the same)
+        for eid, kind, source, payload in st._conn.execute("SELECT id, kind, source, payload FROM evidence"):
+            p = _json.loads(payload or "null") or {}
+            if "action" in p:
+                a = dict(p["action"])
+                for s in ("a", "b"):
+                    if isinstance(a.get(s), dict):
+                        a[s] = {"seen": a[s]["seen"]}
+                a.pop("tracklets", None) if a.get("action") == "tracklet_not_object" else None
+                a.pop("tracklet", None)
+                k = ("edit", _json.dumps(a, sort_keys=True))
+            elif source.startswith("machine:") and kind == "same" and "edges" in p:
+                k = (source, _json.dumps(p["edges"]))
+            else:
+                k = ("row", eid)
+            key[eid] = k
+        edges = sorted((e.kind, e.a, e.b, e.source, e.score, key.get(e.evidence))
                        for e in st._edges.values() if e.active)
-        live = st._conn.execute("SELECT id, status FROM evidence WHERE status IN ('applied','noop','superseded') "
-                                "AND kind<>'undo' ORDER BY id").fetchall()
+        live = sorted((key[i], s) for i, s in st._conn.execute(
+            "SELECT id, status FROM evidence WHERE status IN ('applied','noop','superseded') AND kind<>'undo'"))
         blob = _json.dumps({"tl": tl, "id": idents, "e": edges, "f": st.flags.tolist(), "live": live},
                            sort_keys=True, default=str)
     return hashlib.sha256(blob.encode()).hexdigest()

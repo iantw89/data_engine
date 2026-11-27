@@ -366,11 +366,11 @@ def _touching(st, identity: int) -> list[int]:
     found = set()
     with st.lock:
         for t in members:
-            for eid in st._adj.get(t, ()):
-                found.add(st._edges[eid].evidence)
+            for e in st.edges_of_tracklet(t, active=False):  # every edge, in force or not
+                found.add(e["evidence"])
         tl_of = st.tracklet_of
-        for eid, held in st._rejects.items():  # (dets, bit, latest-wins) of every verdict / rejection in force
-            dets = held[0]
+        for eid, held in st.verdicts_in_force().items():  # every verdict / rejection in force
+            dets = held["dets"]
             if len(dets) and members.intersection(np.unique(tl_of[dets]).tolist()):
                 found.add(eid)
     found.discard(None)
@@ -565,7 +565,7 @@ def reject(request: Request, dataset: str, body: RejectBody) -> dict:
     st = _state(request, dataset)
     if (body.dets is None) == (body.tracklet is None):
         raise AppError(422, "error.invalid", field="dets")
-    if body.tracklet is not None and body.tracklet not in st._tracklets:
+    if body.tracklet is not None and not st.has_tracklet(body.tracklet):
         raise AppError(404, "error.not_found")
     return _call(st, "dets", st.reject, dets=body.dets, tracklet=body.tracklet, reason=body.reason,
                  author=_author(request), context=CONTEXT)

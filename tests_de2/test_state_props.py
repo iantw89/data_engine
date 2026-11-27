@@ -148,11 +148,27 @@ def test_random_edits_and_undos(tmp_path, seed):
         st.verify()
         if not a.superseded or plan["needs_choice"] is False:
             assert a.plan["effect"] == plan["effect"] or plan["blocked"] or a.plan["against"] != plan["against"]
-        if rng.random() < 0.35:  # commit then undo: back to the same state
-            st.undo(a.answer, "u")
+        if a.detached and rng.random() < 0.5:  # the machine's follow-up: attach a group somewhere
+            g = a.detached[0]
+            others = [t for t in sorted(st._tracklets) if st.identity_of(t) not in (None, g["identity"])]
+            if others:
+                o = others[int(rng.integers(0, len(others)))]
+                st.add_machine_edges("attach", [(int(st.dets_of(g["tracklets"][0])[0]), int(st.dets_of(o)[0]), 0.7)],
+                                     follows=a.answer)
+                st.verify()
+        if rng.random() < 0.35:  # commit then undo: back to the same state; redo: back to the committed one
+            h1 = state_hash(st)
+            u = st.undo(a.answer, "u")
             assert state_hash(st) == h, f"step {step}: undo did not restore {edit}"
             stats["roundtrip"] += 1
             st.verify()
+            if rng.random() < 0.5:
+                r = st.undo(u.answer, "u")
+                assert state_hash(st) == h1, f"step {step}: redo did not give the committed state {edit}"
+                st.verify()
+                st.undo(r.answer, "u")
+                assert state_hash(st) == h
+                st.verify()
     assert stats["commit"] > 20 and stats["roundtrip"] > 3, stats
     st.close()
     st2 = State.open(ws)
@@ -161,8 +177,11 @@ def test_random_edits_and_undos(tmp_path, seed):
 
 
 def parity_check(state, ta, tb):
-    """A deterministic geometric check: 'seen apart' when the smallest tracklets have different parity mod 7."""
-    return {"kind": "seen_apart"} if (min(ta) + min(tb)) % 7 == 0 else None
+    """A deterministic geometric check on content (as real geometry is: not on tracklet ids, which a redo renews):
+    'seen apart' when the first detections of the two groups sum to 0 mod 7."""
+    def first(tls):
+        return min(int(state.dets_of(t)[0]) for t in tls)
+    return {"kind": "seen_apart"} if (first(ta) + first(tb)) % 7 == 0 else None
 
 
 @pytest.mark.parametrize("seed", range(6))

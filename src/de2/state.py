@@ -146,8 +146,25 @@ edges back); machine links it cut come back where no active ``different`` forbid
 re-folded. It refuses (``EditError('edit.undo_blocked', why='cut_changed'|'depends_on_cut'|'contradiction',
 evidence=[the statements in the way])``) rather than half-undo: a cut whose parts were changed again or carry later
 human statements, or a restored statement contradicted by a later one. Later machine links on a re-joined part are
-switched off. Undo of an undo commits the undone answer's actions again as a new answer (anchored on their seen
-detections), superseding again only what it had superseded. ``overrides(author=None, other_only=False)`` -> the log
+switched off. The answer's machine FOLLOW-UP (``add_machine_edges(..., follows=answer)``, or ``context={'cause':
+answer}``) is withdrawn in the same transaction (rows ``retracted``; ``outcomes[0].changes['followups']``,
+``['followup_edges']``); an answer a person gave in reply to it (``context={'cause': ...}`` naming one of its rows) blocks
+it: ``edit.undo_blocked``, why ``answered_after``, evidence = those answers (undo them first). Undo of an undo commits
+the undone answer's actions again as a new answer (anchored on their seen detections) with the same choices (the chain
+links it named, accept for what it superseded otherwise) and then its follow-up again (as the new answer's). After
+commit + undo the state means exactly what it meant before, and after a redo exactly what the commit made
+(``synthetic.state_hash``: content, not row or identity ids). Where it can still differ, only when other answers came
+in between: names go to the identity now holding most of the tracklets they had; later machine links that are not the
+answer's follow-up are switched off on a re-joined part and stay off after a redo.
+
+Small reads: ``version()`` (max evidence id), ``next_tracklet_id()`` (the second part of a cut gets it, further parts
+the next ones), ``has_tracklet(t)``, ``has_identity(i)``, ``one_object_marks() -> {evidence: [seen]}``,
+``verdicts_in_force() -> {evidence: {dets, bit, latest_wins}}``, ``edge(id)``, ``edges_of_tracklet(t, active=True,
+kind=None)`` (each with ``other``), ``statements(sources=HUMAN_SOURCES, statuses=('applied','noop'),
+exclude_kinds=('undo',), limit=None)`` newest first, ``followups(answer, live=True)``.
+Asked, per answer (12.4): ``asked_add(shape, anchors, state, by, answer=None, evidence=None, ts=None) -> id`` (append
+only; ``asked_set`` never updates these rows), ``asked_said(anchors, by=None, shape=None, limit=50)`` newest first
+(rows of asked_add carry ``answer``). ``overrides(author=None, other_only=False)`` -> the log
 of supersessions, newest first. Machine side: ``add_machine_edges`` never overrides a human statement; with
 ``no_bridge`` (default for rule ``attach``) a group is never attached to two identities in one commit.
 
@@ -216,8 +233,9 @@ CREATE TABLE identities(id INTEGER PRIMARY KEY, cls TEXT DEFAULT 'person', label
 CREATE TABLE edges(id INTEGER PRIMARY KEY, kind TEXT, a INT, b INT, ta INT, tb INT, source TEXT, score REAL,
                    evidence INT, active INT DEFAULT 1, cut_by INT);
 CREATE TABLE evidence(id INTEGER PRIMARY KEY, ts TEXT, author TEXT, source TEXT, kind TEXT, payload TEXT,
-                      status TEXT, result TEXT, retracts INT, answer INT, superseded_by INT);
-CREATE TABLE asked(id INTEGER PRIMARY KEY, shape TEXT, anchors TEXT, state TEXT, by TEXT, ts TEXT, evidence TEXT);
+                      status TEXT, result TEXT, retracts INT, answer INT, superseded_by INT, follows INT);
+CREATE TABLE asked(id INTEGER PRIMARY KEY, shape TEXT, anchors TEXT, state TEXT, by TEXT, ts TEXT, evidence TEXT,
+                   answer INT, appended INT DEFAULT 0);
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE INDEX edges_ta ON edges(ta);
 CREATE INDEX edges_tb ON edges(tb);
@@ -227,9 +245,17 @@ CREATE INDEX evidence_kind ON evidence(kind);
 CREATE INDEX asked_key ON asked(shape, by);
 CREATE INDEX evidence_answer ON evidence(answer);
 CREATE INDEX evidence_superseded ON evidence(superseded_by);
+CREATE INDEX evidence_follows ON evidence(follows);
+CREATE INDEX asked_anchors ON asked(anchors, by);
 """
-SCHEMA_VERSION = "2"
-EVIDENCE_ADDED = (("answer", "INT"), ("superseded_by", "INT"))  # columns of schema 2, added at open when missing
+SCHEMA_VERSION = "3"
+# columns added at open when missing (schema 2: answer, superseded_by; schema 3: follows, asked.answer/appended)
+ADDED_COLUMNS = (("evidence", "answer", "INT"), ("evidence", "superseded_by", "INT"), ("evidence", "follows", "INT"),
+                 ("asked", "answer", "INT"), ("asked", "appended", "INT DEFAULT 0"))
+ADDED_INDICES = ("CREATE INDEX IF NOT EXISTS evidence_answer ON evidence(answer)",
+                 "CREATE INDEX IF NOT EXISTS evidence_superseded ON evidence(superseded_by)",
+                 "CREATE INDEX IF NOT EXISTS evidence_follows ON evidence(follows)",
+                 "CREATE INDEX IF NOT EXISTS asked_anchors ON asked(anchors, by)")
 _MISSING = object()
 
 
@@ -578,22 +604,22 @@ class State:
         self._load()
 
     def _migrate(self) -> None:
-        """Schema 1 -> 2: add the evidence columns `answer` and `superseded_by` (NULL on old rows) and their indices,
-        in one transaction; idempotent."""
+        """Schema 1/2 -> 3: add the columns of ADDED_COLUMNS (NULL / default on old rows) and their indices, in one
+        transaction; idempotent."""
         c = self._conn
 
         def missing():
-            have = {r[1] for r in c.execute("PRAGMA table_info(evidence)")}
-            return [(n, t) for n, t in EVIDENCE_ADDED if n not in have]
+            have = {t: {r[1] for r in c.execute(f"PRAGMA table_info({t})")} for t in ("evidence", "asked")}
+            return [(t, n, ty) for t, n, ty in ADDED_COLUMNS if n not in have[t]]
 
         if not missing():
             return
         try:
             c.execute("BEGIN IMMEDIATE")
-            for name, typ in missing():
-                c.execute(f"ALTER TABLE evidence ADD COLUMN {name} {typ}")
-            c.execute("CREATE INDEX IF NOT EXISTS evidence_answer ON evidence(answer)")
-            c.execute("CREATE INDEX IF NOT EXISTS evidence_superseded ON evidence(superseded_by)")
+            for table, name, typ in missing():
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {name} {typ}")
+            for sql in ADDED_INDICES:
+                c.execute(sql)
             c.execute("INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", (SCHEMA_VERSION,))
             c.execute("COMMIT")
         except BaseException:
@@ -1094,6 +1120,72 @@ class State:
                                       (limit, offset)).fetchall()
         return [self._row_to_evidence(r) for r in rows]
 
+    # ------------------------------------------------------------------ small public reads (for edits / web)
+    def version(self) -> int:
+        """The state version: the largest evidence id (every statement, answer, undo or machine commit raises it)."""
+        with self._lock:
+            return int(self._conn.execute("SELECT COALESCE(MAX(id), 0) FROM evidence").fetchone()[0])
+
+    def next_tracklet_id(self) -> int:
+        """The id the next new tracklet gets; the parts after the first of one cut get consecutive ids from it, in
+        time order (the first part keeps the tracklet's id)."""
+        with self._lock:
+            return int(self._next_tracklet)
+
+    def has_tracklet(self, tracklet) -> bool:
+        with self._lock:
+            return int(tracklet) in self._tracklets
+
+    def has_identity(self, identity) -> bool:
+        with self._lock:
+            return identity is not None and int(identity) in self._identities
+
+    def one_object_marks(self) -> dict:
+        """'One object all the way' statements in force: {evidence id: [seen detections]}."""
+        with self._lock:
+            return {int(k): v.tolist() for k, v in self._one_obj.items()}
+
+    def verdicts_in_force(self) -> dict:
+        """Detection verdicts (and old rejections) in force: {evidence id: {'dets': array, 'bit', 'latest_wins'}}."""
+        with self._lock:
+            return {int(k): {"dets": d, "bit": int(b), "latest_wins": bool(x)} for k, (d, b, x) in self._rejects.items()}
+
+    def edge(self, edge_id) -> dict | None:
+        """One edge as a dict (its columns), or None."""
+        with self._lock:
+            e = self._edges.get(int(edge_id))
+            return None if e is None else e.as_dict()
+
+    def edges_of_tracklet(self, tracklet, active=True, kind=None) -> list[dict]:
+        """Edges with an end in this tracklet (active only by default; kind 'same'|'different'|None), by id, each
+        with 'other' = the tracklet at its other end."""
+        with self._lock:
+            t = int(tracklet)
+            out = []
+            for i in sorted(self._adj.get(t, ())):
+                e = self._edges[i]
+                if (active and not e.active) or (kind and e.kind != kind):
+                    continue
+                out.append(e.as_dict() | {"other": e.other(t)})
+            return out
+
+    def statements(self, sources=HUMAN_SOURCES, statuses=("applied", "noop"), exclude_kinds=("undo",),
+                   limit=None) -> list[dict]:
+        """Evidence rows, newest first, filtered by source (None: all), status (None: all) and kinds left out."""
+        q, args = "SELECT * FROM evidence WHERE 1=1", []
+        for col, vals in (("source", sources), ("status", statuses)):
+            if vals is not None:
+                q += f" AND {col} IN ({','.join('?' * len(vals))})"
+                args += list(vals)
+        if exclude_kinds:
+            q += f" AND kind NOT IN ({','.join('?' * len(exclude_kinds))})"
+            args += list(exclude_kinds)
+        q += " ORDER BY id DESC" + (" LIMIT ?" if limit else "")
+        if limit:
+            args.append(int(limit))
+        with self._lock:
+            return [self._row_to_evidence(r) for r in self._conn.execute(q, args)]
+
     # ------------------------------------------------------------------ asked (questions module)
     @staticmethod
     def _asked_anchors(anchors) -> str:
@@ -1104,7 +1196,30 @@ class State:
     @staticmethod
     def _asked_row(r) -> dict:
         return {"id": r[0], "shape": r[1], "anchors": json.loads(r[2]) if r[2] else None, "state": r[3], "by": r[4],
-                "ts": r[5], "evidence": json.loads(r[6]) if r[6] else None}
+                "ts": r[5], "evidence": json.loads(r[6]) if r[6] else None,
+                **({"answer": r[7]} if len(r) > 8 and r[8] else {})}  # rows of asked_add carry their answer
+
+    def asked_add(self, shape: str, anchors, state: str, by, answer=None, evidence=None, ts=None) -> int:
+        """Append one asked row per ANSWER (never an update in place; docs/REDESIGN.md 12.4). answer: the answer id
+        it belongs to (None for a 'not sure' / skip that made no statement). Returns the row id."""
+        a = self._asked_anchors(anchors)
+        ev = None if evidence is None else json.dumps(evidence, sort_keys=True)
+        return self._asked_tx(lambda c: c.execute(
+            "INSERT INTO asked(shape, anchors, state, by, ts, evidence, answer, appended) VALUES (?,?,?,?,?,?,?,1)",
+            (shape, a, state, by, ts or _now(), ev, None if answer is None else int(answer))).lastrowid)
+
+    def asked_said(self, anchors, by=None, shape=None, limit=50) -> list[dict]:
+        """What has been said about these anchors (exactly these, as asked_add stores them), newest first; by: one
+        user (None: everyone); shape: one shape (None: all)."""
+        q, args = "SELECT id, shape, anchors, state, by, ts, evidence, answer, appended FROM asked WHERE anchors=?", \
+            [self._asked_anchors(anchors)]
+        for col, v in (("by", by), ("shape", shape)):
+            if v is not None:
+                q += f" AND {col}=?"
+                args.append(v)
+        with self._lock:
+            rows = self._conn.execute(q + " ORDER BY id DESC LIMIT ?", args + [int(limit)]).fetchall()
+        return [self._asked_row(r) for r in rows]
 
     def _asked_tx(self, fn):
         with self._lock:
@@ -1127,7 +1242,8 @@ class State:
         ts = ts or _now()
 
         def write(c):
-            row = c.execute("SELECT id FROM asked WHERE shape=? AND anchors=? AND by IS ?", (shape, a, by)).fetchone()
+            row = c.execute("SELECT id FROM asked WHERE shape=? AND anchors=? AND by IS ? AND appended=0",
+                            (shape, a, by)).fetchone()
             if row:
                 c.execute("UPDATE asked SET state=?, ts=?, evidence=? WHERE id=?", (state, ts, ev, row[0]))
                 return row[0]
@@ -1146,7 +1262,7 @@ class State:
 
     def asked_get(self, shape=None, by=None, state=None, asked_id=None) -> list[dict]:
         """Asked rows (oldest first), filtered by any of shape, by, state, id."""
-        q, args = "SELECT id, shape, anchors, state, by, ts, evidence FROM asked WHERE 1=1", []
+        q, args = "SELECT id, shape, anchors, state, by, ts, evidence, answer, appended FROM asked WHERE 1=1", []
         for col, v in (("shape", shape), ("by", by), ("state", state), ("id", asked_id)):
             if v is not None:
                 q += f" AND {col}=?"
@@ -1400,7 +1516,8 @@ class State:
         return ch
 
     # ------------------------------------------------------------------ transaction frame
-    def _run(self, kind, source, author, payload, ts, plan, retracts=None, existing=None, retry=None) -> Outcome:
+    def _run(self, kind, source, author, payload, ts, plan, retracts=None, existing=None, retry=None,
+             retry_held=True) -> Outcome:
         """One operation: one evidence row, one SQLite transaction, atomic array writes. `plan(eid)` returns
         (status, changes, conflict, extra_result); it decides conflicts before mutating anything. With `existing`
         (an evidence dict) no row is added: that row is re-attempted and `retry` is recorded in its result."""
@@ -1421,7 +1538,7 @@ class State:
                 self._op_ts = (retry or {}).get("ts") or ts or _now()  # time of what re-applies inside this op
                 status, changes, conflict, extra = plan(eid)
                 changes.setdefault("retried", [])
-                if status == "applied":
+                if status == "applied" and retry_held:  # old path; a follow-up never retries held statements
                     self._retry_freed(eid, kind, payload or {}, changes)
                 self._finish_row(eid, status, changes, conflict, extra, existing, retry)
                 staged = self._stage_arrays()
@@ -2077,7 +2194,7 @@ class State:
         return "applied", self._changes(delta, special, old_sid), None, {}
 
     def add_machine_edges(self, rule: str, edges, ts=None, author="machine", checks=True, context=None,
-                          no_bridge=None) -> Outcome:
+                          no_bridge=None, follows=None) -> Outcome:
         """Commit machine `same` edges (a, b, score); each merge runs the checks (the registered geometric ones only
         with checks=True; active `different` edges always block); conflicting edges are skipped and returned in
         changes['skipped']. A human statement is never overridden (its edges block; the proposal is dropped).
@@ -2085,18 +2202,36 @@ class State:
         no_bridge (default: True for rule 'attach'): `a` is the detection of the group being attached, `b` one of
         the identity it goes to. When the edges would attach one group (the identity of `a` before this commit) to
         two or more different identities, none of that group's edges is applied (skipped with kind 'bridge'): an
-        attach never merges two existing identities as a side effect."""
+        attach never merges two existing identities as a side effect.
+
+        follows: the answer id this commit is the FOLLOW-UP of (column ``follows``; also taken from
+        ``context['cause']``): ``undo(answer)`` withdraws it in the same transaction."""
         source = f"machine:{rule}"
         _check_source(source)
         no_bridge = (rule == "attach") if no_bridge is None else bool(no_bridge)
+        if follows is None and isinstance(context, dict) and context.get("cause") is not None:
+            follows = context["cause"]
         with self._lock:
+            if follows is not None:
+                follows = int(follows)
+                row = self._conn.execute("SELECT answer FROM evidence WHERE id=?", (follows,)).fetchone()
+                if row is None or row[0] is None:
+                    raise EditError("edit.unknown_answer", answer=follows)
+                follows = int(row[0])  # any statement of the answer names the answer
             lst = [(int(a), int(b), None if s is None else float(s)) for a, b, s in edges]
             if lst:
                 self._dets_arg([x for a, b, _ in lst for x in (a, b)], tracked=False)
             payload = {"rule": rule, "edges": [list(e) for e in lst], "checks": bool(checks), "context": context,
-                       "no_bridge": no_bridge}
-            return self._run("same", source, author, payload, ts,
-                             lambda eid: self._plan_machine(eid, source, lst, bool(checks), no_bridge))
+                       "no_bridge": no_bridge, "follows": follows}
+
+            def plan(eid):
+                if follows is None:
+                    return self._plan_machine(eid, source, lst, bool(checks), no_bridge)
+                self._conn.execute("UPDATE evidence SET follows=? WHERE id=?", (follows, eid))
+                labels = self._label_groups({int(self._tl_of[x]) for e in lst for x in e[:2] if x < self.n_det})
+                status, ch, conflict, extra = self._plan_machine(eid, source, lst, bool(checks), no_bridge)
+                return status, ch, conflict, dict(extra, labels=labels) if labels else extra
+            return self._run("same", source, author, payload, ts, plan, retry_held=follows is None)
 
     def _group_key(self, t):
         i = self._ident.get(t)
@@ -3412,7 +3547,8 @@ class State:
             answer = self._commit_locked(acts, author, accept, give_way, ts, context, source)
         return self._notify(answer)
 
-    def _commit_locked(self, acts, author, accept, give_way, ts, context, source, before=None) -> "Answer":
+    def _commit_locked(self, acts, author, accept, give_way, ts, context, source, before=None,
+                       after=None) -> "Answer":
         ctx = self._ctx("commit", author, accept, give_way, context, ts, source)
         self._begin(ctx)
         try:
@@ -3420,6 +3556,8 @@ class State:
                 before(ctx)
             self._apply_edit(acts, ctx)
             blocked = ctx["blocked"]
+            if after is not None and not blocked:
+                after(ctx)
             plan = None if blocked else self._plan_from(ctx)
         except BaseException:
             self._abort()
@@ -3456,9 +3594,45 @@ class State:
             answer = self._finish_edit(ctx, plan)
         return self._notify(answer)
 
+    def _caused_by(self, ids) -> list:
+        """Answers in force given in reply to one of these statements (context cause), oldest first."""
+        out = []
+        for aid, payload in self._conn.execute(
+                "SELECT answer, payload FROM evidence WHERE answer IS NOT NULL AND kind<>'undo' "
+                "AND status IN ('applied','noop') AND payload LIKE '%\"cause\"%' ORDER BY id"):
+            if aid in ids:
+                continue
+            cause = (json.loads(payload or "{}").get("context") or {}).get("cause")
+            if cause is not None and int(cause) in ids and aid not in out:
+                out.append(int(aid))
+        return out
+
+    def followups(self, answer_id: int, live: bool = True) -> list[dict]:
+        """Machine commits recorded as the follow-up of an answer (``add_machine_edges(follows=...)``), oldest first;
+        live: only those in force."""
+        q = "SELECT * FROM evidence WHERE follows=?" + (" AND status IN ('applied','noop')" if live else "")
+        with self._lock:
+            return [self._row_to_evidence(r) for r in self._conn.execute(q + " ORDER BY id", (int(answer_id),))]
+
     def _undo_apply(self, ctx, eid, rows) -> dict:
         ids = {r["id"] for r in rows}
         last = max(ids)
+        deps = self._caused_by(ids)
+        if deps:  # a person answered a prompt this answer raised: that answer goes first
+            raise EditError("edit.undo_blocked", why="answered_after", evidence=deps)
+        fol, fol_edges, seeds, fol_labels = [], 0, set(), []
+        for r in self.followups(rows[0]["answer"]):  # the machine follow-up goes with the answer
+            fol_labels += (r["result"] or {}).get("labels") or []
+            for i in list(self._by_ev.get(r["id"], ())):
+                e = self._edges[i]
+                if e.active:
+                    self._set_active(e, False, eid)
+                    seeds |= {e.ta, e.tb}
+                    fol_edges += 1
+            self._conn.execute("UPDATE evidence SET status='retracted' WHERE id=?", (r["id"],))
+            fol.append(r["id"])
+        if seeds:
+            self._recompute({t for t in seeds if t in self._tracklets})
         bnds = [b for r in rows if r["kind"] == "tracklet_cut" for b in (r["result"] or {}).get("boundaries", [])]
         followed = {x for r in rows for x in (r["result"] or {}).get("followed", [])}
         for b in reversed(bnds):
@@ -3477,7 +3651,6 @@ class State:
                            if e.active and e.source == "human" and e.evidence > last and e.evidence not in ids})
             if deps:
                 raise EditError("edit.undo_blocked", why="depends_on_cut", tracklets=[p, c], evidence=deps)
-        seeds: set = set()
         for r in rows:  # the answer's own links, and those it added to earlier statements at a cut
             for i in list(self._by_ev.get(r["id"], ())):
                 e = self._edges[i]
@@ -3585,11 +3758,18 @@ class State:
             item = ctx["against"][-1] if ctx["against"] else {}
             raise EditError("edit.undo_blocked", why="contradiction",
                             evidence=list(item.get("_others") or ([item["evidence"]] if item.get("evidence") else [])))
+        self._restore_labels(ctx, fol_labels)  # names as before the follow-up, then as before the answer
         self._restore_labels(ctx, ((rows[0]["result"] or {}).get("answer") or {}).get("labels"))
         self._conn.executemany("UPDATE evidence SET status='retracted', superseded_by=NULL WHERE id=?",
                                [(i,) for i in sorted(ids)])
         return {"target": rows[0]["answer"], "restored": restored, "rejoined": rejoined,
-                "reactivated": [e.id for e in back]}
+                "reactivated": [e.id for e in back], "followups": fol, "followup_edges": fol_edges}
+
+    def _label_groups(self, tracklets) -> list | None:
+        """[[label, tracklets]] of the identities of these tracklets, when one of them has a label (else None)."""
+        ids = sorted({self._ident.get(t) for t in tracklets if t >= 0} - {None})
+        out = [[self._identities[i].label, sorted(self._members[i])] for i in ids]
+        return out if any(lb is not None for lb, _ in out) else None
 
     def _restore_labels(self, ctx, groups) -> None:
         """Names go back with the tracklets: each identity an answer touched had (label, tracklets) before it; the
@@ -3632,12 +3812,34 @@ class State:
             if a is not None:
                 acts.append(self._check_action(a, stale=False))
         sup = [int(s) for r in orig for s, _ in (r["result"] or {}).get("superseded", [])]
+        # the same choices as the answer made: the chain links it named, accept for what it accepted
+        named = [s for s in ((orig[0]["result"] or {}).get("answer") or {}).get("give_way") or [] if s in sup]
+
+        fol = [r for r in (self.evidence(i) for i in (urow["result"] or {}).get("followups", [])) if r]
 
         def mark(ctx):
             self._conn.execute("UPDATE evidence SET status='retracted' WHERE id=?", (urow["id"],))
 
-        return self._commit_locked(acts, author, sup + ["geometry"], sup, ts, dict(context or {}, redo=target),
-                                   source, before=mark)
+        def follow(ctx):  # the machine follow-up the undo withdrew is committed again, as the new answer's
+            for r in fol:
+                p = dict(r["payload"], follows=ctx["answer"])
+                lst = [(int(a), int(b), None if s is None else float(s)) for a, b, s in p["edges"]]
+                eid = self._conn.execute(
+                    "INSERT INTO evidence(ts, author, source, kind, payload, status, result, retracts, follows) "
+                    "VALUES (?,?,?,?,?,?,?,?,?)", (ctx["ts"], r["author"], r["source"], "same", json.dumps(p),
+                                                   "pending", None, None, ctx["answer"])).lastrowid
+                labels = self._label_groups({int(self._tl_of[x]) for e in lst for x in e[:2] if x < self.n_det})
+                status, ch, _, _ = self._plan_machine(eid, r["source"], lst, bool(p.get("checks", True)),
+                                                      bool(p.get("no_bridge")))
+                if labels:
+                    ch = dict(ch, labels=labels)
+                self._conn.execute("UPDATE evidence SET status=?, result=? WHERE id=?",
+                                   (status, json.dumps(ch, default=_jsonable), eid))
+
+        was = dict((orig[0]["payload"] or {}).get("context") or {}) if orig else {}
+        return self._commit_locked(acts, author, sup + ["geometry"], named, ts, {**was, **(context or {}),
+                                                                             "redo": target},
+                                   source, before=mark, after=follow)
 
     def overrides(self, author=None, other_only=False, limit=500) -> list[dict]:
         """The log of supersessions, newest first: {evidence, kind, author, ts (the statement that gave way), by,
