@@ -181,6 +181,48 @@ def make_tiny(tmp_path, spans, edges=(), name: str = "tiny", rule: str = "link",
     return st, dets
 
 
+def state_hash(st: State) -> str:
+    """Canonical hash of what a state MEANS, independent of ids that an undo cannot give back: the tracklet partition
+    (tracklet id -> its detections), flags, active edges (kind, anchors, source, score, owner), the identity partition
+    as sets of tracklets with their labels, and which statements are in force. Identity ids, evidence rows that
+    were added and counters are left out."""
+    import hashlib
+    import json as _json
+    with st.lock:
+        tl = {t: st.dets_of(t).tolist() for t in sorted(st._tracklets)}
+        idents = sorted((sorted(st._members[i]), st._identities[i].label) for i in st._identities)
+        edges = sorted((e.kind, e.a, e.b, e.ta, e.tb, e.source, e.score, e.evidence)
+                       for e in st._edges.values() if e.active)
+        live = st._conn.execute("SELECT id, status FROM evidence WHERE status IN ('applied','noop','superseded') "
+                                "AND kind<>'undo' ORDER BY id").fetchall()
+        blob = _json.dumps({"tl": tl, "id": idents, "e": edges, "f": st.flags.tolist(), "live": live},
+                           sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def fingerprint(st: State) -> dict:
+    """Everything a state holds, in memory AND in the database and array files (for 'nothing changed' tests)."""
+    with st.lock:
+        mem = {
+            "ident": dict(st._ident), "members": {k: sorted(v) for k, v in st._members.items() if v},
+            "identities": {i: r.row() for i, r in st._identities.items()},
+            "tracklets": {t: r.row() + tuple(getattr(r, k) for k in ("n_ok", "nc_ok", "t0_ok", "t1_ok"))
+                          for t, r in st._tracklets.items()},
+            "edges": {e.id: tuple(getattr(e, k) for k in e.__slots__) for e in st._edges.values()},
+            "adj": {k: sorted(v) for k, v in st._adj.items() if v},
+            "by_ev": {k: sorted(v) for k, v in st._by_ev.items() if v},
+            "by_cut": {k: sorted(v) for k, v in st._by_cut.items() if v},
+            "dets": {t: st.dets_of(t).tolist() for t in st._tracklets},
+            "tl_of": st._tl_of.tolist(), "flags": st._flags.tolist(),
+            "rejects": sorted(st._rejects), "member_st": sorted(st._member_st), "one_obj": sorted(st._one_obj),
+            "counters": (st._next_edge, st._next_tracklet, st._next_identity, st._gen),
+        }
+        db = snapshot(st)
+        db["evidence_all"] = st._conn.execute("SELECT * FROM evidence ORDER BY id").fetchall()
+        db["asked"] = st._conn.execute("SELECT * FROM asked ORDER BY id").fetchall()
+    return {"mem": mem, "db": db}
+
+
 def snapshot(st: State) -> dict:
     """Everything a state stores except evidence time stamps: for comparing two states."""
     c = st._conn

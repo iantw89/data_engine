@@ -61,6 +61,96 @@ changed), tracklets_new: [ids], tracklets_removed: [ids]}`` besides the usual ke
 as counts). Its retract restores the previous table while nothing later uses the appended detections.
 Maintenance: ``rebuild() -> tracklets changed``, ``verify()`` (raises AssertionError).
 
+OLD PATH, to be removed once the callers are ported to the edits below: ``say_same``, ``say_different``, ``cut``,
+``reject``, ``retract`` (of statements that are not part of an answer), ``rename``, ``retry``, ``conflicts()`` and the
+automatic retry of held statements (``_retry_freed``, ``changes['retried']``), status ``conflict``. ``retract`` of a
+row made by ``commit`` is refused (``EditError('edit.use_undo')``). Kept: reads, ``add_machine_edges``,
+``retract_edges``, ``change_detections``, ``asked_*``, ``meta_*``, ``subscribe``, ``lock``.
+
+Edits (docs/REDESIGN.md section 12): preview / commit / undo
+-----------------------------------------------------------
+An EDIT is a list of actions (or ``{'actions': [...]}``, or one action dict), applied in order as ONE answer. Every
+action is validated against the state BEFORE the edit (the page the person saw); later actions of the same edit follow
+the seen detections through what earlier ones changed. Detection ids are ``det`` ids; ``seen`` = the detections that
+were on the screen.
+
+* ``{'action': 'verdict', 'dets': [d..], 'verdict': 'not_object'|'mixed'|'bad_pose'|'unusable'|'fine'}``: the latest
+  verdict on a detection wins (``fine`` = none); an earlier verdict (or old ``reject``) whose every detection now has
+  a later verdict becomes ``superseded``. ``unusable`` (flag 16) is out of identities like not_object / mixed.
+* ``{'action': 'tracklet_not_object', 'tracklets': [t..], 'seen': [d..]}``: verdict not_object on every detection of
+  the tracklets (stored as a ``verdict`` row with ``tracklets`` and ``seen``).
+* ``{'action': 'cut', 'tracklet': t, 'at': [d..], 'seen': [d..] (default: at)}``: the tracklet changes person at each
+  detection of ``at`` (from that detection's frame on a new tracklet, the earlier part keeps the id); adjacent parts
+  are kept apart (a human ``different``). A point at the tracklet's first detection is dropped
+  (``edit.cut_at_start`` when none is left). A membership statement that saw detections in several parts stays with
+  every part holding seen detections (edges are added for it); a part without one carries no human statement.
+* ``{'action': 'one_object', 'tracklet': t, 'seen': [d..]}``: one person all the way (recorded, joins nothing; a later
+  cut between its seen detections must supersede it).
+* ``{'action': 'belong' | 'not_belong', 'a': side, 'b': side}``, side = ``{'tracklets': [t..] (optional), 'identity':
+  id | None, 'seen': [d..]}``: "these are / are not one object". The statement takes effect on the whole tracklets that
+  hold the seen detections; it names exactly those tracklets (a named tracklet without a seen detection:
+  ``EditError('edit.unseen_tracklet')``). Edges are anchored on seen detections only: belong = a star from the first
+  seen detection of the first tracklet to the first seen detection of each other tracklet; not_belong = every
+  (tracklet of a, tracklet of b) pair (no cap). belong asserts that everything seen on both sides is one object;
+  not_belong asserts nothing within a side. not_belong with one tracklet on both sides: ``edit.same_tracklet``
+  (cut it first). When the separation is done by a minimum cut the side ``a`` is the one that detaches on a tie;
+  which side keeps the identity id (and label) follows the usual rule (larger overlap in detections): ``plan['keeps']``.
+* ``{'action': 'rename', 'identity': id, 'label': str | None}``.
+
+Stale page: a seen detection outside the tracklets named for it, a named tracklet or identity that is gone, or a
+tracklet that is no longer in the identity named -> ``Stale`` (``EditError`` with code ``edit.stale``). Other invalid
+edits -> ``EditError(code, **values)``.
+
+``preview(edit, author, give_way=None, context=None) -> Plan`` changes nothing (a dry run in a rolled-back
+transaction; memory restored from a journal). ``commit(edit, author, accept=False, give_way=None, ts=None,
+context=None) -> Answer`` re-computes it under the lock and applies it as one SQLite transaction plus staged arrays
+(a failure anywhere leaves everything as before). ``accept``: True, or a list of the evidence ids (and/or
+``'geometry'``) the person accepted; ``give_way``: evidence ids of the chain links the person named;
+``context={'cause': evidence id}``: the statement that raised the prompt - when it stands against the answer it gives
+way with no accept. Raises ``NeedsAccept`` / ``NeedsChoice`` (both carry ``.plan``, the fresh preview) when more stands
+against it than these cover. Rows of an answer share ``answer`` (= the first row's id); kinds ``verdict``,
+``tracklet_cut``, ``one_object``, ``member``, ``label``, ``undo``; statuses applied | noop | superseded | retracted.
+
+What stands against (``plan['against']``), resolved in this order: machine links never stand against a human
+statement - machine ``same`` links are cut by a minimum cut, a machine ``different`` between two groups a belong joins
+gives way (``plan['machine']``). Human statements: every active ``different`` that would end inside one identity is
+traced back to the FEWEST human statements whose ``same`` links hold its two ends together (a cycle):
+* ``{'kind': 'statement', 'evidence', 'relation': 'direct', 'author', 'ts', 'statement' (its kind), 'differing_views',
+  'tracklet', 'look': [det of this edit, det of that statement] | None, 'gives_way'}`` - ONE earlier statement; with
+  accept it is SUPERSEDED WHOLE (status ``superseded``, ``superseded_by``, its edges off). ``differing_views``: the two
+  statements saw different detections of one tracklet (both may be right; look between ``look`` for a cut).
+* ``{'kind': 'chain', 'tracklets': [t0..tk], 'links': [{evidence (None = this edit), relation 'same'|'different',
+  new, author, ts, statement}], 'gives_way': [ids]}`` - several earlier statements that only together contradict it:
+  links[i] joins tracklets[i] and tracklets[(i+1) % len]; the last link is the closing ``different``. Blocks until
+  ``give_way`` names a link (all named links are superseded). Chains are of human statements only.
+* ``{'kind': 'geometry', 'check': 'seen_apart'|'two_poses'|..., 'detail', 'gives_way'}`` (belong only): accept needed.
+* ``{'kind': 'other_author', 'evidence', 'author'}``: a statement that gives way is another person's (listed, no
+  extra accept; ``overrides()``).
+
+Plan (dict): ``{version (max evidence id seen), answer (None in a preview), actions: [{action, evidence, status}],
+effect: {merged: [[kept, absorbed]], split: [[kept, new]], cut: [[tracklet, new tracklet]], identities, dets (number
+of detections whose identity changes), ranges: [[identity, t0, t1]], groups: [{identity, tracklets, from}]}, machine:
+{cut: [edge], reactivated: [edge]} (edge = {id, kind, rule, ta, tb, score}), against, superseded: [ids], keeps:
+[{evidence, identity, label, side 'a'|'b'|None}], flipped (n >= 2: this answer overrides a statement that itself
+overrode one: the same objects answered opposite ways n times in a row; else 0), needs_accept, needs_choice,
+blocked}``. A blocked preview stops at the blocking action (later actions are not shown).
+
+Answer (dataclass): ``answer`` (id), ``statements`` [ids], ``outcomes`` [Outcome per row], ``changes`` (the old
+Outcome.changes shape plus ``groups``; ``detached`` = their tracklets), ``detached`` (the GROUPS that left together and
+still hold links among themselves: identities this answer created), ``superseded``, ``plan``. Subscribers get one
+``Outcome(answer, 'applied', changes)`` per answer. Nothing made through commit is ever in ``conflict``.
+
+``undo(answer_id, author, ts=None, context=None) -> Answer`` (one row of kind ``undo``): the answer's statements become
+``retracted`` and their links go; what it superseded is in force again (status back, ``superseded_by`` cleared,
+edges back); machine links it cut come back where no active ``different`` forbids; its cuts re-join; flags are
+re-folded. It refuses (``EditError('edit.undo_blocked', why='cut_changed'|'depends_on_cut'|'contradiction',
+evidence=[the statements in the way])``) rather than half-undo: a cut whose parts were changed again or carry later
+human statements, or a restored statement contradicted by a later one. Later machine links on a re-joined part are
+switched off. Undo of an undo commits the undone answer's actions again as a new answer (anchored on their seen
+detections), superseding again only what it had superseded. ``overrides(author=None, other_only=False)`` -> the log
+of supersessions, newest first. Machine side: ``add_machine_edges`` never overrides a human statement; with
+``no_bridge`` (default for rule ``attach``) a group is never attached to two identities in one commit.
+
 Detection stores
 ----------------
 A detection's box and keypoints are read at (camera, frame, idx) from ``det['store']``: 0 = the shared store of its
@@ -73,7 +163,8 @@ it on its next detection change.
 Notes on interpretation
 -----------------------
 * Tracklet columns ``n, n_clear, t0, t1, f0, f1`` describe all its detections; identity columns count only the
-  detections that belong to it (no flag ``not_object``, ``mixed`` or ``retired``). A tracklet is in an identity
+  detections that belong to it (no flag in ``OUT``: ``not_object``, ``mixed``, ``retired``, ``unusable``). A
+  tracklet is in an identity
   only while it has at least one such detection; ``rejected`` = every detection is flagged ``not_object``.
 * Every detection id in an operation must lie in a tracklet (``reject`` excepted).
 * A human ``same`` overrides machine ``different`` edges between the groups (they are deactivated, ``cut_by`` the
@@ -104,9 +195,12 @@ from .workspace import Workspace
 
 log = logging.getLogger(__name__)
 
-NOT_OBJECT, MIXED, BAD_POSE, RETIRED = 1, 2, 4, 8
-OUT = NOT_OBJECT | MIXED | RETIRED  # flags that put a detection outside every identity
-REASONS = {"not_object": NOT_OBJECT, "mixed": MIXED, "bad_pose": BAD_POSE}
+NOT_OBJECT, MIXED, BAD_POSE, RETIRED, UNUSABLE = 1, 2, 4, 8, 16
+OUT = NOT_OBJECT | MIXED | RETIRED | UNUSABLE  # THE mask of flags that put a detection outside every identity
+REASONS = {"not_object": NOT_OBJECT, "mixed": MIXED, "bad_pose": BAD_POSE, "unusable": UNUSABLE}
+VERDICTS = {**REASONS, "fine": 0}  # detection verdicts of an edit; the latest one on a detection wins
+EDIT_ACTIONS = ("verdict", "tracklet_not_object", "cut", "one_object", "belong", "not_belong", "rename")
+EDIT_KINDS = ("verdict", "tracklet_cut", "one_object", "member", "label", "undo")  # evidence kinds of edits
 HUMAN_SOURCES = ("human", "import:human")
 DET_COLUMNS = {"cam": np.int16, "frame": np.int32, "idx": np.int32, "t": np.int32, "gen": np.int16,
                "clear": np.bool_, "kept": np.bool_, "store": np.int8}
@@ -122,7 +216,7 @@ CREATE TABLE identities(id INTEGER PRIMARY KEY, cls TEXT DEFAULT 'person', label
 CREATE TABLE edges(id INTEGER PRIMARY KEY, kind TEXT, a INT, b INT, ta INT, tb INT, source TEXT, score REAL,
                    evidence INT, active INT DEFAULT 1, cut_by INT);
 CREATE TABLE evidence(id INTEGER PRIMARY KEY, ts TEXT, author TEXT, source TEXT, kind TEXT, payload TEXT,
-                      status TEXT, result TEXT, retracts INT);
+                      status TEXT, result TEXT, retracts INT, answer INT, superseded_by INT);
 CREATE TABLE asked(id INTEGER PRIMARY KEY, shape TEXT, anchors TEXT, state TEXT, by TEXT, ts TEXT, evidence TEXT);
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE INDEX edges_ta ON edges(ta);
@@ -131,7 +225,88 @@ CREATE INDEX edges_evidence ON edges(evidence);
 CREATE INDEX tracklets_identity ON tracklets(identity);
 CREATE INDEX evidence_kind ON evidence(kind);
 CREATE INDEX asked_key ON asked(shape, by);
+CREATE INDEX evidence_answer ON evidence(answer);
+CREATE INDEX evidence_superseded ON evidence(superseded_by);
 """
+SCHEMA_VERSION = "2"
+EVIDENCE_ADDED = (("answer", "INT"), ("superseded_by", "INT"))  # columns of schema 2, added at open when missing
+_MISSING = object()
+
+
+class EditError(ValueError):
+    """An edit that cannot be applied as given: `code` (an i18n key) and `values`."""
+
+    def __init__(self, code: str, **values):
+        self.code, self.values = code, values
+        super().__init__(f"{code}: {values}")
+
+
+class Stale(EditError):
+    """The page is stale: a seen detection no longer lies in the objects the edit names (reload)."""
+
+    def __init__(self, **values):
+        super().__init__("edit.stale", **values)
+
+
+class NeedsChoice(Exception):
+    """commit() refused: what stands against the edit needs the person's choice. `plan` is the fresh preview."""
+
+    def __init__(self, plan: dict):
+        self.plan = plan
+        super().__init__("edit.needs_choice" if plan.get("needs_choice") else "edit.needs_accept")
+
+
+class NeedsAccept(NeedsChoice):
+    """commit() refused: an earlier statement or the geometry stands against it and `accept` does not cover it."""
+
+
+class _Journal:
+    """Original values of everything an attempt changes in memory, to put back on abort (preview, failure)."""
+
+    def __init__(self, st: "State"):
+        self.keys: dict = {}
+        self.objs: dict = {}
+        self.arrs: list = []
+        self.scalars = {k: getattr(st, k) for k in ("_next_edge", "_next_tracklet", "_next_identity", "_gen")}
+        self.scalars["_dirty"] = set(st._dirty)
+
+    def key(self, d, k) -> None:
+        ref = (id(d), k)
+        if ref in self.keys:
+            return
+        v = d.get(k, _MISSING)
+        if isinstance(v, (set, list, dict)):
+            v = type(v)(v) if not isinstance(v, dict) else dict(v)
+        self.keys[ref] = (d, k, v)
+
+    def obj(self, o) -> None:
+        if id(o) in self.objs:
+            return
+        vals = {}
+        for s in o.__slots__:
+            try:
+                vals[s] = getattr(o, s)
+            except AttributeError:
+                pass
+        self.objs[id(o)] = (o, vals)
+
+    def arr(self, a: np.ndarray, idx) -> None:
+        idx = np.array(idx, np.int64, copy=True)
+        self.arrs.append((a, idx, a[idx].copy()))
+
+    def restore(self, st: "State") -> None:
+        for a, idx, old in reversed(self.arrs):
+            a[idx] = old
+        for o, vals in self.objs.values():
+            for s, v in vals.items():
+                setattr(o, s, v)
+        for d, k, v in self.keys.values():
+            if v is _MISSING:
+                d.pop(k, None)
+            else:
+                d[k] = v
+        for k, v in self.scalars.items():
+            setattr(st, k, v)
 
 
 def _now() -> str:
@@ -254,6 +429,28 @@ class Outcome:
     conflict: dict | None = None
 
 
+@dataclass
+class Answer:
+    """One committed answer (State.commit / State.undo)."""
+    answer: int                 # the answer id = evidence id of its first statement row
+    statements: list            # evidence ids of its rows, in order
+    outcomes: list              # Outcome(evidence_id, status, extra, None) per row
+    changes: dict               # the old Outcome.changes shape + 'groups', 'answer' (what subscribers get)
+    detached: list              # groups that left together: [{identity, tracklets, from}]
+    superseded: list            # evidence ids that gave way (undo: [])
+    plan: dict                  # the plan as applied (same shape as preview's)
+
+
+def _jsonable(x):
+    if isinstance(x, np.generic):
+        return x.item()
+    if isinstance(x, np.ndarray):
+        return x.tolist()
+    if isinstance(x, (set, tuple)):
+        return list(x)
+    return str(x)
+
+
 def _merge_changes(dst: dict, src: dict) -> None:
     """Fold the changes of a further statement applied in the same transaction into dst."""
     for k in ("merged", "split", "cut", "retried"):
@@ -373,7 +570,36 @@ class State:
         self._conn = sqlite3.connect(str(workspace.db), isolation_level=None, check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=FULL")
+        self._j: _Journal | None = None  # set while an edit attempt runs (preview / commit / undo)
+        self._trk: dict | None = None
+        self._followed: list | None = None
+        self._dirty: set = set()
+        self._migrate()
         self._load()
+
+    def _migrate(self) -> None:
+        """Schema 1 -> 2: add the evidence columns `answer` and `superseded_by` (NULL on old rows) and their indices,
+        in one transaction; idempotent."""
+        c = self._conn
+
+        def missing():
+            have = {r[1] for r in c.execute("PRAGMA table_info(evidence)")}
+            return [(n, t) for n, t in EVIDENCE_ADDED if n not in have]
+
+        if not missing():
+            return
+        try:
+            c.execute("BEGIN IMMEDIATE")
+            for name, typ in missing():
+                c.execute(f"ALTER TABLE evidence ADD COLUMN {name} {typ}")
+            c.execute("CREATE INDEX IF NOT EXISTS evidence_answer ON evidence(answer)")
+            c.execute("CREATE INDEX IF NOT EXISTS evidence_superseded ON evidence(superseded_by)")
+            c.execute("INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", (SCHEMA_VERSION,))
+            c.execute("COMMIT")
+        except BaseException:
+            if c.in_transaction:
+                c.execute("ROLLBACK")
+            raise
 
     @classmethod
     def open(cls, workspace: Workspace) -> "State":
@@ -565,10 +791,11 @@ class State:
             conn.executescript(SCHEMA)
             conn.executemany("INSERT INTO tracklets VALUES (?,?,?,?,?,?,?,?,?,?,?)", tl_rows)
             conn.executemany("INSERT INTO identities VALUES (?,?,?,?,?,?,?,?)", id_rows)
-            conn.executemany("INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?)", ev_rows)
+            conn.executemany("INSERT INTO evidence(id, ts, author, source, kind, payload, status, result, retracts) "
+                             "VALUES (?,?,?,?,?,?,?,?,?)", ev_rows)
             conn.executemany("INSERT INTO edges VALUES (?,?,?,?,?,?,?,?,?,?,?)", edge_rows)
             conn.executemany("INSERT INTO meta VALUES (?,?)", [
-                ("schema_version", "1"), ("created", ts), ("arrays_gen", "0"),
+                ("schema_version", SCHEMA_VERSION), ("created", ts), ("arrays_gen", "0"),
                 ("next_tracklet", str(int(ids.max()) + 1 if len(ids) else 0)),
                 ("next_identity", str(next_identity))])
             conn.commit()
@@ -665,18 +892,50 @@ class State:
                 setattr(e, k, v)
             self._index_edge(e)
         self._next_edge = (max(self._edges) + 1) if self._edges else 1
+        self._ev_cols = [r[1] for r in c.execute("PRAGMA table_info(evidence)")]
+        # detection verdicts in force: evidence id -> (dets, bit, exclusive). Flags = RETIRED | the fold of these in
+        # evidence order (an old `reject` adds its bit, a `verdict` replaces the verdict of its detections)
         self._rejects: dict[int, tuple] = {}
-        for eid, payload in c.execute("SELECT id, payload FROM evidence WHERE kind='reject' "
-                                      "AND status IN ('applied','noop')"):
+        # membership statements in force: evidence id -> (relation 'same'|'different', seen a, seen b)
+        self._member_st: dict[int, tuple] = {}
+        self._one_obj: dict[int, np.ndarray] = {}  # 'one object all the way' statements in force: id -> seen dets
+        for eid, kind, payload in c.execute(
+                "SELECT id, kind, payload FROM evidence WHERE kind IN ('reject','verdict','member','one_object') "
+                "AND status IN ('applied','noop')"):
             p = json.loads(payload)
-            self._rejects[eid] = (np.asarray(p["dets"], np.int64), REASONS[p["reason"]])
+            if kind == "reject":
+                self._rejects[eid] = (np.asarray(p["dets"], np.int64), REASONS[p["reason"]], False)
+            elif kind == "verdict":
+                self._rejects[eid] = (np.asarray(p["dets"], np.int64), VERDICTS[p["verdict"]], True)
+            elif kind == "member":
+                self._member_st[eid] = (p["relation"], np.asarray(p["a"]["seen"], np.int64),
+                                        np.asarray(p["b"]["seen"], np.int64))
+            else:
+                self._one_obj[eid] = np.asarray(p["seen"], np.int64)
 
     def _bind_cols(self) -> None:
         c = self._cols
         self._cam, self._frame, self._idx, self._t = c["cam"], c["frame"], c["idx"], c["t"]
         self._detgen, self._clear, self._kept, self._store = c["gen"], c["clear"], c["kept"], c["store"]
 
+    # journal hooks (no-ops outside an edit attempt)
+    def _jk(self, d, k) -> None:
+        if self._j is not None:
+            self._j.key(d, k)
+
+    def _jo(self, o) -> None:
+        if self._j is not None:
+            self._j.obj(o)
+
+    def _ja(self, a, idx) -> None:
+        if self._j is not None:
+            self._j.arr(a, idx)
+
     def _index_edge(self, e: _Edge) -> None:
+        if self._j is not None:
+            for d, k in ((self._edges, e.id), (self._adj, e.ta), (self._adj, e.tb), (self._by_ev, e.evidence),
+                         (self._by_cut, e.cut_by)):
+                self._j.key(d, k)
         self._edges[e.id] = e
         self._adj[e.ta].add(e.id)
         self._adj[e.tb].add(e.id)
@@ -818,7 +1077,7 @@ class State:
         return int(o[i]) if i < len(ks) and ks[i] == q else None
 
     def _row_to_evidence(self, row) -> dict:
-        d = dict(zip(("id", "ts", "author", "source", "kind", "payload", "status", "result", "retracts"), row))
+        d = dict(zip(self._ev_cols, row))
         d["payload"] = json.loads(d["payload"]) if d["payload"] else None
         d["result"] = json.loads(d["result"]) if d["result"] else None
         return d
@@ -934,6 +1193,7 @@ class State:
 
     def _refresh_tracklet(self, t) -> None:
         r = self._tracklets[t]
+        self._jo(r)
         for k, v in self._stats_of(self.dets_of(t)).items():
             setattr(r, k, v)
         self._write_tracklet(r)
@@ -965,6 +1225,12 @@ class State:
         return e
 
     def _set_active(self, e: _Edge, active: bool, by: int | None) -> None:
+        if self._j is not None:
+            self._j.obj(e)
+            self._j.key(self._by_cut, e.cut_by)
+            self._j.key(self._by_cut, None if active else by)
+            if self._trk is not None:
+                self._trk["active"].setdefault(e.id, e.active)
         if e.cut_by is not None:
             self._by_cut[e.cut_by].discard(e.id)
         e.active = 1 if active else 0
@@ -1033,6 +1299,22 @@ class State:
                     (split.append([o, cid]) if o in used else merged.append([cid, o]))
         cls_of = {o: self._identities[o].cls for o in old_ids if o in self._identities}
         label_of = {o: self._identities[o].label for o in old_ids if o in self._identities}
+        if self._j is not None:
+            for t in allt:
+                self._j.key(ident, t)
+                self._j.obj(self._tracklets[t])
+            for o in old_ids | used:
+                self._j.key(members, o)
+                self._j.key(self._identities, o)
+                if o in self._identities:
+                    self._j.obj(self._identities[o])
+            if self._trk is not None:
+                self._trk["n"] += len(changed)
+                for t, o, _ in changed:
+                    self._trk["tl"].setdefault(t, o)
+                for o in old_ids:
+                    if o in self._identities and o not in self._trk["labels"] and o < self._trk["id0"]:
+                        self._trk["labels"][o] = (self._identities[o].label, sorted(members.get(o, ())))
         for t in allt:
             ident[t] = new_of.get(t)
             self._tracklets[t].identity = new_of.get(t)
@@ -1483,6 +1765,9 @@ class State:
         new_node = ("new",)
         ok_e = int(((self._flags[earlier_d] & OUT) == 0).sum())
         ok_l = int(((self._flags[later_d] & OUT) == 0).sum())
+        if keep_apart:  # a membership statement that saw both parts as one object holds them together
+            for s in self._spanning_same(t, f_at):
+                return "conflict", _empty_changes(), _conflict("said_same", [s], {}), {}
         if keep_apart and i is not None and ok_e and ok_l:
             def weights(x):
                 return ok_l if x == new_node else ok_e if x == t else self._tracklets[x].n_ok
@@ -1524,7 +1809,7 @@ class State:
             else:  # a bulk import row: its own edges
                 lst = sorted({(e.a, e.b, e.score) for e in (self._edges[i] for i in self._by_ev.get(row["id"], ()))})
                 checks = False
-            return lambda eid: self._plan_machine(eid, src, lst, checks)
+            return lambda eid: self._plan_machine(eid, src, lst, checks, bool(p.get("no_bridge")))
         raise ValueError(f"a {row['kind']} statement cannot be re-applied")
 
     def retry(self, evidence_id: int, author, force=False, ts=None) -> Outcome:
@@ -1554,12 +1839,18 @@ class State:
         if row["kind"] == "retract":
             target = self.evidence(p.get("target"))
             return self._payload_dets(target) if target and target["kind"] != "retract" else []
-        out = list(p.get("a") or []) + list(p.get("b") or []) + list(p.get("dets") or [])
+        out = list(p.get("dets") or []) + list(p.get("seen") or [])
+        for k in ("a", "b"):  # old say_same/say_different: lists of dets; a membership statement: sides
+            v = p.get(k)
+            out += list(v.get("seen") or []) if isinstance(v, dict) else list(v or [])
         out += [x for pair in (p.get("anchors") or []) for x in pair]
         out += [x for e in (p.get("edges") or []) if isinstance(e, (list, tuple)) for x in e[:2]]
         for k in ("at", "anchor"):
-            if p.get(k) is not None:
-                out.append(p[k])
+            v = p.get(k)
+            if isinstance(v, list):
+                out += v
+            elif v is not None:
+                out.append(v)
         return [int(d) for d in out]
 
     def _retry_freed(self, eid, kind, payload, changes) -> None:
@@ -1615,10 +1906,17 @@ class State:
         c = self._next_tracklet
         self._next_tracklet += 1
         self._set_meta("next_tracklet", self._next_tracklet)
+        p = self._tracklets[t]
+        if self._j is not None:
+            self._j.arr(self._tl_of, later_d)
+            for d, k in ((self._override, t), (self._override, c), (self._tracklets, c), (self._ident, c),
+                         (self._members, p.identity), (self._adj, t), (self._adj, c)):
+                self._j.key(d, k)
+            for eid in self._adj.get(t, ()):
+                self._j.obj(self._edges[eid])
         self._tl_of[later_d] = c
         self._dirty.add("tracklet_of")
         self._override[t], self._override[c] = earlier_d, later_d
-        p = self._tracklets[t]
         r = _Tracklet()
         r.id, r.camera, r.origin, r.identity = c, p.camera, f"cut:{t}", p.identity
         self._tracklets[c] = r
@@ -1640,7 +1938,51 @@ class State:
                 self._adj[c].add(eid)
                 moved.append((e.ta, e.tb, eid))
         self._conn.executemany("UPDATE edges SET ta=?, tb=? WHERE id=?", moved)
+        self._follow_seen(t, c)
         return c
+
+    def _follow_seen(self, t, c) -> list:
+        """After tracklet t was cut into t and c: every membership statement in force that saw detections in both
+        parts keeps its warrant on each part holding seen detections - a 'same' statement gets an edge that links the
+        part it no longer reached, a 'different' one gets the pairs it lacks (edges owned by that statement).
+        Returns the edges added (also listed in self._followed while an operation runs)."""
+        stmts = {self._edges[i].evidence for x in (t, c) for i in self._adj.get(x, ())
+                 if self._edges[i].active and self._edges[i].evidence in self._member_st}
+        stmts |= {s for s in self._member_st if not self._by_ev.get(s)}  # all seen in one tracklet: no edge yet
+        stmts = sorted(stmts)
+        added = []
+        for s in stmts:
+            rel, sa, sb = self._member_st[s]
+            own = [self._edges[i] for i in self._by_ev.get(s, ()) if self._edges[i].active]
+            if rel == "same":
+                seen = np.r_[sa, sb]
+                first = {}
+                for d in seen.tolist():
+                    first.setdefault(int(self._tl_of[d]), int(d))
+                uf = UnionFind()
+                for e in own:
+                    uf.union(e.ta, e.tb)
+                tls = list(first)
+                root = tls[0]
+                for x in tls[1:]:
+                    if uf.find(x) != uf.find(root):
+                        added.append(self._add_edge("same", first[root], first[x], "human", None, s))
+                        uf.union(root, x)
+            else:
+                fa, fb = {}, {}
+                for d in sa.tolist():
+                    fa.setdefault(int(self._tl_of[d]), int(d))
+                for d in sb.tolist():
+                    fb.setdefault(int(self._tl_of[d]), int(d))
+                have = {(min(e.ta, e.tb), max(e.ta, e.tb)) for e in own}
+                for x, dx in fa.items():
+                    for y, dy in fb.items():
+                        if x != y and (min(x, y), max(x, y)) not in have:
+                            added.append(self._add_edge("different", dx, dy, "human", None, s))
+                            have.add((min(x, y), max(x, y)))
+        if added and getattr(self, "_followed", None) is not None:
+            self._followed.extend(e.id for e in added)
+        return added
 
     def _rejoin(self, p, c) -> tuple:
         """Undo a cut: tracklet c (right after p) becomes part of p again. Returns (c's identity, its detections
@@ -1648,6 +1990,13 @@ class State:
         dp, dc = self.dets_of(p).copy(), self.dets_of(c).copy()
         oc = self._ident.get(c)
         w = self._tracklets[c].n_ok
+        if self._j is not None:
+            self._j.arr(self._tl_of, dc)
+            for d, k in ((self._members, oc), (self._override, p), (self._override, c), (self._seg, c),
+                         (self._adj, c), (self._adj, p), (self._tracklets, c), (self._ident, c)):
+                self._j.key(d, k)
+            for eid in self._adj.get(c, ()):
+                self._j.obj(self._edges[eid])
         if oc is not None:
             self._members[oc].discard(c)
         self._tl_of[dc] = p
@@ -1691,10 +2040,28 @@ class State:
                        "reason": reason, "context": context}
             return self._run("reject", source, author, payload, ts, lambda eid: self._plan_reject(eid, d, bit))
 
+    def _fold_flags(self, d, exclude=()) -> np.ndarray:
+        """Flags of detections d: their RETIRED bit and the fold of the verdicts in force, in evidence order (an old
+        `reject` adds its bit; a `verdict` replaces what earlier statements said about the detection)."""
+        d = np.asarray(d, np.int64)
+        v = np.zeros(len(d), np.uint8)
+        if len(d):
+            lo, hi = int(d.min()), int(d.max())
+            for eid in sorted(self._rejects):
+                if eid in exclude:
+                    continue
+                od, bit, excl = self._rejects[eid]
+                if not len(od) or int(od.max()) < lo or int(od.min()) > hi:
+                    continue
+                hit = np.isin(d, od)
+                if hit.any():
+                    v[hit] = np.uint8(bit) if excl else (v[hit] | np.uint8(bit))
+        return (self._flags[d] & np.uint8(RETIRED)) | v
+
     def _plan_reject(self, eid, d, bit):
         d = np.asarray(d, np.int64)
-        self._rejects[eid] = (d, bit)
-        new = self._flags[d] | np.uint8(bit)
+        self._rejects[eid] = (d, bit, False)
+        new = self._fold_flags(d)
         ch = new != self._flags[d]
         if not ch.any():
             return "noop", _empty_changes(), None, {}
@@ -1709,24 +2076,49 @@ class State:
         delta = self._recompute(tls)
         return "applied", self._changes(delta, special, old_sid), None, {}
 
-    def add_machine_edges(self, rule: str, edges, ts=None, author="machine", checks=True, context=None) -> Outcome:
+    def add_machine_edges(self, rule: str, edges, ts=None, author="machine", checks=True, context=None,
+                          no_bridge=None) -> Outcome:
         """Commit machine `same` edges (a, b, score); each merge runs the checks (the registered geometric ones only
         with checks=True; active `different` edges always block); conflicting edges are skipped and returned in
-        changes['skipped']."""
+        changes['skipped']. A human statement is never overridden (its edges block; the proposal is dropped).
+
+        no_bridge (default: True for rule 'attach'): `a` is the detection of the group being attached, `b` one of
+        the identity it goes to. When the edges would attach one group (the identity of `a` before this commit) to
+        two or more different identities, none of that group's edges is applied (skipped with kind 'bridge'): an
+        attach never merges two existing identities as a side effect."""
         source = f"machine:{rule}"
         _check_source(source)
+        no_bridge = (rule == "attach") if no_bridge is None else bool(no_bridge)
         with self._lock:
             lst = [(int(a), int(b), None if s is None else float(s)) for a, b, s in edges]
             if lst:
                 self._dets_arg([x for a, b, _ in lst for x in (a, b)], tracked=False)
-            payload = {"rule": rule, "edges": [list(e) for e in lst], "checks": bool(checks), "context": context}
+            payload = {"rule": rule, "edges": [list(e) for e in lst], "checks": bool(checks), "context": context,
+                       "no_bridge": no_bridge}
             return self._run("same", source, author, payload, ts,
-                             lambda eid: self._plan_machine(eid, source, lst, bool(checks)))
+                             lambda eid: self._plan_machine(eid, source, lst, bool(checks), no_bridge))
 
-    def _plan_machine(self, eid, source, lst, checks):
+    def _group_key(self, t):
+        i = self._ident.get(t)
+        return ("i", i) if i is not None else ("t", t)
+
+    def _plan_machine(self, eid, source, lst, checks, no_bridge=False):
         m = _Merger(self)
         skipped, added, seeds = [], [], set()
+        bridging = set()
+        if no_bridge:
+            targets = defaultdict(set)
+            for a, b, s in lst:
+                if max(a, b) < self.n_det and self._tl_of[a] >= 0 and self._tl_of[b] >= 0:
+                    ga, gb = self._group_key(int(self._tl_of[a])), self._group_key(int(self._tl_of[b]))
+                    if ga != gb:
+                        targets[ga].add(gb)
+            bridging = {g for g, ts_ in targets.items() if len(ts_) > 1}
         for a, b, s in lst:
+            if bridging and max(a, b) < self.n_det and self._tl_of[a] >= 0 \
+                    and self._group_key(int(self._tl_of[a])) in bridging:
+                skipped.append([a, b, s, "bridge"])
+                continue
             if max(a, b) >= self.n_det:
                 skipped.append([a, b, s, "invalid"])
                 continue
@@ -2038,6 +2430,9 @@ class State:
 
     def _set_label(self, identity, label) -> None:
         r = self._identities[identity]
+        self._jo(r)
+        if self._trk is not None and identity not in self._trk["labels"] and identity < self._trk["id0"]:
+            self._trk["labels"][identity] = (r.label, sorted(self._members.get(identity, ())))
         r.label = label
         self._conn.execute("UPDATE identities SET label=? WHERE id=?", (label, identity))
 
@@ -2076,6 +2471,8 @@ class State:
                 raise KeyError(evidence_id)
             if is_human(row["source"]) and not is_human(source):
                 raise PermissionError("human evidence can only be retracted by a human")
+            if row.get("answer") is not None:
+                raise EditError("edit.use_undo", evidence=int(evidence_id), answer=int(row["answer"]))
             if row["kind"] == "detections" and row["status"] == "applied":
                 blockers = self._detections_blockers(row)
                 if blockers:
@@ -2118,7 +2515,7 @@ class State:
             return "noop", _empty_changes() | {"retried": []}, None, {}
 
         def mark():
-            self._conn.execute("UPDATE evidence SET status='retracted' WHERE id=?", (target,))
+            self._conn.execute("UPDATE evidence SET status='retracted', superseded_by=NULL WHERE id=?", (target,))
 
         if row["status"] not in ("applied", "noop"):
             mark()
@@ -2142,10 +2539,7 @@ class State:
         special, new_flags = None, None
         if row["kind"] == "reject":
             d = np.asarray(row["payload"]["dets"], np.int64)
-            new_flags = self._flags[d] & np.uint8(RETIRED)
-            for other, (od, bit) in self._rejects.items():
-                if other != target:
-                    new_flags[np.isin(d, od)] |= np.uint8(bit)
+            new_flags = self._fold_flags(d, exclude={target})
             special = d[new_flags != self._flags[d]]
             tmp = self._flags.copy()
             tmp[d] = new_flags
@@ -2276,6 +2670,993 @@ class State:
         changes = self._changes(delta, special, old_sid)
         return "applied", changes, None, extra
 
+    # ------------------------------------------------------------------ edits (docs/REDESIGN.md section 12)
+    def _spans(self, seen: np.ndarray, t: int, f_at: int) -> bool:
+        """Do the seen detections lie in tracklet t on both sides of frame f_at?"""
+        s = seen[self._tl_of[seen] == t]
+        return bool(len(s)) and bool((self._frame[s] < f_at).any()) and bool((self._frame[s] >= f_at).any())
+
+    def _spanning_same(self, t: int, f_at: int) -> list:
+        """'same' membership statements in force that saw tracklet t on both sides of frame f_at."""
+        return [s for s, (rel, sa, sb) in sorted(self._member_st.items())
+                if rel == "same" and self._spans(np.r_[sa, sb], t, f_at)]
+
+    def _edit_seen(self, x, what) -> list:
+        try:
+            arr = np.atleast_1d(np.asarray(x, dtype=np.int64)).ravel()
+        except (TypeError, ValueError):
+            raise EditError("edit.bad_detections", what=what) from None
+        if len(arr) == 0:
+            raise EditError("edit.nothing_seen", what=what)
+        if arr.min() < 0 or arr.max() >= self.n_det:
+            raise EditError("edit.unknown_detection", what=what)
+        return list(dict.fromkeys(int(d) for d in arr))
+
+    def _edit_tracklet(self, t, what) -> int:
+        try:
+            t = int(t)
+        except (TypeError, ValueError):
+            raise EditError("edit.bad_tracklet", what=what) from None
+        if t not in self._tracklets:
+            raise Stale(what=what, tracklet=t)
+        return t
+
+    def _check_side(self, side, name, stale=True) -> dict:
+        if not isinstance(side, dict):
+            raise EditError("edit.bad_side", side=name)
+        seen = self._edit_seen(side.get("seen"), name)
+        given = side.get("tracklets")
+        named = None if given is None else {int(t) for t in given}
+        identity = side.get("identity")
+        identity = None if identity is None else int(identity)
+        cur: dict = {}
+        for d in seen:
+            t = int(self._tl_of[d])
+            if t < 0 or (stale and named is not None and t not in named):
+                raise Stale(side=name, det=d, tracklet=t if t >= 0 else None)
+            cur.setdefault(t, d)
+        if stale and named is not None and named - set(cur):
+            raise EditError("edit.unseen_tracklet", side=name, tracklets=sorted(named - set(cur)))
+        if stale and identity is not None:
+            if identity not in self._identities:
+                raise Stale(side=name, identity=identity)
+            wrong = sorted(t for t in cur if self._ident.get(t) != identity)
+            if wrong:
+                raise Stale(side=name, identity=identity, tracklets=wrong)
+        return {"tracklets": sorted(cur), "identity": identity if stale else None, "seen": seen}
+
+    def _check_action(self, a, stale=True) -> dict:
+        """Validate one action against the state now and return it normalised (see the module docstring)."""
+        if not isinstance(a, dict) or a.get("action") not in EDIT_ACTIONS:
+            raise EditError("edit.unknown_action", action=a.get("action") if isinstance(a, dict) else None)
+        kind = a["action"]
+        if kind == "verdict":
+            if a.get("verdict") not in VERDICTS:
+                raise EditError("edit.bad_verdict", verdict=a.get("verdict"))
+            return {"action": kind, "dets": sorted(self._edit_seen(a.get("dets"), "dets")), "verdict": a["verdict"]}
+        if kind in ("belong", "not_belong"):
+            sa, sb = self._check_side(a.get("a"), "a", stale), self._check_side(a.get("b"), "b", stale)
+            both = sorted(set(sa["tracklets"]) & set(sb["tracklets"]))
+            if kind == "not_belong" and both:
+                raise EditError("edit.same_tracklet", tracklet=both[0])
+            return {"action": kind, "a": sa, "b": sb}
+        if kind == "rename":
+            identity = a.get("identity")
+            anchor = None if stale else a.get("anchor")
+            if anchor is None:
+                if identity is None or int(identity) not in self._identities:
+                    raise Stale(identity=identity)
+                t = min(self._members[int(identity)])
+                d = self._dets_of(t)
+                anchor = int(d[np.flatnonzero((self._flags[d] & OUT) == 0)[0]])
+            label = a.get("label")
+            if label is not None and not isinstance(label, str):
+                raise EditError("edit.bad_label")
+            return {"action": kind, "identity": None if identity is None else int(identity), "label": label,
+                    "anchor": int(anchor)}
+        if kind == "tracklet_not_object":
+            seen = self._edit_seen(a.get("seen"), "seen")
+            tls = [self._edit_tracklet(t, "tracklets") for t in (a.get("tracklets") or [])] if stale else \
+                sorted({int(self._tl_of[d]) for d in seen} - {-1})
+            if not tls:
+                raise EditError("edit.no_tracklet")
+            for d in seen:
+                if int(self._tl_of[d]) not in tls:
+                    raise Stale(det=d, tracklet=int(self._tl_of[d]))
+            unseen = sorted(set(tls) - {int(self._tl_of[d]) for d in seen})
+            if unseen:
+                raise EditError("edit.unseen_tracklet", tracklets=unseen)
+            return {"action": kind, "tracklets": sorted(set(tls)), "seen": seen}
+        # cut, one_object: one tracklet
+        if kind == "cut":
+            at = self._edit_seen(a.get("at"), "at")
+            seen = self._edit_seen(a.get("seen") or at, "seen")
+        else:
+            seen = self._edit_seen(a.get("seen"), "seen")
+            at = []
+        t = self._edit_tracklet(a.get("tracklet"), "tracklet") if stale else int(self._tl_of[(at or seen)[0]])
+        for d in seen + at:
+            if int(self._tl_of[d]) != t:
+                raise Stale(det=d, tracklet=t)
+        if kind == "one_object":
+            return {"action": kind, "tracklet": t, "seen": seen}
+        first = int(self._dets_of(t)[0])
+        by_frame = {}
+        for d in sorted(at, key=lambda d: (int(self._frame[d]), int(self._idx[d]))):
+            if d != first:
+                by_frame.setdefault(int(self._frame[d]), d)
+        if not by_frame:
+            raise EditError("edit.cut_at_start", tracklet=t)
+        return {"action": kind, "tracklet": t, "at": list(by_frame.values()), "seen": seen}
+
+    @staticmethod
+    def _edit_list(edit) -> list:
+        if isinstance(edit, dict):
+            acts = [edit] if "action" in edit else edit.get("actions")
+        else:
+            acts = edit
+        if not acts:
+            raise EditError("edit.empty")
+        return list(acts)
+
+    def _ctx(self, mode, author, accept=False, give_way=None, context=None, ts=None, source="human"):
+        if not is_human(source):
+            raise ValueError("an edit is a human statement: source 'human' or 'import:human'")
+        context = dict(context or {})
+        cause = context.get("cause")
+        return {"mode": mode, "author": author, "source": source, "ts": ts or _now(), "context": context or None,
+                "accept_all": accept is True,
+                "accept": {int(x) if str(x).isdigit() else x for x in accept}
+                if isinstance(accept, (list, tuple, set)) else set(),
+                "give_way": {int(x) for x in (give_way or ())}, "cause": None if cause is None else int(cause),
+                "against": [], "superseded": [], "own": set(), "rows": [], "answer": None, "cur": None,
+                "cur_seen": [], "blocked": False, "flipped": 0, "actions": [], "keeps": [], "labels": [],
+                "boundaries": [], "version": self._conn.execute(
+                    "SELECT COALESCE(MAX(id), 0) FROM evidence").fetchone()[0]}
+
+    def _begin(self, ctx) -> None:
+        self._conn.execute("BEGIN IMMEDIATE")
+        self._dirty = set()
+        self._j = _Journal(self)
+        self._trk = {"tl": {}, "spec": [], "active": {}, "n": 0, "labels": {}, "id0": self._next_identity}
+        ctx["next_tl0"], ctx["next_id0"] = self._next_tracklet, self._next_identity
+
+    def _abort(self) -> None:
+        """Put memory, the database and the array files back as they were before _begin."""
+        j, self._j, self._trk, self._followed = self._j, None, None, None
+        try:
+            if self._conn.in_transaction:
+                self._conn.execute("ROLLBACK")
+            for p in self._next_paths().values():
+                if p.exists():
+                    p.unlink()
+            if j is not None:
+                j.restore(self)
+        except BaseException:
+            self._load()
+            raise
+
+    def _new_row(self, ctx, kind, payload) -> int:
+        eid = self._conn.execute(
+            "INSERT INTO evidence(ts, author, source, kind, payload, status, result, retracts, answer) "
+            "VALUES (?,?,?,?,?,?,?,?,?)", (ctx["ts"], ctx["author"], ctx["source"], kind, json.dumps(payload),
+                                           "pending", None, None, ctx["answer"])).lastrowid
+        if ctx["answer"] is None:
+            ctx["answer"] = eid
+            self._conn.execute("UPDATE evidence SET answer=? WHERE id=?", (eid, eid))
+        ctx["own"].add(eid)
+        ctx["cur"] = eid
+        return eid
+
+    def _mark_special(self, d: np.ndarray) -> None:
+        """Remember the identity of detections before they move between tracklets or change flags."""
+        if self._trk is not None and len(d):
+            d = np.asarray(d, np.int64).copy()
+            self._trk["spec"].append((d, self._det_identity(d)))
+
+    def _start_tracklet(self, ctx, t: int) -> int:
+        """The tracklet that a tracklet cut during this attempt was part of when the attempt began."""
+        while t >= ctx["next_tl0"] and t in self._tracklets and self._tracklets[t].origin.startswith("cut:"):
+            t = int(self._tracklets[t].origin[4:])
+        return t
+
+    def _differing_views(self, ctx, s: int):
+        """Did statement s and the current one see DIFFERENT detections of one tracklet? -> {tracklet, look} or None;
+        look = the nearest pair (one detection of each) in that tracklet: where it may change person."""
+        row = self.evidence(s)
+        theirs = [d for d in self._payload_dets(row) if 0 <= d < self.n_det] if row else []
+        mine = [d for d in ctx["cur_seen"] if 0 <= d < self.n_det]
+
+        def by_tl(ds):
+            out = defaultdict(list)
+            for d in ds:
+                t = int(self._tl_of[d])
+                if t >= 0:
+                    out[self._start_tracklet(ctx, t)].append(d)
+            return out
+
+        a, b = by_tl(mine), by_tl(theirs)
+        best = None
+        for t in sorted(set(a) & set(b)):
+            if set(a[t]) & set(b[t]):
+                continue
+            fa, fb = self._frame[np.asarray(a[t])].astype(np.int64), self._frame[np.asarray(b[t])].astype(np.int64)
+            gap = np.abs(fa[:, None] - fb[None, :])
+            i, j = np.unravel_index(int(np.argmin(gap)), gap.shape)
+            if best is None or gap[i, j] < best[0]:
+                best = (int(gap[i, j]), t, int(a[t][i]), int(b[t][j]))
+        return None if best is None else {"tracklet": best[1], "look": [best[2], best[3]]}
+
+    def _resolve(self, ctx, item, others) -> list | None:
+        """Record what stands against the current statement; return the statements that give way, or None (blocked)."""
+        kind = item["kind"]
+        key = (kind, item.get("evidence"), tuple(others))
+        if key not in {(i["kind"], i.get("evidence"), tuple(i.get("_others", ()))) for i in ctx["against"]}:
+            item["_others"] = list(others)
+            ctx["against"].append(item)
+        if ctx["mode"] == "undo":
+            item["gives_way"] = False
+            return None
+        if kind == "statement":
+            ev = item["evidence"]
+            ok = ctx["mode"] == "preview" or ctx["accept_all"] or ev in ctx["accept"] or ev == ctx["cause"]
+            item["gives_way"] = bool(ok)
+            return [ev] if ok else None
+        if kind == "chain":
+            chosen = [s for s in others if s in ctx["give_way"]]
+            if not chosen and ctx["cause"] in others:
+                chosen = [ctx["cause"]]
+            item["gives_way"] = chosen
+            return chosen or None
+        ok = ctx["mode"] == "preview" or ctx["accept_all"] or "geometry" in ctx["accept"]  # geometry
+        item["gives_way"] = bool(ok)
+        return [] if ok else None
+
+    def _supersede(self, s: int, by: int, ctx) -> set:
+        """Statement s gives way to statement `by` WHOLE: its edges go (cut_by = by), status `superseded`."""
+        row = self._conn.execute("SELECT status, author, kind FROM evidence WHERE id=?", (s,)).fetchone()
+        if row is None or row[0] not in ("applied", "noop"):
+            return set()
+        seeds = set()
+        for i in list(self._by_ev.get(s, ())):
+            e = self._edges[i]
+            if e.active:
+                self._set_active(e, False, by)
+                seeds |= {e.ta, e.tb}
+        self._conn.execute("UPDATE evidence SET status='superseded', superseded_by=? WHERE id=?", (by, s))
+        for d in (self._rejects, self._member_st, self._one_obj):
+            if s in d:
+                self._jk(d, s)
+                d.pop(s)
+        ctx["superseded"].append([s, row[0], by])
+        if row[1] != ctx["author"]:
+            item = {"kind": "other_author", "evidence": s, "author": row[1]}
+            if not any(i["kind"] == "other_author" and i["evidence"] == s for i in ctx["against"]):
+                ctx["against"].append(item)
+        k, x = 1, s  # flips: the same objects answered opposite ways again and again
+        for _ in range(64):
+            r = self._conn.execute("SELECT id FROM evidence WHERE superseded_by=? AND status='superseded'",
+                                   (x,)).fetchone()
+            if not r:
+                break
+            k, x = k + 1, r[0]
+        if k >= 2:
+            ctx["flipped"] = max(ctx["flipped"], k)
+        return seeds | {-1}  # never empty: something gave way
+
+    def _violations(self, ids) -> list:
+        """Active `different` edges with both ends in one of these identities."""
+        out, seen = [], set()
+        for i in sorted(x for x in ids if x is not None and x in self._identities):
+            for t in self._members.get(i, ()):
+                for eid in self._adj.get(t, ()):
+                    if eid in seen:
+                        continue
+                    e = self._edges[eid]
+                    if e.active and e.kind == "different" and e.ta != e.tb and self._ident.get(e.other(t)) == i:
+                        seen.add(eid)
+                        out.append(e)
+        return sorted(out, key=lambda e: e.id)
+
+    @staticmethod
+    def _statement_path(edges, S, T):
+        """Fewest human statements whose `same` edges join a tracklet of S to one of T (breadth first over tracklets
+        and statements): {'tracklets': [t0..tk], 'links': [s1..sk]} (link i joins tracklets i-1 and i) or None."""
+        t2s, s2t = defaultdict(set), defaultdict(set)
+        for u, v, e in edges:
+            if e.source == "human":
+                t2s[u].add(e.evidence)
+                t2s[v].add(e.evidence)
+                s2t[e.evidence] |= {u, v}
+        prev = {x: None for x in S}
+        targets, used = set(T), set()
+        q = deque(sorted(S))
+        while q:
+            u = q.popleft()
+            for s in sorted(t2s[u]):
+                if s in used:
+                    continue
+                used.add(s)
+                for v in sorted(s2t[s]):
+                    if v in prev:
+                        continue
+                    prev[v] = (u, s)
+                    if v in targets:
+                        tls, links, x = [v], [], v
+                        while prev[x] is not None:
+                            x, ls = prev[x]
+                            tls.append(x)
+                            links.append(ls)
+                        return {"tracklets": tls[::-1], "links": links[::-1]}
+                    q.append(v)
+        return None
+
+    def _link(self, ctx, s, relation) -> dict:
+        own = s in ctx["own"]
+        row = None if own else self._conn.execute("SELECT author, ts, kind FROM evidence WHERE id=?",
+                                                  (s,)).fetchone()
+        return {"evidence": None if own else int(s), "relation": relation, "new": own,
+                "author": ctx["author"] if own else (row[0] if row else None), "ts": None if own else row[1],
+                "statement": None if own else row[2]}
+
+    def _obstacle(self, ctx, path, closing: _Edge):
+        """What stands against: the cycle of human statements (path of `same` + the `different` closing it)."""
+        cycle = list(path["links"]) + [closing.evidence]
+        others = list(dict.fromkeys(s for s in cycle if s not in ctx["own"]))
+        if not others:
+            raise EditError("edit.self_contradictory", tracklets=path["tracklets"])
+        if len(others) == 1:
+            s = others[0]
+            row = self._conn.execute("SELECT author, ts, kind FROM evidence WHERE id=?", (s,)).fetchone()
+            dv = self._differing_views(ctx, s)
+            return {"kind": "statement", "evidence": int(s), "relation": "direct", "author": row[0], "ts": row[1],
+                    "statement": row[2], "differing_views": dv is not None, "tracklet": dv and dv["tracklet"],
+                    "look": dv and dv["look"]}, others
+        links = [self._link(ctx, s, "same") for s in path["links"]] + [self._link(ctx, closing.evidence,
+                                                                                    "different")]
+        return {"kind": "chain", "tracklets": [int(t) for t in path["tracklets"]], "links": links}, others
+
+    def _settle(self, ctx, eid, seeds, odd=None, group_own=False) -> bool:
+        """Recompute after an action's raw change, then resolve every active `different` now inside an identity:
+        machine `same` links are cut by a minimum cut; a machine `different` held inside by human links gives way;
+        human statements against it are resolved (_resolve) or block (returns False, ctx['blocked'])."""
+        check: set = set()
+
+        def recompute(sd):
+            sd = {t for t in sd if t in self._tracklets}
+            delta = self._recompute(sd)
+            check.update(delta["touched"])
+            check.update(self._ident.get(t) for t in sd)
+
+        recompute(seeds)
+        for _ in range(500):
+            viol = self._violations(check)
+            if not viol:
+                return True
+            own = [e for e in viol if e.evidence in ctx["own"] and e.source == "human"]
+            if own and group_own:
+                e0 = own[0]
+                i = self._ident[e0.ta]
+                grp = [e for e in own if e.evidence == e0.evidence and self._ident[e.ta] == i]
+            else:
+                e0 = own[0] if own else ([e for e in viol if e.source == "human"] or viol)[0]
+                i, grp = self._ident[e0.ta], [e0]
+            S, T = sorted({e.ta for e in grp}), sorted({e.tb for e in grp})
+            nodes, edges = self._identity_graph(i)
+            path = self._statement_path(edges, S, T)
+            if path is None:
+                cut = self._min_separation(nodes, edges, S, T, odd if e0.evidence in ctx["own"] else None)
+                if not cut:
+                    raise RuntimeError(f"no link to cut inside identity {i}")
+                for e in cut:
+                    self._set_active(e, False, eid)
+                recompute({x for e in cut for x in (e.ta, e.tb)})
+                continue
+            if all(e.source != "human" for e in grp):
+                for e in grp:
+                    self._set_active(e, False, eid)
+                recompute({x for e in grp for x in (e.ta, e.tb)})
+                continue
+            item, others = self._obstacle(ctx, path, e0)
+            give = self._resolve(ctx, item, others)
+            if give is None:
+                ctx["blocked"] = True
+                return False
+            sd: set = set()
+            for s in give:
+                sd |= self._supersede(s, eid, ctx)
+            if not sd:
+                raise RuntimeError(f"nothing gave way to statement {eid}")
+            recompute(sd)
+        raise RuntimeError(f"statement {eid} did not settle")
+
+    # actions -------------------------------------------------------------
+    def _do_verdict(self, ctx, act):
+        if act["action"] == "tracklet_not_object":
+            tls = set(act["tracklets"]) | {int(self._tl_of[d]) for d in act["seen"]}
+            d = np.unique(np.concatenate([self._dets_of(t) for t in sorted(tls) if t in self._tracklets]))
+            payload = {"verdict": "not_object", "dets": d.tolist(), "tracklets": act["tracklets"],
+                       "seen": act["seen"]}
+            ctx["cur_seen"] = act["seen"]
+        else:
+            d = np.asarray(act["dets"], np.int64)
+            payload = {"verdict": act["verdict"], "dets": act["dets"]}
+            ctx["cur_seen"] = act["dets"]
+        bit = VERDICTS[payload["verdict"]]
+        eid = self._new_row(ctx, "verdict", payload | {"action": act, "version": ctx["version"],
+                                                       "context": ctx["context"]})
+        self._jk(self._rejects, eid)
+        self._rejects[eid] = (d, bit, True)
+        old = self._flags[d]
+        new = (old & np.uint8(RETIRED)) | np.uint8(bit)  # the latest verdict on a detection wins
+        ch = new != old
+        special = d[ch]
+        gave = 0
+        for o in sorted(x for x in self._rejects if x < eid):  # earlier verdicts now overridden on every detection
+            od = self._rejects[o][0]
+            if not len(od) or not np.isin(od, d).any():
+                continue
+            covered = np.zeros(len(od), bool)
+            for x, (xd, _, excl) in self._rejects.items():
+                if x > o and excl:
+                    covered |= np.isin(od, xd)
+            if covered.all():
+                self._supersede(o, eid, ctx)
+                gave += 1
+        if len(special):
+            self._mark_special(special)
+            self._ja(self._flags, special)
+            self._flags[special] = new[ch]
+            self._dirty.add("flags")
+            tls = np.unique(self._tl_of[special])
+            tls = [int(t) for t in tls if t >= 0]
+            for t in tls:
+                self._refresh_tracklet(t)
+            self._settle(ctx, eid, set(tls))
+        return eid, ("applied" if len(special) or gave else "noop"), {}
+
+    def _do_cut(self, ctx, act):
+        ctx["cur_seen"] = list(dict.fromkeys(act["seen"] + act["at"]))
+        eid = self._new_row(ctx, "tracklet_cut", {"tracklet": act["tracklet"], "at": act["at"], "seen": act["seen"],
+                                                  "action": act, "version": ctx["version"],
+                                                  "context": ctx["context"]})
+        for o in sorted(self._one_obj):  # 'one object all the way', said of detections on both sides of a cut point
+            seen = self._one_obj.get(o)
+            if seen is None or not any(self._spans(seen, int(self._tl_of[a]), int(self._frame[a]))
+                                       for a in act["at"]):
+                continue
+            row = self._conn.execute("SELECT author, ts FROM evidence WHERE id=?", (o,)).fetchone()
+            dv = self._differing_views(ctx, o)
+            item = {"kind": "statement", "evidence": int(o), "relation": "direct", "author": row[0], "ts": row[1],
+                    "statement": "one_object", "differing_views": dv is not None, "tracklet": dv and dv["tracklet"],
+                    "look": dv and dv["look"]}
+            give = self._resolve(ctx, item, [o])
+            if give is None:
+                ctx["blocked"] = True
+                return eid, "blocked", {}
+            for s in give:
+                self._supersede(s, eid, ctx)
+        boundaries, seeds = [], set()
+        self._followed = []
+        try:
+            for a in act["at"]:
+                t = int(self._tl_of[a])
+                d = self._dets_of(t)
+                later = self._frame[d] >= self._frame[a]
+                if later.all() or not later.any():
+                    continue
+                earlier_d, later_d = d[~later].copy(), d[later].copy()
+                self._mark_special(later_d)
+                prev = int(earlier_d[-1])
+                c = self._split_tracklet(t, earlier_d, later_d)
+                boundaries.append({"parent": t, "child": c, "prev": prev, "at": int(a)})
+                self._add_edge("different", prev, a, ctx["source"], None, eid)
+                seeds |= {t, c}
+            followed = self._followed
+        finally:
+            self._followed = None
+        ctx["boundaries"] += [[b["parent"], b["child"]] for b in boundaries]
+        self._settle(ctx, eid, seeds)
+        return eid, ("applied" if boundaries else "noop"), {"boundaries": boundaries, "followed": followed}
+
+    def _do_one_object(self, ctx, act):
+        ctx["cur_seen"] = act["seen"]
+        eid = self._new_row(ctx, "one_object", {"tracklet": act["tracklet"], "seen": act["seen"], "action": act,
+                                                "version": ctx["version"], "context": ctx["context"]})
+        self._jk(self._one_obj, eid)
+        self._one_obj[eid] = np.asarray(act["seen"], np.int64)
+        return eid, "applied", {}
+
+    def _do_member(self, ctx, act):
+        rel = "same" if act["action"] == "belong" else "different"
+        sa, sb = act["a"], act["b"]
+        ctx["cur_seen"] = sa["seen"] + sb["seen"]
+        eid = self._new_row(ctx, "member", {"relation": rel, "a": sa, "b": sb, "action": act,
+                                            "version": ctx["version"], "context": ctx["context"]})
+        fa, fb = {}, {}
+        for d in sa["seen"]:
+            fa.setdefault(int(self._tl_of[d]), d)
+        for d in sb["seen"]:
+            fb.setdefault(int(self._tl_of[d]), d)
+        before = {t: self._ident.get(t) for t in list(fa) + list(fb)}
+        if rel == "same":
+            anchors = {**fb, **fa}
+            tls = list(dict.fromkeys(list(fa) + list(fb)))
+            elig = [t for t in tls if self._eligible(t)]
+            m, mdiffs = _Merger(self), {}
+            for t in elig[1:]:
+                r1, r2 = m.find(elig[0]), m.find(t)
+                if r1 == r2:
+                    continue
+                c = self._run_checks(m.members(r1), m.members(r2))
+                if c:
+                    item = {"kind": "geometry", "check": c["kind"], "detail": c.get("detail") or {}}
+                    if self._resolve(ctx, item, []) is None:
+                        ctx["blocked"] = True
+                        return eid, "blocked", {}
+                for e in m.differents(r1, r2):  # a machine `different` between the two gives way
+                    if e.source != "human":
+                        mdiffs[e.id] = e
+                m.union(r1, r2)
+            for e in mdiffs.values():
+                self._set_active(e, False, eid)
+            for t in tls[1:]:
+                self._add_edge("same", anchors[tls[0]], anchors[t], ctx["source"], None, eid)
+            seeds = set(tls) | {x for e in mdiffs.values() for x in (e.ta, e.tb)}
+            self._jk(self._member_st, eid)
+            self._member_st[eid] = (rel, np.asarray(sa["seen"], np.int64), np.asarray(sb["seen"], np.int64))
+            self._settle(ctx, eid, seeds)
+        else:
+            for x, dx in fa.items():
+                for y, dy in fb.items():
+                    self._add_edge("different", dx, dy, ctx["source"], None, eid)
+            self._jk(self._member_st, eid)
+            self._member_st[eid] = (rel, np.asarray(sa["seen"], np.int64), np.asarray(sb["seen"], np.int64))
+            self._settle(ctx, eid, set(fa) | set(fb), odd="a", group_own=True)
+            if not ctx["blocked"]:  # which side keeps the identity id (and label): the larger overlap, as always
+                for x in sorted({i for i in before.values() if i is not None}):
+                    if x in self._identities:
+                        side = "a" if any(self._ident.get(t) == x for t in fa) else \
+                            "b" if any(self._ident.get(t) == x for t in fb) else None
+                        ctx["keeps"].append({"evidence": None if ctx["mode"] == "preview" else eid,
+                                             "identity": x, "label": self._identities[x].label, "side": side})
+        return eid, None, {}
+
+    def _do_rename(self, ctx, act):
+        ctx["cur_seen"] = [act["anchor"]]
+        eid = self._new_row(ctx, "label", {"identity": act["identity"], "label": act["label"],
+                                           "anchor": act["anchor"], "action": act, "version": ctx["version"],
+                                           "context": ctx["context"]})
+        t = int(self._tl_of[act["anchor"]])
+        identity = self._ident.get(t) if t >= 0 else None
+        if identity is None:
+            return eid, "noop", {"previous": None}
+        previous = self._identities[identity].label
+        if previous == act["label"]:
+            return eid, "noop", {"previous": previous}
+        self._set_label(identity, act["label"])
+        ctx["labels"].append(identity)
+        return eid, "applied", {"previous": previous}
+
+    def _apply_edit(self, acts, ctx) -> None:
+        handlers = {"verdict": self._do_verdict, "tracklet_not_object": self._do_verdict, "cut": self._do_cut,
+                    "one_object": self._do_one_object, "belong": self._do_member, "not_belong": self._do_member,
+                    "rename": self._do_rename}
+        for k, act in enumerate(acts):
+            n0 = self._trk["n"]
+            eid, status, extra = handlers[act["action"]](ctx, act)
+            if ctx["blocked"]:
+                ctx["actions"].append({"action": act["action"], "evidence": eid, "status": "blocked"})
+                ctx["blocked_at"] = k
+                return
+            if status is None:
+                status = "applied" if self._trk["n"] > n0 or any(x[2] == eid for x in ctx["superseded"]) \
+                    or any(e.cut_by == eid for e in (self._edges[i] for i in self._trk["active"])) else "noop"
+            ctx["actions"].append({"action": act["action"], "evidence": eid, "status": status})
+            ctx["rows"].append((eid, status, extra))
+
+    def _answer_changes(self, ctx) -> dict:
+        """The effect of the attempt so far, from what each tracklet and detection belonged to when it began."""
+        trk = self._trk
+        parts_d, parts_b = [], []
+        if trk["spec"]:
+            sd = np.concatenate([d for d, _ in trk["spec"]])
+            sb = np.concatenate([b for _, b in trk["spec"]])
+            u, first = np.unique(sd, return_index=True)
+            parts_d.append(u)
+            parts_b.append(sb[first])
+            spec = u
+        else:
+            spec = np.zeros(0, np.int64)
+        for t, o in trk["tl"].items():
+            if t not in self._tracklets or t >= ctx["next_tl0"]:
+                continue
+            d = np.asarray(self._dets_of(t), np.int64)
+            if len(spec):
+                d = d[~np.isin(d, spec)]
+            ok = (self._flags[d] & OUT) == 0
+            parts_d.append(d)
+            parts_b.append(np.where(ok, -1 if o is None else o, -1).astype(np.int64))
+        ch = {"merged": [], "split": [], "cut": [list(x) for x in ctx["boundaries"]], "identities": [], "dets": 0,
+              "ranges": [], "groups": []}
+        if parts_d:
+            d = np.concatenate(parts_d)
+            before = np.concatenate(parts_b)
+            after = self._det_identity(d)
+            moved = before != after
+            ch["dets"] = int(moved.sum())
+            tt = self._t[d].astype(np.int64)
+            ranges: dict = {}
+            for arr in (before, after):
+                sel = moved & (arr >= 0) & (tt >= 0)
+                for i in np.unique(arr[sel]).tolist():
+                    x = tt[sel & (arr == i)]
+                    r = ranges.get(i)
+                    ranges[i] = [min(r[0], int(x.min())), max(r[1], int(x.max()))] if r else [int(x.min()),
+                                                                                             int(x.max())]
+            ch["ranges"] = [[int(i), a, b] for i, (a, b) in sorted(ranges.items())]
+            pairs = sorted({(int(o), int(n)) for o, n in zip(before[moved].tolist(), after[moved].tolist())
+                            if o >= 0 and n >= 0})
+            for o, n in pairs:
+                (ch["split"] if o in self._identities else ch["merged"]).append([o, n] if o in self._identities
+                                                                                 else [n, o])
+            ids = set(np.unique(before[moved]).tolist()) | set(np.unique(after[moved]).tolist())
+            ch["identities"] = sorted((ids - {-1}) | set(ctx["labels"]))
+            new_ids = sorted({int(n) for n in np.unique(after).tolist()
+                              if n >= ctx["next_id0"] and n in self._identities})
+            for n in new_ids:
+                came = sorted({int(o) for o in np.unique(before[after == n]).tolist() if o >= 0})
+                ch["groups"].append({"identity": n, "tracklets": sorted(self._members[n]), "from": came})
+        else:
+            ch["identities"] = sorted(set(ctx["labels"]))
+        return ch
+
+    def _plan_from(self, ctx) -> dict:
+        eff = self._answer_changes(ctx)
+        cut, back = [], []
+        for i, was in sorted(self._trk["active"].items()):
+            e = self._edges[i]
+            if e.source == "human" or bool(was) == bool(e.active):
+                continue
+            info = {"id": e.id, "kind": e.kind, "rule": e.source, "ta": e.ta, "tb": e.tb, "score": e.score}
+            (cut if was else back).append(info)
+        against = [{k: v for k, v in i.items() if k != "_others"} for i in ctx["against"]]
+        cause = ctx["cause"]
+        needs_accept = any(i["kind"] == "geometry" or (i["kind"] == "statement" and i["evidence"] != cause)
+                           for i in against)
+        needs_choice = any(i["kind"] == "chain" and not i.get("gives_way") for i in against)
+        preview = ctx["mode"] == "preview"
+        return {"version": ctx["version"], "answer": None if preview else ctx["answer"],
+                "actions": [dict(a, evidence=None if preview else a["evidence"]) for a in ctx["actions"]],
+                "effect": eff, "machine": {"cut": cut, "reactivated": back}, "against": against,
+                "superseded": [s for s, _, _ in ctx["superseded"]], "keeps": ctx["keeps"], "flipped": ctx["flipped"],
+                "needs_accept": needs_accept, "needs_choice": needs_choice, "blocked": bool(ctx["blocked"])}
+
+    def _finish_edit(self, ctx, plan, undo_extra=None) -> "Answer":
+        """Write the rows' statuses and results, commit (one SQLite transaction + staged arrays), notify."""
+        conn = self._conn
+        rows = list(ctx["rows"])
+        for eid, status, extra in rows:
+            res = dict(extra)
+            res["superseded"] = [[s, prev] for s, prev, by in ctx["superseded"] if by == eid]
+            if eid == ctx["answer"]:
+                res["answer"] = {"effect": plan["effect"], "superseded": plan["superseded"],
+                                 "accept": sorted(map(str, ctx["accept"])) if not ctx["accept_all"] else True,
+                                 "give_way": sorted(ctx["give_way"]), "cause": ctx["cause"],
+                                 "flipped": plan["flipped"], "against": [
+                                     {k: v for k, v in i.items() if k in ("kind", "evidence", "relation", "check")}
+                                     for i in plan["against"]]}
+                if undo_extra:
+                    res.update(undo_extra)
+                if ctx["labels"] or any(lb is not None for lb, _ in self._trk["labels"].values()):  # for undo
+                    res["answer"]["labels"] = [[lb, mem] for _, (lb, mem) in sorted(self._trk["labels"].items())]
+            conn.execute("UPDATE evidence SET status=?, result=? WHERE id=?",
+                         (status, json.dumps(res, default=_jsonable), eid))
+        published = False
+        try:
+            staged = self._stage_arrays()
+            conn.execute("COMMIT")
+            published = True
+            self._j, self._trk = None, None
+            self._publish_arrays(staged)
+        except BaseException:
+            if not published:
+                self._abort()
+            else:
+                self._j, self._trk = None, None
+                self._load()
+            raise
+        eff = plan["effect"]
+        changes = {k: eff[k] for k in ("merged", "split", "cut", "identities", "dets", "ranges")}
+        changes["detached"] = sorted({t for g in eff["groups"] for t in g["tracklets"]})
+        changes.update(groups=eff["groups"], retried=[], answer=ctx["answer"])
+        return Answer(ctx["answer"], [eid for eid, _, _ in rows],
+                      [Outcome(eid, status, dict(extra), None) for eid, status, extra in rows], changes,
+                      eff["groups"], plan["superseded"], plan)
+
+    def _notify(self, answer: "Answer") -> "Answer":
+        with self._lock:
+            listeners = list(self._listeners)
+        outcome = Outcome(answer.answer, "applied", answer.changes, None)
+        for fn in listeners:
+            try:
+                fn(outcome)
+            except Exception:  # a listener never breaks an answer that is already committed
+                log.exception("state listener failed")
+        return answer
+
+    def preview(self, edit, author, give_way=None, context=None, source="human") -> dict:
+        """What `edit` would do, computed without changing anything (a dry run, rolled back). See the module
+        docstring for the Plan. Direct statements and geometry are shown as giving way (as with accept=True); a chain
+        blocks the edit there unless `give_way` names a link."""
+        with self._lock:
+            acts = [self._check_action(a) for a in self._edit_list(edit)]
+            return self._preview_locked(acts, author, give_way, context, source)
+
+    def _preview_locked(self, acts, author, give_way, context, source) -> dict:
+        ctx = self._ctx("preview", author, True, give_way, context, None, source)
+        self._begin(ctx)
+        try:
+            self._apply_edit(acts, ctx)
+            return self._plan_from(ctx)
+        finally:
+            self._abort()
+
+    def commit(self, edit, author, accept=False, give_way=None, ts=None, context=None, source="human") -> "Answer":
+        """Apply `edit` as ONE answer (all of it or nothing). accept: True, or the evidence ids (and/or 'geometry')
+        the person accepted to give way; give_way: evidence ids of the chain links the person named; context:
+        {'cause': evidence id of the statement that raised the prompt, ...}. Raises NeedsAccept / NeedsChoice (with
+        the fresh plan) when more stands against it than these cover; Stale / EditError for an invalid edit."""
+        with self._lock:
+            acts = [self._check_action(a) for a in self._edit_list(edit)]
+            answer = self._commit_locked(acts, author, accept, give_way, ts, context, source)
+        return self._notify(answer)
+
+    def _commit_locked(self, acts, author, accept, give_way, ts, context, source, before=None) -> "Answer":
+        ctx = self._ctx("commit", author, accept, give_way, context, ts, source)
+        self._begin(ctx)
+        try:
+            if before is not None:
+                before(ctx)
+            self._apply_edit(acts, ctx)
+            blocked = ctx["blocked"]
+            plan = None if blocked else self._plan_from(ctx)
+        except BaseException:
+            self._abort()
+            raise
+        if blocked:
+            self._abort()
+            plan = self._preview_locked(acts, author, give_way, context, source)
+            raise (NeedsChoice if plan["needs_choice"] else NeedsAccept)(plan)
+        return self._finish_edit(ctx, plan)
+
+    def undo(self, answer_id: int, author, ts=None, context=None, source="human") -> "Answer":
+        """Undo answer `answer_id` in one atomic step: everything it caused is restored (see the module docstring);
+        refuses with EditError('edit.undo_blocked', ...) rather than half-undo. Undo of an undo re-applies."""
+        with self._lock:
+            rows = [self._row_to_evidence(r) for r in self._conn.execute(
+                "SELECT * FROM evidence WHERE answer=? ORDER BY id", (int(answer_id),))]
+            if not rows:
+                raise KeyError(answer_id)
+            if rows[0]["kind"] == "undo":
+                return self._notify(self._redo(rows[0], author, ts, context, source))
+            if any(r["status"] == "retracted" for r in rows):
+                raise EditError("edit.already_undone", answer=int(answer_id))
+            ctx = self._ctx("undo", author, False, None, context, ts, source)
+            self._begin(ctx)
+            try:
+                eid = self._new_row(ctx, "undo", {"target": int(answer_id), "context": ctx["context"]})
+                extra = self._undo_apply(ctx, eid, rows)
+                ctx["actions"].append({"action": "undo", "evidence": eid, "status": "applied"})
+                ctx["rows"].append((eid, "applied", extra))
+                plan = self._plan_from(ctx)
+            except BaseException:
+                self._abort()
+                raise
+            answer = self._finish_edit(ctx, plan)
+        return self._notify(answer)
+
+    def _undo_apply(self, ctx, eid, rows) -> dict:
+        ids = {r["id"] for r in rows}
+        last = max(ids)
+        bnds = [b for r in rows if r["kind"] == "tracklet_cut" for b in (r["result"] or {}).get("boundaries", [])]
+        followed = {x for r in rows for x in (r["result"] or {}).get("followed", [])}
+        for b in reversed(bnds):
+            p, c = b["parent"], b["child"]
+            dp = self._dets_of(p) if p in self._tracklets else ()
+            dc = self._dets_of(c) if c in self._tracklets else ()
+            if not len(dp) or not len(dc) or int(dp[-1]) != b["prev"] or int(dc[0]) != b["at"]:
+                later = [r[0] for r in self._conn.execute(
+                    "SELECT id, result FROM evidence WHERE id>? AND kind IN ('cut','tracklet_cut') "
+                    "AND status IN ('applied','noop')", (last,))
+                    if any(x.get("parent") in (p, c) or x.get("child") in (p, c)
+                           for x in [(json.loads(r[1] or "{}").get("boundary") or {})]
+                           + list(json.loads(r[1] or "{}").get("boundaries") or []))]
+                raise EditError("edit.undo_blocked", why="cut_changed", tracklets=[p, c], evidence=later)
+            deps = sorted({e.evidence for x in (p, c) for e in (self._edges[i] for i in self._adj.get(x, ()))
+                           if e.active and e.source == "human" and e.evidence > last and e.evidence not in ids})
+            if deps:
+                raise EditError("edit.undo_blocked", why="depends_on_cut", tracklets=[p, c], evidence=deps)
+        seeds: set = set()
+        for r in rows:  # the answer's own links, and those it added to earlier statements at a cut
+            for i in list(self._by_ev.get(r["id"], ())):
+                e = self._edges[i]
+                if e.active:
+                    self._set_active(e, False, eid)
+                    seeds |= {e.ta, e.tb}
+        for i in followed:
+            e = self._edges.get(i)
+            if e is not None and e.active:
+                self._set_active(e, False, eid)
+                seeds |= {e.ta, e.tb}
+        vdets = []
+        for r in rows:
+            for d in (self._rejects, self._member_st, self._one_obj):
+                if r["id"] in d:
+                    self._jk(d, r["id"])
+                    d.pop(r["id"])
+            if r["kind"] == "verdict":
+                vdets.append(np.asarray(r["payload"]["dets"], np.int64))
+            if r["kind"] == "label" and r["status"] == "applied":
+                t = int(self._tl_of[r["payload"]["anchor"]])
+                i = self._ident.get(t) if t >= 0 else None
+                if i is not None and self._identities[i].label == r["payload"]["label"]:
+                    self._set_label(i, (r["result"] or {}).get("previous"))
+                    ctx["labels"].append(i)
+        restored = []
+        for r in rows:  # what the answer superseded comes back, with its links
+            for s, prev in (r["result"] or {}).get("superseded", []):
+                srow = self.evidence(s)
+                if srow is None or srow["status"] != "superseded" or srow["superseded_by"] != r["id"]:
+                    continue
+                self._conn.execute("UPDATE evidence SET status=?, superseded_by=NULL WHERE id=?", (prev, s))
+                p = srow["payload"]
+                if srow["kind"] in ("reject", "verdict"):
+                    self._jk(self._rejects, s)
+                    excl = srow["kind"] == "verdict"
+                    self._rejects[s] = (np.asarray(p["dets"], np.int64),
+                                        VERDICTS[p["verdict"]] if excl else REASONS[p["reason"]], excl)
+                    vdets.append(np.asarray(p["dets"], np.int64))
+                elif srow["kind"] == "member":
+                    self._jk(self._member_st, s)
+                    self._member_st[s] = (p["relation"], np.asarray(p["a"]["seen"], np.int64),
+                                          np.asarray(p["b"]["seen"], np.int64))
+                elif srow["kind"] == "one_object":
+                    self._jk(self._one_obj, s)
+                    self._one_obj[s] = np.asarray(p["seen"], np.int64)
+                for i in list(self._by_ev.get(s, ())):
+                    e = self._edges[i]
+                    if not e.active and e.cut_by in ids and i not in followed:
+                        self._set_active(e, True, None)
+                        seeds |= {e.ta, e.tb}
+                restored.append(s)
+        gone, credit, rejoined = [], [], []
+        for b in reversed(bnds):  # cuts re-join
+            p, c = b["parent"], b["child"]
+            for i in sorted(self._adj.get(c, ())):
+                e = self._edges[i]
+                if e.active and (e.other(c) == p or (e.source != "human" and e.evidence > last)):
+                    self._set_active(e, False, eid)
+                    seeds |= {e.ta, e.tb}
+            self._mark_special(self._dets_of(c))
+            oc, w = self._rejoin(p, c)
+            gone.append(oc)
+            credit.append((p, oc, w))
+            seeds.add(p)
+            seeds.discard(c)
+            rejoined.append([p, c])
+        if vdets:
+            d = np.unique(np.concatenate(vdets))
+            new = self._fold_flags(d)
+            ch = new != self._flags[d]
+            if ch.any():
+                self._mark_special(d[ch])
+                self._ja(self._flags, d[ch])
+                self._flags[d[ch]] = new[ch]
+                self._dirty.add("flags")
+                tls = {int(t) for t in np.unique(self._tl_of[d[ch]]) if t >= 0}
+                for t in sorted(tls):
+                    self._refresh_tracklet(t)
+                seeds |= tls
+        seeds = {t for t in seeds if t in self._tracklets}
+        self._recompute(seeds, gone, credit)
+        m = _Merger(self)  # machine links the answer cut come back where nothing forbids
+        back = []
+        for r in sorted(ids):
+            for i in sorted(self._by_cut.get(r, ())):
+                e = self._edges[i]
+                if e.active or e.source == "human" or e.ta == e.tb or e.evidence in restored:
+                    continue
+                r1, r2 = m.find(e.ta), m.find(e.tb)
+                if e.kind == "same":
+                    if r1 != r2 and self._eligible(e.ta) and self._eligible(e.tb):
+                        if m.differents(r1, r2):
+                            continue
+                        m.union(r1, r2)
+                elif r1 == r2:
+                    continue
+                else:
+                    m.extra.add(e.id)
+                back.append(e)
+        for e in back:
+            self._set_active(e, True, None)
+            seeds |= {e.ta, e.tb}
+        if not self._settle(ctx, eid, seeds):
+            item = ctx["against"][-1] if ctx["against"] else {}
+            raise EditError("edit.undo_blocked", why="contradiction",
+                            evidence=list(item.get("_others") or ([item["evidence"]] if item.get("evidence") else [])))
+        self._restore_labels(ctx, ((rows[0]["result"] or {}).get("answer") or {}).get("labels"))
+        self._conn.executemany("UPDATE evidence SET status='retracted', superseded_by=NULL WHERE id=?",
+                               [(i,) for i in sorted(ids)])
+        return {"target": rows[0]["answer"], "restored": restored, "rejoined": rejoined,
+                "reactivated": [e.id for e in back]}
+
+    def _restore_labels(self, ctx, groups) -> None:
+        """Names go back with the tracklets: each identity an answer touched had (label, tracklets) before it; the
+        identity holding most of those tracklets now gets that label, the others it reached get none."""
+        if not groups:
+            return
+        want: dict = {}
+        best: dict = {}
+        reached = set()
+        for label, mem in groups:
+            count = defaultdict(int)
+            for t in mem:
+                i = self._ident.get(t)
+                if i is not None:
+                    count[i] += 1
+            reached |= set(count)
+            if count:
+                i = max(count, key=lambda x: (count[x], -x))
+                if count[i] > best.get(i, 0):
+                    want[i], best[i] = label, count[i]
+        moved = {label for label, _ in groups if label is not None}
+        for i in sorted(reached):
+            if i not in self._identities or self._identities[i].label == want.get(i):
+                continue
+            if i in want or self._identities[i].label in moved:  # a name this answer had moved goes back
+                self._set_label(i, want.get(i))
+                ctx["labels"].append(i)
+
+    def _redo(self, urow, author, ts, context, source) -> "Answer":
+        """Undo of an undo: the undone answer's actions are committed again (a new answer), anchored on the
+        detections they saw; what that answer had superseded gives way again (nothing else)."""
+        if urow["status"] != "applied":
+            raise EditError("edit.already_redone", answer=int(urow["id"]))
+        target = urow["payload"]["target"]
+        orig = [self._row_to_evidence(r) for r in self._conn.execute(
+            "SELECT * FROM evidence WHERE answer=? ORDER BY id", (target,))]
+        acts = []
+        for r in orig:
+            a = (r["payload"] or {}).get("action")
+            if a is not None:
+                acts.append(self._check_action(a, stale=False))
+        sup = [int(s) for r in orig for s, _ in (r["result"] or {}).get("superseded", [])]
+
+        def mark(ctx):
+            self._conn.execute("UPDATE evidence SET status='retracted' WHERE id=?", (urow["id"],))
+
+        return self._commit_locked(acts, author, sup + ["geometry"], sup, ts, dict(context or {}, redo=target),
+                                   source, before=mark)
+
+    def overrides(self, author=None, other_only=False, limit=500) -> list[dict]:
+        """The log of supersessions, newest first: {evidence, kind, author, ts (the statement that gave way), by,
+        by_author, by_ts, answer, other_author, undone (the overriding answer was undone)}."""
+        with self._lock:
+            out = []
+            for eid, a, ts, status, answer, result in self._conn.execute(
+                    "SELECT id, author, ts, status, answer, result FROM evidence WHERE answer IS NOT NULL "
+                    "AND kind<>'undo' AND result LIKE '%superseded%' ORDER BY id DESC"):
+                for s, _prev in (json.loads(result) or {}).get("superseded", []):
+                    r = self._conn.execute("SELECT author, ts, kind FROM evidence WHERE id=?", (s,)).fetchone()
+                    item = {"evidence": s, "kind": r[2], "author": r[0], "ts": r[1], "by": eid, "by_author": a,
+                            "by_ts": ts, "answer": answer, "other_author": r[0] != a, "undone": status == "retracted"}
+                    if (author is None or author in (a, r[0])) and (not other_only or item["other_author"]):
+                        out.append(item)
+                if len(out) >= limit:
+                    break
+            return out[:limit]
+
     # ------------------------------------------------------------------ rebuild / verify
     def _scratch(self):
         """Identities from scratch over eligible tracklets and active `same` edges, ids kept by overlap."""
@@ -2368,10 +3749,15 @@ class State:
                         bad.append(f"tracklet {t}: {k} {getattr(r, k)} != {int(stats[k][i])}")
                 if not np.array_equal(self.dets_of(t), order[starts[i]:starts[i] + counts[i]]):
                     bad.append(f"tracklet {t}: dets_of differs from the arrays")
-            # flags = retired | applied rejections
-            want = self._flags & np.uint8(RETIRED)
-            for od, bit in self._rejects.values():
-                want[od] |= np.uint8(bit)
+            # flags = retired | the fold of the verdicts in force
+            v = np.zeros(self.n_det, np.uint8)
+            for eid in sorted(self._rejects):
+                od, bit, excl = self._rejects[eid]
+                if excl:
+                    v[od] = np.uint8(bit)
+                else:
+                    v[od] |= np.uint8(bit)
+            want = (self._flags & np.uint8(RETIRED)) | v
             if not np.array_equal(want, self._flags):
                 bad.append("flags differ from the applied rejections")
             # identities cache and invariants
@@ -2408,6 +3794,22 @@ class State:
             mem_e = {e.id: tuple(getattr(e, k) for k in _Edge.__slots__) for e in self._edges.values()}
             if db_e != mem_e:
                 bad.append("edges table differs from memory")
+            live = defaultdict(set)
+            for eid, kind, status, sup in c.execute("SELECT id, kind, status, superseded_by FROM evidence"):
+                if status not in ("applied", "noop", "conflict", "retracted", "superseded"):
+                    bad.append(f"evidence {eid}: status {status}")
+                if (status == "superseded") != (sup is not None):
+                    bad.append(f"evidence {eid}: status {status} with superseded_by {sup}")
+                if status in ("applied", "noop"):
+                    live[kind].add(eid)
+            if set(self._rejects) != live["reject"] | live["verdict"]:
+                bad.append("verdicts in force differ from the evidence")
+            if set(self._member_st) != live["member"] or set(self._one_obj) != live["one_object"]:
+                bad.append("membership / one-object statements in force differ from the evidence")
+            live_all = set().union(*live.values()) if live else set()
+            for e in self._edges.values():
+                if e.active and e.source == "human" and e.evidence not in live_all:
+                    bad.append(f"active edge {e.id} of statement {e.evidence} that is not in force")
             if self._tracklets and self._next_tracklet <= max(self._tracklets):
                 bad.append("next_tracklet not above every tracklet id")
             if self._identities and self._next_identity <= max(self._identities):

@@ -55,6 +55,111 @@ def random_ops(st, truth, rng, n):
                                                                      (det_of(pick[2]), det_of(pick[3]), None)]}
 
 
+def random_edit(st, rng):
+    """A random valid-looking edit (1-2 actions) against the current state."""
+    tls = sorted(st._tracklets)
+
+    def seen_of(t, k=None):
+        d = st.dets_of(int(t))
+        k = k or int(rng.integers(1, 3))
+        return sorted({int(x) for x in rng.choice(d, size=min(k, len(d)), replace=False)})
+
+    def side(n):
+        pick = [int(t) for t in rng.choice(tls, size=n, replace=False)]
+        seen = [x for t in pick for x in seen_of(t)]
+        ident = st.identity_of(pick[0]) if len(pick) == 1 and rng.random() < 0.3 else None
+        return {"tracklets": pick, "identity": ident, "seen": seen}
+
+    acts = []
+    for _ in range(1 if rng.random() < 0.7 else 2):
+        kind = str(rng.choice(["belong", "belong", "not_belong", "not_belong", "cut", "verdict", "tracklet",
+                               "one_object", "rename"]))
+        if kind in ("belong", "not_belong"):
+            acts.append({"action": kind, "a": side(int(rng.integers(1, 3))), "b": side(int(rng.integers(1, 3)))})
+        elif kind == "cut":
+            t = int(rng.choice(tls))
+            d = st.dets_of(t)
+            if len(d) < 3:
+                continue
+            at = sorted({int(x) for x in rng.choice(d[1:], size=int(rng.integers(1, 3)))})
+            acts.append({"action": "cut", "tracklet": t, "at": at, "seen": seen_of(t)})
+        elif kind == "verdict":
+            d = st.dets_of(int(rng.choice(tls)))
+            acts.append({"action": "verdict", "dets": d[: max(1, len(d) // 2)].tolist(),
+                         "verdict": str(rng.choice(["not_object", "mixed", "bad_pose", "unusable", "fine", "fine"]))})
+        elif kind == "tracklet":
+            t = int(rng.choice(tls))
+            acts.append({"action": "tracklet_not_object", "tracklets": [t], "seen": seen_of(t)})
+        elif kind == "one_object":
+            t = int(rng.choice(tls))
+            acts.append({"action": "one_object", "tracklet": t, "seen": seen_of(t, 2)})
+        elif st._identities:
+            i = int(rng.choice(sorted(st._identities)))
+            acts.append({"action": "rename", "identity": i, "label": ["a", "b", None][int(rng.integers(0, 3))]})
+    return acts
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_random_edits_and_undos(tmp_path, seed):
+    from de2.state import EditError, NeedsChoice
+    from synthetic import fingerprint, state_hash
+    ws, st, truth = make_workspace(tmp_path, seed=seed, n_people=6)
+    if seed % 2:
+        State.checks[:] = [parity_check]
+    rng = np.random.default_rng(500 + seed)
+    stats = {"commit": 0, "undo": 0, "refused": 0, "roundtrip": 0, "superseded": 0}
+    for step in range(70):
+        if rng.random() < 0.25:
+            rows = st._conn.execute("SELECT DISTINCT answer FROM evidence WHERE answer IS NOT NULL AND "
+                                    "status<>'retracted'").fetchall()
+            if rows:
+                target = int(rows[int(rng.integers(0, len(rows)))][0])
+                h = state_hash(st)
+                try:
+                    st.undo(target, "u")
+                    stats["undo"] += 1
+                except (EditError, NeedsChoice):
+                    stats["refused"] += 1
+                    assert state_hash(st) == h
+                st.verify()
+            continue
+        edit = random_edit(st, rng)
+        if not edit:
+            continue
+        before = fingerprint(st)
+        try:
+            plan = st.preview(edit, "u")
+        except EditError:
+            assert fingerprint(st) == before
+            continue
+        assert fingerprint(st) == before, "preview changed the state"
+        give = [x["evidence"] for i in plan["against"] if i["kind"] == "chain" for x in i["links"][:1]
+                if x["evidence"] is not None]
+        give += [x["evidence"] for i in plan["against"] if i["kind"] == "chain" for x in i["links"]
+                 if x["evidence"] is not None][:1]
+        h = state_hash(st)
+        try:
+            a = st.commit(edit, "u" if rng.random() < 0.7 else "v", accept=True, give_way=give)
+        except NeedsChoice:
+            assert state_hash(st) == h
+            continue
+        stats["commit"] += 1
+        stats["superseded"] += len(a.superseded)
+        st.verify()
+        if not a.superseded or plan["needs_choice"] is False:
+            assert a.plan["effect"] == plan["effect"] or plan["blocked"] or a.plan["against"] != plan["against"]
+        if rng.random() < 0.35:  # commit then undo: back to the same state
+            st.undo(a.answer, "u")
+            assert state_hash(st) == h, f"step {step}: undo did not restore {edit}"
+            stats["roundtrip"] += 1
+            st.verify()
+    assert stats["commit"] > 20 and stats["roundtrip"] > 3, stats
+    st.close()
+    st2 = State.open(ws)
+    st2.verify()
+    assert st2.rebuild() == 0
+
+
 def parity_check(state, ta, tb):
     """A deterministic geometric check: 'seen apart' when the smallest tracklets have different parity mod 7."""
     return {"kind": "seen_apart"} if (min(ta) + min(tb)) % 7 == 0 else None

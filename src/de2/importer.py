@@ -9,17 +9,19 @@
 * machine ``same`` edges reproducing the old grouping: inside an old component a maximum spanning tree over the
   number of common instants (rule ``import:assoc``), between the components of one old linked track a chain in time
   order (rule ``import:link``). ``Imported.grouping`` says whether the edges reproduce the old grouping exactly;
-* every human row of the old ``constraints`` table translated to State operations, in the order they were given;
+* the old human answers that map exactly onto docs/REDESIGN.md 12.1 (rule of 12.6, ``classify``), in the order they
+  were given; every other answer is dropped with its reason (``Imported.dropped``, counted in ``Imported.counts``);
 * appearance vectors of the old cluster index, and the paths / fingerprints for ``source.json``.
 
-``load(imported, workspace)`` creates the State and replays the statements; ``run(dataset)`` does both.
+``load(imported, workspace)`` creates the State with the old grouping as machine links and replays the exact
+statements (dropping those whose sides no longer lie in one identity, and every pair that collides); ``run(dataset)``
+does both. ``reimport(dataset)`` rebuilds an existing workspace that way and replays the statements made in de2.
 Old field names (atom, component, linked track) appear here only to name the old files' fields.
 """
 from __future__ import annotations
 
 import hashlib
 import json
-import re
 import os
 import shutil
 import sqlite3
@@ -63,7 +65,7 @@ class Imported:
     tracklet_of: np.ndarray  # (N,) int32
     tracklets: dict[str, list]  # id, camera, origin, old_component per tracklet (parallel lists)
     edges: list[tuple[str, int, int, float]]  # (rule, a, b, score) machine "same" edges anchored on dets
-    statements: list[dict]  # operations in the order given (see translate_constraints)
+    statements: list[dict]  # exact statements in the order given (see classify)
     notes: list[dict]  # human rows that are not evidence about detections (not replayed)
     counts: dict  # translated / dropped / skipped per kind
     grouping: dict  # verification of the edge set against the old grouping
@@ -71,6 +73,8 @@ class Imported:
     old_linked: np.ndarray  # (N,) old linked track per det (-1 none)
     appearance: dict | None  # old cluster index: per crop the old track, det and vectors (both models)
     source: dict  # paths + fingerprints for source.json
+    dropped: list[dict] = field(default_factory=list)  # old answers not imported, with the reason (for the record)
+    old_rows: list[dict] = field(default_factory=list, repr=False)  # the old constraint rows (for the import report)
     copies: list[Path] = field(default_factory=list)  # small derived files to copy into import/
     timings: dict = field(default_factory=dict)
 
@@ -105,21 +109,6 @@ def _det_of_key(cameras: list[str], frame_start: list[np.ndarray], cam_offset: n
         return None
     return int(cam_offset[c] + start[frame] + index)
 
-
-def _named_without_tracklet(rows: list[dict], det_of_key, tracklet_of: np.ndarray) -> list[int]:
-    """Detections named by a human statement that is replayed (active, or superseded by a later answer) and that
-    are in no tracklet, in id order."""
-    named = set()
-    for row in rows:
-        if row["source"] != "human" or row["kind"] not in STATEMENT_KINDS:
-            continue
-        if not row["active"] and row.get("superseded_by") is None:
-            continue
-        for key in json.loads(row["a"] or "[]") + json.loads(row["b"] or "[]"):
-            d = det_of_key(key)
-            if d is not None and tracklet_of[d] < 0:
-                named.add(d)
-    return sorted(named)
 
 def _fingerprint(path: Path, full: bool = False) -> dict | None:
     """Size, mtime and a sha256 (of the whole file when ``full``, else of its first and last MiB)."""
@@ -251,7 +240,8 @@ def _camera_table(old_dir: Path, camera: str, index: int, frame_count: int, size
                         float(RECIPE["geometry"]["joint_peak"]), RECIPE["link_ranking"]) if m else np.zeros(0, bool)
     idx = (np.arange(m, dtype=np.int64) - detections.start[frame_of_row]).astype(np.int32)
     return {"cam": np.full(m, index, np.int16), "frame": frame_of_row.astype(np.int32), "idx": idx,
-            "t": t.astype(np.int32), "clear": clear, "kept": kept, "start": detections.start.astype(np.int64)}
+            "t": t.astype(np.int32), "clear": clear, "kept": kept, "start": detections.start.astype(np.int64),
+            "boxes": detections.boxes[:, :4].astype(np.float32)}
 
 
 # --------------------------------------------------------------------------- tracklets and edges
@@ -458,7 +448,21 @@ def check_grouping(edges, tracklet_of: np.ndarray, n_tracklets: int, tracklet_co
     return result
 
 
-# --------------------------------------------------------------------------- human statements
+# --------------------------------------------------------------------------- human statements: only what maps exactly
+#
+# docs/REDESIGN.md 12.6. An old human answer is imported only when it maps onto 12.1 exactly:
+#   * a detection verdict (not_person of one image, mixed, bad_pose) on detections that exist;
+#   * a cut inside one tracklet: the cut detection and seen detections before it in that tracklet;
+#   * a membership statement (same, duplicate, different, a tracklet's not_person, a split whose sides lie in two
+#     tracklets): each side's detections were ONE object on the old screen (one group of images the screen showed
+#     as one person / one tracklet), only the images that were on screen count (``seen``), and no other imported
+#     statement contradicts it, directly or through a chain of statements - of a contradicted set all are dropped.
+#     At replay each side's seen detections must lie in tracklets of ONE identity.
+# Everything else is dropped and counted; nothing is kept as a hint.
+
+DROP_REASONS = ("inactive", "key_missing", "shown_unknown", "several_objects", "one_tracklet_both_sides",
+                "contradicted", "side_spans_identities")
+
 
 def _read_constraints(db_path: Path) -> tuple[list[dict], dict[int, dict]]:
     connection = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True)
@@ -466,28 +470,10 @@ def _read_constraints(db_path: Path) -> tuple[list[dict], dict[int, dict]]:
     try:
         rows = [dict(r) for r in connection.execute("SELECT * FROM constraints ORDER BY id")]
         tasks = {int(r["id"]): dict(r) for r in connection.execute(
-            "SELECT id, type, answered, answered_by, payload FROM tasks")}
+            "SELECT id, type, answered, answered_by, payload, answer FROM tasks")}
     finally:
         connection.close()
     return rows, tasks
-
-
-def _shown_keys(payload) -> set[str]:
-    """Every detection key a task's screen showed as an image (the ``highlight`` of its panels)."""
-    found: set[str] = set()
-
-    def walk(x, name=None):
-        if isinstance(x, dict):
-            for k, v in x.items():
-                walk(v, k)
-        elif isinstance(x, list):
-            for v in x:
-                walk(v, name)
-        elif name == "highlight" and isinstance(x, str):
-            found.add(x)
-
-    walk(payload)
-    return found
 
 
 def _camera_frame(key) -> tuple[str, int] | None:
@@ -504,66 +490,123 @@ def _camera_frame(key) -> tuple[str, int] | None:
         return None
 
 
-def _shown_frames(keys) -> dict[str, np.ndarray]:
-    out = defaultdict(list)
+def screen_groups(task: dict | None) -> list[tuple[str, str, list | None]]:
+    """What an old task's screen showed: ``(group, key, box or None)`` per image, a group being one object as the
+    screen presented it - the reference, each candidate (with its popup), each context track (by its label), each lettered group
+    of a conflict, the strip (one tracklet), the person of a review page and each crop marked on it. For a
+    "this camera is someone else" verdict only the two columns compared (``answer.apart``)."""
+    if task is None:
+        return []
+    payload = json.loads(task.get("payload") or "{}")
+    answer = json.loads(task.get("answer") or "null") or {}
+    items: list[tuple[str, str, list | None]] = []
+
+    def panels(group: str, ps) -> None:
+        for panel in ps or ():
+            if isinstance(panel, dict):
+                for key in panel.get("highlight") or ():
+                    items.append((group, str(key), panel.get("box")))
+
+    if answer.get("apart"):
+        for side in ("a", "b"):
+            items += [(f"apart:{side}", str(k), None) for k in answer["apart"].get(side) or ()]
+        return items
+    if payload.get("ui") == "strip":
+        panels("strip", payload.get("panels"))
+        return items
+    reference = payload.get("reference") or {}
+    panels(f"group:{reference.get('id', 'A')}", reference.get("panels"))
+    for candidate in payload.get("candidates") or ():
+        panels(f"group:{candidate.get('id')}", candidate.get("panels"))
+        panels(f"group:{candidate.get('id')}", candidate.get("more"))
+    for panel in payload.get("context_panels") or ():  # e.g. "person 1 before": one track, shown in several cameras
+        panels(f"context:{panel.get('label')}", [panel])
+    for group in payload.get("panel_groups") or ():
+        for panel in group.get("panels") or ():
+            panels(f"group:{panel.get('label')}", [panel])
+    for panel in payload.get("panels") or ():
+        panels(f"group:{panel.get('label')}", [panel])
+    for letter, keys in ((payload.get("contradiction") or {}).get("groups") or {}).items():
+        items += [(f"group:{letter}", str(k), None) for k in keys or ()]
+    person = payload.get("person") or {}
+    items += [("person", str(k), None) for k in person.get("keys") or ()]
+    for crop in payload.get("crops") or ():
+        if isinstance(crop, dict) and crop.get("key"):
+            items.append((f"crop:{crop['key']}", str(crop["key"]), None))
+    return items
+
+
+def _iou(a, b) -> float:
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    if w <= 0 or h <= 0:
+        return 0.0
+    inter = w * h
+    return float(inter / max((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter, 1e-9))
+
+
+class _Screen:
+    """Which group of an old screen a detection was shown in (None: not on that screen)."""
+
+    def __init__(self, items, cameras: list[str], det: dict, boxes: np.ndarray):
+        self.by_camera: dict[str, list] = defaultdict(list)
+        for group, key, box in items:
+            cf = _camera_frame(key)
+            if cf is not None:
+                self.by_camera[cf[0]].append((cf[1], group, key, box))
+        self.cameras, self.det, self.boxes = cameras, det, boxes
+
+    def groups(self, d: int, key: str) -> set[str]:
+        camera = self.cameras[int(self.det["cam"][d])]
+        frame = int(self.det["frame"][d])
+        exact, near = set(), set()
+        for f, group, k, box in self.by_camera.get(camera, ()):
+            if k == key:
+                exact.add(group)
+            elif abs(f - frame) <= config.IMPORT_SHOWN_FRAMES:
+                # the 2026-11-24 detector backfill rewrote the constraints' keys, not the stored screens: the same
+                # image is recognised by its box where the screen kept one, else by its camera and frame
+                if box is not None and _iou(box, self.boxes[d]) >= config.IMPORT_SHOWN_IOU:
+                    near.add(group)
+                elif box is None and f == frame:
+                    near.add(group)
+        return exact or near
+
+
+def _side(keys, det_of_key, screen: _Screen | None) -> tuple[list[int], str | None, str | None]:
+    """The seen detections of one side, the one screen group they were shown in, or why the side does not map."""
+    dets = []
     for key in keys:
-        cf = _camera_frame(key)
-        if cf is not None:
-            out[cf[0]].append(cf[1])
-    return {camera: np.array(sorted(frames)) for camera, frames in out.items()}
+        d = det_of_key(key)
+        if d is not None and d not in [x for x, _ in dets]:
+            dets.append((d, key))
+    if not dets:
+        return [], None, "key_missing"
+    if screen is None:
+        return [], None, "shown_unknown"
+    seen, common = [], None
+    for d, key in dets:
+        groups = screen.groups(d, key)
+        if groups:
+            seen.append(d)
+            common = set(groups) if common is None else common & groups
+    if not seen:
+        return [], None, "shown_unknown"
+    if not common:
+        return [], None, "several_objects"
+    return seen, sorted(common)[0], None
 
 
-def _was_shown(key, shown: dict[str, np.ndarray]) -> bool:
-    """The detection is one a screen showed: same camera, a frame within ``IMPORT_SHOWN_FRAMES`` of a shown image's.
-    (A tolerance, not identity: the RF-DETR backfill of 2026-11-24 rewrote the constraints' keys, not the stored
-    screens, and moved some by a frame.)"""
-    cf = _camera_frame(key)
-    if cf is None or cf[0] not in shown:
-        return False
-    frames = shown[cf[0]]
-    i = int(np.searchsorted(frames, cf[1]))
-    return any(0 <= j < len(frames) and abs(int(frames[j]) - cf[1]) <= config.IMPORT_SHOWN_FRAMES for j in (i - 1, i))
+def classify(rows: list[dict], tasks: dict[int, dict], det_of_key, tracklet_of: np.ndarray, det: dict,
+             boxes: np.ndarray, cameras: list[str]) -> tuple[list[dict], list[dict], list[dict]]:
+    """Old constraint rows -> (exact statements in the order given, dropped answers, notes).
 
-
-def stretches(a: list[int], b: list[int], det_t: np.ndarray, window: int) -> tuple[list[tuple[list, list]], int]:
-    """Pairs (a part, b part) of one stretch of time each: a's detections closer than ``window`` instants to each other
-    form a stretch, paired with b's detections within ``window`` of it. Returns the pairs and how many detections were
-    left without a counterpart (or without a sync instant)."""
-    timed_a = sorted((int(det_t[x]), x) for x in a if det_t[x] >= 0)
-    timed_b = [(int(det_t[x]), x) for x in b if det_t[x] >= 0]
-    groups: list[list[tuple[int, int]]] = []
-    for t, x in timed_a:
-        if groups and t - groups[-1][-1][0] <= window:
-            groups[-1].append((t, x))
-        else:
-            groups.append([(t, x)])
-    pairs, used_b = [], set()
-    for group in groups:
-        lo, hi = group[0][0] - window, group[-1][0] + window
-        near = [x for t, x in timed_b if lo <= t <= hi]
-        if near:
-            pairs.append(([x for _, x in group], near))
-            used_b.update(near)
-    used = sum(len(pa) for pa, _ in pairs) + len(used_b)
-    return pairs, len(set(a)) + len(set(b)) - used
-
-
-def translate_constraints(rows: list[dict], tasks: dict[int, dict], det_of_key, tracklet_of: np.ndarray,
-                          det_frame: np.ndarray, det_t: np.ndarray | None = None):
-    """Human rows of the old constraints table -> State operations in the order given, plus notes and counts.
-
-    Each operation: ``{"op", "ts" (epoch s), "author", "constraint", "kind", "seq", <op arguments>}``; ops are
-    ``say_same(a, b, force)``, ``say_different(a, b, odd)``, ``cut(at, keep_apart)``,
-    ``reject(dets | tracklet, reason)`` and ``retract(target)`` (target: the old constraint id whose evidence is
-    taken back). Old rows superseded by a later answer are replayed and then retracted at the superseding answer's
-    time; inactive rows nobody superseded (e.g. deactivated by a store backfill) are skipped and counted."""
-    counts = {"rows": len(rows), "machine_rows": 0, "translated": Counter(), "ops": Counter(), "notes": Counter(),
-              "dropped_keys": Counter(), "dropped_no_tracklet": Counter(), "skipped": Counter(),
-              "inactive_replayed_then_retracted": 0,
-              "inactive_skipped": Counter(), "unknown_kind": Counter(), "narrowed": Counter(),
-              "narrowed_dropped_dets": Counter(), "narrowed_examples": defaultdict(list)}
-    notes, statements = [], []
-    by_id = {int(r["id"]): r for r in rows}
+    A statement: ``{"op": "same" | "different" | "cut" | "reject", "constraint", "task", "task_type", "kind", "ts",
+    "author", "context", ...}`` with ``a``/``b`` (seen detections) for membership, ``at`` + ``seen`` for a cut,
+    ``dets`` or ``tracklets`` + ``reason`` for a rejection; ``force`` on a same (one object in two poses, or said
+    despite being seen apart). A dropped answer: ``{"constraint", "task", "task_type", "kind", "reason", ...}``."""
+    statements, dropped, notes = [], [], []
+    screens: dict[int, _Screen] = {}
 
     def given(row: dict) -> float:
         task = tasks.get(int(row["task_id"])) if row.get("task_id") is not None else None
@@ -571,163 +614,178 @@ def translate_constraints(rows: list[dict], tasks: dict[int, dict], det_of_key, 
             return float(task["answered"])
         return float(row["created"])
 
-    def author(row: dict, detail: dict) -> str:
+    for row in rows:
+        if row["source"] != "human":
+            continue
+        kind = str(row["kind"])
+        detail = json.loads(row["detail"] or "{}")
         task = tasks.get(int(row["task_id"])) if row.get("task_id") is not None else None
-        return str((task or {}).get("answered_by") or detail.get("answered_by") or "unknown")
+        base = {"constraint": int(row["id"]), "task": row.get("task_id"), "task_type": detail.get("task_type"),
+                "kind": kind}
+        if kind in NOTE_KINDS or kind not in STATEMENT_KINDS:
+            notes.append({**base, "a": json.loads(row["a"] or "[]"), "detail": detail, "active": bool(row["active"])})
+            continue
+        if not row["active"]:
+            dropped.append({**base, "reason": "inactive", "superseded_by": row.get("superseded_by")})
+            continue
+        a_keys, b_keys = json.loads(row["a"] or "[]"), json.loads(row["b"] or "[]")
+        who = str((task or {}).get("answered_by") or detail.get("answered_by") or "unknown")
+        statement = {**base, "ts": given(row), "author": who,
+                     "context": {"old_constraint": int(row["id"]), "task_id": row.get("task_id"),
+                                 "task_type": detail.get("task_type"), "old_round": row.get("round")}}
+        if task is not None and int(task["id"]) not in screens:
+            screens[int(task["id"])] = _Screen(screen_groups(task), cameras, det, boxes)
+        screen = screens.get(int(task["id"])) if task is not None else None
 
-    def dets(keys, kind) -> list[int]:
-        out = []
+        if kind == "bad_pose" or (kind == "not_person" and detail.get("scope") == "detection"):
+            dets = sorted({d for d in map(det_of_key, a_keys) if d is not None})
+            if not dets:
+                dropped.append({**base, "reason": "key_missing"})
+                continue
+            reason = "bad_pose" if kind == "bad_pose" else \
+                "mixed" if detail.get("problem") == "mixed_pose" else "not_object"
+            statements.append({**statement, "op": "reject", "dets": dets, "reason": reason})
+            continue
+        a, group_a, why_a = _side(a_keys, det_of_key, screen)
+        if kind == "not_person":  # the tracklet of the images the person judged
+            if why_a:
+                dropped.append({**base, "reason": why_a, "side": "a"})
+                continue
+            reason = "mixed" if detail.get("problem") == "mixed_pose" else "not_object"
+            statements.append({**statement, "op": "reject", "seen": a, "reason": reason})
+            continue
+        b, group_b, why_b = _side(b_keys, det_of_key, screen)
+        if why_a or why_b:
+            dropped.append({**base, "reason": why_a or why_b, "side": "a" if why_a else "b"})
+            continue
+        if kind == "split":
+            at = det_of_key(b_keys[0]) if b_keys else None
+            if at is not None and at in b and tracklet_of[at] >= 0 and any(
+                    tracklet_of[x] == tracklet_of[at] and det["frame"][x] < det["frame"][at] for x in a):
+                statements.append({**statement, "op": "cut", "at": int(at), "seen": sorted(set(a) | set(b))})
+            else:  # the two runs lie in two tracklets already: what was said is that they are two people
+                statements.append({**statement, "op": "different", "a": a, "b": b})
+            continue
+        force = kind == "duplicate" or bool(detail.get("despite_apart"))
+        statements.append({**statement, "op": "same" if kind in ("same", "duplicate") else "different",
+                           "a": a, "b": b, **({"force": True} if force else {})})
+    statements.sort(key=lambda s: (s["ts"], s["constraint"]))
+    return statements, dropped, notes
+
+
+def _pieces(statements: list[dict], tracklet_of: np.ndarray, frame: np.ndarray):
+    """Detection -> tracklet piece after every imported cut (a piece: (tracklet, number of cuts before it))."""
+    cuts: dict[int, list[int]] = defaultdict(list)
+    for s in statements:
+        if s["op"] == "cut":
+            cuts[int(tracklet_of[s["at"]])].append(int(frame[s["at"]]))
+    for t in cuts:
+        cuts[t].sort()
+
+    def piece(d: int):
+        t = int(tracklet_of[d])
+        if t < 0:
+            return ("det", int(d))
+        return (t, int(np.searchsorted(cuts[t], int(frame[d]), side="right"))) if t in cuts else (t, 0)
+
+    return piece
+
+
+def contradictions(statements: list[dict], tracklet_of: np.ndarray, frame: np.ndarray) -> dict[int, dict]:
+    """The statements no exact import can keep: a ``different`` whose two sides are joined by imported ``same``
+    statements (directly or through a chain), together with every ``same`` of such a chain, and a ``different``
+    whose two sides share a tracklet piece. Returns {constraint: {reason, with: [constraints]}}."""
+    piece = _pieces(statements, tracklet_of, frame)
+    out: dict[int, dict] = {}
+    adjacency: dict = defaultdict(list)
+    for s in statements:
+        if s["op"] == "same":
+            nodes = sorted({piece(d) for d in s["a"] + s["b"]})
+            for node in nodes[1:]:
+                adjacency[nodes[0]].append((node, s["constraint"]))
+                adjacency[node].append((nodes[0], s["constraint"]))
+    for s in statements:
+        if s["op"] != "different":
+            continue
+        src, dst = {piece(d) for d in s["a"]}, {piece(d) for d in s["b"]}
+        if src & dst:
+            out[s["constraint"]] = {"reason": "one_tracklet_both_sides", "with": []}
+            continue
+        while True:  # every chain between the two sides: of a contradicted set all are dropped
+            prev = {x: None for x in src}
+            queue, hit = list(src), None
+            while queue and hit is None:
+                u = queue.pop(0)
+                for v, cid in adjacency[u]:
+                    if v not in prev and cid not in out:
+                        prev[v] = (u, cid)
+                        if v in dst:
+                            hit = v
+                            break
+                        queue.append(v)
+            if hit is None:
+                break
+            chain, x = [], hit
+            while prev[x] is not None:
+                x, cid = prev[x]
+                chain.append(cid)
+            entry = out.setdefault(s["constraint"], {"reason": "contradicted", "with": []})
+            entry["with"] = sorted(set(entry["with"]) | set(chain))
+            for cid in chain:
+                same = out.setdefault(cid, {"reason": "contradicted", "with": []})
+                same["with"] = sorted(set(same["with"]) | {s["constraint"]})
+    return out
+
+
+def grouping_support(rows: list[dict], kept: set[int], det_of_key, tracklet_of: np.ndarray,
+                     tracklet_linked: np.ndarray) -> dict:
+    """How much of the old grouping rests on human answers that an exact import keeps: the old linked tracks of 2 or
+    more tracklets that an active human same joined inside (before), those still joined by a kept one (after); and
+    the human differents between two old linked tracks that are not imported (pairs a machine may propose again)."""
+    multi = Counter(int(x) for x in tracklet_linked if x >= 0)
+    multi = {k for k, n in multi.items() if n >= 2}
+    supported, still, lost_pairs, lost = set(), set(), set(), 0
+
+    def linked(keys) -> set[int]:
+        out = set()
         for key in keys:
-            det = det_of_key(key)
-            if det is None:
-                counts["dropped_keys"][kind] += 1
-            elif det not in out:
-                out.append(det)
+            d = det_of_key(key)
+            if d is not None and tracklet_of[d] >= 0 and tracklet_linked[tracklet_of[d]] >= 0:
+                out.add(int(tracklet_linked[tracklet_of[d]]))
         return out
 
     for row in rows:
-        kind, source = str(row["kind"]), str(row["source"])
-        if source != "human":
-            counts["machine_rows"] += 1
+        if row["source"] != "human" or not row["active"]:
             continue
-        detail = json.loads(row["detail"] or "{}")
-        a_keys, b_keys = json.loads(row["a"] or "[]"), json.loads(row["b"] or "[]")
-        ts, who = given(row), author(row, detail)
-        base = {"ts": ts, "author": who, "constraint": int(row["id"]), "kind": kind,
-                "context": {"old_constraint": int(row["id"]), "task_id": row.get("task_id"),
-                            "task_type": detail.get("task_type"), "old_round": row.get("round")}}
-        if kind in NOTE_KINDS:
-            notes.append({**base, "a": a_keys, "b": b_keys, "detail": detail, "active": bool(row["active"])})
-            counts["notes"][kind] += 1
-            continue
-        if kind not in STATEMENT_KINDS:
-            counts["unknown_kind"][kind] += 1
-            continue
-        superseded = row.get("superseded_by")
-        if not row["active"] and superseded is None:
-            counts["inactive_skipped"][kind] += 1
-            continue
-        # Say no more than the person saw (see narrowing in the module docstring).
-        task = tasks.get(int(row["task_id"])) if row.get("task_id") is not None else None
-        narrowed = None
-        if task is not None and detail.get("task_type") == "detection_triage" and (
-                (kind == "different" and detail.get("image_flag") == "other_person")
-                or (kind == "not_person" and detail.get("scope") != "detection")):
-            shown = _shown_frames(_shown_keys(json.loads(task.get("payload") or "{}")))
-            side = "b" if kind == "different" else "a"
-            keys = b_keys if side == "b" else a_keys
-            kept_keys = [k for k in keys if _was_shown(k, shown)]
-            if len(kept_keys) < len(keys):
-                narrowed = {"rule": "triage_shown", "side": side, "from": len(keys), "kept": len(kept_keys),
-                            "dropped": len(keys) - len(kept_keys)}
-                if side == "b":
-                    b_keys = kept_keys
-                else:
-                    a_keys = kept_keys
-        a, b = dets(a_keys, kind), dets(b_keys, kind)
-        if kind in ("same", "duplicate", "different"):  # State: such a statement names detections of tracklets
-            loose = [x for x in a + b if tracklet_of[x] < 0]
-            if loose:
-                counts["dropped_no_tracklet"][kind] += len(loose)
-                a, b = [x for x in a if tracklet_of[x] >= 0], [x for x in b if tracklet_of[x] >= 0]
-        ops = []
-        if kind in ("same", "duplicate"):
-            if a and b:
-                force = kind == "duplicate" or bool(detail.get("despite_apart"))
-                ops.append({"op": "say_same", "a": a, "b": b, "force": force})
-        elif kind == "different" and detail.get("task_type") == "answer_conflict" and detail.get("camera")                 and det_t is not None:
-            # "this camera's images are someone else than its other cameras' images": compared stretch by stretch
-            window = int(round(config.IMPORT_STRETCH_S * config.SYNC_HZ))
-            pairs, dropped = stretches(a, b, det_t, window)
-            for pa, pb in pairs:
-                ops.append({"op": "say_different", "a": pa, "b": pb, "odd": "a"})
-            if len(pairs) != 1 or dropped:
-                narrowed = {"rule": "camera_stretches", "stretches": len(pairs), "dropped": dropped,
-                            "from": [len(a), len(b)]}
-        elif kind == "different":
-            if a and b:
-                ops.append({"op": "say_different", "a": a, "b": b,
-                            "odd": "a" if detail.get("image_flag") == "other_person" else None})
-        elif kind == "split":
-            if b:
-                at = b[0]
-                if tracklet_of[at] < 0:
-                    counts["skipped"]["split_without_tracklet"] += 1
-                    continue
-                # The old split cut the tracker's raw tracklet at b[0] and kept a apart from b. Our tracklets are
-                # the old solve's pieces, often already cut near there: the two parts of the cut are kept apart only
-                # when the person judged both, i.e. 'a' has a detection of that tracklet before b[0].
-                same = tracklet_of[at]
-                judged_before = any(tracklet_of[x] == same and det_frame[x] < det_frame[at] for x in a)
-                ops.append({"op": "cut", "at": at, "keep_apart": bool(judged_before)})
-                # where 'a' lies outside the cut tracklet, it is kept apart from 'b' directly
-                outside = [x for x in a if tracklet_of[x] >= 0 and tracklet_of[x] != tracklet_of[at]]
-                after = [x for x in b if tracklet_of[x] >= 0]
-                if outside:
-                    ops.append({"op": "say_different", "a": outside, "b": after, "odd": None})
-        elif kind == "not_person":
-            if a:
-                reason = "mixed" if detail.get("problem") == "mixed_pose" else "not_object"
-                if detail.get("scope") == "detection":
-                    ops.append({"op": "reject", "dets": a, "tracklet": None, "reason": reason})
-                else:  # the old solve rejected the whole tracklet of each sample
-                    loose = [x for x in a if tracklet_of[x] < 0]
-                    for tracklet in sorted({int(tracklet_of[x]) for x in a if tracklet_of[x] >= 0}):
-                        ops.append({"op": "reject", "dets": None, "tracklet": tracklet, "reason": reason})
-                    if loose:
-                        ops.append({"op": "reject", "dets": loose, "tracklet": None, "reason": reason})
-        elif kind == "bad_pose":
-            if a:
-                ops.append({"op": "reject", "dets": a, "tracklet": None, "reason": "bad_pose"})
-        if narrowed is not None:
-            rule = narrowed["rule"]
-            counts["narrowed"][rule] += 1
-            counts["narrowed_dropped_dets"][rule] += int(narrowed["dropped"])
-            if len(counts["narrowed_examples"][rule]) < 3:
-                counts["narrowed_examples"][rule].append({"constraint": int(row["id"]), "task": row.get("task_id"),
-                                                          **narrowed, "ops": len(ops)})
-            base["context"] = {**base["context"], "narrowed": narrowed}
-        if not ops:
-            if narrowed is not None:
-                counts["skipped"]["narrowed_to_nothing"] += 1
-                notes.append({**base, "a": a_keys, "b": b_keys, "detail": detail, "active": bool(row["active"]),
-                              "why": "nothing the person saw is left after narrowing"})
-                continue
-            counts["skipped"][f"{kind}_empty_side"] += 1
-            continue
-        counts["translated"][kind] += 1
-        for sub, op in enumerate(ops):
-            counts["ops"][op["op"]] += 1
-            statements.append({**base, **op, "sub": sub})
-        if not row["active"]:
-            later = by_id.get(int(superseded))
-            when = given(later) if later is not None else ts
-            by_author = author(later, json.loads(later["detail"] or "{}")) if later is not None else who
-            statements.append({**base, "op": "retract", "target": int(row["id"]), "ts": max(when, ts),
-                               "author": by_author, "superseded_by": int(superseded), "sub": 0})
-            counts["inactive_replayed_then_retracted"] += 1
-    # order: by time given; a retract goes just before the answer that superseded it, never before its target
-    position = {}
-    statements.sort(key=lambda s: (s["ts"], s["op"] != "retract", s["constraint"], s["sub"]))
-    for i, s in enumerate(statements):
-        if s["op"] != "retract":
-            position.setdefault(s["constraint"], i)
-    keyed = []
-    for i, s in enumerate(statements):
-        key = float(i)
-        if s["op"] == "retract":
-            target_at = max(j for j, x in enumerate(statements) if x["constraint"] == s["target"] and x["op"] != "retract")
-            by = position.get(s["superseded_by"])
-            key = by - 0.5 if by is not None and by > target_at else max(key, target_at + 0.5)
-        keyed.append((key, i, s))
-    statements = [s for _, _, s in sorted(keyed, key=lambda x: (x[0], x[1]))]
-    for seq, s in enumerate(statements):
-        s["seq"] = seq
-    counts["narrowed_examples"] = dict(counts["narrowed_examples"])
-    for name in ("translated", "ops", "notes", "dropped_keys", "dropped_no_tracklet", "skipped", "inactive_skipped",
-                 "unknown_kind", "narrowed", "narrowed_dropped_dets"):
-        counts[name] = dict(counts[name])
-    return statements, notes, counts
+        a, b = linked(json.loads(row["a"] or "[]")), linked(json.loads(row["b"] or "[]"))
+        if row["kind"] in ("same", "duplicate"):
+            inside = (a & b) & multi
+            supported |= inside
+            if int(row["id"]) in kept:
+                still |= inside
+        elif row["kind"] == "different" and int(row["id"]) not in kept:
+            lost += 1
+            lost_pairs |= {(min(x, y), max(x, y)) for x in a for y in b if x != y}
+    return {"linked_tracks_multi": len(multi), "joined_by_human_before": len(supported),
+            "joined_by_human_after": len(still), "held_only_by_machine_links_now": len(supported - still),
+            "differents_not_imported": lost, "linked_track_pairs_no_longer_kept_apart": len(lost_pairs)}
+
+
+def import_counts(rows: list[dict], statements: list[dict], dropped: list[dict], notes: list[dict]) -> dict:
+    """Per old task type and constraint kind: how many answers are imported exactly and how many are dropped, by
+    reason (each old constraint counted once)."""
+    table: dict[str, Counter] = defaultdict(Counter)
+    for s in {s["constraint"]: s for s in statements}.values():
+        table[f"{s['task_type'] or 'none'}:{s['kind']}"]["exact"] += 1
+    for d in dropped:
+        table[f"{d['task_type'] or 'none'}:{d['kind']}"][d["reason"]] += 1
+    totals = Counter()
+    for counter in table.values():
+        totals.update(counter)
+    return {"human_rows": sum(1 for r in rows if r["source"] == "human"), "notes": len(notes),
+            "machine_rows": sum(1 for r in rows if r["source"] != "human"),
+            "statements": len(statements), "totals": dict(totals),
+            "by_type": {k: dict(v) for k, v in sorted(table.items())}}
 
 
 # --------------------------------------------------------------------------- extract
@@ -822,10 +880,24 @@ def extract(old_workspace_dir, round: int | None = None) -> Imported:  # noqa: A
     component_linked = solution["component_identity"].astype(np.int64)
     edges, edge_stats = _edges(tracklet_of, det["t"], det["frame"], len(tracklets["id"]),
                                np.asarray(tracklets["old_component"], np.int64), component_linked)
-    # every detection a replayed human statement names gets a tracklet (State operations need one)
+    tracklet_component = np.asarray(tracklets["old_component"], np.int64)
+    grouping = check_grouping(edges, tracklet_of, len(tracklets["id"]), tracklet_component, component_linked)
+    grouping["edges"] = edge_stats
+    old_linked = np.where(old_component >= 0, component_linked[np.clip(old_component, 0, None)], -1).astype(np.int32)
+    timings["tracklets_edges_s"] = round_s(time.perf_counter() - mark)
+
+    imported = Imported(dataset=old_dir.name, old_dir=old_dir, round=int(round), round_dir=round_dir, cameras=cameras,
+                        det=det, cam_offset=cam_offset, frame_start=frame_start, tracklet_of=tracklet_of,
+                        tracklets=tracklets, edges=edges, statements=[], notes=[], counts={}, grouping=grouping,
+                        old_component=old_component, old_linked=old_linked, appearance=None, source={})
+    # human statements: only what maps exactly (12.6)
+    mark = time.perf_counter()
     rows, tasks = _read_constraints(old_dir / "engine.sqlite3")
-    frames_of = [x["start"] for x in tables]
-    named = _named_without_tracklet(rows, lambda key: _det_of_key(cameras, frames_of, cam_offset, key), tracklet_of)
+    boxes = np.concatenate([x["boxes"] for x in tables])
+    statements, dropped, notes = classify(rows, tasks, imported.det_of_key, tracklet_of, det, boxes, cameras)
+    # a seen detection in no tracklet gets one of its own (a statement takes effect on tracklets)
+    named = sorted({d for s in statements for d in s.get("a", []) + s.get("b", []) + s.get("seen", [])
+                    if tracklet_of[d] < 0})
     for d in named:
         c = int(det["cam"][d])
         tracklet_of[d] = len(tracklets["id"])
@@ -834,22 +906,20 @@ def extract(old_workspace_dir, round: int | None = None) -> Imported:  # noqa: A
         tracklets["camera_index"].append(c)
         tracklets["origin"].append(f"import:named:{cameras[c]}:{int(det['frame'][d])}:{int(det['idx'][d])}")
         tracklets["old_component"].append(-1)
-    n_tracklets = len(tracklets["id"])
-    tracklet_component = np.asarray(tracklets["old_component"], np.int64)
-    grouping = check_grouping(edges, tracklet_of, n_tracklets, tracklet_component, component_linked)
-    grouping["edges"] = edge_stats
     grouping["named_tracklets"] = len(named)
-    old_linked = np.where(old_component >= 0, component_linked[np.clip(old_component, 0, None)], -1).astype(np.int32)
-    timings["tracklets_edges_s"] = round_s(time.perf_counter() - mark)
-
-    imported = Imported(dataset=old_dir.name, old_dir=old_dir, round=int(round), round_dir=round_dir, cameras=cameras,
-                        det=det, cam_offset=cam_offset, frame_start=frame_start, tracklet_of=tracklet_of,
-                        tracklets=tracklets, edges=edges, statements=[], notes=[], counts={}, grouping=grouping,
-                        old_component=old_component, old_linked=old_linked, appearance=None, source={})
-    # human statements
-    mark = time.perf_counter()
-    imported.statements, imported.notes, imported.counts = translate_constraints(rows, tasks, imported.det_of_key,
-                                                                               tracklet_of, det["frame"], det["t"])
+    contradicted = contradictions(statements, tracklet_of, det["frame"])
+    dropped += [{"constraint": s["constraint"], "task": s["task"], "task_type": s["task_type"], "kind": s["kind"],
+                 **contradicted[s["constraint"]]} for s in statements if s["constraint"] in contradicted]
+    imported.statements = [s for s in statements if s["constraint"] not in contradicted]
+    imported.dropped = sorted(dropped, key=lambda x: x["constraint"])
+    imported.notes = notes
+    imported.old_rows = rows
+    imported.counts = import_counts(rows, imported.statements, imported.dropped, notes)
+    tracklet_linked = np.full(len(tracklets["id"]), -1, np.int64)
+    inside = tracklet_of >= 0
+    tracklet_linked[tracklet_of[inside]] = old_linked[inside]
+    imported.counts["grouping_support"] = grouping_support(rows, {s["constraint"] for s in imported.statements},
+                                                           imported.det_of_key, tracklet_of, tracklet_linked)
     timings["statements_s"] = round_s(time.perf_counter() - mark)
     mark = time.perf_counter()
     imported.appearance = _appearance(round_dir, imported.det_of_key)
@@ -912,13 +982,88 @@ def _save_appearance(imported: Imported, workspace: Workspace) -> str | None:
     return str(path)
 
 
-def load(imported: Imported, workspace: Workspace, replay: bool = True, trace: list | None = None) -> dict:
-    """Create the State from an extraction, replay the human statements through its operations, then commit the
-    imported machine grouping with ``add_machine_edges`` (its checks skip what a human statement forbids).
+def _sides_one_identity(state, s: dict) -> bool:
+    """12.6 (c): each side's seen detections lie in tracklets of ONE identity, now."""
+    for side in ("a", "b"):
+        identities = {state.identity_of(state.tracklet_of_det(int(d))) for d in s.get(side) or ()}
+        if len(identities) != 1 or None in identities:
+            return False
+    return True
 
-    The old grouping was computed after every answer: committing it first and replaying the history over it would
-    let early answers min-cut a grouping that later answers had already shaped, and report conflicts the old engine
-    never had. Human statements therefore meet only each other; the machine edges come last, as the old solve did."""
+
+def _side_edit(state, dets: list[int]) -> dict:
+    tracklets = sorted({state.tracklet_of_det(int(d)) for d in dets})
+    return {"seen": [int(d) for d in dets], "tracklets": tracklets,
+            "identity": state.identity_of(tracklets[0]) if tracklets and tracklets[0] >= 0 else None}
+
+
+def _edit(state, s: dict) -> dict:
+    """One exact statement as an edit of docs/REDESIGN.md 12.1 (``State.preview`` / ``State.commit``)."""
+    if s["op"] in ("same", "different"):
+        return {"action": "belong" if s["op"] == "same" else "not_belong",
+                "a": _side_edit(state, s["a"]), "b": _side_edit(state, s["b"])}
+    if s["op"] == "cut":
+        t = state.tracklet_of_det(int(s["at"]))
+        return {"action": "cut", "tracklet": t, "at": [int(s["at"])],
+                "seen": [int(d) for d in s["seen"] if state.tracklet_of_det(int(d)) == t]}
+    if s.get("seen"):
+        tracklets = sorted({state.tracklet_of_det(int(d)) for d in s["seen"]} - {-1})
+        seen = [int(d) for d in s["seen"] if state.tracklet_of_det(int(d)) >= 0]
+        return {"action": "tracklet_not_object", "tracklets": tracklets, "seen": seen}
+    return {"action": "verdict", "dets": [int(d) for d in s["dets"]], "verdict": s["reason"]}
+
+
+def replay(state, statements: list[dict]) -> tuple[dict, set[int], dict[int, dict]]:
+    """Replay exact statements in order through ``State.preview`` / ``State.commit``. Returns (counts per kind, the
+    constraints of every collision - the statement and each imported statement or chain link standing against it -,
+    statements dropped because a side's seen detections do not lie in ONE identity now). Geometry is accepted: the
+    old answer was given seeing the images."""
+    from .state import EditError
+
+    counts: dict[str, Counter] = defaultdict(Counter)
+    collided: set[int] = set()
+    spans: dict[int, dict] = {}
+    constraint_of: dict[int, int] = {}
+    for s in statements:
+        name = f"{s['kind']}:{s['op']}"
+        if s["op"] in ("same", "different") and not _sides_one_identity(state, s):
+            spans[s["constraint"]] = {"reason": "side_spans_identities"}
+            counts[name]["side_spans_identities"] += 1
+            continue
+        edit = _edit(state, s)
+        try:
+            plan = state.preview(edit, s["author"], source="import:human", context=s["context"])
+        except EditError as error:
+            spans[s["constraint"]] = {"reason": "side_spans_identities", "edit_error": error.args[0] if error.args else
+                                      type(error).__name__}
+            counts[name]["edit_refused"] += 1
+            continue
+        against = set()
+        for item in plan["against"]:
+            if item["kind"] == "statement":
+                against.add(constraint_of.get(item["evidence"]))
+            elif item["kind"] == "chain":
+                against |= {constraint_of.get(link["evidence"]) for link in item["links"] if link["evidence"]}
+        against.discard(None)
+        if against:  # an earlier imported statement (or a chain of them) stands against it: none of them is kept
+            collided |= against | {s["constraint"]}
+            counts[name]["collided"] += 1
+            continue
+        answer = state.commit(edit, s["author"], accept=True, ts=_iso(s["ts"]), context=s["context"],
+                              source="import:human")
+        for evidence in answer.statements:
+            constraint_of[int(evidence)] = s["constraint"]
+        counts[name]["committed"] += 1
+        if any(i["kind"] == "geometry" for i in plan["against"]):
+            counts[name]["geometry_accepted"] += 1
+    return {k: dict(v) for k, v in sorted(counts.items())}, collided, spans
+
+
+def load(imported: Imported, workspace: Workspace, replay_statements: bool = True) -> dict:
+    """Create the State with the old grouping as machine links, then replay the exact statements (12.6). A statement
+    that an earlier imported statement stands against is not imported, and neither is the earlier one: the replay is
+    repeated without them until nothing collides. The dropped answers' old ids go to ``import/dropped.json`` (for the
+    record; the engine never reads it)."""
     from .state import State
 
     started = time.perf_counter()
@@ -927,85 +1072,51 @@ def load(imported: Imported, workspace: Workspace, replay: bool = True, trace: l
     source = {**imported.source, "snapshot": copied}
     det = {name: imported.det[name] for name in ("cam", "frame", "idx", "t", "gen", "clear", "kept", "cameras")}
     meta = {int(t): {"origin": origin} for t, origin in zip(imported.tracklets["id"], imported.tracklets["origin"])}
-    state = State.create(workspace, det, imported.tracklet_of, meta, (), source)
-    report = {"dataset": imported.dataset, "round": imported.round, "create_s": round_s(time.perf_counter() - started)}
-    appearance = _save_appearance(imported, workspace)
-    _write_json(workspace.imported / "notes.json", imported.notes)
-    replayed = {}
-    if replay:
-        mark = time.perf_counter()
-        replayed = replay_statements(state, imported.statements, trace)
-        report["replay_s"] = round_s(time.perf_counter() - mark)
-    mark = time.perf_counter()
     machine_ts = _iso((imported.round_dir / "solution.npz").stat().st_mtime)
-    machine = {}
-    for rule in sorted({rule for rule, *_ in imported.edges}):
-        outcome = state.add_machine_edges(rule, [(a, b, score) for r, a, b, score in imported.edges if r == rule],
-                                          ts=machine_ts, author="import", checks=False)
-        skipped = outcome.changes.get("skipped", [])
-        machine[rule] = {"edges": sum(1 for r, *_ in imported.edges if r == rule), "skipped": len(skipped),
-                         "skipped_by": dict(Counter(str(x[3]) for x in skipped)),
-                         "skipped_edges": [[imported.key_of_det(x[0]), imported.key_of_det(x[1])] for x in skipped]}
-    report["machine_s"] = round_s(time.perf_counter() - mark)
-    mark = time.perf_counter()
+    excluded: dict[int, dict] = {}
+    statements = list(imported.statements) if replay_statements else []
+    passes = []
+    while True:
+        state = State.create(workspace, det, imported.tracklet_of, meta, imported.edges, source, ts=machine_ts)
+        mark = time.perf_counter()
+        counts, collided, spans = replay(state, [s for s in statements if s["constraint"] not in excluded])
+        passes.append({"replay_s": round_s(time.perf_counter() - mark), "collided": len(collided),
+                       "spans": len(spans)})
+        new = {c: {"reason": "contradicted", "at_replay": True} for c in collided if c not in excluded}
+        new.update({c: v for c, v in spans.items() if c not in excluded})
+        if not collided:
+            excluded.update(new)
+            break
+        excluded.update(new)
+        state.close()
+        for path in (workspace.db, workspace.db.with_name("state.sqlite3-wal"), workspace.db.with_name("state.sqlite3-shm"),
+                     workspace.det_npz, workspace.tracklet_of_npy, workspace.flags_npy, workspace.arrays / "arrays.gen"):
+            if path.exists():
+                path.unlink()
     state.verify()
-    report["verify"] = "ok"
-    report["verify_s"] = round_s(time.perf_counter() - mark)
-    report.update({"replay": replayed, "machine": machine, "appearance": appearance, "snapshot": copied,
-                   "extract": summary(imported)})
+    by_constraint = {s["constraint"]: s for s in imported.statements}
+    dropped = list(imported.dropped) + [
+        {"constraint": c, "task": by_constraint[c]["task"], "task_type": by_constraint[c]["task_type"],
+         "kind": by_constraint[c]["kind"], **v} for c, v in sorted(excluded.items())]
+    kept = [s for s in imported.statements if s["constraint"] not in excluded]
+    tracklet_of = imported.tracklet_of
+    tracklet_linked = np.full(len(imported.tracklets["id"]), -1, np.int64)
+    inside = tracklet_of >= 0
+    tracklet_linked[tracklet_of[inside]] = imported.old_linked[inside]
+    support = grouping_support(imported.old_rows, {s["constraint"] for s in kept}, imported.det_of_key, tracklet_of,
+                               tracklet_linked)
+    report = {"dataset": imported.dataset, "round": imported.round, "replay": counts, "passes": passes,
+              "imported": {**import_counts(imported.old_rows, kept, dropped, imported.notes),
+                           "grouping_support": support}, "verify": "ok",
+              "conflicts_open": len(state.conflicts()), "total_s": round_s(time.perf_counter() - started),
+              "appearance": _save_appearance(imported, workspace), "snapshot": copied, "extract": summary(imported)}
+    _write_json(workspace.imported / "notes.json", imported.notes)
+    _write_json(workspace.imported / "dropped.json",
+                {"why": "old answers not imported (docs/REDESIGN.md 12.6); for the record, never read by the engine",
+                 "dropped": dropped})
     _write_json(workspace.imported / "report.json", report)
     state.close()
     return report
-
-
-def replay_statements(state, statements: list[dict], trace: list | None = None) -> dict:
-    """Apply the translated statements in order; per kind how many were applied / noop / conflict (by kind).
-    ``trace``: a list that receives ``(statement, outcome)`` for every operation."""
-    result: dict[str, dict] = defaultdict(lambda: {"applied": 0, "noop": 0, "conflict": Counter(), "other": Counter()})
-    evidence_of: dict[int, list[int]] = defaultdict(list)
-    for s in statements:
-        common = {"author": s["author"], "source": "import:human", "ts": _iso(s["ts"])}
-        name = s["op"]
-        if name == "retract":
-            targets = evidence_of.get(s["target"], [])
-            outcome = None
-            for evidence_id in targets:
-                outcome = state.retract(evidence_id, author=s["author"], source="import:human", ts=_iso(s["ts"]),
-                                        context=s["context"])
-                _tally(result["retract"], outcome)
-                if trace is not None:
-                    trace.append((s, outcome))
-            if not targets:
-                result["retract"]["other"]["no_target"] += 1
-            continue
-        context = s["context"]
-        if name == "say_same":
-            outcome = state.say_same(s["a"], s["b"], force=s["force"], context=context, **common)
-        elif name == "say_different":
-            outcome = state.say_different(s["a"], s["b"], odd=s["odd"], context=context, **common)
-        elif name == "cut":
-            outcome = state.cut(s["at"], keep_apart=s["keep_apart"], context=context, **common)
-        elif name == "reject":
-            outcome = state.reject(dets=s["dets"], tracklet=s["tracklet"], reason=s["reason"], context=context,
-                                   **common)
-        else:
-            raise ValueError(f"unknown operation {name}")
-        evidence_of[s["constraint"]].append(outcome.evidence_id)
-        if trace is not None:
-            trace.append((s, outcome))
-        _tally(result[f"{s['kind']}:{name}"], outcome)
-    return {kind: {**value, "conflict": dict(value["conflict"]), "other": dict(value["other"])}
-            for kind, value in sorted(result.items())}
-
-
-def _tally(bucket: dict, outcome) -> None:
-    status = outcome.status
-    if status == "conflict":
-        bucket["conflict"][(outcome.conflict or {}).get("kind", "?")] += 1
-    elif status in ("applied", "noop"):
-        bucket[status] += 1
-    else:
-        bucket["other"][status] += 1
 
 
 def run(dataset: str, round: int | None = None, data_root=None) -> dict:  # noqa: A002 - the CLI's name
@@ -1017,18 +1128,15 @@ def run(dataset: str, round: int | None = None, data_root=None) -> dict:  # noqa
     imported = extract(old_dir, round)
     report = load(imported, workspace)
     s = report["extract"]
+    totals = report["imported"]["totals"]
     print(f"{dataset}: round r{imported.round:03d}, {s['detections']} detections, {s['tracklets']} tracklets, "
-          f"{sum(s['edges'].values())} machine edges; grouping reproduced: "
+          f"{sum(s['edges'].values())} machine links; grouping reproduced: "
           f"{s['grouping']['components']['equal'] and s['grouping']['linked_tracks']['equal']}")
-    print(f"  statements {s['statements']} (translated {s['counts']['translated']}, dropped keys "
-          f"{s['counts']['dropped_keys']}, skipped {s['counts']['skipped']}, inactive skipped "
-          f"{s['counts']['inactive_skipped']})")
+    print(f"  old answers: {totals.get('exact', 0)} imported exactly; dropped "
+          f"{ {k: v for k, v in totals.items() if k != 'exact'} } (old ids in import/dropped.json)")
     for kind, value in report["replay"].items():
-        print(f"  {kind}: applied {value['applied']}, noop {value['noop']}, conflict {value['conflict'] or 0}")
-    for rule, value in report["machine"].items():
-        print(f"  {rule}: {value['edges']} edges, {value['skipped']} skipped {value['skipped_by']}")
-    print(f"  verify {report['verify']}; extract {s['timings']['total_s']} s, create {report['create_s']} s, "
-          f"replay {report.get('replay_s')} s, machine edges {report['machine_s']} s")
+        print(f"  {kind}: {value}")
+    print(f"  verify {report['verify']}; {report['total_s']} s in {len(report['passes'])} pass(es)")
     from .state import State
     report["warm"] = warm(State.open(workspace))
     return report
@@ -1051,10 +1159,9 @@ def warm(state) -> dict:
     return {"appearance": counts, "appearance_s": appearance_s, **warmed}
 
 
-# --------------------------------------------------------------------------- repair of an earlier import
+# --------------------------------------------------------------------------- re-import of an existing workspace
 
-REPAIR = "import-narrow-1"  # what this repair corrects: imported statements that said more than the person saw
-REPAIR_META = "repair_import"
+STATE_FILES = ("state.sqlite3", "state.sqlite3-wal", "state.sqlite3-shm", "arrays", "source.json", "import")
 
 
 def _all_evidence(state) -> list[dict]:
@@ -1068,155 +1175,169 @@ def _all_evidence(state) -> list[dict]:
     return sorted(rows, key=lambda r: r["id"])
 
 
-def _acted_on(state, evidence_ids: set[int], rows: list[dict], asked: list[dict]) -> list[str]:
-    """Why a person has since acted on these statements (empty: nobody has): a later human statement retracting or
-    contradicting them, a retry of one of them, or an answered conflict question about them."""
-    why = []
-    for row in rows:
+def _old_constraint(state, evidence_id) -> int | None:
+    """The old constraint an imported statement came from (None: not an imported statement)."""
+    row = state.evidence(int(evidence_id)) if evidence_id is not None else None
+    return (((row or {}).get("payload") or {}).get("context") or {}).get("old_constraint")
+
+
+def _own_statements(state) -> list[dict]:
+    """Every statement made in de2 itself (source ``human``), oldest first, with what it saw as detection keys and,
+    for a rename, the keys of the identity's detections then (identity ids do not survive a rebuild)."""
+    out = []
+    for row in _all_evidence(state):
         if row["source"] != "human":
             continue
-        payload, result = row["payload"] or {}, row["result"] or {}
-        if row["kind"] == "retract" and payload.get("target") in evidence_ids:
-            why.append(f"retracted by statement {row['id']}")
-        if set((result.get("conflict") or {}).get("evidence") or ()) & evidence_ids:
-            why.append(f"contradicted by statement {row['id']}")
-    for e in evidence_ids:
-        for retry in ((state.evidence(e) or {}).get("result") or {}).get("retries") or ():
-            why.append(f"statement {e} retried by {retry.get('author')}")
-    for row in asked:
-        if row["shape"] != "conflict" or row.get("state") in (None, "open"):
-            continue
-        about = set()
-        for number in re.findall(r"\d+", json.dumps([row.get("anchors"), row.get("evidence")])):
-            held = state.evidence(int(number))
-            if held is not None:
-                about |= {int(number)} | set(((held.get("result") or {}).get("conflict") or {}).get("evidence") or ())
-        if about & evidence_ids:
-            why.append(f"conflict question {row['id']} answered ({row.get('state')})")
-    return sorted(set(why))
+        p = dict(row["payload"] or {})
+        keys = {}
+        for name in ("a", "b", "dets"):
+            value = p.get(name) or ()
+            if isinstance(value, dict):  # an edit's side: {seen, tracklets, identity}
+                value = value.get("seen") or ()
+            keys[name] = [state.key_of_det(int(d)) for d in value]
+        if p.get("at") is not None:
+            keys["at"] = [state.key_of_det(int(d)) for d in (p["at"] if isinstance(p["at"], list) else [p["at"]])]
+        if row["kind"] == "rename" and p.get("identity") is not None:
+            known = {int(i["id"]) for i in state.identities()}
+            members = state.tracklets_of(int(p["identity"])) if int(p["identity"]) in known else []
+            keys["members"] = [state.key_of_det(int(d)) for t in members for d in state.dets_of(t)[:3]]
+        out.append({"id": row["id"], "ts": row["ts"], "author": row["author"], "kind": row["kind"],
+                    "status": row["status"], "payload": p, "keys": keys,
+                    "old_constraint": _old_constraint(state, p.get("target")) if row["kind"] == "retract" else None})
+    return out
 
 
-def repair_plan(state, imported: Imported) -> dict:
-    """What ``repair_import`` would do: per old constraint whose translation is now narrower, the imported statements
-    to retract and the statements to add instead (det ids of the workspace), or why it is left alone."""
-    rows = _all_evidence(state)
-    asked = state.asked_get()
-    done = json.loads(state.meta_get(REPAIR_META) or "{}").get(REPAIR, {}).get("constraints", [])
-    imported_by: dict[int, list[dict]] = defaultdict(list)
-    for row in rows:
+def _replay_own(state, own: list[dict]) -> dict:
+    """Replay de2's own statements in order through ``State.commit`` on the re-imported state (later answer wins among
+    them). A statement whose seen detections no longer exist or lie in no tracklet, or that a chain of statements
+    now blocks, is stale: reported, not forced. A retract of an imported answer that the exact-only import no longer
+    holds has nothing to withdraw: reported as moot."""
+    from .state import EditError, NeedsAccept, NeedsChoice
+
+    new_answer: dict[int, int] = {}
+    imported_answer: dict[int, int] = {}
+    for row in _all_evidence(state):
         context = (row["payload"] or {}).get("context") or {}
-        if row["source"] == "import:human" and row["kind"] != "retract" and "old_constraint" in context \
-                and not context.get("repair"):
-            imported_by[int(context["old_constraint"])].append(row)
-    new_by: dict[int, list[dict]] = defaultdict(list)
-    narrowed: dict[int, dict] = {}
-    for s in imported.statements:
-        if s["op"] != "retract" and s["context"].get("narrowed"):
-            new_by[s["constraint"]].append(s)
-            narrowed[s["constraint"]] = s["context"]["narrowed"]
-    for note in imported.notes:
-        if note.get("why") and note["context"].get("narrowed"):
-            narrowed[note["constraint"]] = note["context"]["narrowed"]
+        if row["source"] == "import:human" and "old_constraint" in context:
+            imported_answer.setdefault(int(context["old_constraint"]), int(row.get("answer") or row["id"]))
+    done, stale, moot = [], [], []
 
-    def remap(dets):
-        out = []
-        for d in dets or ():
-            mine = state.det_of_key(imported.key_of_det(int(d)))
-            if mine is not None and state.tracklet_of_det(mine) >= 0:
-                out.append(int(mine))
-        return out
+    def dets(keys):
+        out = [state.det_of_key(k) for k in keys or ()]
+        if any(d is None or state.tracklet_of_det(int(d)) < 0 for d in out):
+            return None
+        return [int(d) for d in out]
 
-    plan = {"repair": REPAIR, "items": [], "left_alone": [], "already_done": []}
-    for cid in sorted(narrowed):
-        if cid in done:
-            plan["already_done"].append(cid)
-            continue
-        every = {int(r["id"]) for r in imported_by.get(cid, [])}
-        why = _acted_on(state, every, rows, asked) if every else []
-        if why:
-            plan["left_alone"].append({"constraint": cid, "evidence": sorted(every), "why": why})
-            continue
-        old = [r for r in imported_by.get(cid, []) if r["status"] != "retracted"]
-        if not old:
-            continue  # not imported, or withdrawn at import (a later answer superseded it)
-        ids = {int(r["id"]) for r in old}
-        adds = []
-        for s in new_by.get(cid, []):
-            t = {**s, "context": {**s["context"], "repair": REPAIR, "replaces": sorted(ids)}}
-            for name in ("a", "b"):
-                if name in t:
-                    t[name] = remap(t[name])
-            if t.get("dets") is not None:
-                t["dets"] = remap(t["dets"])
-            if t["op"] == "cut":
-                at = remap([t["at"]])
-                if not at:
+    def side(seen):
+        tracklets = sorted({state.tracklet_of_det(d) for d in seen})
+        identities = {state.identity_of(t) for t in tracklets}
+        return {"seen": seen, "tracklets": tracklets, "identity": identities.pop() if len(identities) == 1 else None}
+
+    for s in own:
+        p, keys, kind = s["payload"], s["keys"], s["kind"]
+        common = {"ts": s["ts"], "context": {**(p.get("context") or {}), "reimport": {"was": s["id"]}},
+                  "source": "human"}
+        why, answer, edit = None, None, None
+        if kind in ("same", "different", "member"):
+            a, b = dets(keys["a"]), dets(keys["b"])
+            if not a or not b:
+                why = "a seen detection no longer exists or is in no tracklet"
+            else:
+                relation = p.get("relation") or kind
+                edit = {"action": "belong" if relation == "same" else "not_belong", "a": side(a), "b": side(b)}
+        elif kind in ("cut", "tracklet_cut"):
+            at = dets(keys.get("at"))
+            if not at:
+                why = "the cut detection is in no tracklet"
+            else:
+                edit = {"action": "cut", "tracklet": state.tracklet_of_det(at[0]), "at": at}
+        elif kind in ("reject", "verdict"):
+            d = [state.det_of_key(k) for k in keys["dets"] or ()]
+            if not d or any(x is None for x in d):
+                why = "a seen detection no longer exists"
+            else:
+                edit = {"action": "verdict", "dets": [int(x) for x in d], "verdict": p.get("reason") or p.get("verdict")}
+        elif kind in ("retract", "undo"):
+            target = p.get("target")
+            mapped = new_answer.get(target)
+            if mapped is None and s["old_constraint"] is not None:
+                mapped = imported_answer.get(int(s["old_constraint"]))
+                if mapped is None:
+                    moot.append({"was": s["id"], "kind": kind, "author": s["author"], "ts": s["ts"],
+                                 "old_constraint": s["old_constraint"]})
                     continue
-                t["at"] = at[0]
-            if t["op"] in ("say_same", "say_different") and (not t["a"] or not t["b"]):
-                continue
-            if t["op"] == "reject" and t.get("tracklet") is not None:
-                # the import's tracklet id; the workspace's tracklet of the same detections may have been cut since
-                t = {**t, "tracklet": None, "dets": remap(np.flatnonzero(imported.tracklet_of == s["tracklet"]))}
-            adds.append(t)
-        plan["items"].append({
-            "constraint": cid, "narrowed": narrowed[cid], "retract": sorted(ids),
-            "old": [{"id": r["id"], "kind": r["kind"], "status": r["status"],
-                     "sizes": [len((r["payload"] or {}).get(n) or ()) for n in ("a", "b", "dets")]} for r in old],
-            "add": [{"op": t["op"], "sizes": [len(t.get(n) or ()) for n in ("a", "b", "dets")], "ts": _iso(t["ts"]),
-                     "author": t["author"]} for t in adds],
-            "_statements": adds})
-    return plan
+            if mapped is None:
+                why = "what it withdrew is not in the re-imported state"
+            else:
+                try:
+                    answer = state.undo(mapped, s["author"], **common)
+                except EditError as error:
+                    why = f"it cannot be undone now ({error.args[0] if error.args else type(error).__name__})"
+        elif kind in ("rename", "label"):
+            members = [d for d in (dets(keys.get("members")) or []) if state.tracklet_of_det(d) >= 0]
+            identities = Counter(i for i in (state.identity_of(state.tracklet_of_det(d)) for d in members)
+                                 if i is not None)
+            if not identities:
+                why = "the identity it named is not in the re-imported state"
+            else:
+                edit = {"action": "rename", "identity": identities.most_common(1)[0][0], "label": p.get("label")}
+        else:
+            why = f"a '{kind}' statement is not replayed by a re-import"
+        if edit is not None:
+            try:
+                answer = state.commit(edit, s["author"], accept=True, **common)
+            except NeedsChoice:
+                why = "a chain of statements stands against it now"
+            except (NeedsAccept, EditError) as error:
+                why = f"refused: {error.args[0] if error.args else type(error).__name__}"
+        if answer is not None:
+            new_answer[s["id"]] = answer.answer
+            done.append({"was": s["id"], "kind": kind, "now": answer.answer,
+                         "superseded": list(answer.superseded)})
+        if why:
+            stale.append({"was": s["id"], "kind": kind, "author": s["author"], "ts": s["ts"], "why": why})
+    return {"replayed": done, "stale": stale, "moot": moot}
 
 
-def repair_import(dataset: str, data_root=None, dry_run: bool = False, out=print) -> dict:
-    """``python -m de2 repair-import DATASET [--dry-run]``: replace imported statements that said more than the
-    person saw by what they saw. Each replaced statement is retracted (source import:human, context naming the
-    repair) and its corrected statements are added with the original time and author; all of it is evidence, so it
-    is logged and can be undone with retract. Statements a person has acted on since are left alone and listed."""
+def reimport(dataset: str, data_root=None, out=print) -> dict:
+    """``python -m de2 reimport DATASET``: rebuild an existing workspace from its old workspace under the exact-only
+    rule (12.6), keeping the previous state in a dated backup folder next to it, then replay every statement made in
+    de2 itself in order. Statements that no longer fit are reported as stale, not forced. ``cache/`` stays (it is
+    keyed by detections, not by the state)."""
     from .state import State
 
     workspace = Workspace.of(dataset, data_root)
+    if not workspace.db.is_file():
+        raise FileNotFoundError(f"{workspace.root}: no state to re-import")
     state = State.open(workspace)
+    own = _own_statements(state)
+    before = {"conflicts": len(state.conflicts()), "identities": len(state.identities()),
+              "evidence": len(_all_evidence(state))}
     source = workspace.source()
+    state.close()
+    backup = workspace.root.parent / f"{workspace.root.name}.backup-{time.strftime('%Y%m%d-%H%M%S')}"
+    backup.mkdir()
+    for name in STATE_FILES:
+        if (workspace.root / name).exists():
+            os.replace(workspace.root / name, backup / name)
+    out(f"{dataset}: previous state kept in {backup}")
     imported = extract(Path(source["old_workspace"]), int(source["round"]["number"]))
-    plan = repair_plan(state, imported)
-    for item in plan["items"]:
-        old = ", ".join(f"{n} x {what}" if n > 1 else what for what, n in Counter(
-            "{} {} {}".format(o["kind"], o["status"], "x".join(map(str, o["sizes"]))) for o in item["old"]).items())
-        add = ", ".join(f"{n} x {what}" if n > 1 else what for what, n in Counter(
-            "{} {}".format(a["op"], "x".join(map(str, a["sizes"]))) for a in item["add"]).items()) or "nothing"
-        out(f"constraint {item['constraint']} ({item['narrowed']['rule']}): retract {item['retract']} ({old}); "
-            f"add {add}")
-    for item in plan["left_alone"]:
-        out(f"constraint {item['constraint']}: left alone ({'; '.join(item['why'])})")
-    out(f"{len(plan['items'])} to repair, {len(plan['left_alone'])} left alone, {len(plan['already_done'])} repaired "
-        "before" + (" (dry run: nothing written)" if dry_run else ""))
-    report = {"repair": REPAIR, "dry_run": dry_run,
-              "items": [{k: v for k, v in i.items() if k != "_statements"} for i in plan["items"]],
-              "left_alone": plan["left_alone"], "already_done": plan["already_done"]}
-    if dry_run:
-        return report
-    now = _iso(time.time())
-    results = []
-    with state.lock:
-        for item in plan["items"]:
-            outcomes = []
-            for e in item["retract"]:
-                o = state.retract(e, author="repair-import", source="import:human", ts=now,
-                                  context={"repair": REPAIR, "old_constraint": item["constraint"]})
-                outcomes.append(["retract", e, o.evidence_id, o.status])
-            trace: list = []
-            replay_statements(state, item["_statements"], trace)
-            outcomes += [[s["op"], None, o.evidence_id, o.status] for s, o in trace]
-            results.append({"constraint": item["constraint"], "outcomes": outcomes})
-        done = json.loads(state.meta_get(REPAIR_META) or "{}")
-        entry = done.setdefault(REPAIR, {"constraints": [], "runs": []})
-        entry["constraints"] = sorted(set(entry["constraints"]) | {i["constraint"] for i in plan["items"]})
-        entry["runs"].append({"ts": now, "repaired": len(plan["items"])})
-        state.meta_set(REPAIR_META, json.dumps(done))
+    report = load(imported, workspace)
+    state = State.open(workspace)
+    own_result = _replay_own(state, own)
     state.verify()
-    report.update(results=results, verify="ok")
-    out(f"repaired {len(results)}: {dict(Counter(o[3] for r in results for o in r['outcomes']))}; "
-        f"open conflicts {len(state.conflicts())}; verify ok")
+    report.update(reimport={"backup": str(backup), "own_statements": len(own), **own_result, "before": before,
+                            "after": {"conflicts": len(state.conflicts()), "identities": len(state.identities()),
+                                      "evidence": len(_all_evidence(state))}})
+    _write_json(workspace.imported / "report.json", report)
+    totals = report["imported"]["totals"]
+    out(f"  old answers: {totals.get('exact', 0)} imported exactly, dropped "
+        f"{ {k: v for k, v in totals.items() if k != 'exact'} }")
+    out(f"  de2 statements: {len(own)}; replayed {len(own_result['replayed'])} (superseding "
+        f"{sum(len(x['superseded']) for x in own_result['replayed'])} earlier statements); "
+        f"stale {len(own_result['stale'])}; moot {len(own_result['moot'])} (withdrew imported answers the exact-only "
+        "import does not hold)")
+    for item in own_result["stale"]:
+        out(f"    stale: statement {item['was']} ({item['kind']} by {item['author']}, {item['ts']}): {item['why']}")
+    out(f"  before: {before}; after: {report['reimport']['after']}; verify ok")
     return report

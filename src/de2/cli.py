@@ -48,7 +48,7 @@ def _parser() -> argparse.ArgumentParser:
     _done_publish_recover_parsers(commands, common)
     _reconcile_parsers(commands, common)
     _embed_parsers(commands, common)
-    _repair_parsers(commands, common)
+    _reimport_parsers(commands, common)
     return parser
 
 
@@ -132,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "user":
         return _user_add(args)
     return {"import": _import, "status": _status, "verify": _verify, "warm": _warm,
-            "serve": _serve, **DONE_PUBLISH_RECOVER, **RECONCILE, **EMBED, **REPAIR}[args.command](args)
+            "serve": _serve, **DONE_PUBLISH_RECOVER, **RECONCILE, **EMBED, **REIMPORT}[args.command](args)
 
 
 # --------------------------------------------------------------------------- done / publish / recover (appended)
@@ -353,24 +353,24 @@ def _fit_links(args) -> int:
 EMBED = {"embed": _embed, "fit-links": _fit_links}
 
 
-# --------------------------------------------------------------------------- repair-import (appended)
-#   repair-import DATASET [--dry-run]   replace imported statements that said more than the person saw (de2.importer)
+# --------------------------------------------------------------------------- reimport (appended)
+#   reimport DATASET   rebuild an existing workspace under the exact-only import rule (docs/REDESIGN.md 12.6),
+#                      the previous state kept as a dated backup, then replay the statements made in de2 (de2.importer)
 
-def _repair_parsers(commands, common) -> None:
-    command = commands.add_parser("repair-import", parents=[common],
-                                  help="narrow imported statements to what the person saw (logged, undoable)")
+def _reimport_parsers(commands, common) -> None:
+    command = commands.add_parser("reimport", parents=[common],
+                                  help="rebuild from the old workspace (exact-only), then replay de2's own statements")
     command.add_argument("dataset")
-    command.add_argument("--dry-run", action="store_true", help="print what would be done, write nothing")
 
 
-def _repair_import(args) -> int:
-    from .importer import repair_import
+def _reimport(args) -> int:
+    from .importer import reimport
     ws = Workspace.of(args.dataset, args.data_root)
     if not ws.db.is_file():
         print(f"{args.dataset}: no workspace at {ws.root}", file=sys.stderr)
         return 1
-    repair_import(args.dataset, data_root=args.data_root, dry_run=args.dry_run)
+    reimport(args.dataset, data_root=args.data_root)
     return 0
 
 
-REPAIR = {"repair-import": _repair_import}
+REIMPORT = {"reimport": _reimport}

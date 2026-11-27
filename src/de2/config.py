@@ -102,13 +102,11 @@ IMPORT_ASSOC_CAP_INSTANTS = 50  # common instants at which an import:assoc edge 
 IMPORT_ASSOC_GAP_SCORE = 0.5 / IMPORT_ASSOC_CAP_INSTANTS  # tracklets of one old component that never overlap
 IMPORT_LINK_SCORE = 0.5  # import:link, between the components of one old linked track
 IMPORT_COPY_MAX_BYTES = 200 * 1024 * 1024  # larger old derived files are referenced by path, not copied
-# An old "this camera's images are someone else than its other cameras' images" verdict is kept only between images
-# of one stretch of time: a camera's images closer than this to each other form a stretch, and are paired with the
-# other cameras' images within this of the stretch. Images with no counterpart within it are not translated.
-IMPORT_STRETCH_S = 5.0
-# A detection counts as shown on an old screen when a shown image is of its camera within this many frames (the
-# 2026-11-24 detector backfill rewrote constraint keys, not stored screens, moving some by a frame).
+# An old answer's detection counts as shown on its screen when the screen's image has its key, or (the 2026-11-24
+# detector backfill rewrote constraint keys, not stored screens) is of its camera within this many frames and its box
+# overlaps the detection's by this IoU.
 IMPORT_SHOWN_FRAMES = 2
+IMPORT_SHOWN_IOU = 0.5
 
 # ---------------------------------------------------------------------------------------------------------------
 # questions.py (section 8; appended by the questions builder, 2026-11-26). Leverage of a question =

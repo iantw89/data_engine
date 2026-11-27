@@ -82,42 +82,61 @@ def build_old_workspace(root: Path) -> Path:
     return root
 
 
+def _screen(*groups) -> str:
+    """A reference_candidates payload: the first group is the reference, the others candidates (keys shown)."""
+    panels = [[{"camera": k.split("/")[0], "frame": int(k.split("/")[1]), "highlight": [k]} for k in keys]
+              for keys in groups]
+    return json.dumps({"ui": "reference_candidates", "reference": {"id": "A", "panels": panels[0]},
+                       "candidates": [{"id": chr(66 + i), "panels": ps} for i, ps in enumerate(panels[1:])]})
+
+
 def _constraints(path: Path) -> None:
+    """Old answers covering each case of docs/REDESIGN.md 12.6 (P1: cam-a row 0 = atoms 0, 1, cam-b row 0 = atom 3;
+    P2: cam-a row 1 = atom 2; all of them one old linked track)."""
     from data_engine.db import Database
 
     db = Database(path)
     c = db.connection
     c.execute("PRAGMA foreign_keys=OFF")  # superseded_by names a later row
-    shown = json.dumps({"reference": {"panels": [{"highlight": ["cam-b/0/0"]}]}})  # what the triage screen showed
-    tasks = [(1, "reidentify", 100.0, "ana", "{}"), (2, "reidentify", 50.0, "bo", "{}"),
-             (3, "detection_triage", 850.0, "di", shown)]
+    strip = json.dumps({"ui": "strip", "panels": [{"camera": "cam-a", "frame": f, "highlight": [f"cam-a/{f}/0"]}
+                                                  for f in range(6)]})
+    tasks = [  # id, type, answered, by, payload
+        (1, "reidentify", 100.0, "ana", _screen(["cam-a/0/0"], ["cam-b/0/0"], ["cam-a/0/1"])),
+        (2, "continuity", 200.0, "bo", strip),
+        (3, "detection_triage", 900.0, "cy", _screen(["cam-b/1/0"])),
+        (4, "cross_view_match", 400.0, "di", _screen(["cam-a/3/1"], ["cam-b/2/0"])),
+        (5, "reidentify", 500.0, "ana", _screen(["cam-b/5/1", "cam-a/5/1"], ["cam-a/5/0"])),
+        (6, "cross_view_match", 600.0, "di", _screen(["cam-a/0/0"], ["cam-a/1/0"])),
+        (7, "reidentify", 700.0, "ana", _screen(["cam-a/0/1"], ["cam-b/2/0"])),
+    ]
     for task_id, kind, answered, who, payload in tasks:
         c.execute("INSERT INTO tasks(id, type, status, priority, round, subject, payload, answer, answered_by, created, "
-                  "answered) VALUES (?, ?, 'applied', 0, 0, ?, ?, '{}', ?, 0, ?)", (task_id, kind, f"s{task_id}", payload,
-                                                                                   who, answered))
+                  "answered) VALUES (?, ?, 'applied', 0, 0, ?, ?, '{}', ?, 0, ?)",
+                  (task_id, kind, f"s{task_id}", payload, who, answered))
     rows = [  # id, kind, a, b, source, task, detail, created, active, superseded_by
-        (1, "same", ["cam-a/0/0"], ["cam-b/0/0"], "human", 1, {"task_type": "reidentify"}, 500, 1, None),
-        (2, "different", ["cam-a/1/1"], ["cam-a/1/0"], "human", 2, {"image_flag": "other_person"}, 600, 1, None),
-        (3, "split", ["cam-a/0/0"], ["cam-a/4/0", "cam-a/5/0"], "human", None, {"answered_by": "cy"}, 700, 1, None),
-        (4, "duplicate", ["cam-a/5/0"], ["cam-a/5/1"], "human", None, {}, 710, 1, None),
-        (5, "not_person", ["cam-a/2/1"], [], "human", None, {"scope": "detection", "problem": "mixed_pose"}, 720, 1, None),
-        (6, "not_person", ["cam-b/1/0"], [], "human", None, {"problem": "not_person"}, 730, 1, None),
-        (7, "bad_pose", ["cam-a/3/0"], [], "human", None, {}, 740, 1, None),
-        (8, "undeterminable", ["policy:short:cam-a"], [], "human", None, {"reason": "x"}, 750, 1, None),
-        (9, "calibration", ["cam-a"], [], "human", None, {"choice": "use_corrected"}, 760, 1, None),
-        (10, "same", ["yolo-unmatched:abc", "cam-a/0/0"], ["cam-a/3/0"], "human", None, {}, 770, 1, None),
-        (11, "different", ["cam-a/0/0"], ["yolo-unmatched:x", "cam-a/3/9"], "human", None, {}, 780, 1, None),
-        (12, "same", ["cam-a/0/1"], ["cam-a/5/0"], "human", None, {}, 790, 0, 13),
-        (13, "different", ["cam-a/0/1"], ["cam-a/5/0"], "human", None, {}, 800, 1, None),
-        (14, "same", ["cam-a/0/1"], ["cam-a/4/0"], "human", None, {}, 810, 0, None),
-        (15, "undeterminable", ["cam-a/0/0"], [], "machine:triage_rule:v1", None, {}, 820, 1, None),
-        (16, "duplicate", ["cam-b/5/0"], ["cam-b/5/1"], "human", None, {}, 830, 1, None),  # b: in no tracklet
-        (17, "split", ["cam-b/2/0"], ["cam-b/3/0"], "human", None, {}, 840, 1, None),  # a break inside one tracklet
-        # "someone else" flags of a triage: b holds the whole reference, only cam-b/0/0 (and frames near it) was shown
-        (18, "different", ["cam-a/0/1"], ["cam-b/0/0", "cam-b/4/0"], "human", 3,
-         {"task_type": "detection_triage", "image_flag": "other_person"}, 850, 1, None),
-        (19, "different", ["cam-a/1/1"], ["cam-b/1/0", "cam-b/4/0"], "human", 3,
-         {"task_type": "detection_triage", "image_flag": "other_person"}, 851, 1, None),
+        # a chain: atom 0 = atom 3 (1), atom 3 = atom 2 (13), atom 2 != atom 0 (2): all three are dropped
+        (1, "same", ["cam-a/0/0"], ["cam-b/0/0"], "human", 1, {"task_type": "reidentify"}, 10, 1, None),
+        (2, "different", ["cam-a/0/1"], ["cam-a/0/0"], "human", 1, {"task_type": "reidentify"}, 11, 1, None),
+        (13, "same", ["cam-a/0/1"], ["cam-b/2/0"], "human", 7, {"task_type": "reidentify"}, 12, 1, None),
+        (3, "same", ["cam-a/0/0"], ["cam-b/0/0", "cam-a/0/1"], "human", 1, {"task_type": "reidentify"}, 13, 1,
+         None),  # side b: two candidates
+        (4, "same", ["cam-a/1/0"], ["cam-b/1/0"], "human", None, {}, 14, 1, None),  # no task: shown images unknown
+        (5, "different", ["yolo-unmatched:x"], ["cam-a/0/0"], "human", 1, {}, 15, 1, None),  # key missing
+        (6, "same", ["cam-a/3/1"], ["cam-b/2/0"], "human", 4, {"task_type": "cross_view_match"}, 16, 0, 7),
+        (7, "different", ["cam-a/3/1"], ["cam-b/2/0"], "human", 4, {"task_type": "cross_view_match"}, 17, 1, None),
+        (8, "split", ["cam-a/3/0"], ["cam-a/4/0", "cam-a/5/0"], "human", 2, {"task_type": "continuity"}, 18, 1, None),
+        (9, "split", ["cam-a/2/0"], ["cam-a/3/0"], "human", 2, {"task_type": "continuity"}, 19, 1, None),
+        (10, "bad_pose", ["cam-a/3/0"], [], "human", None, {}, 20, 1, None),
+        (11, "not_person", ["cam-a/2/1"], [], "human", None, {"scope": "detection", "problem": "mixed_pose"}, 21, 1,
+         None),
+        (16, "same", ["cam-b/5/1", "cam-a/5/1"], ["cam-a/5/0"], "human", 5, {"task_type": "reidentify"}, 22, 1,
+         None),  # side a: one group on screen, but two identities now
+        (17, "different", ["cam-a/0/0"], ["cam-a/1/0"], "human", 6, {"task_type": "cross_view_match"}, 23, 1, None),
+        (12, "not_person", ["cam-b/1/0"], [], "human", 3, {"task_type": "detection_triage", "problem": "not_person"},
+         24, 1, None),
+        (18, "undeterminable", ["policy:short:cam-a"], [], "human", None, {"reason": "x"}, 25, 1, None),
+        (19, "calibration", ["cam-a"], [], "human", None, {"choice": "use_corrected"}, 26, 1, None),
+        (20, "undeterminable", ["cam-a/0/0"], [], "machine:triage_rule:v1", None, {}, 27, 1, None),
     ]
     for row_id, kind, a, b, source, task, detail, created, active, by in rows:
         c.execute("INSERT INTO constraints(id, kind, a, b, source, task_id, detail, round, created, active, superseded_by) "
@@ -182,7 +201,7 @@ def test_edges_reproduce_grouping(fake):
     link = next(e for e in fake.edges if e[0] == "import:link")
     assert link[3] == importer.LINK_SCORE and fake.old_component[link[1]] == 0 and fake.old_component[link[2]] == 1
     assert fake.grouping["components"]["equal"] and fake.grouping["linked_tracks"]["equal"]
-    assert fake.grouping["linked_tracks"]["groups"] == 2  # the old linked track + the named tracklet alone
+    assert fake.grouping["linked_tracks"]["groups"] == 1  # checked before named tracklets are added
 
 
 def test_grouping_check_reports_mismatch(fake):
@@ -194,49 +213,44 @@ def test_grouping_check_reports_mismatch(fake):
     assert result["linked_tracks"]["mismatch"]["old_groups_split"] == 1
 
 
-def test_statements_translation(fake):
-    s = fake.statements
-    by = {}
-    for op in s:
-        by.setdefault(op["constraint"], []).append(op)
+def test_exact_only_classification(fake):
+    by = {s["constraint"]: s for s in fake.statements}
+    reasons = {d["constraint"]: d["reason"] for d in fake.dropped}
+    assert sorted(by) == [7, 8, 9, 10, 11, 12, 16]
+    assert reasons == {1: "contradicted", 2: "contradicted", 13: "contradicted", 3: "several_objects",
+                       4: "shown_unknown", 5: "key_missing", 6: "inactive", 17: "one_tracklet_both_sides"}
+    chain = next(d for d in fake.dropped if d["constraint"] == 2)
+    assert chain["with"] == [1, 13]
     k = lambda name: key(fake, name)  # noqa: E731
-    # order: given time (task answered, else created); constraint 2 was answered first
-    assert [op["constraint"] for op in s[:2]] == [2, 1]
-    assert by[2][0]["op"] == "say_different" and by[2][0]["odd"] == "a" and by[2][0]["author"] == "bo"
-    assert by[1][0] == {**by[1][0], "op": "say_same", "a": [k("cam-a/0/0")], "b": [k("cam-b/0/0")], "force": False,
-                        "author": "ana", "ts": 100.0}
-    cut, different = by[3]
-    # a lies in another tracklet: the cut parts were not both judged, so only a and b are kept apart
-    assert cut["op"] == "cut" and cut["at"] == k("cam-a/4/0") and not cut["keep_apart"] and cut["author"] == "cy"
-    assert by[17] == [{**by[17][0], "op": "cut", "at": k("cam-b/3/0"), "keep_apart": True}]
-    assert different["op"] == "say_different" and different["a"] == [k("cam-a/0/0")]
-    assert by[4][0]["op"] == "say_same" and by[4][0]["force"]
-    assert by[5][0] == {**by[5][0], "op": "reject", "dets": [k("cam-a/2/1")], "tracklet": None, "reason": "mixed"}
-    assert by[6][0] == {**by[6][0], "op": "reject", "dets": None, "tracklet": int(fake.tracklet_of[k("cam-b/1/0")]),
-                        "reason": "not_object"}
-    assert by[7][0]["reason"] == "bad_pose"
-    assert by[10][0]["a"] == [k("cam-a/0/0")]  # the unparsable key is dropped
-    assert 11 not in by  # nothing valid left on one side
-    # superseded: replayed, then retracted just before the answer that superseded it
-    ops12 = [op["op"] for op in by[12]]
-    assert ops12 == ["say_same", "retract"]
-    order = [(op["constraint"], op["op"]) for op in s]
-    assert order.index((12, "retract")) == order.index((13, "say_different")) - 1
-    assert 14 not in by and 15 not in by
-    assert by[16][0]["op"] == "say_same" and by[16][0]["force"]  # its b had no tracklet: now a named one
-    assert [op["seq"] for op in s] == list(range(len(s)))
+    assert by[8] == {**by[8], "op": "cut", "at": k("cam-a/4/0"), "author": "bo", "ts": 200.0}  # inside atom 1
+    assert by[9] == {**by[9], "op": "different", "a": [k("cam-a/2/0")], "b": [k("cam-a/3/0")]}  # two tracklets
+    assert by[7] == {**by[7], "op": "different", "a": [k("cam-a/3/1")], "b": [k("cam-b/2/0")], "author": "di"}
+    assert by[10]["op"] == "reject" and by[10]["reason"] == "bad_pose"
+    assert by[11] == {**by[11], "op": "reject", "dets": [k("cam-a/2/1")], "reason": "mixed"}
+    assert by[12] == {**by[12], "op": "reject", "seen": [k("cam-b/1/0")], "reason": "not_object"}
+    assert [s["constraint"] for s in fake.statements] == [10, 11, 8, 9, 7, 16, 12]  # in the order given
 
 
 def test_counts_and_notes(fake):
     counts = fake.counts
-    assert counts["dropped_keys"] == {"same": 1, "different": 2}
-    assert counts["skipped"] == {"different_empty_side": 1}
-    assert counts["dropped_no_tracklet"] == {}
-    assert counts["inactive_skipped"] == {"same": 1}
-    assert counts["inactive_replayed_then_retracted"] == 1
-    assert counts["machine_rows"] == 1
-    assert counts["notes"] == {"undeterminable": 1, "calibration": 1}
+    assert counts["totals"]["exact"] == 7 and counts["machine_rows"] == 1 and counts["notes"] == 2
+    assert counts["by_type"]["reidentify:same"] == {"exact": 1, "contradicted": 2, "several_objects": 1}
     assert {n["kind"] for n in fake.notes} == {"undeterminable", "calibration"}
+    support = counts["grouping_support"]
+    assert support["linked_tracks_multi"] == 1 and support["differents_not_imported"] == 3
+
+
+def test_screen_groups_of_old_payloads():
+    payload = {"ui": "decision", "panels": [{"camera": "c", "frame": 1, "label": "A", "highlight": ["c/1/0"]}],
+               "contradiction": {"groups": {"A": ["c/1/0"], "B": ["c/9/2"]}},
+               "context_panels": [{"camera": "c", "frame": 3, "label": "person 1 before", "highlight": ["c/3/0"]},
+                                  {"camera": "d", "frame": 3, "label": "person 1 before", "highlight": ["d/3/1"]}]}
+    groups = {(g, k) for g, k, _ in importer.screen_groups({"payload": json.dumps(payload), "answer": "{}"})}
+    assert groups == {("group:A", "c/1/0"), ("group:B", "c/9/2"), ("context:person 1 before", "c/3/0"),
+                      ("context:person 1 before", "d/3/1")}
+    camera_verdict = {"apart": {"a": ["c/1/0"], "b": ["d/1/0", "e/1/0"]}}
+    groups = importer.screen_groups({"payload": json.dumps(payload), "answer": json.dumps(camera_verdict)})
+    assert {g for g, _, _ in groups} == {"apart:a", "apart:b"}
 
 
 def test_source_and_copies(fake):
@@ -263,7 +277,7 @@ def test_golden_extraction():
         rows = sum(len(solution[f"atom_{c}"]) for c in imported.cameras)
     assert imported.n == rows
     assert imported.grouping["components"]["equal"] and imported.grouping["linked_tracks"]["equal"]
-    assert imported.counts["translated"].get("same", 0) > 0
+    assert imported.counts["totals"]["exact"] > 0
     for op in imported.statements:
         for name in ("a", "b", "dets"):
             if op.get(name):
@@ -296,23 +310,20 @@ def test_load_replays_into_state(tmp_path):
     imported = importer.extract(build_old_workspace(tmp_path / "old"))
     workspace = Workspace("fake", tmp_path / "next" / "fake")
     report = importer.load(imported, workspace)
-    assert report["verify"] == "ok"
+    assert report["verify"] == "ok" and report["conflicts_open"] == 0
     assert (workspace.imported / "solution.npz").is_file() and workspace.source_json.is_file()
-    replay = report["replay"]
-    total = sum(v["applied"] + v["noop"] + sum(v["conflict"].values()) + sum(v["other"].values())
-                for v in replay.values())
-    assert total == len(imported.statements)
-    assert replay["split:cut"]["applied"] == 2
-    assert report["machine"]["import:assoc"]["edges"] == 3
-    assert replay["retract"]["applied"] + replay["retract"]["noop"] == 1
+    dropped = json.loads((workspace.imported / "dropped.json").read_text(encoding="utf-8"))["dropped"]
+    assert {d["constraint"]: d["reason"] for d in dropped}[16] == "side_spans_identities"
+    assert report["imported"]["totals"]["exact"] == 6
     state = State.open(workspace)
     log = state.log(limit=100)
-    assert all(row["source"] in ("import:human", "machine:import:assoc", "machine:import:link") for row in log)
-    first = state.evidence(min(row["id"] for row in log if row["source"] == "import:human"))
-    assert first["author"] == "bo" and first["ts"].startswith("1970-01-01T00:00:50")
+    assert {row["source"] for row in log} == {"import:human", "machine:import:assoc", "machine:import:link"}
+    seven = next(r for r in log if (r["payload"] or {}).get("context", {}).get("old_constraint") == 7)
+    assert seven["author"] == "di" and seven["ts"].startswith("1970-01-01T00:06:40")  # answered at 400 s
     flags = state.flags
     assert flags[imported.det_of_key("cam-a/2/1")] & 2  # mixed
     assert flags[imported.det_of_key("cam-a/3/0")] & 4  # bad pose
+    assert flags[imported.det_of_key("cam-b/1/0")] & 1  # its tracklet is not a person
     state.close()
 
 
@@ -321,90 +332,58 @@ def test_golden_load(tmp_path):
     from de2.workspace import Workspace
 
     report = importer.load(importer.extract(GOLDEN), Workspace(GOLDEN.name, tmp_path / GOLDEN.name))
-    assert report["verify"] == "ok"
+    assert report["verify"] == "ok" and report["conflicts_open"] == 0
 
 
-
-# --------------------------------------------------------------------------- saying no more than the person saw
-
-def test_triage_flag_narrowed_to_what_was_shown(fake):
-    by = {}
-    for op in fake.statements:
-        by.setdefault(op["constraint"], []).append(op)
-    k = lambda name: key(fake, name)  # noqa: E731
-    assert by[18][0]["b"] == [k("cam-b/0/0")] and by[18][0]["context"]["narrowed"]["rule"] == "triage_shown"
-    assert by[19][0]["b"] == [k("cam-b/1/0")]  # a frame next to a shown one counts as shown (backfill tolerance)
-    assert fake.counts["narrowed"] == {"triage_shown": 2}
-
-
-def test_camera_verdict_paired_by_stretch():
-    t = np.array([0, 10, 3000, 3010, 5, 2990, 1500, 4000])  # dets 0-3: the camera's; 4-7: its other cameras'
-    pairs, dropped = importer.stretches([0, 1, 2, 3], [4, 5, 6, 7], t, 50)
-    assert pairs == [([0, 1], [4]), ([2, 3], [5])]
-    assert dropped == 2  # 1500 and 4000: nothing of the camera's near them
-    pairs, dropped = importer.stretches([0], [6], t, 50)
-    assert pairs == [] and dropped == 2
-
-
-def _broad_import(tmp_path, monkeypatch):
-    """A workspace imported the way the first importer did (no narrowing), from the fake old workspace."""
+def test_reimport_keeps_de2_statements(tmp_path):
+    from de2.state import State
     from de2.workspace import Workspace
 
     old = build_old_workspace(tmp_path / "fake_old")
-    with monkeypatch.context() as m:
-        m.setattr(importer, "_was_shown", lambda key, shown: True)
-        imported = importer.extract(old)
-    assert not imported.counts["narrowed"]
     workspace = Workspace("fake_old", tmp_path / "next" / "fake_old")
-    importer.load(imported, workspace)
-    return workspace
-
-
-def _of_constraint(state, cid):
-    return [r for r in state.log(limit=1000) if r["source"] == "import:human" and r["kind"] != "retract"
-            and ((r["payload"] or {}).get("context") or {}).get("old_constraint") == cid
-            and not r["payload"]["context"].get("repair")]
-
-
-def test_repair_import(tmp_path, monkeypatch):
-    from de2.state import State
-
-    workspace = _broad_import(tmp_path, monkeypatch)
+    importer.load(importer.extract(old), workspace)
     state = State.open(workspace)
-    assert len(_of_constraint(state, 18)[0]["payload"]["b"]) == 2
-    old18 = _of_constraint(state, 18)[0]["id"]
-    before = len(state.log(limit=1000))
+    k = state.det_of_key
+    made = state.say_different([k("cam-a/0/1")], [k("cam-a/4/0")], author="owner", source="human")
+    state.reject(dets=[k("cam-b/4/0")], reason="bad_pose", author="owner", source="human")
+    state.retract(made.evidence_id, author="owner", source="human")
+    state.say_same([k("cam-a/4/1")], [k("cam-a/5/1")], author="owner", source="human")
+    state.close()
     lines = []
-    dry = importer.repair_import("fake_old", data_root=tmp_path / "next", dry_run=True, out=lines.append)
-    assert [i["constraint"] for i in dry["items"]] == [18, 19] and dry["left_alone"] == []
-    assert len(state.log(limit=1000)) == before  # the dry run wrote nothing
-    assert any(line.startswith("constraint 18 (triage_shown): retract") for line in lines)
-    report = importer.repair_import("fake_old", data_root=tmp_path / "next", out=lines.append)
-    assert report["verify"] == "ok"
-    assert state.evidence(old18)["status"] == "retracted"
-    added = [r for r in state.log(limit=1000) if r["kind"] == "different"
-             and r["payload"]["context"].get("repair") and r["payload"]["context"]["old_constraint"] == 18]
-    assert len(added) == 1 and added[0]["payload"]["b"] == [state.det_of_key("cam-b/0/0")]
-    assert added[0]["author"] == "di" and added[0]["source"] == "import:human" and added[0]["ts"].startswith("1970")
-    assert added[0]["payload"]["context"]["replaces"] == [old18]
-    again = importer.repair_import("fake_old", data_root=tmp_path / "next", dry_run=True, out=lines.append)
-    assert again["items"] == [] and again["already_done"] == [18, 19]
-    # undoable: retracting the repair's retract restores the statement it replaced
-    retract = next(r for r in state.log(limit=1000) if r["kind"] == "retract" and r["payload"]["target"] == old18)
-    state.retract(retract["id"], author="owner", source="human")
-    assert state.evidence(old18)["status"] != "retracted"
+    report = importer.reimport("fake_old", data_root=tmp_path / "next", out=lines.append)
+    backups = [p for p in (tmp_path / "next").iterdir() if p.name.startswith("fake_old.backup-")]
+    assert len(backups) == 1 and (backups[0] / "state.sqlite3").is_file()
+    result = report["reimport"]
+    assert result["own_statements"] == 4 and result["stale"] == []
+    assert [x["kind"] for x in result["replayed"]] == ["different", "reject", "retract", "same"]
+    state = State.open(workspace)
+    mine = [r for r in state.log(limit=200) if r["source"] == "human"]
+    assert len(mine) == 4 and all(r["payload"]["context"]["reimport"]["was"] for r in mine)
+    assert state.flags[k("cam-b/4/0")] & 4
     state.verify()
     state.close()
 
 
-def test_repair_leaves_statements_people_acted_on(tmp_path, monkeypatch):
+def test_reimport_reports_stale_statements(tmp_path):
     from de2.state import State
+    from de2.workspace import Workspace
 
-    workspace = _broad_import(tmp_path, monkeypatch)
+    old = build_old_workspace(tmp_path / "fake_old")
+    workspace = Workspace("fake_old", tmp_path / "next" / "fake_old")
+    importer.load(importer.extract(old), workspace)
     state = State.open(workspace)
-    state.retract(_of_constraint(state, 19)[0]["id"], author="owner", source="human")  # the owner withdrew it himself
-    plan = importer.repair_import("fake_old", data_root=tmp_path / "next", dry_run=True, out=lambda *_: None)
-    assert [i["constraint"] for i in plan["items"]] == [18]
-    assert [i["constraint"] for i in plan["left_alone"]] == [19]
-    assert plan["left_alone"][0]["why"][0].startswith("retracted by statement")
+    # statements as a de2 workspace may hold them: two about detections the store does not have, one withdrawing an
+    # imported answer that the import no longer holds
+    own = [{"id": 901, "ts": "2026-11-27T10:00:00+00:00", "author": "owner", "kind": "same", "status": "applied",
+            "payload": {}, "keys": {"a": ["cam-b/5/1", "cam-a/0/0"], "b": ["cam-b/0/9"]}, "old_constraint": None},
+           {"id": 902, "ts": "2026-11-27T10:01:00+00:00", "author": "owner", "kind": "reject", "status": "applied",
+            "payload": {"reason": "bad_pose"}, "keys": {"dets": ["cam-a/9/0"]}, "old_constraint": None},
+           {"id": 903, "ts": "2026-11-27T10:02:00+00:00", "author": "owner", "kind": "retract", "status": "applied",
+            "payload": {"target": 1}, "keys": {}, "old_constraint": 99}]
+    result = importer._replay_own(state, own)
+    assert result["replayed"] == []
+    assert [(x["was"], x["why"]) for x in result["stale"]] == [
+        (901, "a seen detection no longer exists or is in no tracklet"), (902, "a seen detection no longer exists")]
+    assert [x["was"] for x in result["moot"]] == [903]  # it withdrew an imported answer the import no longer holds
+    state.verify()
     state.close()

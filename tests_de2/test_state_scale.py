@@ -1,5 +1,6 @@
 """de2.state at the scale of a real recording (docs/REDESIGN.md section 5): 2,000,000 detections, 26,000 tracklets,
 14,000 identities, 30,000 machine edges. Targets: State.open < 5 s, any single operation < 100 ms."""
+import gc
 import time
 
 import numpy as np
@@ -91,6 +92,7 @@ def test_scale(tmp_path, capsys):
     assert len(st.conflicts()) == 12
 
     def op(name, fn):
+        gc.collect()  # a full collection of the earlier tests' garbage is not the operation's time
         out, dt = timed(fn)
         times[name] = dt
         return out
@@ -129,6 +131,37 @@ def test_scale(tmp_path, capsys):
                           "t": np.full(1000, -1)}, tracklet_of_new=np.full(1000, st.meta_get("next_tracklet")),
         new_tracklets={int(st.meta_get("next_tracklet")): "scale"}))
     op("retract change_detections (bulk)", lambda: st.retract(dc.evidence_id, "u", source="machine:detections"))
+    # edits (section 12): preview and commit of each kind, and undo
+    def sd(t, k=0, ident=False):
+        d = st.dets_of(t)
+        return {"tracklets": [t], "identity": st.identity_of(t) if ident else None, "seen": [int(d[k])]}
+
+    members = st.tracklets_of(st.identity_of(members[40]))
+    lone = [st.tracklets_of(i)[0] for i in sorted(st._members) if len(st._members[i]) == 1][100:110]
+    edits = {
+        "belong (two single tracklets)": [{"action": "belong", "a": sd(lone[0]), "b": sd(lone[1])}],
+        "belong (into the largest identity)": [{"action": "belong", "a": sd(lone[2]), "b": sd(members[40], 0, True)}],
+        "not_belong (min cut in the largest identity)": [{"action": "not_belong", "a": sd(members[41]),
+                                                          "b": sd(members[-3], 0, True)}],
+        "cut (rewrites tracklet_of)": [{"action": "cut", "tracklet": members[42],
+                                        "at": [int(st.dets_of(members[42])[len(st.dets_of(members[42])) // 2])]}],
+        "verdict unusable on a tracklet (rewrites flags)": [{"action": "verdict",
+                                                             "dets": st.dets_of(members[43]).tolist(),
+                                                             "verdict": "unusable"}],
+    }
+    for name, edit in edits.items():
+        plan = op(f"preview {name}", lambda: st.preview(edit, "u"))
+        a = op(f"commit {name}", lambda: st.commit(edit, "u", accept=True))
+        assert a.plan["effect"]["dets"] == plan["effect"]["dets"]
+    s1 = st.commit([{"action": "belong", "a": sd(lone[3]), "b": sd(members[44], 0, True)}], "u")
+    op("preview not_belong against one statement (direct)", lambda: st.preview(
+        [{"action": "not_belong", "a": sd(lone[3]), "b": sd(members[44])}], "v"))
+    a = op("commit not_belong superseding it", lambda: st.commit(
+        [{"action": "not_belong", "a": sd(lone[3]), "b": sd(members[44])}], "v", accept=True))
+    assert a.superseded == [s1.answer]
+    op("undo (restores the superseded statement)", lambda: st.undo(a.answer, "v"))
+    last = st.log(1)[0]["answer"]
+    op("undo of the undo (re-applies)", lambda: st.undo(last, "v"))
     op("identities()", lambda: st.identities())
     op("tracks_of(largest)", lambda: st.tracks_of(big))
     op("det_of_key (first call builds the index)", lambda: st.det_of_key(st.key_of_det(12345)))
