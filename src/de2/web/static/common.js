@@ -1,7 +1,5 @@
-// Helpers the Log and (old) Work pages share: names, times, a log row with Undo. They used to live in pages/person.js;
-// the Person and People pages are now built from ../tools/ (docs/REDESIGN.md 12.5).
-// TODO(next builder, Work port): logRow still undoes old-path statements through POST retract (api_state.py); answers
-// made through edit/commit carry undo_answer and should be undone with POST edit/undo instead.
+// What the Log page shows of an evidence row: names, times, and Undo of an answer (POST edit/undo: the whole answer,
+// as everywhere else). Rows of the old path (imported answers, machine rows) are history only.
 import { api, h, recordingPath, toast } from './api.js';
 import { language, t } from './i18n.js';
 import { showProgress } from './app.js';
@@ -62,11 +60,9 @@ export function said(item) {
 async function undo(context, item, after) {
   let answer;
   try {
-    answer = item.undo_answer
-      ? await api(recordingPath(context.recording, '/edit/undo'), { method: 'POST', body: { answer: item.undo_answer } })
-      : await api(recordingPath(context.recording, '/retract'), { method: 'POST', body: { evidence: item.id } });
+    answer = await api(recordingPath(context.recording, '/edit/undo'), { method: 'POST', body: { answer: item.undo_answer } });
   } catch (_) { return null; }
-  toast(item.undo_answer ? t(answer.result.code, answer.result.values) : summaryText(answer.summary));
+  toast(t(answer.result.code, answer.result.values));
   showProgress(context.recording);
   if (after) await after(answer);
   return answer;
@@ -85,7 +81,7 @@ export function logRow(context, item, after) {
     h('p', { class: 'log-summary' }, summaryText(item.summary)),
     h('p', { class: 'muted' }, who),
     item.dets.length ? h('div', { class: 'crops small' }, item.dets.map((d) => crop(context.recording, d, 'small'))) : null);
-  if (item.undo || item.undo_answer) {
+  if (item.undo_answer) {
     row.append(h('div', { class: 'actions' }, h('button', { type: 'button', class: 'button', onclick: () => {
       let box = null;
       box = dialog(t('undo.title'),

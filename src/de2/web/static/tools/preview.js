@@ -75,13 +75,16 @@ export function againstView(pv, memo, { onChange, onSplitFirst, onNode } = {}) {
   return out;
 }
 
-// a chain of earlier answers that only together contradict the new one: click the answer that is wrong
+// a chain of earlier answers that only together contradict the new one: click the answer that is wrong. A chain held
+// together through MACHINE links never blocks: the machine's weakest links (the minimum cut, `cut`) give way by
+// themselves, pre-selected; the person may name one of the people's answers of the chain instead (give_way).
 function chainView(item, memo, onChange, onNode) {
   const links = item.links || [];
   const n = links.length;
   const picks = memo.picks;
-  const picked = links.filter((l) => !l.new && picks.has(l.evidence));
-  const ready = picked.length > 0;
+  const machine = Boolean(item.machine);
+  const picked = links.filter((l) => !l.new && !l.machine && picks.has(l.evidence));
+  const ready = machine || picked.length > 0;
   const collapse = n > 6 && !memo.expanded;
   const row = h('div', { class: 'chain' });
   const node = (k) => {
@@ -92,13 +95,22 @@ function chainView(item, memo, onChange, onNode) {
     det !== null ? thumbImg(det) : null, h('span', { class: 'muted' }, tl ? `${tl.camera || ''} ${clock(tl.t0)}` : ''));
   };
   const link = (l) => {
-    const on = picks.has(l.evidence);
     if (l.new) {
       return h('span', { class: 'chain-link new' }, h('span', {}, l.relation === 'same' ? t('tools.pv.chain_new_same') : t('tools.pv.chain_new_different')),
         h('span', { class: 'line' }), h('span', {}, t('tools.pv.chain_yours')));
     }
+    if (l.machine) {
+      const gives = l.cut && !picked.length; // the default: the machine's cut, unless the person named an answer
+      return h('span', { class: `chain-link machine${gives ? ' picked auto' : ''}` }, h('span', {}, t('tools.pv.chain_machine')),
+        h('span', { class: 'line' }), h('span', {}, gives ? t('tools.pv.chain_machine_gives') : t('tools.pv.chain_machine_stays')));
+    }
+    const on = picks.has(l.evidence);
     return h('button', { type: 'button', class: `chain-link ${l.relation}${on ? ' picked' : ''}`, 'aria-pressed': String(on),
-      onclick: () => { if (on) picks.delete(l.evidence); else picks.add(l.evidence); onChange && onChange(); } },
+      onclick: () => {
+        if (on) picks.delete(l.evidence);
+        else { if (machine) picks.clear(); picks.add(l.evidence); }
+        onChange && onChange();
+      } },
     h('span', {}, l.relation === 'same' ? t('tools.pv.chain_same', { who: l.author }) : t('tools.pv.chain_different', { who: l.author })),
     h('span', { class: 'line' }), h('span', {}, l.ts ? when(l.ts) : ''));
   };
@@ -111,17 +123,19 @@ function chainView(item, memo, onChange, onNode) {
   };
   row.append(node(0));
   links.forEach((l, i) => {
-    const keep = !collapse || i === 0 || i >= n - 2 || picks.has(l.evidence);
+    const keep = !collapse || i === 0 || i >= n - 2 || picks.has(l.evidence) || l.cut;
     if (!keep) { hidden += 1; return; }
     flush();
     row.append(link(l));
     if (i < n - 1) row.append(node((i + 1) % item.tracklets.length));
   });
   flush();
+  let how;
+  if (machine) how = picked.length ? t('tools.pv.chain_instead', { count: picked.length }) : t('tools.pv.chain_how_machine');
+  else how = ready ? t('tools.pv.chain_picked', { count: picked.length }) : t('tools.pv.chain_how');
   const el = h('div', { class: `chain-box${ready ? ' open' : ''}`, role: 'group', 'aria-label': t('tools.pv.chain_title') },
-    h('h4', {}, '⛔ ', t('tools.pv.chain_title')),
-    h('p', {}, ready ? t('tools.pv.chain_picked', { count: picked.length }) : t('tools.pv.chain_how')),
-    row);
+    h('h4', {}, machine ? '⛓ ' : '⛔ ', machine ? t('tools.pv.chain_title_machine') : t('tools.pv.chain_title')),
+    h('p', {}, how), row);
   return { el, ready };
 }
 

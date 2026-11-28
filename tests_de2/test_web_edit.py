@@ -354,3 +354,57 @@ def test_getting_ready_does_not_block(prompts, monkeypatch):
         assert r["ready"] is False and r["prompt"] is None and r["status"]["stage"] in ("waiting", "geometry")
     finally:
         gate.set()
+
+
+def test_each_prompt_kind_answered_over_http_with_undo(prompts):
+    """The Work page's answers: a compare answered as one batch (same / not the same / not sure), a person prompt, a
+    change prompt by id (prompt/show), skip, not sure, and undo - all through edit/* with the prompt's id."""
+    data, st, truth = prompts
+    ana = client(data, "ana")
+    p = ana.get("/api/r/syn/prompt/next").json()["prompt"]
+    assert p["kind"] == "compare" and p["sentence"]["values"]["count"] == len(p["targets"]["candidates"])
+    ref = p["targets"]
+    reqs = []
+    for k, c in enumerate(ref["candidates"]):
+        same = truth.person_of_det[c["seen"][0]["det"]] == truth.person_of_det[ref["seen"][0]["det"]]
+        action = "not_sure" if k == 2 else ("same_as" if same else "apart")
+        reqs.append({"level": "identity", "action": action, "targets": [c["identity"]], "seen": [d["det"] for d in c["seen"]],
+                     "other": {"identity": ref["identity"], "seen": [d["det"] for d in ref["seen"]]}})
+    out = call(ana, "edit/commit", {"requests": reqs, "prompt": p["id"], "accept": True}, ds="syn")
+    assert out["answer"] and out["asked"] and out["prompt"] == p["id"]
+    nxt = ana.get("/api/r/syn/prompt/next").json()["prompt"]
+    assert nxt is None or nxt["id"] != p["id"]
+    shown = ana.get(f"/api/r/syn/prompt/show?id={p['id']}")
+    assert shown.status_code in (200, 409)                                     # answered: maybe stale now
+    call(ana, "edit/undo", {"answer": out["answer"]}, ds="syn")
+    # a change prompt by id: a long tracklet, cut at its middle
+    t = max((x for x in st._tracklets), key=lambda x: len(st.dets_of(x)))
+    d = st.dets_of(t)
+    pid = f"change:{int(d[0])},{int(d[-1])},{int(d[len(d) // 2])}"
+    ch = ana.get(f"/api/r/syn/prompt/show?id={pid}").json()["prompt"]
+    assert ch["kind"] == "change" and ch["focus"]["at"]["det"] == int(d[len(d) // 2])
+    out = call(ana, "edit/commit", {"level": "tracklet", "action": "split", "targets": [t], "prompt": pid,
+                                    "seen": {str(t): [int(d[0]), int(d[len(d) // 2])]}, "at": [int(d[len(d) // 2])],
+                                    "identity": st.identity_of(t), "rest": [],
+                                    "parts": [{"paint": "A", "seen": [int(d[0])]}, {"paint": "B", "seen": [int(d[len(d) // 2])]}],
+                                    "paints": {"A": {"kind": "stays"}, "B": {"kind": "unknown"}}, "accept": True}, ds="syn")
+    assert out["answer"] and st.tracklet_of[d[0]] != st.tracklet_of[d[-1]]
+    call(ana, "edit/undo", {"answer": out["answer"]}, ds="syn")
+    assert call(ana, "prompt/skip", {"prompt": pid}, ds="syn")["asked"]
+    assert ana.get("/api/r/syn/prompt/show?id=nonsense").status_code == 422
+    st.verify()
+
+
+def test_every_action_a_page_sends_is_in_the_catalogue():
+    """Every (level, action) the pages' code sends to edit/* - Person, People, Work and the tools - is a catalogue
+    action with exactly one server implementation."""
+    import re as _re
+    found = set()
+    for path in (STATIC / "tools").glob("*.js"):
+        found |= set(_re.findall(r"level: '(\w+)', action: '(\w+)'", path.read_text(encoding="utf-8")))
+    for name in ("person", "people", "work"):
+        found |= set(_re.findall(r"level: '(\w+)', action: '?(\w+)'?", (STATIC / "pages" / f"{name}.js").read_text(encoding="utf-8")))
+    found = {(lv, a) for lv, a in found if a not in ("action", "verdict")}
+    assert len(found) >= 8
+    assert found <= set(edits.HANDLERS), sorted(found - set(edits.HANDLERS))
+    assert set(edits.HANDLERS) == set(edits.STATE_ACTIONS)

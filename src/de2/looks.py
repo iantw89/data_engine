@@ -63,7 +63,10 @@ def _cached(st: State, name: str, identity: int, compute):
     held = c.get(int(identity))
     if held is not None and held[0] == key:
         return held[1]
+    ready = vectors_ready(st)
     value = compute()
+    if not ready:  # computed without the appearance vectors (still loading): not kept
+        return value
     with _lock:
         c[int(identity)] = (key, value)
         if len(c) > config.LOOK_CACHE_KEPT:
@@ -73,10 +76,30 @@ def _cached(st: State, name: str, identity: int, compute):
 
 
 # --------------------------------------------------------------------------- vectors
+_loading: "weakref.WeakSet" = weakref.WeakSet()
+
+
+def vectors_ready(st: State) -> bool:
+    """Are the appearance vectors loaded? If not, they start loading in a background thread (felix: 2.1 M rows read
+    from disk once) and the reads answer without them meanwhile - a page never waits for them."""
+    from . import suspects
+    with suspects._lock:
+        if st in suspects._vectors:
+            return True
+    with _lock:
+        if st in _loading:
+            return False
+        _loading.add(st)
+    threading.Thread(target=suspects._vecs, args=(st,), name="de2-vectors", daemon=True).start()
+    return False
+
+
 def vectors(st: State, dets) -> tuple[np.ndarray, np.ndarray]:
-    """(mask of the detections that have a vector, their unit vectors float32 (k, D))."""
+    """(mask of the detections that have a vector, their unit vectors float32 (k, D)); none while they load."""
     from .suspects import _vecs
     d = np.asarray(dets, np.int64)
+    if not vectors_ready(st):
+        return np.zeros(len(d), bool), np.zeros((0, 1), np.float32)
     v = _vecs(st)
     if v is None or not len(d):
         return np.zeros(len(d), bool), np.zeros((0, 1), np.float32)
@@ -253,7 +276,8 @@ def agreement(st: State, identity: int, admin: bool = False) -> dict:
             if share < config.SUSPECT_ATTACH_SHOWN:
                 reasons.append({"code": "look.why.pose", "values": {"percent": int(round(100 * share))}})
         items.append({"tracklet": int(t), "reasons": reasons})
-    out = {"identity": int(identity), "scored": len(got["dist"]), "look_first": items}
+    out = {"identity": int(identity), "scored": len(got["dist"]), "look_first": items,
+           "pending": not vectors_ready(st)}  # the vectors are still loading: ask again later
     if admin:
         out["details"] = {"dist": {str(k): round(v, 4) for k, v in got["dist"].items()},
                           "pose": {str(k): v for k, v in got["pose"].items()}}

@@ -35,17 +35,14 @@ HEADER, HEADER_VALUE = "x-requested-with", "de2"
 PUBLIC = re.compile(r"^/(login|api/login|static/(style\.css|i18n\.js|i18n\.json|login\.js))$")
 LOCAL = {"id": 0, "name": "local", "display": "local", "role": "admin", "language": None, "active": 1}
 _R = r"/api/r/[^/]+"
-# What a labeler may call: (methods, path). A route not listed here is the admin's. The work routes are api_work.py's
-# (work/set-aside is the admin's); people / person / log and the direct edits are api_state.py's.
+# What a labeler may call: (methods, path). A route not listed here is the admin's. people / log are api_state.py's;
+# every edit goes through api_edit.py (edit/*, prompt/*).
 LABELER_API = [(methods.split(), re.compile(f"^{path}$")) for methods, path in (
     ("GET POST", r"/api/me"), ("POST", r"/api/logout"), ("GET", r"/api/recordings"),
     ("GET", _R + r"/(summary|crop|room|dets|frame)"),
-    ("GET", _R + r"/work/(next|progress|step|suspects|strip)"),
-    ("POST", _R + r"/work/(answer|skip|undo|split|move-out)"),
     ("POST", _R + r"/crops"),
-    ("GET", _R + r"/(people|person/\d+|person/\d+/candidates|tracklet/\d+/strip|log)"),
+    ("GET", _R + r"/(people|log)"),
     ("GET", _R + r"/done"),
-    ("POST", _R + r"/(say-same|say-different|cut|reject|retract|retry|rename)"),
     # the edit tools (api_edit.py): edit/overrides is the admin's
     ("GET", _R + r"/edit/(catalogue|person/\d+|about|reasons|someone-else|split-suggest)"),
     # the tools' pages (api_edit.py, de2.looks): no score or path for a labeler
@@ -53,7 +50,7 @@ LABELER_API = [(methods.split(), re.compile(f"^{path}$")) for methods, path in (
                  r"track-instant)"),
     ("GET", _R + r"/edit/follow-up"),
     ("POST", _R + r"/edit/(preview|commit|undo)"),
-    ("GET", _R + r"/prompt/next"),
+    ("GET", _R + r"/prompt/(next|show)"),
     ("POST", _R + r"/prompt/(skip|unsure)"),
 )]
 SCHEMA = """

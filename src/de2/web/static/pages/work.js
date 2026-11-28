@@ -1,698 +1,378 @@
-// Work: the question runner, one layout for all four question shapes (docs/REDESIGN.md section 8).
-// API (api_work.py):
-//   GET  /api/r/{dataset}/work/next      -> {ready, status, question, upcoming, progress}
-//   POST /api/r/{dataset}/work/answer    {question, answer} -> {answer, summary, notes, auto, ...next}
-//   POST /api/r/{dataset}/work/skip      {question}         -> {...next}
-//   POST /api/r/{dataset}/work/undo      {answer}           -> {summary, ...next}
-//   POST /api/r/{dataset}/work/split     {question, starts}  -> like answer (a crop flagged "someone else")
-//   GET  /api/r/{dataset}/work/step?det=&by=               -> {det, t, first, last}
-//   GET  /api/r/{dataset}/tracklet/{id}/strip?around=&n=   (api_state) the split strip
-//   GET  /api/r/{dataset}/work/set-aside (admin), POST work/set-aside/reopen {id} (admin)
-// Answers: same {choices: {"1": "in"|"out"|"unsure"}, flags: {det: flag}}; cut {starts: [det]} | {all_one: true};
-// object {person: "yes"|"no"|"unsure", one_camera}; conflict {choice} | {choice: "switch", starts: [det]};
-// any {unsure: true}. Room view (C) and the magnifier (L) are crop.js's, on every image.
-import { api, ApiError, h, recordingPath, toast } from '../api.js';
-import { t } from '../i18n.js';
-import { showProgress } from '../app.js';
-import { clockText, lensOn, onViewChange, roomAll, setLens, setRoomAll, setSkeleton, skeletonOn, warmCrops } from '../crop.js';
-import { hideMenu, modal, toggleMenu } from '../popup.js';
-import { clock, fill, personName, summaryText } from '../common.js';
+// Work: the prompts (docs/REDESIGN.md 12.4). A prompt is ONE sentence + the same tool as the Person page, focused on
+// the objects in question + Not sure / Skip; after an answer the result line with Undo (Z) and the next prompt
+// (GET prompt/next: leverage order, the sticky reference and the skip / not-sure memory are the server's).
+// Kinds: compare ("Which of these N are the same person as <name>?"), change ("Does this tracklet change person?"),
+// person ("Is this a person?") and one detection (the layout exists; reachable as ?det=<id> for testing). A prompt by
+// id: ?prompt=<id> (GET prompt/show). Every answer goes through edit/* with `prompt` = the prompt's id; Not sure and
+// Skip through prompt/unsure and prompt/skip.
+import { warmCrops } from '../crop.js';
+import {
+  clock, commit, count, ctx, fill, get, h, helpSheet, kbd, loadCatalogue, nameOf, onChanged, post, preview, results, say,
+  setContext, span, t, timings, toast, typing, undo,
+} from '../tools/kit.js';
+import { imageCell, setSomeoneElse, setVerdict } from '../tools/detection.js';
+import { createViewer, trackClass } from '../tools/viewer.js';
+import { createEditBar } from '../tools/editbar.js';
+import { againstView, previewButtons } from '../tools/preview.js';
+import { splitView } from '../tools/split.js';
+import { modal } from '../popup.js';
 
-const COACH_KEY = 'de2.work.coach.done';
-const STEP = 5; // detections per "a little earlier / later"
-const FLAG_NAMES = ['someone_else', 'not_object', 'mixed', 'bad_pose'];
-const SPLIT_N = 24; // crops per strip step (config.SPLIT_STRIP_CROPS)
-
-let keyHandler = null;
-
-function key(letter) {
-  return h('kbd', { class: 'key', 'aria-hidden': 'true' }, letter);
-}
-
-function name(person) {
-  return person ? personName(person) : t('work.unknown_person');
-}
-
-function pct(x) {
-  return `${(100 * (x || 0)).toFixed(1)}%`;
-}
+const GUIDE_KEY = 'de2.work.guide.v2';
+let detach = null;
 
 export async function render(main, context) {
-  const admin = context.user.role === 'admin';
-  const root = h('div', { class: 'work' });
+  if (detach) detach();
+  setContext({ recording: context.recording, admin: context.dev || (context.user && context.user.role === 'admin'), user: context.user });
+  const root = h('div', { class: 'tools work-page' }, h('p', { class: 'muted' }, t('app.loading')));
   main.append(root);
-  const top = h('div', { class: 'work-top' });
-  const sentence = h('h1', { class: 'question-text', id: 'question-text' });
-  const howto = h('p', { class: 'muted question-how' });
-  const body = h('div', { class: 'question-body' });
-  const will = h('p', { class: 'will', 'aria-live': 'polite' });
-  const buttons = h('div', { class: 'answer-buttons' });
-  const result = h('div', { class: 'work-result', 'aria-live': 'polite' });
-  const details = h('details', { class: 'work-details' });
-  const question = h('section', { class: 'question', 'aria-labelledby': 'question-text' },
-    result, sentence, howto, body, will, buttons, details);
-  root.append(top, question);
+  const params = new URLSearchParams(location.search);
+  const W = { prompt: null, upcoming: null, progress: null, status: null, state: null, keys: null, persons: new Map(), timer: null, wanted: params.get('prompt'), det: params.get('det') };
+  const head = h('div', { class: 'work-top' });
+  const body = h('div', { class: 'prompt' });
+  let started = performance.now();
+  try {
+    const [people] = await Promise.all([get('/people?limit=1&min_clear=1000000000', { quiet: true }).catch(() => null), loadCatalogue()]);
+    setContext({ hz: (people && people.timeline && people.timeline.hz) || 10, seconds: (people && people.timeline && people.timeline.seconds) || 600 });
+  } catch (_) { /* the prompt still loads */ }
+  fill(root, head, body);
 
-  const view = { q: null, choices: {}, flags: {}, starts: new Set(), oneCamera: false, busy: false,
-    lastAnswer: null, poll: null, progress: null };
-
-  // ------------------------------------------------------------------ the top line
-  function progressLine(p) {
-    if (!p) return null;
-    const left = p.left || {};
-    return h('p', { class: 'work-progress' },
-      h('span', {}, t('work.progress.people', { count: p.people })),
-      h('span', {}, t('work.progress.settled', { share: pct(p.settled_share) })),
-      p.conflicts ? h('span', { class: 'badge warn' }, t('progress.conflicts', { count: p.conflicts })) : null,
-      h('span', { class: 'muted' }, t('work.progress.left', { same: left.same || 0, cut: left.cut || 0, object: left.object || 0 })));
+  async function personData(id) {
+    if (W.persons.has(id)) return W.persons.get(id);
+    const p = get(`/edit/person/${id}?per=6`, { quiet: true });
+    W.persons.set(id, p);
+    p.catch(() => W.persons.delete(id));
+    return p;
   }
+  onChanged(() => { W.persons.clear(); });
 
-  function paintTop(p) {
-    fill(top, progressLine(p),
-      h('div', { class: 'actions' },
-        h('label', { class: 'crop-toggle' }, h('input', { type: 'checkbox', checked: skeletonOn(), onchange: (e) => setSkeleton(e.target.checked) }),
-          ' ', t('work.show_poses'), ' ', key('K')),
-        h('button', { type: 'button', class: `button${roomAll() ? ' primary' : ''}`, 'aria-pressed': String(roomAll()), onclick: () => setRoomAll(!roomAll()) },
-          t('work.room_all'), ' ', key('C')),
-        h('button', { type: 'button', class: `button${lensOn() ? ' primary' : ''}`, 'aria-pressed': String(lensOn()), onclick: () => setLens(!lensOn()) },
-          t('work.lens'), ' ', key('L')),
-        h('button', { type: 'button', class: 'button', onclick: () => coach(0) }, t('work.help')),
-        admin ? h('button', { type: 'button', class: 'button', onclick: setAside }, t('work.set_aside')) : null));
-  }
-
-  // ------------------------------------------------------------------ a crop tile with its tools
-  // Flags: "someone else" opens the split strip of the crop's tracklet at once (splitOverlay); the other three are
-  // marked on the tile (with × to take them back), listed in the line above the buttons, and sent with the answer.
-  function tile(det, { size = 'main', side = null, onpick = null, picked = false, label = null } = {}) {
-    let shown = det;
-    const image = h('de-crop', { recording: context.recording, det: String(det), size });
-    const badge = h('span', { class: 'badge warn tile-flag' });
-    function showFlag() {
-      const f = view.flags[shown];
-      badge.hidden = !f;
-      fill(badge, f ? [t(`work.flag.${f}`), ' ', h('button', { type: 'button', class: 'flag-undo', 'aria-label': t('work.flag_remove'), title: t('work.flag_remove'),
-        onclick: () => { delete view.flags[shown]; showFlag(); describe(); } }, '×')] : null);
-    }
-    // a conflict is answered by its own choices: there an image can only open the split strip
-    const names = view.q && view.q.shape === 'conflict' ? ['someone_else']
-      : view.q && view.q.shape === 'same' ? ['someone_else', 'wrong_person', ...FLAG_NAMES.slice(1)] : FLAG_NAMES;
-    const menu = h('div', { class: 'tile-menu', hidden: true }, names.map((f) => h('button', {
-      type: 'button', class: 'button small', onclick: () => {
-        hideMenu(menu);
-        if (f === 'someone_else') {
-          splitOverlay({ focus: shown, mode: 'flag' });
-          return;
-        }
-        if (f === 'wrong_person') {
-          moveOut(shown);
-          return;
-        }
-        if (view.flags[shown] === f) delete view.flags[shown]; else view.flags[shown] = f;
-        showFlag();
-        describe();
-        toast(view.flags[shown] ? t('work.flag_set', { what: t(`work.flag.${f}`) }) : t('work.flag_cleared'));
-      } }, t(`work.flag.${f}`), f === 'someone_else' ? h('span', { class: 'muted small-text' }, ` – ${t('work.flag.someone_else_how')}`) : null)));
-    async function step(by) {
-      let r;
-      try { r = await api(recordingPath(context.recording, `/work/step?det=${shown}&by=${by}`), { quiet: true }); } catch (_) { return; }
-      shown = r.det;
-      image.setAttribute('det', String(shown)); // its caption follows (crop.js)
-      cell.dataset.det = String(shown);
-      cell.classList.toggle('moved', shown !== det);
-      showFlag();
-    }
-    const tools = h('div', { class: 'tile-tools' },
-      h('button', { type: 'button', class: 'button small', 'aria-label': t('work.earlier'), title: t('work.earlier'), onclick: () => step(-STEP) }, '◀'),
-      h('button', { type: 'button', class: 'button small', 'aria-label': t('work.later'), title: t('work.later'), onclick: () => step(STEP) }, '▶'),
-      h('button', { type: 'button', class: 'button small', 'aria-label': t('work.flag_image'), title: t('work.flag_image'), 'aria-expanded': 'false',
-        onclick: (e) => toggleMenu(menu, e.currentTarget) }, '⚑'),
-      onpick ? h('button', { type: 'button', class: `button small${picked ? ' primary' : ''}`, 'aria-pressed': String(picked), onclick: () => onpick(shown) },
-        label) : null);
-    const cell = h('div', { class: `tile${picked ? ' picked' : ''}`, 'data-det': String(det), 'data-side': side || '' }, image, badge, tools, menu);
-    showFlag();
-    return cell;
-  }
-
-  // ------------------------------------------------------------------ "both are right": pick the tracklet, then split
-  // Step 1 (several tracklets): a compact list - camera, times, three thumbnails - the likeliest first with the reasons
-  // in words (GET work/suspects). Step 2: only the chosen tracklet's strip: SPLIT_N crops spread over it (one
-  // batched decode), "look closer between these two" zooms into the interval until the detections are consecutive;
-  // a suggested change point opens zoomed around it. mode: 'flag' (a crop flagged "someone else": split at once),
-  // 'switch' (a conflict: the answer {choice: 'switch', starts}), 'wrong' (a conflict: {choice: 'wrong_person',
-  // tracklet}), 'look' (only look).
-  function splitOverlay({ focus = null, tracklets = null, mode = 'flag' }) {
-    const starts = new Set();
-    const body = h('div', {}, h('p', { class: 'muted' }, t('app.loading')));
-    const sendButton = h('button', { type: 'button', class: 'button big primary', disabled: true, hidden: mode === 'look' || mode === 'wrong' },
-      t('work.split.send', { count: 0 }), ' ', key('Enter'));
-    let sent = false;
-    const how = { flag: 'work.split.how_flag', switch: 'work.split.how_switch', look: 'work.split.how_look', wrong: 'work.wrong.how' }[mode];
-    const box = h('dialog', { class: 'panel-dialog split-dialog', 'aria-label': t('work.split.title') },
-      h('div', { class: 'panel-dialog-bar' },
-        h('h2', {}, t({ look: 'work.split.look_title', wrong: 'work.wrong.title' }[mode] || 'work.split.title')),
-        h('div', { class: 'actions' },
-          h('button', { type: 'button', class: `button small${skeletonOn() ? ' primary' : ''}`, onclick: () => setSkeleton(!skeletonOn()) }, t('work.show_poses'), ' ', key('K')),
-          h('button', { type: 'button', class: 'button', onclick: () => box.close() }, t(mode === 'look' ? 'crop.close' : 'work.split.cancel')))),
-      h('p', {}, t(how)), body, h('div', { class: 'answer-buttons' }, sendButton));
-    function update() {
-      sendButton.disabled = !starts.size;
-      fill(sendButton, t('work.split.send', { count: starts.size }), ' ', key('Enter'));
-    }
-    sendButton.addEventListener('click', async () => {
-      if (!starts.size) return;
-      sent = true;
-      box.close();
-      if (mode === 'switch') await send({ choice: 'switch', starts: [...starts] });
-      else await splitNow([...starts]);
-    });
-    box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.target.closest('button')) { e.preventDefault(); sendButton.click(); } });
-    box.addEventListener('close', () => {
-      if (!sent && mode === 'flag') toast(t('work.split.cancelled'));
-    });
-    modal(box, { dirty: () => !sent && starts.size > 0 });
-
-    // step 2: one tracklet, coarse strip then zoom
-    async function strip(item, lo = 0, hi = null, stack = []) {
-      const query = new URLSearchParams({ tracklet: String(item.tracklet), lo: String(lo), n: String(SPLIT_N) });
-      if (hi !== null) query.set('hi', String(hi));
-      const t0 = performance.now();
-      let data;
-      try { data = await api(recordingPath(context.recording, `/work/strip?${query}`), { quiet: true }); } catch (_) {
-        fill(body, h('p', { class: 'error' }, t('work.split.unavailable')));
-        return;
-      }
-      // close frames: one batched forward decode, then the images are cache hits; frames far apart (the coarse strip
-      // over a long tracklet) each need a seek: show the strip at once and let the images arrive as they are decoded
-      const spreadOut = data.dets.length > 1 && (data.hi - data.lo) / (data.dets.length - 1) > 10;
-      if (spreadOut) warmCrops(context.recording, data.dets.map((d) => d.det), 'thumb');
-      else await warmCrops(context.recording, data.dets.map((d) => d.det), 'thumb');
-      box.dataset.loadMs = String(Math.round(performance.now() - t0));
-      const dets = data.dets;
-      const cells = [];
-      dets.forEach((d, k) => {
-        const on = starts.has(d.det);
-        cells.push(h('li', { class: `strip-cell${on ? ' marked' : ''}${d.det === focus ? ' focus' : ''}` },
-          on ? h('span', { class: 'badge warn' }, t('work.starts_here')) : null,
-          h('de-crop', { recording: context.recording, det: String(d.det), size: 'thumb' }),
-          mode === 'look' || d.i === 0 ? null : h('button', { type: 'button', class: `button small${on ? ' primary' : ''}`, 'aria-pressed': String(on), onclick: () => {
-            if (starts.has(d.det)) starts.delete(d.det); else starts.add(d.det);
-            update();
-            strip(item, lo, data.hi, stack);
-          } }, t('work.mark_start'))));
-        const next = dets[k + 1];
-        if (next && next.i - d.i > 1) {
-          cells.push(h('li', { class: 'strip-gap' }, h('button', { type: 'button', class: 'button small zoom', title: t('work.split.zoom_title'),
-            onclick: () => strip(item, d.i, next.i, [...stack, [lo, data.hi]]) }, '🔍', h('span', { class: 'small-text' }, t('work.split.zoom', { count: next.i - d.i - 1 })))));
-        }
-      });
-      const back = stack.length ? h('button', { type: 'button', class: 'button small', onclick: () => {
-        const [plo, phi] = stack[stack.length - 1];
-        strip(item, plo, phi, stack.slice(0, -1));
-      } }, t('work.split.zoom_out')) : null;
-      fill(body,
-        tracklets && tracklets.length > 1 ? h('button', { type: 'button', class: 'button small', onclick: pick }, t('work.split.other_tracklet')) : null,
-        h('h3', {}, t('work.split.tracklet', { camera: data.tracklet.camera, count: data.total }), item.person ? h('span', { class: 'muted' }, ` · ${name(item.person)}`) : null),
-        h('p', { class: 'muted small-text' }, data.consecutive ? t('work.split.consecutive', { from: clockText(dets[0].t), to: clockText(dets[dets.length - 1].t) })
-          : t('work.split.spread', { from: clockText(dets[0].t), to: clockText(dets[dets.length - 1].t), count: data.hi - data.lo + 1 })),
-        h('div', { class: 'actions' }, back,
-          lo > 0 || data.hi < data.total - 1 ? h('button', { type: 'button', class: 'button small', onclick: () => strip(item, 0, null, []) }, t('work.split.whole')) : null),
-        h('ol', { class: 'strip work-strip zoom-strip' }, cells));
-    }
-
-    function zoomAround(item, at) {
-      const half = SPLIT_N; // about two strips' worth on each side of the suggested change
-      return strip(item, Math.max(0, at - half), Math.min(item.n - 1, at + half), at - half > 0 || at + half < item.n - 1 ? [[0, item.n - 1]] : []);
-    }
-
-    // step 1: which tracklet
-    async function pick() {
-      fill(body, h('p', { class: 'muted' }, t('work.split.ranking')));
-      const ids = tracklets.map((x) => x.tracklet).join(',');
-      const query = new URLSearchParams({ tracklets: ids, mode: mode === 'wrong' ? 'wrong' : 'switch' });
-      if (view.q) query.set('question', view.q.id);
-      let data;
-      try { data = await api(recordingPath(context.recording, `/work/suspects?${query}`), { quiet: true }); } catch (_) {
-        fill(body, h('p', { class: 'error' }, t('work.split.unavailable')));
-        return;
-      }
-      // thumbnails load lazily, in parallel: frames far apart in time gain nothing from one batched decode
-      fill(body, h('ul', { class: 'plain suspect-list' }, data.items.map((it) => h('li', { class: `suspect${it.suggested ? ' suggested' : ''}` },
-        h('div', { class: 'crops small' }, it.thumbs.map((d) => h('de-crop', { recording: context.recording, det: String(d), size: 'small' }))),
-        h('div', { class: 'suspect-text' },
-          h('strong', {}, t('work.split.tracklet', { camera: it.camera, count: it.n })), ' ',
-          h('span', { class: 'muted' }, `${clockText(it.t0)}–${clockText(it.t1)}`, it.person ? ` · ${name(it.person)}` : ''),
-          it.suggested ? h('p', { class: 'suggestion' }, t('work.split.suggested'), ' ', it.reasons.map((r) => t(r.code, { ...r.values, time: clockText(r.values.t) })).join(' ')) : null),
-        h('button', { type: 'button', class: `button${it.suggested ? ' primary' : ''}`, onclick: () => {
-          if (mode === 'wrong') { sent = true; box.close(); send({ choice: 'wrong_person', tracklet: it.tracklet }); return; }
-          if (it.at !== null && it.at !== undefined) zoomAround(it, it.at); else strip(it);
-        } }, t(mode === 'wrong' ? 'work.wrong.this_one' : 'work.split.this_one'))))));
-    }
-
-    if (tracklets && tracklets.length > 1) pick();
-    else if (tracklets && tracklets.length === 1) {
-      const it = tracklets[0];
-      if (mode === 'wrong') pick(); else strip({ ...it, n: it.n });
-    } else {
-      // a flagged crop: its tracklet, zoomed around the crop
-      api(recordingPath(context.recording, `/work/step?det=${focus}&by=0`), { quiet: true }).then(async (stepInfo) => {
-        zoomAround({ tracklet: stepInfo.tracklet, n: stepInfo.n }, stepInfo.i);
-      }).catch(() => fill(body, h('p', { class: 'error' }, t('work.split.unavailable'))));
-    }
-  }
-
-  async function moveOut(det) {
-    let stepInfo;
-    try { stepInfo = await api(recordingPath(context.recording, `/work/step?det=${det}&by=0`), { quiet: true }); } catch (_) { return; }
-    const reply = await post('move-out', { question: view.q ? view.q.id : null, tracklet: stepInfo.tracklet });
-    if (!reply) return;
-    view.lastAnswer = reply.answer;
-    showResult(reply);
-    show(reply);
-    showProgress(context.recording);
-  }
-
-  async function splitNow(starts) {
-    const reply = await post('split', { question: view.q ? view.q.id : null, starts });
-    if (!reply) return;
-    view.lastAnswer = reply.answer;
-    showResult(reply);
-    show(reply);
-    showProgress(context.recording);
-  }
-
-  // ------------------------------------------------------------------ shapes
-  function candidateState(n) { return view.choices[String(n)] || 'unsure'; }
-
-  function setChoice(n, value) {
-    const c = view.q.candidates.find((x) => x.n === n);
-    if (!c) return;
-    view.choices[String(n)] = candidateState(n) === value ? 'unsure' : value;
-    paint();
-  }
-
-  function paintSame(q) {
-    const ref = q.reference;
-    fill(sentence, t('work.q.same', { name: name(ref.person) }));
-    fill(howto, t('work.how.same'));
-    const refBox = h('div', { class: 'reference' },
-      h('h2', {}, name(ref.person)),
-      h('p', { class: 'muted small-text' }, ref.person ? t('work.seen', { from: clock(ref.person.t0), to: clock(ref.person.t1) }) : ''),
-      h('div', { class: 'crops' }, ref.crops.map((c) => tile(c.det, { side: 'ref' }))));
-    const cands = h('ol', { class: 'candidate-tiles' }, q.candidates.map((c) => {
-      const state = candidateState(c.n);
-      return h('li', { class: `candidate-tile state-${state}`, 'data-n': String(c.n) },
-        h('div', { class: 'candidate-head' }, h('span', { class: 'candidate-n' }, String(c.n)),
-          h('span', { class: 'muted small-text' }, c.kind === 'tracklet' ? t('work.one_camera_part', { camera: c.camera }) : t('work.seen', { from: clock(c.person?.t0), to: clock(c.person?.t1) }))),
-        h('div', { class: 'crops' }, c.crops.map((x) => tile(x.det, { side: String(c.n) }))),
-        h('div', { class: 'actions' },
-          h('button', { type: 'button', class: `button choice${state === 'in' ? ' primary' : ''}`, 'aria-pressed': String(state === 'in'), onclick: () => setChoice(c.n, 'in') },
-            t('work.in'), ' ', key(String(c.n))),
-          h('button', { type: 'button', class: `button choice${state === 'out' ? ' danger' : ''}`, 'aria-pressed': String(state === 'out'), onclick: () => setChoice(c.n, 'out') },
-            t('work.out'), ' ', key(`⇧${c.n}`))));
-    }));
-    fill(body, h('div', { class: 'same-layout' }, refBox, cands));
-    fill(buttons,
-      h('button', { type: 'button', class: 'button big primary', onclick: submit }, t('work.send'), ' ', key('Enter')),
-      h('button', { type: 'button', class: 'button big', onclick: () => send({ unsure: true }) }, t('work.unsure'), ' ', key('U')),
-      h('button', { type: 'button', class: 'button big', onclick: skip }, t('work.skip'), ' ', key('S')),
-      undoButton());
-  }
-
-  function paintCut(q) {
-    fill(sentence, t('work.q.cut'));
-    fill(howto, t('work.how.cut'), ' ', t('work.where', { camera: q.camera, count: q.count }));
-    const strip = h('ol', { class: 'strip work-strip' }, q.strip.map((c, i) => h('li', { class: `strip-cell${view.starts.has(c.det) ? ' marked' : ''}` },
-      view.starts.has(c.det) ? h('span', { class: 'badge warn' }, t('work.starts_here')) : null,
-      tile(c.det, { size: 'thumb', onpick: i === 0 ? null : (shown) => {
-        if (view.starts.has(shown)) view.starts.delete(shown); else view.starts.add(shown);
-        paint();
-      }, picked: view.starts.has(c.det), label: t('work.mark_start') }),
-      h('span', { class: 'muted small-text' }, clock(c.t)))));
-    fill(body, strip);
-    fill(buttons,
-      h('button', { type: 'button', class: 'button big primary', disabled: !view.starts.size, onclick: submit }, t('work.send_cuts', { count: view.starts.size }), ' ', key('Enter')),
-      h('button', { type: 'button', class: 'button big', onclick: () => send({ all_one: true, flags: view.flags }) }, t('work.all_one'), ' ', key('A')),
-      h('button', { type: 'button', class: 'button big', onclick: () => send({ unsure: true }) }, t('work.unsure'), ' ', key('U')),
-      h('button', { type: 'button', class: 'button big', onclick: skip }, t('work.skip'), ' ', key('S')),
-      undoButton());
-  }
-
-  function paintObject(q) {
-    fill(sentence, t('work.q.object'));
-    fill(howto, t('work.how.object'), ' ', t('work.where', { camera: q.camera, count: q.count }));
-    fill(body, h('div', { class: 'crops' }, q.crops.map((c) => tile(c.det))),
-      h('label', { class: 'crop-toggle' }, h('input', { type: 'checkbox', checked: view.oneCamera, onchange: (e) => { view.oneCamera = e.target.checked; describe(); } }),
-        ' ', t('work.one_camera_only')));
-    fill(buttons,
-      h('button', { type: 'button', class: 'button big primary', onclick: () => send({ person: 'yes', one_camera: view.oneCamera, flags: view.flags }), onmouseenter: () => describe('yes'), onfocus: () => describe('yes') }, t('work.yes_person'), ' ', key('Y')),
-      h('button', { type: 'button', class: 'button big danger', onclick: () => send({ person: 'no', flags: view.flags }), onmouseenter: () => describe('no'), onfocus: () => describe('no') }, t('work.no_person'), ' ', key('N')),
-      h('button', { type: 'button', class: 'button big', onclick: () => send({ unsure: true }) }, t('work.unsure'), ' ', key('U')),
-      h('button', { type: 'button', class: 'button big', onclick: skip }, t('work.skip'), ' ', key('S')),
-      undoButton());
-  }
-
-  // One side of a statement: its crops in time order, each with camera and time (the caption), and a marker where two
-  // neighbours are far apart in time ("6 minutes later").
-  const GAP_MARK_S = 60;
-  function side(crops, size) {
-    const sorted = [...crops].sort((x, y) => x.t - y.t);
-    const out = [];
-    sorted.forEach((c, k) => {
-      const prev = sorted[k - 1];
-      if (prev && prev.t >= 0 && c.t >= 0 && (c.t - prev.t) / 10 >= GAP_MARK_S) {
-        const minutes = Math.round((c.t - prev.t) / 600);
-        out.push(h('span', { class: 'time-gap' }, minutes >= 1 ? t('work.gap.minutes', { count: minutes }) : t('work.gap.seconds', { count: Math.round((c.t - prev.t) / 10) })));
-      }
-      out.push(tile(c.det, { size }));
-    });
-    return h('div', { class: 'crops side-crops' }, out);
-  }
-
-  function statement(item, cropsA, cropsB) {
-    const head = h('p', {}, h('strong', {}, t(`work.said.${item.kind}`)), ' ', h('span', { class: 'muted' },
-      t(item.imported ? 'log.by_imported' : 'log.by', { name: item.author, when: new Date(item.ts).toLocaleString() })));
-    if (!cropsB) return h('div', { class: 'statement-card' }, head, h('div', { class: 'crops' }, (item.dets || []).slice(0, 6).map((d) => tile(d, { size: 'thumb' }))));
-    const same = item.kind === 'same';
-    return h('div', { class: 'statement-card' }, head,
-      h('div', { class: 'sides' },
-        h('div', { class: 'side' }, h('h3', {}, t('work.side.a', { count: cropsA.length })), side(cropsA, 'main')),
-        h('div', { class: 'side-sep', 'aria-hidden': 'true' }, same ? '=' : '≠'),
-        h('div', { class: 'side' }, h('h3', {}, t(same ? 'work.side.b_same' : 'work.side.b_different', { count: cropsB.length })), side(cropsB, 'main'))),
-      h('p', { class: 'muted small-text' }, t(same ? 'work.side.means_same' : 'work.side.means_different')));
-  }
-
-  const CONFLICT_KEYS = { switch: '1', wrong_person: '2', earlier_wrong: '3', mine_wrong: '4', same_anyway: '5' };
-  function chooseConflict(q, c) {
-    const list = (q.tracklets || []).map((x) => ({ ...x }));
-    if (c === 'switch') return splitOverlay({ tracklets: list, mode: 'switch' });
-    if (c === 'wrong_person') return splitOverlay({ tracklets: list, mode: 'wrong' });
-    return send({ choice: c });
-  }
-
-  function paintConflict(q) {
-    fill(sentence, t('work.q.conflict'));
-    fill(howto, t(`conflict.explain.${q.kind}`));
-    const looks = h('div', { class: 'conflict-tracklets' }, h('h2', {}, t('work.tracklets_involved')),
-      h('p', { class: 'muted' }, t('work.tracklets_how')),
-      h('ul', { class: 'plain tracklet-list' }, (q.tracklets || []).map((tl) => h('li', {},
-        h('de-crop', { recording: context.recording, det: String(tl.det), size: 'small' }),
-        h('span', {}, t('work.split.tracklet', { camera: tl.camera, count: tl.n }), tl.person ? ` · ${name(tl.person)}` : ''),
-        h('button', { type: 'button', class: 'button small', onclick: () => splitOverlay({ tracklets: [{ ...tl }], mode: 'look' }) }, t('work.look_over_time'))))));
-    fill(body, h('div', { class: 'conflict-layout' },
-      h('div', {}, h('h2', {}, t('work.new_answer')), statement(q.statement, q.a, q.b.length ? q.b : null)),
-      h('div', {}, h('h2', {}, q.earlier.length ? t('conflict.earlier', { count: q.earlier.length }) : t('work.the_cameras')),
-        q.earlier.length ? q.earlier.map((e) => statement(e, null, null)) : h('p', {}, t(`conflict.explain.${q.kind}`)))), looks);
-    const choose = (c) => chooseConflict(q, c);
-    fill(buttons, q.choices.filter((c) => c !== 'unsure').map((c) => h('button', {
-      type: 'button', class: `button big${c === 'switch' || c === 'wrong_person' ? ' primary' : ''}`, onclick: () => choose(c), onmouseenter: () => describe(c), onfocus: () => describe(c) },
-    t(`work.conflict.${c}`, { count: q.earlier.length }), ' ', key(CONFLICT_KEYS[c]))),
-    h('button', { type: 'button', class: 'button big', onclick: () => send({ choice: 'unsure' }) }, t('work.unsure'), ' ', key('U')),
-    h('button', { type: 'button', class: 'button big', onclick: skip }, t('work.skip'), ' ', key('S')),
-    undoButton());
-  }
-
-  function undoButton() {
-    return view.lastAnswer ? h('button', { type: 'button', class: 'button big', onclick: undoLast }, t('work.undo_last'), ' ', key('⌫')) : null;
-  }
-
-  // ------------------------------------------------------------------ "what will this do"
-  function describe(hover) {
-    const q = view.q;
-    if (!q) { fill(will); return; }
-    const parts = [];
-    if (q.shape === 'same') {
-      const states = q.candidates.map((c) => candidateState(c.n));
-      const ins = states.filter((s) => s === 'in').length;
-      const outs = states.filter((s) => s === 'out').length;
-      const unsure = states.length - ins - outs;
-      if (ins) parts.push(t('work.will.join', { count: ins, name: name(q.reference.person) }));
-      if (outs) parts.push(t('work.will.out', { count: outs }));
-      if (unsure) parts.push(t('work.will.unsure', { count: unsure }));
-    } else if (q.shape === 'cut') {
-      parts.push(view.starts.size ? t('work.will.cut', { count: view.starts.size + 1 }) : t('work.will.cut_none'));
-    } else if (q.shape === 'object') {
-      if (hover === 'no') parts.push(t('work.will.not_person'));
-      else if (hover === 'yes') parts.push(t(view.oneCamera ? 'work.will.person_one_camera' : 'work.will.person'));
-      else parts.push(t('work.will.choose'));
-    } else if (q.shape === 'conflict') {
-      parts.push(hover ? t(`work.will.conflict.${hover}`, { count: q.earlier.length }) : t('work.will.choose'));
-    }
-    for (const f of ['not_object', 'mixed', 'bad_pose']) {
-      const n = Object.values(view.flags).filter((x) => x === f).length;
-      if (n) parts.push(t(`work.will.flag.${f}`, { count: n }));
-    }
-    fill(will, h('span', { class: 'will-label' }, t('work.will.label')), ' ', parts.join(' '));
-  }
-
-  // ------------------------------------------------------------------ details strip (power user)
-  function paintDetails(q) {
-    const rows = [];
-    const link = (p) => (p ? h('a', { href: `/r/${encodeURIComponent(context.recording)}/people/${p.id}` }, name(p)) : null);
-    if (q.shape === 'same') {
-      rows.push(h('li', {}, t('work.details.reference'), ' ', link(q.reference.person)));
-      for (const c of q.candidates) {
-        const d = q.details?.candidates?.find((x) => x.n === c.n);
-        rows.push(h('li', {}, `${c.n}: `, link(c.person), d ? h('span', { class: 'muted' },
-          ` · p ${d.p} · ${t('work.details.clear', { count: d.n_clear })}${d.tracklet !== null && d.tracklet !== undefined ? ` · ${t('work.details.tracklet', { id: String(d.tracklet) })}` : ''} · ${JSON.stringify(d.why || {})}`) : null));
-      }
-    } else if (q.shape === 'conflict') {
-      rows.push(h('li', {}, t('work.details.statement', { id: String(q.statement.id) })));
-      for (const p of q.people || []) rows.push(h('li', {}, link(p)));
-    } else {
-      if (q.person) rows.push(h('li', {}, link(q.person)));
-      if (q.details?.tracklet !== undefined) rows.push(h('li', {}, t('work.details.tracklet', { id: String(q.details.tracklet) })));
-    }
-    if (q.details) {
-      rows.push(h('li', { class: 'muted' }, t('work.details.leverage', {
-        leverage: q.details.leverage === null ? '∞' : String(q.details.leverage), settles: String(q.details.settles), seconds: String(q.details.seconds) })));
-    }
-    rows.push(h('li', { class: 'muted small-text' }, h('code', {}, q.id)));
-    const open = details.open;
-    fill(details, h('summary', {}, t('work.details')), h('ul', { class: 'plain' }, rows));
-    details.open = open;
-  }
-
-  // ------------------------------------------------------------------ painting
-  function paint() {
-    const q = view.q;
-    if (!q) return;
-    ({ same: paintSame, cut: paintCut, object: paintObject, conflict: paintConflict })[q.shape](q);
-    paintDetails(q);
-    describe();
-  }
-
-  function preload(q) {
-    if (!q) return;
-    const dets = [];
-    if (q.shape === 'same') { dets.push(...q.reference.crops, ...q.candidates.flatMap((c) => c.crops)); }
-    else if (q.shape === 'cut') dets.push(...q.strip);
-    else if (q.shape === 'object') dets.push(...q.crops);
-    else dets.push(...q.a, ...q.b);
-    // one sequential decode on the server; the images of the next question are then cache hits
-    if (q.shape === 'same') {
-      warmCrops(context.recording, [...q.reference.crops, ...q.candidates.flatMap((c) => c.crops)].map((c) => c.det), 'main');
-    } else {
-      warmCrops(context.recording, dets.map((c) => c.det), q.shape === 'cut' ? 'thumb' : 'main');
-    }
-  }
-
-  function show(reply) {
-    clearTimeout(view.poll);
-    view.progress = reply.progress;
-    paintTop(reply.progress);
-    if (!reply.ready) {
-      view.q = null;
-      const s = reply.status || {};
-      fill(sentence, t('work.getting_ready'));
-      fill(howto, t(`work.stage.${s.stage || 'waiting'}`, { done: s.done || 0, total: s.total || 0 }));
-      fill(body); fill(buttons); fill(will); fill(details);
-      view.poll = setTimeout(load, 2000);
-      return;
-    }
-    view.q = reply.question;
-    view.choices = {};
-    view.flags = {};
-    view.starts = new Set();
-    view.oneCamera = false;
-    if (!view.q) {
-      const p = reply.progress || {};
-      fill(sentence, t('work.nothing_left'));
-      fill(howto, t('work.nothing_left_how'));
-      fill(body, h('ul', { class: 'plain' },
-        h('li', {}, t('work.progress.people', { count: p.people || 0 })),
-        h('li', {}, t('work.progress.settled', { share: pct(p.settled_share) })),
-        h('li', {}, t('progress.conflicts', { count: p.conflicts || 0 }))));
-      fill(buttons, undoButton());
-      fill(will); fill(details);
-      return;
-    }
-    paint();
-    preload(reply.upcoming);
-    sentence.focus?.();
-  }
-
-  function showResult(reply) {
-    const lines = [h('strong', {}, summaryText(reply.summary))];
-    for (const note of reply.notes || []) lines.push(' ', h('span', {}, summaryText(note)));
-    const undoNow = reply.answer ? h('button', { type: 'button', class: 'button small', onclick: undoLast }, t('edit.undo')) : null;
-    const held = (reply.held || []).length ? h('div', { class: 'held' }, h('p', {}, t('work.held_by', { count: reply.held.length })),
-      reply.held.map((e) => statement(e, null, null))) : null;
-    fill(result, h('div', { class: 'result-line' }, lines, ' ', undoNow), held);
-  }
-
-  let wanted = new URLSearchParams(location.search).get('question'); // a link from the Person page
-  async function load() {
-    let reply;
-    const query = wanted ? `?question=${encodeURIComponent(wanted)}` : '';
-    try { reply = await api(recordingPath(context.recording, `/work/next${query}`)); } catch (_) { return; }
-    if (wanted && reply.ready) {
-      wanted = null;
-      history.replaceState(null, '', location.pathname);
-    }
-    if (!root.isConnected) return;
-    show(reply);
-  }
-
-  async function post(route, payload) {
-    if (view.busy) return null;
-    view.busy = true;
-    root.classList.add('busy');
+  // ---------------------------------------------------------------- loading prompts
+  async function load(reply = null, { keep = false } = {}) {
+    clearTimeout(W.timer);
+    const was = keep && W.prompt ? { id: W.prompt.id, state: W.state } : null;
+    W.state = null;
+    W.keys = null;
+    let data = reply;
     try {
-      return await api(recordingPath(context.recording, `/work/${route}`), { method: 'POST', body: payload, quiet: true });
-    } catch (error) {
-      if (error instanceof ApiError && error.code === 'work.stale') {
-        toast(t('work.stale_reload'));
-        await load();
-      } else if (error instanceof ApiError) {
-        toast(t(error.code, error.values), 'error');
-      }
-      return null;
-    } finally {
-      view.busy = false;
-      root.classList.remove('busy');
+      if (!data && W.det) data = { ready: true, prompt: { kind: 'detection', id: `detection:${W.det}`, det: Number(W.det) }, progress: null };
+      else if (!data && W.wanted) {
+        const got = await get(`/prompt/show?id=${encodeURIComponent(W.wanted)}`, { quiet: true });
+        data = { ready: true, prompt: got.prompt, progress: null };
+      } else if (!data) data = await get('/prompt/next', { quiet: true });
+    } catch (err) {
+      W.wanted = null;
+      data = await get('/prompt/next', { quiet: true }).catch(() => ({ ready: false, status: {} }));
+    }
+    if (W.wanted || W.det) try { history.replaceState(null, '', location.pathname); } catch (_) { /* ignore */ }  // answered once: the URL no longer names it
+    W.wanted = null;
+    W.det = null;
+    if (!data.ready) {
+      drawHead(null, data.status);
+      fill(body, h('p', { class: 'muted getting-ready' }, t('tools.work.getting_ready', { stage: t(`tools.work.stage.${(data.status && data.status.stage) || 'waiting'}`) }),
+        data.status && data.status.total ? ` (${data.status.done}/${data.status.total})` : ''));
+      W.timer = setTimeout(() => load(), 2000);
+      return;
+    }
+    W.prompt = data.prompt;
+    if (was && was.state && W.prompt && W.prompt.id === was.id) {  // the same prompt after an edit made in it: keep the marks
+      W.state = was.state;
+      W.state.pv = null;
+      for (const k of W.state.open.keys()) W.state.open.set(k, null);  // its viewers are drawn again from the new state
+    }
+    W.upcoming = data.upcoming || null;
+    if (data.progress) W.progress = data.progress;
+    drawHead(W.prompt, null);
+    started = performance.now();
+    await draw();
+    timings.push({ what: `prompt ${W.prompt ? W.prompt.kind : 'none'}`, ms: Math.round(performance.now() - started) });
+    preload(W.upcoming);
+  }
+  // the next prompt's images, so that it appears at once
+  function preload(p) {
+    if (!p || !p.targets) return;
+    const dets = [...(p.targets.seen || []).map((d) => d.det), ...(p.targets.candidates || []).flatMap((c) => c.seen.map((d) => d.det))];
+    warmCrops(ctx.recording, dets.slice(0, 60), 'small');
+  }
+  function drawHead(p, status) {
+    const pr = W.progress;
+    fill(head,
+      h('span', { class: 'muted small-text' }, pr ? t('tools.work.progress', { people: pr.people ?? 0, share: `${((pr.settled_share ?? 0) * 100).toFixed(1)}%` }) : status ? '' : ''),
+      h('span', { class: 'work-buttons' },
+        h('button', { type: 'button', class: 'linkish', onclick: guide }, t('tools.work.how')),
+        h('button', { type: 'button', class: 'linkish', onclick: () => helpSheet(EXTRA) }, t('help.keys.title'), kbd('?'))));
+  }
+  async function draw() {
+    const p = W.prompt;
+    if (!p) {
+      const pr = W.progress;
+      fill(body, h('h1', { class: 'question-text' }, t('tools.work.nothing_left')),
+        pr ? h('p', {}, t('tools.work.progress', { people: pr.people ?? 0, share: `${((pr.settled_share ?? 0) * 100).toFixed(1)}%` })) : null,
+        h('p', {}, h('a', { href: `/r/${encodeURIComponent(context.recording)}/people` }, t('tools.work.to_people'))));
+      return;
+    }
+    fill(body, h('p', { class: 'muted' }, t('app.loading')));
+    try {
+      if (p.kind === 'compare') await comparePrompt(p);
+      else if (p.kind === 'change') await changePrompt(p);
+      else if (p.kind === 'person') await personPrompt(p);
+      else if (p.kind === 'detection') await detectionPrompt(p);
+    } catch (err) {
+      fill(body, h('p', { class: 'error' }, t(err.code || 'error.internal', err.values || {})), bottom());
     }
   }
 
-  async function send(answer) {
-    const q = view.q;
-    if (!q) return;
-    const reply = await post('answer', { question: q.id, answer });
+  // ---------------------------------------------------------------- shared parts
+  async function answered(reply) {
+    if (!reply || reply.refused) return;
+    await load();
+  }
+  async function notSure(candidates = null) {
+    const reply = await post('/prompt/unsure', { prompt: W.prompt.id, ...(candidates ? { candidates } : {}) }, { quiet: true }).catch((err) => { toast(t(err.code || 'error.internal', err.values || {}), 'error'); return null; });
     if (!reply) return;
-    view.lastAnswer = reply.answer;
-    showResult(reply);
-    show(reply);
-    showProgress(context.recording);
+    results.show({ result: { code: 'edit.result.not_sure', values: {} }, answer: null });
+    await load(reply);
   }
-
-  function submit() {
-    const q = view.q;
-    if (!q) return;
-    if (q.shape === 'same') {
-      const choices = {};
-      for (const c of q.candidates) choices[String(c.n)] = candidateState(c.n);
-      send({ choices, flags: view.flags });
-    } else if (q.shape === 'cut') {
-      if (view.starts.size) send({ starts: [...view.starts], flags: view.flags });
-    }
-  }
-
   async function skip() {
-    if (!view.q) return;
-    const reply = await post('skip', { question: view.q.id });
-    if (!reply) return;
-    fill(result, h('p', { class: 'muted' }, t('work.skipped')));
-    show(reply);
+    if (W.prompt.kind === 'detection') { await load({ ...(await get('/prompt/next', { quiet: true })) }); return; }
+    const reply = await post('/prompt/skip', { prompt: W.prompt.id }, { quiet: true }).catch(() => null);
+    results.show({ result: { code: 'tools.work.skipped', values: {} }, answer: null });
+    await load(reply);
   }
-
-  async function undoLast() {
-    if (!view.lastAnswer) return;
-    const reply = await post('undo', { answer: view.lastAnswer });
-    if (!reply) return;
-    view.lastAnswer = null;
-    fill(result, h('p', {}, summaryText(reply.summary)));
-    show(reply);
-    showProgress(context.recording);
+  function bottom(extra = [], { unsure = true } = {}) {
+    return h('div', { class: 'answer-bar' }, ...extra,
+      unsure ? h('button', { type: 'button', class: 'button', onclick: () => notSure() }, kbd('4'), t('edit.tracklet.not_sure')) : null,
+      h('button', { type: 'button', class: 'button', onclick: skip }, kbd('N'), t('tools.work.skip')));
   }
-
-  // ------------------------------------------------------------------ set aside (admin)
-  async function setAside() {
-    let data;
-    try { data = await api(recordingPath(context.recording, '/work/set-aside')); } catch (_) { return; }
-    const list = h('ul', { class: 'log' }, data.items.length ? data.items.map((item) => h('li', { class: 'log-row' },
-      h('div', { class: 'log-head' }, h('strong', {}, t(`work.shape.${item.shape}`)), h('span', { class: 'badge' }, t(`work.state.${item.state}`)),
-        h('span', { class: 'muted' }, t('log.by', { name: item.by, when: new Date(item.ts).toLocaleString() }))),
-      h('div', { class: 'crops small' }, item.dets.map((d) => h('de-crop', { recording: context.recording, det: String(d), size: 'small' }))),
-      h('button', { type: 'button', class: 'button small', onclick: async (e) => {
-        try { await api(recordingPath(context.recording, '/work/set-aside/reopen'), { method: 'POST', body: { id: item.id } }); } catch (_) { return; }
-        e.target.closest('li').remove();
-        toast(t('work.reopened'));
-      } }, t('work.reopen')))) : h('li', { class: 'muted' }, t('work.set_aside_empty')));
-    const box = h('dialog', { class: 'panel-dialog', 'aria-label': t('work.set_aside') },
-      h('div', { class: 'panel-dialog-bar' }, h('h2', {}, t('work.set_aside')),
-        h('button', { type: 'button', class: 'button', onclick: () => box.close() }, t('crop.close'))),
-      h('p', { class: 'muted' }, t('work.set_aside_how')), list);
-    box.addEventListener('close', () => load());
-    modal(box);
-  }
-
-  // ------------------------------------------------------------------ coach (first visit; Help re-opens)
-  const COACH = ['question', 'images', 'answer', 'undo'];
-  function coach(step) {
-    const target = { question: sentence, images: body, answer: buttons, undo: buttons }[COACH[step]];
-    document.querySelectorAll('.coach-mark').forEach((x) => x.classList.remove('coach-mark'));
-    target?.classList.add('coach-mark');
-    const close = () => {
-      box.close();
-      try { localStorage.setItem(COACH_KEY, '1'); } catch (_) { /* storage blocked */ }
-    };
-    const box = h('dialog', { class: 'panel-dialog coach', 'aria-label': t('work.coach.title') },
-      h('p', { class: 'muted small-text' }, t('work.coach.step', { n: step + 1, total: COACH.length })),
-      h('h2', {}, t(`work.coach.${COACH[step]}.title`)),
-      h('p', {}, t(`work.coach.${COACH[step]}.text`)),
-      h('div', { class: 'actions' },
-        step > 0 ? h('button', { type: 'button', class: 'button', onclick: () => { box.close(); coach(step - 1); } }, t('work.coach.back')) : null,
-        step < COACH.length - 1
-          ? h('button', { type: 'button', class: 'button primary', onclick: () => { box.close(); coach(step + 1); } }, t('work.coach.next'))
-          : h('button', { type: 'button', class: 'button primary', onclick: close }, t('work.coach.done')),
-        h('button', { type: 'button', class: 'button', onclick: close }, t('work.coach.dismiss'))));
-    box.addEventListener('close', () => target?.classList.remove('coach-mark'));
-    modal(box);
-  }
-
-  // ------------------------------------------------------------------ keys
-  function onKey(event) {
-    if (!root.isConnected) { document.removeEventListener('keydown', onKey); return; }
-    if (event.ctrlKey || event.metaKey || event.altKey || document.querySelector('dialog[open]')) return;
-    if (event.target.closest && event.target.closest('input, textarea, select')) return;
-    const q = view.q;
-    const digit = /^Digit([1-9])$/.exec(event.code || '');
-    const letter = (event.key || '').toUpperCase();
-    let run = null;
-    if (event.key === 'Backspace') run = undoLast;
-    else if (q && letter === 'S') run = skip;
-    else if (q && letter === 'U') run = () => send(q.shape === 'conflict' ? { choice: 'unsure' } : { unsure: true });
-    else if (q && event.key === 'Enter' && !(event.target.closest && event.target.closest('button'))) run = submit;
-    else if (q && q.shape === 'same' && digit) run = () => setChoice(Number(digit[1]), event.shiftKey ? 'out' : 'in');
-    else if (q && q.shape === 'cut' && letter === 'A') run = () => send({ all_one: true, flags: view.flags });
-    else if (q && q.shape === 'object' && letter === 'Y') run = () => send({ person: 'yes', one_camera: view.oneCamera, flags: view.flags });
-    else if (q && q.shape === 'object' && letter === 'N') run = () => send({ person: 'no', flags: view.flags });
-    else if (q && q.shape === 'conflict' && digit) {
-      const choice = Object.entries(CONFLICT_KEYS).find(([, k]) => k === digit[1]);
-      if (choice && q.choices.includes(choice[0])) {
-        run = () => chooseConflict(q, choice[0]);
-      }
+  function sentence(p) { return h('h1', { class: 'question-text', tabindex: '-1' }, say(p.sentence)); }
+  // a person's tracks as one bar on the recording's time; `mark`: an instant to point at
+  function mini(data, mark = null) {
+    const bar = h('div', { class: 'tl-bars mini' });
+    const total = Math.max(1, ctx.seconds * ctx.hz);
+    for (const tr of data.tracks || []) {
+      const b = h('span', { class: `tl-bar ${trackClass(tr.k)}`, title: span(tr.t0, tr.t1) });
+      b.style.left = `${(100 * tr.t0) / total}%`;
+      b.style.width = `${(100 * Math.max(1, tr.t1 - tr.t0)) / total}%`;
+      bar.append(b);
     }
-    if (run) { event.preventDefault(); run(); }
+    if (mark !== null && mark !== undefined) { const m = h('span', { class: 'mini-mark', title: clock(mark) }); m.style.left = `${(100 * mark) / total}%`; bar.append(m); }
+    return bar;
   }
-  const stopView = onViewChange(() => { if (root.isConnected) paintTop(view.progress); else stopView(); });
-  if (keyHandler) document.removeEventListener('keydown', keyHandler);
-  keyHandler = onKey;
-  document.addEventListener('keydown', onKey);
+  // the same viewer as the Person page, with its edit bar (Select its tracklet / Someone else work here too)
+  function personViewer(data, opts = {}) {
+    let bar = null;
+    const V = createViewer(data, {
+      compact: true, lookFirst: false, reserved: 0, openTracks: opts.openTracks,
+      onSelection: () => { if (!bar) return; if (bar.pending) { if (!V.sel.size || bar.pending.action === 'split') bar.pending = null; else bar.pending.server = undefined; } bar.render(); },
+      onRender: () => { if (bar) bar.render(); },
+      lookFor: (r, close) => { const el = splitView({ rows: [r], mode: 'look', identity: V.person }); el.append(h('button', { type: 'button', class: 'button small', onclick: close }, t('crop.close'))); return el; },
+    });
+    // an edit made in a prompt's viewer changes what the prompt shows: ask again (the same prompt keeps its marks)
+    bar = createEditBar(V, { prompt: opts.prompt, onCommitted: opts.onCommitted || ((reply) => { if (reply && !reply.refused) load(null, { keep: true }); }) });
+    V.bar = bar;
+    return V;
+  }
+  let viewers = [];
+  setSomeoneElse(async (det) => {
+    let info;
+    try { info = await get(`/edit/someone-else?det=${det}`, { quiet: true }); } catch (_) { return; }
+    const V = viewers.find((x) => x.el.isConnected && x.byId(info.tracklet));
+    if (!V) { toast(t('tools.not_here')); return; }
+    V.reveal(info.tracklet, true);
+    if (info.split_first) {
+      V.bar.pending = { action: 'split', memo: {}, zoomAt: info.at ?? det, why: (info.reasons || []).map((r) => t(r.code, r.values)).join(' ') || null };
+      V.bar.render();
+    } else V.bar.choose('not_this');
+  });
 
-  paintTop(null);
-  fill(sentence, t('app.loading'));
+  // ---------------------------------------------------------------- (a) compare
+  async function comparePrompt(p) {
+    const refId = p.targets.identity;
+    const cands = p.targets.candidates;
+    const st = W.state || (W.state = { answers: new Map(), open: new Map(), focus: 0, memo: {}, pv: null });
+    const [ref, briefs] = await Promise.all([personData(refId), get(`/edit/thumbs?identities=${[refId, ...cands.map((c) => c.identity)].join(',')}&k=5`, { quiet: true })]);
+    const refBrief = briefs.people[String(refId)] || { thumbs: [] };
+    const refName = nameOf(ref.person);
+    const refCard = h('div', { class: 'ref-card' },
+      h('div', {}, h('strong', {}, refName), h('div', { class: 'muted small-text' }, `${span(ref.person.t0, ref.person.t1)} · ${count('cameras', ref.person.cameras.length)} · ${count('dets', ref.person.n)}`)),
+      h('div', { class: 'ch-thumbs' }, (refBrief.thumbs || []).slice(0, 5).map((d) => imageCell(d, 'small'))),
+      mini(ref));
+    const list = h('div', { class: 'cand-list' });
+    const pvSlot = h('div', { class: 'pv-slot' });
+    const doneBtn = h('button', { type: 'button', class: 'button big primary', onclick: () => doCompare() }, t('tools.work.done'), kbd('Enter'));
+    cands.forEach((c, k) => {
+      const a = st.answers.get(c.n);
+      const b = briefs.people[String(c.identity)] || {};
+      const btn = (v, label, key) => h('button', { type: 'button', class: `button${a === v ? ' primary' : ''}`, 'aria-pressed': String(a === v),
+        onclick: () => { st.answers.set(c.n, a === v ? undefined : v); st.focus = k; st.pv = null; draw(); } }, label, kbd(key));
+      const card = h('div', { class: `cand${a === 'yes' ? ' state-in' : a === 'no' ? ' state-out' : ''}${st.focus === k ? ' focus' : ''}`, 'data-k': String(k) },
+        h('div', { class: 'cand-head' },
+          h('span', { class: 'candidate-n' }, String(k + 1)),
+          h('span', { class: 'ch-thumbs' }, c.seen.slice(0, 4).map((d) => imageCell(d.det, 'small'))),
+          h('span', { class: 'ch-who' }, h('strong', {}, nameOf({ identity: c.identity, label: b.label })),
+            h('small', {}, b.t0 !== undefined ? `${span(b.t0, b.t1)} · ${count('dets', b.n)}` : ''),
+            c.kind === 'tracklet' ? h('small', { class: 'muted' }, t('tools.work.one_tracklet')) : null),
+          h('span', { class: 'cand-acts' }, btn('yes', t('tools.work.same'), 'Y'), btn('no', t('tools.work.not_same'), 'X'), btn('unsure', t('edit.tracklet.not_sure'), 'Q'),
+            h('button', { type: 'button', class: 'linkish', 'aria-expanded': String(st.open.has(c.n)), onclick: () => { if (st.open.has(c.n)) st.open.delete(c.n); else st.open.set(c.n, null); draw(); } },
+              st.open.has(c.n) ? t('tools.work.closer_hide') : t('tools.work.closer')))));
+      if (st.open.has(c.n)) {
+        const slot = h('div', { class: 'cand-view' }, h('p', { class: 'muted' }, t('app.loading')));
+        card.append(slot);
+        personData(c.identity).then((data) => {
+          let V = st.open.get(c.n);
+          if (!V) { V = personViewer(data); st.open.set(c.n, V); viewers.push(V); }  // an edit here does not answer the prompt
+          fill(slot, V.el);
+        }).catch(() => fill(slot, h('p', { class: 'error' }, t('person.gone'))));
+      }
+      list.append(card);
+    });
+    fill(body, sentence(p), refCard, list, pvSlot, bottom([doneBtn]));
+    drawComparePreview(pvSlot, doneBtn);
+    W.keys = (e) => {
+      const k = Number(e.key);
+      if (k >= 1 && k <= cands.length && !(e.target.closest && e.target.closest('.cand-view'))) { st.focus = k - 1; draw(); return true; }
+      const v = { y: 'yes', x: 'no', q: 'unsure' }[(e.key || '').toLowerCase()];
+      if (v) { const c = cands[st.focus]; st.answers.set(c.n, st.answers.get(c.n) === v ? undefined : v); if (st.focus < cands.length - 1) st.focus += 1; st.pv = null; draw(); return true; }
+      if (e.key === 'Enter' && !doneBtn.disabled) { doneBtn.click(); return true; }
+      return false;
+    };
+    function requests() {
+      const out = [];
+      for (const c of cands) {
+        const a = st.answers.get(c.n);
+        if (!a) continue;
+        const action = a === 'yes' ? 'same_as' : a === 'no' ? 'apart' : 'not_sure';
+        out.push({ level: 'identity', action, targets: [c.identity], seen: c.seen.map((d) => d.det),
+          other: { identity: refId, tracklets: null, seen: p.targets.seen.map((d) => d.det) } });
+      }
+      return out;
+    }
+    async function drawComparePreview(slot, btn) {
+      const reqs = requests();
+      if (!reqs.length) { btn.disabled = true; fill(slot, h('p', { class: 'muted small-text' }, t('tools.work.mark_first', { count: cands.length }))); return; }
+      btn.disabled = true;
+      const body2 = { requests: reqs, prompt: p.id };
+      if (!st.pv) st.pv = await preview({ ...body2, accept: false, give_way: [...(st.memo.picks || [])] });
+      if (W.prompt !== p) return;
+      const got = st.pv;
+      if (got.error) { fill(slot, h('p', { class: 'error' }, t(got.error.code, got.error.values))); return; }
+      const v = againstView(got.preview, st.memo, { onChange: () => { st.pv = null; drawComparePreview(slot, btn); } });
+      fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el));
+      btn.disabled = !v.ready;
+      st.commitBody = { ...body2, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay };
+      if (v.commitText) btn.firstChild.textContent = v.commitText;
+    }
+    async function doCompare() {
+      if (!st.commitBody) return;
+      const reply = await commit(st.commitBody);
+      if (reply && reply.refused) { st.pv = { preview: reply.refused }; draw(); return; }
+      await answered(reply);
+    }
+  }
+
+  // ---------------------------------------------------------------- (b) change
+  async function changePrompt(p) {
+    const tl = p.targets.tracklets[0];
+    const data = await personData(p.targets.identity);
+    const V = personViewer(data, { prompt: p, openTracks: [] });
+    viewers.push(V);
+    const row = V.byId(tl);
+    if (!row) throw Object.assign(new Error('stale'), { code: 'edit.stale' });
+    const at = p.focus && p.focus.at ? p.focus.at : null;
+    const ctxBox = h('div', { class: 'context' }, h('span', { class: 'muted small-text' }, t('tools.work.context', { name: nameOf(data.person) })), mini(data, at ? at.t : null));
+    const trackEl = V.el.querySelector(`.track-sec[data-track="${row.track}"]`);
+    if (trackEl) ctxBox.append(trackEl);
+    const view = splitView({ rows: [row], identity: data.person, prompt: p.id, rest: (ids) => V.restDets(ids), zoomAt: at ? at.det : null,
+      why: p.focus && p.focus.reasons && p.focus.reasons.length ? p.focus.reasons.map((r) => say(r)).join(' ') : null,
+      onDone: (reply) => answered(reply), onCancel: () => skip() });
+    fill(body, sentence(p), ctxBox, view, bottom());
+  }
+
+  // ---------------------------------------------------------------- (c) person
+  async function personPrompt(p) {
+    const tl = p.targets.tracklets[0];
+    const data = await personData(p.targets.identity);
+    const V = personViewer(data, { prompt: p, openTracks: data.tracks.map((x) => x.k) });
+    viewers.push(V);
+    const seen = p.targets.seen.map((d) => d.det);
+    const strip = h('div', { class: 'crops person-crops' }, seen.map((d) => imageCell(d, 'thumb', { row: tl })));
+    const yes = async () => {
+      // "yes, a person": the images are fine (a verdict that changes nothing but answers the prompt)
+      const reply = await commit({ level: 'detection', action: 'fine', targets: seen, prompt: p.id });
+      await answered(reply);
+    };
+    const no = async () => {
+      const shown = [...new Set([...seen, ...[...V.el.querySelectorAll(`.img-cell[data-row="${tl}"]`)].map((c) => Number(c.dataset.det))])];
+      const reply = await commit({ level: 'tracklet', action: 'not_person', targets: [tl], seen: { [tl]: shown }, prompt: p.id });
+      await answered(reply);
+    };
+    fill(body, sentence(p),
+      h('p', { class: 'muted small-text' }, t('tools.work.person_how')),
+      strip,
+      h('details', { class: 'work-more' }, h('summary', {}, t('tools.work.whole_tracklet')), V.el),
+      bottom([h('button', { type: 'button', class: 'button big primary', onclick: yes }, kbd('Y'), t('tools.work.is_person')),
+        h('button', { type: 'button', class: 'button big', onclick: no }, kbd('2'), t('edit.tracklet.not_person'))]));
+    W.keys = (e) => {
+      const k = (e.key || '').toLowerCase();
+      if (k === 'y') { yes(); return true; }
+      if (k === '2') { no(); return true; }
+      return false;
+    };
+  }
+
+  // ---------------------------------------------------------------- (d) one detection
+  async function detectionPrompt(p) {
+    const det = p.det;
+    const step = await get(`/edit/step?det=${det}&by=0`, { quiet: true });
+    const [strip, info] = await Promise.all([
+      get(`/edit/strip?tracklet=${step.tracklet}&lo=${Math.max(0, step.i - 4)}&hi=${Math.min(step.n - 1, step.i + 4)}&n=9`, { quiet: true }),
+      get(`/edit/someone-else?det=${det}`, { quiet: true }),
+    ]);
+    const data = info.identity !== null ? await personData(info.identity) : null;
+    const big = imageCell(det, 'main', { row: step.tracklet });
+    big.classList.add('asked', 'big');
+    const neighbours = h('ol', { class: 'strip work-strip ring-strip' }, strip.dets.map((d) => h('li', { class: 'strip-cell' }, imageCell(d.det, 'small', { row: step.tracklet, ring: d.det === det }))));
+    const verdictBtn = (id) => {
+      const a = ctx.catalogue.actions.detection.find((x) => x.id === id);
+      return h('button', { type: 'button', class: 'button big', onclick: async () => { const r = await setVerdict(det, id); if (r || id === 'fine') await load(); } }, kbd(a.key), t(a.label));
+    };
+    fill(body,
+      h('h1', { class: 'question-text' }, t('tools.work.det_q')),
+      h('div', { class: 'context' }, h('span', { class: 'muted small-text' }, t('tools.work.det_where', { camera: info.camera, time: clock(step.t), name: data ? nameOf(data.person) : '–' })), data ? mini(data, step.t) : null),
+      h('div', { class: 'det-layout' }, big, h('div', { class: 'det-side' }, h('p', { class: 'muted small-text' }, t('tools.work.neighbours')), neighbours,
+        h('p', { class: 'muted small-text' }, t('tools.work.keys_hint')))),
+      bottom(['fine', 'bad_pose', 'not_object', 'mixed', 'unusable'].map(verdictBtn), { unsure: false }));
+  }
+
+  // ---------------------------------------------------------------- the guide (first visit, and on demand)
+  function guide() {
+    const box = h('dialog', { class: 'panel-dialog guide', 'aria-label': t('tools.work.guide_title') },
+      h('div', { class: 'panel-dialog-bar' }, h('h2', {}, t('tools.work.guide_title')), h('button', { type: 'button', class: 'button', onclick: () => box.close() }, t('crop.close'))),
+      h('ol', { class: 'guide-steps' }, ['prompt', 'act', 'preview', 'undo', 'look', 'keys'].map((k) => h('li', {}, t(`tools.work.guide.${k}`)))),
+      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'button primary', onclick: () => box.close() }, t('tools.work.guide_ok'))));
+    modal(box);
+  }
+  try { if (!localStorage.getItem(GUIDE_KEY)) { localStorage.setItem(GUIDE_KEY, '1'); setTimeout(guide, 300); } } catch (_) { /* storage blocked */ }
+
+  // ---------------------------------------------------------------- keys
+  const EXTRA = [[['Y', 'X', 'Q'], 'tools.work.k_compare'], [['N'], 'tools.work.k_skip'], [['4'], 'tools.work.k_unsure']];
+  function onKey(e) {
+    if (!root.isConnected) { detach && detach(); return; }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key || '').toLowerCase() === 'z') { if (!typing(e.target)) { e.preventDefault(); undo(); } return; }
+    if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || typing(e.target)) return;
+    if (document.querySelector('dialog[open]')) return;
+    if (e.target.closest && e.target.closest('.chooser, .dock, .strip-panel')) return; // those tools have their own keys
+    if (e.key === '?') { e.preventDefault(); helpSheet(EXTRA); return; }
+    if (W.keys && W.keys(e)) { e.preventDefault(); return; }
+    const k = (e.key || '').toLowerCase();
+    if (k === 'z') { e.preventDefault(); undo(); return; }
+    if (!W.prompt) return;
+    if (k === 'n') { e.preventDefault(); skip(); }
+    else if (e.key === '4' && W.prompt.kind !== 'detection') { e.preventDefault(); notSure(); }
+  }
+  document.addEventListener('keydown', onKey);
+  // after an undo the prompt it answered may come back: ask the server what is next
+  const off = onChanged((info) => { if (info && info.undo) load(); });
+  detach = () => { document.removeEventListener('keydown', onKey); off(); clearTimeout(W.timer); setSomeoneElse(null); results.hide(); viewers = []; detach = null; };
+  window.__de2 = { W, timings };
   await load();
-  let seen = false;
-  try { seen = localStorage.getItem(COACH_KEY) === '1'; } catch (_) { seen = true; }
-  if (!seen) coach(0);
 }
+

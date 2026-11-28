@@ -158,6 +158,9 @@ export const results = {
     if (this.el && this.el.isConnected) return this.el;
     this.el = h('section', { class: 'result-bar', role: 'status', 'aria-live': 'polite', hidden: true });
     document.body.append(this.el);
+    // the pages keep their answer bar above this fixed line (tools.css reads --result-h)
+    const el = this.el;
+    if (window.ResizeObserver) new ResizeObserver(() => document.documentElement.style.setProperty('--result-h', `${Math.ceil(el.offsetHeight) + 16}px`)).observe(el);
     return this.el;
   },
   show(reply, extra = null) {

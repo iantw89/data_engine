@@ -89,8 +89,7 @@ export async function showProgress(recording) {
   const progress = answer.summary && answer.summary.progress;
   const box = document.getElementById('progress');
   if (!progress || !box) return;
-  box.textContent = t('progress.text', { share: `${(progress.share * 100).toFixed(1)}%`, count: progress.people, min: progress.min_clear })
-    + (progress.conflicts ? ` · ${t('progress.conflicts', { count: progress.conflicts })}` : '');
+  box.textContent = t('progress.text', { share: `${(progress.share * 100).toFixed(1)}%`, count: progress.people, min: progress.min_clear });
   box.hidden = false;
 }
 

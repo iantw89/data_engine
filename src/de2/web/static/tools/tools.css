@@ -328,3 +328,50 @@ ul.goes { margin: .1rem 0 .2rem 1.1rem; padding: 0; font-size: .9rem; }
 }
 /* fragment cards stay compact: many fit on the first screen */
 .frag-crops de-crop { --h: calc(var(--img-small, 100px) * .65); }
+
+/* the Work page: one prompt at a time */
+.work-top { display: flex; flex-wrap: wrap; gap: .4rem 1rem; align-items: center; justify-content: space-between; margin: .2rem 0 .4rem; }
+.work-buttons { display: flex; gap: .8rem; align-items: center; font-size: .9rem; }
+.prompt .question-text { font-size: 1.45rem; margin: .3rem 0 .5rem; }
+.prompt .question-text:focus { outline: none; }
+.answer-bar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; position: sticky; bottom: 0; z-index: 5; background: var(--bg);
+  padding: .5rem 0; margin-top: .6rem; border-top: 1px solid var(--line); }
+/* the result line is fixed at the bottom: keep the answer bar above it */
+body:has(.result-bar:not([hidden])) .answer-bar { bottom: var(--result-h, 4.4rem); }
+body:has(.result-bar:not([hidden])) main { padding-bottom: calc(var(--result-h, 4.4rem) + 1rem); }
+.answer-bar .button { display: inline-flex; align-items: center; gap: .3rem; }
+.answer-bar .button .kbd { margin: 0; }
+.button.big { padding: .5rem 1rem; font-size: 1.02rem; }
+.ref-card { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; padding: .45rem .7rem; border: 2px solid var(--accent); border-radius: var(--radius);
+  background: var(--panel); margin-bottom: .6rem; position: sticky; top: 0; z-index: 4; }
+.ref-card .tl-bars.mini { flex: 1; min-width: 14rem; }
+.tl-bars.mini { position: relative; height: .7rem; }
+.tl-bars.mini .tl-bar { cursor: default; }
+.mini-mark { position: absolute; top: -4px; bottom: -4px; width: 3px; background: var(--focus); border-radius: 2px; }
+.cand-list { display: flex; flex-direction: column; gap: .4rem; }
+.cand { padding: .35rem .55rem; border: 2px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.cand.focus { box-shadow: 0 0 0 3px var(--focus); }
+.cand.state-in { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--panel)); }
+.cand.state-out { border-color: var(--error); background: color-mix(in srgb, var(--error) 6%, var(--panel)); }
+.cand-head { display: flex; flex-wrap: wrap; gap: .5rem .9rem; align-items: center; }
+.candidate-n { display: inline-flex; align-items: center; justify-content: center; min-width: 1.8rem; height: 1.8rem; border-radius: 999px; background: var(--ink); color: var(--bg); font-weight: 700; }
+.cand-acts { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; margin-left: auto; }
+.cand-acts .button { font-size: .85rem; padding: .2rem .6rem; display: inline-flex; align-items: center; }
+.cand-view { margin-top: .4rem; border-top: 1px dashed var(--line); padding-top: .3rem; }
+.context { display: flex; flex-direction: column; gap: .25rem; margin: 0 0 .5rem; }
+.context .track-sec { margin: 0; }
+.det-layout { display: flex; gap: 1.2rem; flex-wrap: wrap; align-items: flex-start; }
+.img-cell.big de-crop { --h: min(calc(var(--img-main, 200px) * 1.4), 52vh); }
+.img-cell.ring de-crop .crop-button, .img-cell.asked de-crop .crop-button { border-color: var(--focus); box-shadow: 0 0 0 3px var(--focus); border-radius: var(--radius); }
+.det-side { flex: 1; min-width: 18rem; }
+.ring-strip { flex-wrap: nowrap !important; overflow-x: auto; }
+.ring-strip .strip-cell { flex: 0 0 auto; }  /* the neighbours keep their size and scroll, never squeezed to slivers */
+.person-crops { margin: .3rem 0; }
+.work-more summary { cursor: pointer; color: var(--accent); margin: .4rem 0; }
+.guide-steps li { margin: .35rem 0; }
+.getting-ready { font-size: 1.1rem; }
+/* a chain held through machine links: dotted links; the one that gives way by default is struck through */
+.chain-link.machine { cursor: default; color: var(--muted); }
+.chain-link.machine .line { border-top-style: dotted; border-color: var(--muted); }
+.chain-link.auto { color: var(--accent); }
+.chain-link.auto span:first-child { text-decoration: line-through; }

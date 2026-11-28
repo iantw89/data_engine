@@ -26,8 +26,6 @@ CODES = (
     "account.bad_language",
     # the state: specific codes the state routes may use instead of error.not_found
     "person.unknown", "tracklet.unknown", "evidence.unknown",
-    # work (questions)
-    "work.stale", "work.bad_answer", "work.unknown_answer", "work.not_ready",
     # images
     "image.unavailable", "image.det_unknown", "image.camera_unknown", "image.frame_missing",
     # reconcile (api_admin.py)

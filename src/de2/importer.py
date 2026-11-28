@@ -1042,7 +1042,7 @@ def replay(state, statements: list[dict]) -> tuple[dict, set[int], dict[int, dic
         for item in plan["against"]:
             if item["kind"] == "statement":
                 against.add(constraint_of.get(item["evidence"]))
-            elif item["kind"] == "chain":
+            elif item["kind"] == "chain" and not item.get("machine"):  # only chains of human statements contradict
                 against |= {constraint_of.get(link["evidence"]) for link in item["links"] if link["evidence"]}
         against.discard(None)
         if against:  # an earlier imported statement (or a chain of them) stands against it: none of them is kept

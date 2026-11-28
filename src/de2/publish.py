@@ -74,9 +74,6 @@ def can_publish(state: State, done_result: dict | None = None) -> list[dict]:
     is made in this milestone)."""
     from . import done
     blocks = []
-    conflicts = state.conflicts()
-    if conflicts:
-        blocks.append({"code": "publish.blocked.conflicts", "values": {"count": len(conflicts)}})
     if _reconcile_in_progress(state):
         blocks.append({"code": "publish.blocked.reconcile", "values": {}})
     a = done_result if done_result is not None else done.assess(state, config.PUBLISH_MIN_CLEAR)
@@ -346,8 +343,7 @@ def build_draft(state: State, out: Path | None = None, stride: int | None = None
     with state.lock:
         a = done.assess(state, config.PUBLISH_MIN_CLEAR)
         blocks = can_publish(state, a)
-    notes = _notes(state, counts, total, in_3d, human_rows, stride, a["summary"], len(state.conflicts()),
-                   len(rec["det"]))
+    notes = _notes(state, counts, total, in_3d, human_rows, stride, a["summary"], len(rec["det"]))
     dependencies = {"frame_alignment": [], "two_d_tracklets": [names["frame_alignment"]],
                     "three_d_tracks": [names["two_d_tracklets"], names["frame_alignment"]]}
     for name, record in provenances.items():
@@ -400,14 +396,13 @@ def _set_classes(payload: dict, dense: np.ndarray, ident: np.ndarray, classes: d
                 d["class"] = cls
 
 
-def _notes(state, counts, total, in_3d, human_rows, stride, done_summary, conflicts, recovered) -> dict:
+def _notes(state, counts, total, in_3d, human_rows, stride, done_summary, recovered) -> dict:
     sample = "every sync instant (10 Hz)" if stride == 1 else f"every {stride}th sync instant"
     common = (f" DRAFT built by de2 from workspace {state.ws.dataset} at evidence {counts['last_evidence']}: "
               f"{counts['human']} human statement(s) applied. Published detections: {total}, of which {in_3d} belong to "
               f"an identity's 3D track; {human_rows} are in identities a person joined. Identities done: "
               f"{done_summary['done']} of {done_summary['assessed']} with >= {done_summary['min_clear']} clear "
-              f"detections ({done_summary['settled_in_span']} settled within their time only); open conflicts: "
-              f"{conflicts}. 3D keypoints are measured joints only (null where unmeasured, nothing interpolated); "
+              f"detections ({done_summary['settled_in_span']} settled within their time only). 3D keypoints are measured joints only (null where unmeasured, nothing interpolated); "
               f"positions whose root is unmeasured are omitted. Recovered detections: {recovered}. Sampling: "
               f"{sample}.")
     return {"frame_alignment": "Time alignment of the cameras on the common 10 Hz timeline, as aligned indices." + common,

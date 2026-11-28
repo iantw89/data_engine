@@ -258,7 +258,7 @@ export function splitView(o) {
     const marks = [...st.marks.values()].sort((a, b) => a.i - b.i).map((m) => m.det);
     const seen = [...new Set([...shown, ...parts.flatMap((p) => p.seen)])];
     return { level: 'tracklet', action: 'split', targets: [r.id], seen: { [r.id]: seen }, at: marks,
-      identity: o.identity ? o.identity.id : null, rest: o.rest ? o.rest([r.id]) : [], parts, paints };
+      identity: o.identity ? o.identity.id : null, rest: o.rest ? o.rest([r.id]) : [], parts, paints, ...(o.prompt ? { prompt: o.prompt } : {}) };
   }
   function unanswered() { return st.labels.some((L, li) => st.paint.includes(li) && !L.choice); }
   function schedulePreview() { clearTimeout(st.pvTimer); st.pvTimer = setTimeout(drawPreview, 150); }
@@ -297,7 +297,7 @@ export function splitView(o) {
   }
   async function onePerson() {
     const body = { level: 'tracklet', action: 'one_person', targets: rows.map((r) => r.id),
-      seen: Object.fromEntries(rows.map((r, k) => [r.id, shownIn(k).length ? shownIn(k) : r.samples.slice(0, 3)])) };
+      seen: Object.fromEntries(rows.map((r, k) => [r.id, shownIn(k).length ? shownIn(k) : r.samples.slice(0, 3)])), ...(o.prompt ? { prompt: o.prompt } : {}) };
     const reply = await commit(body);
     if (reply && !reply.refused) o.onDone && o.onDone(reply);
   }

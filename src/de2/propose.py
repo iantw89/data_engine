@@ -344,12 +344,25 @@ class _Index:
                     self._geo_pending = set()
                 else:
                     self._geo_pending |= pending
-            if not built:
-                self._alloc(0)
-                for m in self.vectors:
-                    self.app[m], self._pooled_vec[m] = {}, {}
-                pending = {r["id"] for r in self.st.identities()}
-            self._update(pending, initial=not built, geometry=geometry or not built)
+            if built:
+                self._update(pending, initial=False, geometry=geometry)
+                return
+            self._alloc(0)
+            for m in self.vectors:
+                self.app[m], self._pooled_vec[m] = {}, {}
+            every = sorted({r["id"] for r in self.st.identities()} | pending)
+        # The first build reads every identity: in batches, each under the State's lock, so that page reads and
+        # answers are never held up for long (felix: 13,900 identities took minutes under one lock). An identity an
+        # operation touches after its batch is queued by _on_outcome and read again by the next refresh.
+        import time
+        for k in range(0, len(every), config.PROPOSE_BUILD_BATCH):
+            a = time.perf_counter()
+            with self.st.lock:
+                self._update(set(every[k:k + config.PROPOSE_BUILD_BATCH]), initial=True, geometry=True)
+            # threading.RLock is not fair and a woken waiter still needs the GIL: a short sleep let this thread take
+            # the lock back before the waiter ran (felix: a page read waited 122 s). Rest as long as the batch held it.
+            time.sleep(max(0.02, time.perf_counter() - a))
+        self._presums.clear()
 
     def positions(self, identity: int, t0=None, t1=None):
         return self.g.positions(int(identity), t0, t1)
@@ -397,12 +410,14 @@ class _Index:
 
     def _rows_of(self, model: str, tracklets) -> np.ndarray:
         _, order, sorted_tl = self._groups[model]
-        parts = []
-        for x in tracklets:
-            lo, hi = np.searchsorted(sorted_tl, [x, x + 1])
-            if hi > lo:
-                parts.append(order[lo:hi])
-        return np.concatenate(parts) if parts else np.zeros(0, np.int64)
+        x = np.unique(np.asarray(list(tracklets), np.int64))
+        lo, hi = np.searchsorted(sorted_tl, x, "left"), np.searchsorted(sorted_tl, x, "right")
+        n = hi - lo
+        if not n.sum():
+            return np.zeros(0, np.int64)
+        # every row of every range at once (one call per tracklet took minutes for a large identity on felix)
+        starts = np.repeat(lo - np.r_[0, np.cumsum(n)[:-1]], n)
+        return order[starts + np.arange(int(n.sum()))]
 
     def _usable(self, model: str) -> np.ndarray:
         det, _, _, t = self.vectors[model]
@@ -437,7 +452,7 @@ class _Index:
         usable = self._usable(model)
         sums = None
         if initial:
-            pre = self._presums.pop(model, None)
+            pre = self._presums.get(model)  # kept for every batch of the first build (refresh clears it)
             sums = pre[2:] if pre is not None and np.array_equal(pre[0], tl) and np.array_equal(pre[1], usable) \
                 else self._tracklet_sums(model, usable)
         for i in ids:

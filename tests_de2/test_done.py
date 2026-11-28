@@ -44,7 +44,7 @@ def test_whole_part_and_gap(tiny):
     assert [r["state"] for r in gap["ranges"]] == ["settled", "gap", "settled"]
 
 
-def test_candidates_and_conflicts_keep_it_from_complete(tiny, monkeypatch):
+def test_candidates_keep_it_from_complete(tiny, monkeypatch):
     st, dets = tiny
     a, b = _id(st, dets, 0), _id(st, dets, 2)
     n = st.identity_summary(a)["n_clear"]
@@ -57,14 +57,6 @@ def test_candidates_and_conflicts_keep_it_from_complete(tiny, monkeypatch):
     # a "not sure" answer leaves the candidate undecided, marked
     st.asked_set("same.pair", {"a": [dets[0][0]], "b": [dets[2][0]]}, "unsure", "ana")
     assert done.of_identity(st, a)["checks"]["complete"]["likeliest"][0]["left_unsure"]
-    # a statement in conflict about who it is
-    monkeypatch.setattr(done, "_candidates", lambda s, i: [])
-    st.say_different([dets[0][5]], [dets[2][5]], author="ana")
-    out = st.say_same([dets[0][6]], [dets[2][6]], author="ben")
-    assert out.status == "conflict"
-    for i in (a, b):
-        q = done.of_identity(st, i)["checks"]["complete"]["questions"]
-        assert q and q[0]["evidence"] == out.evidence_id and q[0]["kind"] == "said_different"
 
 
 def test_a_cut_asked_for_keeps_it_from_pure(tiny):

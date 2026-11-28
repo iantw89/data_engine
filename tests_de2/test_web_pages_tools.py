@@ -93,7 +93,9 @@ def fake_vectors(monkeypatch, st, outlier: int | None = None, groups: dict | Non
     if outlier is not None:
         vec[outlier] = -base[(groups or {}).get(int(st.tracklet_of[outlier]), st.identity_of(int(st.tracklet_of[outlier])))]
     vec /= np.linalg.norm(vec, axis=1, keepdims=True)
-    monkeypatch.setattr(suspects, "_vecs", lambda s: (np.arange(n, dtype=np.int64), vec, None))
+    held = (np.arange(n, dtype=np.int64), vec, None)
+    monkeypatch.setattr(suspects, "_vecs", lambda s: held)
+    suspects._vectors[st] = held  # loaded: looks.vectors_ready
     looks._caches.pop(st, None)
     return vec
 
@@ -325,3 +327,27 @@ def test_a_labeler_reaches_every_page_read_and_sees_no_internals(rec, monkeypatc
         no_internals(read(ana, route))
     other = TestClient(create_app(data), follow_redirects=False)
     assert other.get("/api/r/tiny/edit/unassigned").status_code in (401, 303)
+
+
+def test_two_painted_labels_told_apart_are_stated_apart_in_the_same_answer(rec):
+    """Parts B and D painted with two different 'unknown' labels and not adjacent: the answer states them apart (the
+    State validates each action after the cut of the same answer, so the parts can be named)."""
+    data, st, d = rec
+    x = st.identity_of(0)
+    marks = [d[0][8], d[0][15], d[0][22]]
+    body = {"level": "tracklet", "action": "split", "targets": [0], "seen": {"0": [d[0][0]] + marks}, "identity": x,
+            "rest": [d[1][0]], "at": marks,
+            "parts": [{"paint": "A", "seen": [d[0][0]]}, {"paint": "B", "seen": [d[0][8]]},
+                      {"paint": "A", "seen": [d[0][15]]}, {"paint": "C", "seen": [d[0][22]]}],
+            "paints": {"A": {"kind": "stays"}, "B": {"kind": "unknown"}, "C": {"kind": "unknown"}}}
+    reqs, _ = edits.parse(body)
+    acts, _ = edits.translate(st, reqs)
+    apart = [a for a in acts if a["action"] == "not_belong" and set(a["a"]["seen"]) == {d[0][8]}
+             and set(a["b"]["seen"]) == {d[0][22]}]
+    assert apart
+    c = client(data)
+    out = call(c, "edit/commit", {**body, "accept": True})
+    assert len({st.identity_of(st.tracklet_of[k]) for k in (d[0][0], d[0][8], d[0][22])}) == 3
+    assert st.identity_of(st.tracklet_of[d[0][15]]) == st.identity_of(st.tracklet_of[d[0][0]])
+    call(c, "edit/undo", {"answer": out["answer"]})
+    st.verify()

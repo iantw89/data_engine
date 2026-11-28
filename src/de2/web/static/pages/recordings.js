@@ -11,7 +11,6 @@ function facts(summary) {
   const p = summary.progress;
   if (p) {
     items.push(t('progress.text', { share: `${(p.share * 100).toFixed(1)}%`, count: p.people, min: p.min_clear }));
-    if (p.conflicts) items.push(t('progress.conflicts', { count: p.conflicts }));
   }
   return items.map((text) => h('span', {}, text));
 }

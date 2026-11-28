@@ -855,7 +855,9 @@ def train(ws, sample: dict, images: np.ndarray, others: np.ndarray, *, epochs: i
     if cuda:
         total = torch.cuda.get_device_properties(torch.device(device)).total_memory
         gb = float(max_gpu_gb or config.REID_MAX_GPU_GB)
-        torch.cuda.set_per_process_memory_fraction(min(1.0, gb * 1e9 / total), torch.device(device))
+        index = torch.device(device).index
+        index = torch.cuda.current_device() if index is None else index
+        torch.cuda.set_per_process_memory_fraction(min(1.0, gb * 1e9 / total), index)
         torch.backends.cudnn.benchmark = False
     epoch_steps = int(config.REID_EPOCH_STEPS)
     epochs = int(epochs or -(-int(rc["steps"]) // epoch_steps))

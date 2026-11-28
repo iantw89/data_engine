@@ -75,8 +75,13 @@ export async function render(main, context) {
     }
     const c = left.checks;
     const item = (ok, title, kids) => h('li', { class: `check ${ok ? 'ok' : 'open'}` }, h('strong', {}, ok ? '✓ ' : '• ', title), kids && kids.length ? h('ul', { class: 'plain' }, kids) : null);
-    const work = (q) => `/r/${encodeURIComponent(context.recording)}/work?question=${encodeURIComponent(q)}`;
-    const qlink = (q) => h('li', {}, h('a', { href: work(q.shape === 'conflict' ? `conflict:${q.evidence}` : `tracklet:${q.tracklet}`) }, t(q.shape === 'conflict' ? `done.question.${q.kind || 'conflict'}` : 'done.question.cut')));
+    // a tracklet that may change person: opened here, in the split view
+    const qlink = (q) => h('li', {}, h('button', { type: 'button', class: 'linkish', onclick: () => {
+      if (!V.byId(q.tracklet)) return;
+      V.reveal(q.tracklet, true);
+      bar.pending = { action: 'split', memo: {} };
+      bar.render();
+    } }, t('done.question.cut')));
     fill(leftBox,
       h('h2', {}, t('done.left.title'), ' ', h('span', { class: `badge status-${left.status}` }, t(`done.status.${left.status}`))),
       h('ul', { class: 'plain checks' },

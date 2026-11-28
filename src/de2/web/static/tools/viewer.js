@@ -16,6 +16,7 @@ const LANE_K = 6;   // images in a folded lane's filmstrip
 const BUDGET = 60;  // images on first paint
 const CHUNK = 8;    // tracklet rows added at a time in an unfolded lane
 const SHORT = 10;   // detections: under one second at 10 Hz
+const WINDOW = 2;   // screens above and below the window whose rows keep their images
 
 export function trackClass(k) { return `sw-${((k ?? 0) % 6 + 6) % 6}`; }
 
@@ -100,6 +101,7 @@ export function createViewer(data, opts = {}) {
     let got;
     try { got = await get(`/edit/agreement?identity=${id}`, { quiet: true }); } catch (_) { return; }
     if (V.person.id !== id) return;
+    if (got.pending && V.el.isConnected) setTimeout(loadAgreement, 5000); // the server is still loading what it needs
     const ids = new Set(V.rows.map((r) => r.id));
     V.flagged = got.look_first.filter((f) => ids.has(f.tracklet));
     render();
@@ -121,6 +123,7 @@ export function createViewer(data, opts = {}) {
     fill(V.el, head, V.flagged.length ? lookFirst() : null, list);
     paintSelection();
     opts.onRender && opts.onRender(V);
+    requestAnimationFrame(() => V.windowRows && V.windowRows());
   }
   V.render = render;
 
@@ -300,6 +303,7 @@ export function createViewer(data, opts = {}) {
         h('button', { type: 'button', class: 'linkish', onclick: (e) => { e.stopPropagation(); toggleMore(r.id); } }, V.more.has(r.id) ? t('tools.less') : t('tools.more'), kbd('I')))),
     h('div', { class: 'tl-crops' }, r.samples.slice(0, small ? 3 : 6).map((d) => imageCell(d, small ? 'small' : 'thumb', { row: r.id }))),
     V.more.has(r.id) ? rowMore(r) : null);
+    node._crops = () => r.samples.slice(0, small ? 3 : 6).map((d) => imageCell(d, small ? 'small' : 'thumb', { row: r.id }));
     node.addEventListener('click', (e) => clickRow(r.id, e));
     node.addEventListener('focusin', () => { V.focus = r.id; });
     return node;
@@ -373,7 +377,8 @@ export function createViewer(data, opts = {}) {
       const on = V.sel.has(Number(node.dataset.row));
       node.classList.toggle('on', on);
       node.setAttribute('aria-checked', String(on));
-      node.querySelector(':scope > input').checked = on;
+      const box = node.querySelector(':scope > input');
+      if (box) box.checked = on;
       node.tabIndex = Number(node.dataset.row) === V.focus ? 0 : -1;
     }
     for (const node of V.el.querySelectorAll('.lane-row, .track-head, .tl-short')) {
@@ -425,6 +430,34 @@ export function createViewer(data, opts = {}) {
       return tl !== undefined && tl !== null && mine.has(tl) && !skip.has(tl);
     }).slice(0, 80);
   };
+
+  // Windowed rows: a tracklet row far from the window (more than WINDOW screens away) keeps its place and size but
+  // drops its images; they come back as it nears the window. The DOM then holds the images of a few screens only,
+  // however long a lane is unfolded.
+  let ticking = false;
+  function windowRows() {
+    ticking = false;
+    if (!V.el.isConnected) { window.removeEventListener('scroll', onScroll); return; }
+    const far = WINDOW * innerHeight;
+    for (const node of V.el.querySelectorAll('.trk-row')) {
+      const box = node.querySelector(':scope > .tl-crops');
+      if (!box || !node._crops) continue;
+      const r = node.getBoundingClientRect();
+      const away = r.bottom < -far || r.top > innerHeight + far;
+      if (away && !box.dataset.parked) {
+        box.style.height = `${box.offsetHeight}px`;
+        box.replaceChildren();
+        box.dataset.parked = '1';
+      } else if (!away && box.dataset.parked) {
+        box.replaceChildren(...node._crops());
+        box.style.height = '';
+        delete box.dataset.parked;
+      }
+    }
+  }
+  function onScroll() { if (!ticking) { ticking = true; requestAnimationFrame(windowRows); } }
+  window.addEventListener('scroll', onScroll, { passive: true });
+  V.windowRows = windowRows;
 
   render();
   loadAgreement();

@@ -12,8 +12,8 @@
 * ``/static/...``: ``Cache-Control: no-cache`` (revalidated by ETag on every load), so that a changed file, ES-module
   imports included, reaches the browser the first time the page is loaded after it changed
 * People, Person and Log (``people``, ``person/{id}``, ``log``, the direct edits): ``api_state.py``
-* Work (``work/next``, ``work/answer``, ``work/skip``, ``work/undo``, ``work/progress``, ...): ``api_work.py``;
-  at start-up every recording is warmed in a background thread (``api_work.warm_all``)
+* at start-up every recording's prompts and proposers are warmed in a background thread (``warm_all``); nothing a page
+  calls waits for it (reads answer from what is ready; ``prompt/next`` says "getting ready")
 * the edit tools (``edit/catalogue``, ``edit/preview``, ``edit/commit``, ``edit/undo``, ``edit/overrides``, the reads
   ``edit/person/{id}``, ``edit/about``, ``edit/reasons``, ``edit/someone-else``, ``edit/split-suggest``) and prompts
   (``prompt/next``, ``prompt/skip``, ``prompt/unsure``): ``api_edit.py`` (the one edit path, ``de2.edits``)
@@ -42,7 +42,7 @@ from fastapi.staticfiles import StaticFiles
 from .. import workspace as workspaces
 from ..config import SYNC_HZ
 from ..workspace import Workspace
-from . import api_admin, api_state, api_work, errors
+from . import api_admin, api_state, errors
 from .auth import Auth
 from .errors import AppError
 from .images import MAX_W, MIN_W, PAD, Images
@@ -88,6 +88,18 @@ def state_of(workspace: Workspace):
     return State.open(workspace)
 
 
+def warm_all(data_root, state_of_) -> None:
+    """Start-up: open every recording's state and warm its prompts and proposers in the background."""
+    import logging
+
+    from ..questions import Engine
+    for dataset in workspaces.datasets(data_root):
+        try:
+            Engine.of(state_of_(Workspace.of(dataset, data_root))).start()
+        except Exception:  # a recording that cannot be opened is reported by its own routes
+            logging.getLogger("de2.web").exception("warm-up of %s not started", dataset)
+
+
 def recording_summary(workspace: Workspace, images: Images) -> dict:
     """What the recordings list and the header show about a recording. ``progress`` (``api_state.progress``) is None
     while the recording has no usable state."""
@@ -110,9 +122,9 @@ def create_app(data_root: Path | str | None = None, dev: bool = False) -> FastAP
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        # warm every recording's geometry and question caches in the background (api_work.warm_all): the first
+        # warm every recording's geometry and question caches in the background (warm_all): the first
         # question or statement then does not wait for the geometry to load
-        threading.Thread(target=api_work.warm_all, args=(data_root, state_of), name="de2-warm-all", daemon=True).start()
+        threading.Thread(target=warm_all, args=(data_root, state_of), name="de2-warm-all", daemon=True).start()
         yield
         images.close()
 
@@ -227,7 +239,6 @@ def create_app(data_root: Path | str | None = None, dev: bool = False) -> FastAP
         return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
     app.include_router(api_state.router)
-    app.include_router(api_work.router)
     from . import api_edit  # the edit tools' one path and prompts (de2.edits, docs/REDESIGN.md section 12)
     app.include_router(api_edit.router)
     app.include_router(api_admin.router)

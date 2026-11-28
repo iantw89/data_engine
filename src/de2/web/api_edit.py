@@ -425,6 +425,15 @@ def prompt_next(request: Request, dataset: str) -> dict:
     return _next(request, st)
 
 
+@router.get("/prompt/show")
+def prompt_show(request: Request, dataset: str, id: str = Query(..., min_length=3, max_length=4000)) -> dict:  # noqa: A002
+    """One prompt by its id, as the state describes it now (a link, a test): {prompt}; 409 edit.stale when it no
+    longer fits."""
+    st = api_state._state(request, dataset)
+    p = _guard(st, lambda: questions.resolve_prompt(st, id))
+    return {"prompt": present_prompt(st, p, _admin(request), _lang(request), _user(request))}
+
+
 def _prompt_id(body: dict) -> str:
     pid = body.get("prompt") if isinstance(body, dict) else None
     if not isinstance(pid, str) or not 3 <= len(pid) <= 4000:

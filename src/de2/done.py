@@ -4,11 +4,11 @@ An identity is **done** when it is
 
 ``complete``  nothing is missing: no undecided candidate that could be the same object (the candidates the questions
               would offer, ``questions.Engine.candidates``: unattached tracklets whose best attach is this identity and
-              ``propose.links`` with ``p >= config.DONE_MIN_P``; a candidate answered "not sure" stays undecided), and no
-              open question about who it is (a statement in conflict that names it, other than a tracklet holding two).
+              ``propose.links`` with ``p >= config.DONE_MIN_P``; a candidate answered "not sure" stays undecided).
+              (Edits never leave a statement in conflict: a contradiction is settled in the preview, 12.2.)
               *Estimate*: n_clear / (n_clear + sum over undecided candidates of p x their clear detections).
-``pure``      nothing in it is something else: no open question about the inside of its tracklets (a cut asked for, a
-              ``same_tracklet`` conflict, a held cut) and no suspicion (two of its tracklets in one camera at the same
+``pure``      nothing in it is something else: no open question about the inside of its tracklets (a cut asked for)
+              and no suspicion (two of its tracklets in one camera at the same
               instants that are not double detections and stand apart: the ``seen_apart`` view test inside it).
               *Estimate*: the share of its clear detections that no such question or suspicion is about.
 ``covered``   its timeline (its tracks, ``State.tracks_of``) has no gap longer than ``config.DONE_GAP_S``: no gap has a
@@ -26,7 +26,7 @@ detections in them and the clear-weighted mean estimate. Nothing here decides a 
 API: ``of_identity(state, identity) -> dict`` (any identity), ``assess(state, min_clear=DONE_MIN_CLEAR) -> {summary,
 identities: {id: dict}}``, ``lanes(state)`` (compact per identity, for the People page). The per-identity geometry
 (the suspicion test) is cached and invalidated through ``State.subscribe``; candidates come from the questions'
-engine, whose own caches follow the state; conflicts and the ``asked`` memory are read fresh on every call.
+engine, whose own caches follow the state; the ``asked`` memory is read fresh on every call.
 """
 from __future__ import annotations
 
@@ -156,20 +156,6 @@ def _open_questions(st: State) -> tuple[dict, dict, dict]:
     who: dict[int, list] = {}
     inside: dict[int, list] = {}
     issues: dict[int, set] = {}
-    for row in st.conflicts():
-        p = row["payload"] or {}
-        c = (row["result"] or {}).get("conflict") or {}
-        dets = [int(x) for x in (p.get("a") or []) + (p.get("b") or []) + (p.get("dets") or [])]
-        if "at" in p:
-            dets.append(int(p["at"]))
-        inner = row["kind"] == "cut" or c.get("kind") == "same_tracklet"
-        item = {"shape": "conflict", "evidence": int(row["id"]), "kind": c.get("kind"), "statement": row["kind"]}
-        table = inside if inner else who
-        for i in sorted({_ident(st, d) for d in dets} - {None}):
-            table.setdefault(i, []).append(item)
-        for d in dets:
-            if 0 <= d < st.n_det and st.tracklet_of[d] >= 0:
-                issues.setdefault(int(st.tracklet_of[d]), set()).add("conflict")
     for r in st.asked_get(shape="cut.request", state="open"):
         hint = ((r["anchors"] or {}).get("dets") or [None])[0] if isinstance(r["anchors"], dict) else None
         if hint is None:
@@ -337,7 +323,6 @@ def _entry(st: State, identity: int, who: dict, inside: dict, issues: dict, unsu
     inner = inside.get(identity, [])
     named = {q["tracklet"] for q in inner if q.get("tracklet") is not None and q.get("tracklet", -1) >= 0}
     named |= {x for s in suspected for x in s["tracklets"]}
-    named |= {t for t in members if "conflict" in issues.get(t, ())}
     stake = sum(clear_of[t] for t in named if t in clear_of)
     if inner and not named:  # a question whose tracklet is not known any more: the whole identity is in doubt
         stake = head
@@ -433,7 +418,7 @@ def assess(state: State, min_clear: int | None = None, ranges: bool = True) -> d
                if total else 0.0,
                "by_check": {k: share(lambda e, k=k: e["checks"][k]["ok"]) for k in CHECKS},
                "small": {"identities": small_n, "clear": small_clear},
-               "conflicts": len(state.conflicts()), "recording_s": _seconds(last + 1),
+               "recording_s": _seconds(last + 1),
                "gap_s": config.DONE_GAP_S, "min_p": config.DONE_MIN_P}
     return {"summary": summary, "identities": entries}
 

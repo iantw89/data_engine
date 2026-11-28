@@ -467,10 +467,8 @@ def _split_painted(st, r) -> list:
     stays = [m for m in merged if kind(m) == "stays"]
     stays_seen = [d for m in stays for d in m["seen"]]
     rest = list(r["rest"])
-    # The State validates every action against the state before the edit, where all parts are still one tracklet: a
-    # not_belong between two parts would be refused (edit.same_tracklet). Adjacent parts are kept apart by the cut
-    # itself; the statements below therefore name the rest of the person (other tracklets) only.
-    ref = rest
+    # each action is validated after the earlier ones of the same edit (State): the parts the cut makes can be named
+    ref = rest + stays_seen
     if me is None and any(kind(m) in ("stays", "person", "new", "unknown") for m in merged):
         raise EditError("edit.needs_identity")
     if stays and rest:
@@ -478,20 +476,28 @@ def _split_painted(st, r) -> list:
     elif len(stays) >= 2:
         acts.append({"action": "belong", "a": _side_seen(me, stays[0]["seen"]),
                      "b": _side_seen(me, [d for m in stays[1:] for d in m["seen"]])})
+    leaving = []
     for label, ms in by_paint.items():
         p = paints[label]
         if p["kind"] not in ("person", "new", "unknown"):
             continue
         seen = [d for m in ms for d in m["seen"]]
-        if ref:
-            acts.append({"action": "not_belong", "a": _side_seen(me, seen), "b": _side_seen(me, ref)})
         if len(ms) >= 2:
             acts.append({"action": "belong", "a": _side_seen(me, ms[0]["seen"]),
                          "b": _side_seen(me, [d for m in ms[1:] for d in m["seen"]])})
+        if ref:
+            acts.append({"action": "not_belong", "a": _side_seen(me, seen), "b": _side_seen(me, ref)})
         if p["kind"] == "person":
             if p["identity"] == me:
                 raise EditError("edit.same_person", identity=me)
             acts.append({"action": "belong", "a": _side_seen(me, seen), "b": _side_seen(p["identity"], p["seen"])})
+        else:
+            leaving.append(ms)
+    for i in range(len(leaving)):  # two labels the person told apart are two objects (adjacent ones are cut apart)
+        for j in range(i + 1, len(leaving)):
+            if all(abs(a["k"] - b["k"]) > 1 for a in leaving[i] for b in leaving[j]):
+                acts.append({"action": "not_belong", "a": _side_seen(me, [d for m in leaving[i] for d in m["seen"]]),
+                             "b": _side_seen(me, [d for m in leaving[j] for d in m["seen"]])})
     if not acts:
         raise EditError("edit.nothing_to_do")
     return acts
@@ -535,10 +541,8 @@ def _split_track(st, r) -> list:
         if len(side) >= 2:
             acts.append({"action": "belong", "a": _side_seen(me, side[0]),
                          "b": _side_seen(me, [d for p in side[1:] for d in p])})
-    # each cut keeps its two parts apart; the earlier parts of the cut tracklets cannot be named in the not_belong
-    # below (the State validates it before the cuts, where they are still one tracklet: edit.same_tracklet)
-    if earlier:
-        acts.append({"action": "not_belong", "a": _side_seen(me, later), "b": _side_seen(me, earlier)})
+    early_all = [d for p in early_pieces for d in p] + list(r["rest"])
+    acts.append({"action": "not_belong", "a": _side_seen(me, later), "b": _side_seen(me, list(dict.fromkeys(early_all)))})
     o = r["other"]
     if o and not o["new"]:
         if o["identity"] is None or not o["seen"]:
@@ -761,9 +765,10 @@ def _sentence(st, reqs, plan, done: bool) -> tuple[dict, list]:
         else:
             code, v = f"{stem}not_sure", {}
         parts.append({"code": code, "values": {k: x for k, x in v.items() if x is not None}})
-    if len(parts) == 1:
-        return parts[0], parts
-    return {"code": f"{stem}many", "values": {"count": len(parts), "dets": dets}}, parts
+    said = [p for p in parts if not p["code"].endswith("not_sure")]  # a "not sure" has its own note: not a change
+    if len(said) <= 1:
+        return (said or parts)[0], parts
+    return {"code": f"{stem}many" if dets else f"{stem}many_said", "values": {"count": len(said), "dets": dets}}, parts
 
 
 def _edge_time(st, edge_id) -> int | None:
@@ -817,12 +822,16 @@ def _against(st, item, user, plan) -> dict | None:
         links = []
         n = len(tls)
         for i, link in enumerate(item["links"]):
-            row = _row(st, link.get("evidence"))
+            row = _row(st, link.get("evidence")) if link.get("evidence") is not None else None
+            machine = bool(link.get("machine"))
             links.append({"from": i, "to": (i + 1) % n, "evidence": link.get("evidence"),
                           "relation": link.get("relation"), "author": link.get("author"), "ts": link.get("ts"),
                           "said": describe_statement(row) if row else None, "new": bool(link.get("new")),
-                          "machine": False, "may_give_way": not link.get("new")})
-        return {"kind": "chain", "tracklets": tls, "links": links, "gives_way": list(item.get("gives_way") or [])}
+                          "machine": machine, "cut": bool(link.get("cut")) if machine else False,
+                          "may_give_way": not link.get("new") and not machine})
+        gives = item.get("gives_way")
+        return {"kind": "chain", "machine": bool(item.get("machine")), "tracklets": tls, "links": links,
+                "gives_way": gives if gives == "machine" else list(gives or [])}
     if kind == "geometry":
         detail = item.get("detail") or {}
         ex = detail.get("example") or {}
@@ -1187,8 +1196,9 @@ def undo(st: State, answer_id, user: str, admin: bool = False, lang: str = "en")
         extra = (a.outcomes[0].changes if a.outcomes else {}) or {}
         restored = list(extra.get("restored") or [])
         reply = {"answer": a.answer, "undid": answer_id,
-                 "result": {"code": "edit.result.undone", "values": {"dets": int(a.plan["effect"]["dets"]),
-                                                                     "restored": len(restored)}},
+                 "result": {"code": "edit.result.undone" if a.plan["effect"]["dets"] or restored
+                            else "edit.result.undone_plain", "values": {"dets": int(a.plan["effect"]["dets"]),
+                                                                        "restored": len(restored)}},
                  "restored": [_statement_item(st, r, user) for r in (st.evidence(x) for x in restored) if r],
                  "rejoined": len(extra.get("rejoined") or []), "machine_undone": int(extra.get("followup_edges") or 0),
                  "version": _version(st)}

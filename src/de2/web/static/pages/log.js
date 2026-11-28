@@ -1,14 +1,14 @@
-// Log: the evidence log, newest first, with Undo (= retract) after a confirmation (docs/REDESIGN.md sections 4, 5).
+// Log: the evidence log, newest first, with Undo of an answer after a confirmation (docs/REDESIGN.md 12.3).
 // API: GET /api/r/{dataset}/log?limit=&offset=&author=&kind=
 //      -> {entries: [{id, ts, author, source, kind, status, imported, human, summary: {code, values}, dets, target,
-//          undo}], total, authors}
-//      POST /api/r/{dataset}/retract {evidence} -> {outcome, summary}
+//          answer, undo_answer}], total, authors}
+//      POST /api/r/{dataset}/edit/undo {answer} (common.js logRow)
 import { api, h, recordingPath } from '../api.js';
 import { t } from '../i18n.js';
 import { fill, logRow } from '../common.js';
 
 const PAGE = 50;
-const KINDS = ['same', 'different', 'cut', 'reject', 'retract'];
+const KINDS = ['member', 'verdict', 'tracklet_cut', 'one_object', 'label', 'undo', 'same', 'different', 'cut', 'reject', 'retract'];
 
 export async function render(main, context) {
   const view = { offset: 0, author: '', kind: '' };

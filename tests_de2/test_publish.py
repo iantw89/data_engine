@@ -68,11 +68,7 @@ def test_the_gate_lists_what_blocks(tmp_path, monkeypatch):
     st, dets = make_tiny(tmp_path, [(0, 0, 999), (1, 100, 300), (2, 0, 999)])
     # two people seen the whole time (done) and one seen part of it (settled within its time): nothing blocks
     assert publish.can_publish(st) == []
-    st.say_different([dets[0][0]], [dets[2][0]], author="ana")
-    st.say_same([dets[0][1]], [dets[2][1]], author="ben")
-    blocks = {b["code"]: b["values"] for b in publish.can_publish(st)}
-    assert blocks["publish.blocked.conflicts"] == {"count": 1}
-    assert blocks["publish.blocked.not_done"]["count"] == 2
+    # (a contradiction never stays open: the edit path settles it in the preview, so it blocks nothing here)
 
 
 def test_a_whole_draft_from_the_synthetic_scene(sc, tmp_path, monkeypatch):
