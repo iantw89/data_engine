@@ -350,10 +350,12 @@ def people(request: Request, dataset: str, min_clear: int | None = Query(None, g
         shown.sort(key=lambda r: (r["t0"] if r["t0"] >= 0 else 1 << 40, -r["n"], r["id"]))
     elif sort == "id":
         shown.sort(key=lambda r: r["id"])
+    from .. import looks
     lanes = []
     for r in shown[offset:offset + limit]:
         i = r["id"]
-        lanes.append({**r, "cameras": _cameras(st, i), "reps": representatives(st, i, LANE_REPS),
+        # thumbnails: detections nearest the person's mean appearance, per camera, over time (looks.thumbs)
+        lanes.append({**r, "cameras": _cameras(st, i), "reps": looks.thumbs(st, i, LANE_REPS),
                       "tracks": [{"k": tr["k"], "t0": tr["t0"], "t1": tr["t1"], "n_tracklets": len(tr["tracklets"])}
                                  for tr in st.tracks_of(i)]})
     return {"timeline": _timeline(st), "detections": st.n_det, "progress": progress(st), "min_clear": min_clear,

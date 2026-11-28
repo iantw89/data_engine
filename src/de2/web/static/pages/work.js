@@ -16,7 +16,7 @@ import { t } from '../i18n.js';
 import { showProgress } from '../app.js';
 import { clockText, lensOn, onViewChange, roomAll, setLens, setRoomAll, setSkeleton, skeletonOn, warmCrops } from '../crop.js';
 import { hideMenu, modal, toggleMenu } from '../popup.js';
-import { clock, fill, personName, summaryText } from './person.js';
+import { clock, fill, personName, summaryText } from '../common.js';
 
 const COACH_KEY = 'de2.work.coach.done';
 const STEP = 5; // detections per "a little earlier / later"

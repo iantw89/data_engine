@@ -1,6 +1,6 @@
 // <de-crop recording="..." det="123" [size="main|thumb|small"] [nocaption]>
 // A detection's image, everywhere in the application:
-// * size: ONE image-size setting for the whole application (small / medium / large / extra large, in the header,
+// * size: ONE image-size setting for the whole application (small / medium / large / extra large, in the header;
 //   remembered per browser) sets the height of every image through CSS variables (--img-main for Work tiles and Person
 //   rows, --img-thumb for People lanes and strips, --img-small for lists); the crop is requested at that height times
 //   devicePixelRatio (GET .../crop?h=, rounded up to the server's sizes), so it is sharp, never an upscaled thumbnail;
@@ -23,8 +23,9 @@ const LENS_CROP_H = 1024; // the magnifier's crop (its zoom is this over the sho
 const ROOM_W = 2048;
 const PAD = 0.25; // images.PAD
 const SIZES = [64, 96, 128, 160, 192, 224, 256, 320, 384, 448, 512, 640, 768, 1024, 1536, 2048]; // images.SIZES
-// image heights in CSS pixels per setting: [main, thumb, small]
-export const IMAGE_SIZES = { small: [140, 105, 70], medium: [200, 150, 100], large: [260, 195, 130], xlarge: [340, 255, 170] };
+// image heights in CSS pixels per setting: [main, thumb, small]. The owner found the first three steps of the mock-up
+// all too small (2026-11-27): the old "large" is the new "small", and it scales up from there; default medium.
+export const IMAGE_SIZES = { small: [260, 195, 130], medium: [340, 255, 170], large: [440, 330, 220], xlarge: [560, 420, 280] };
 const ROLES = { main: 0, thumb: 1, small: 2 };
 const SIZE_KEY = 'de2.image.size';
 const POSE_KEY = 'de2.poses';

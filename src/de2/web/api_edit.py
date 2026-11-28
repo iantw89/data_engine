@@ -25,6 +25,24 @@ Reads the tools fold away or open on demand
 * ``GET edit/split-suggest?tracklets=`` -> ``{items: [{tracklet, camera, t0, t1, n, identity, thumbs, at, at_t,
   reasons, suggested}]}`` (the likeliest to change person first).
 
+Reads of the tools' pages (``de2.looks``; no score for a labeler, ``details`` for an admin)
+* ``GET edit/verdicts?dets=`` -> ``{verdicts: {det: verdict | null}, tracklet: {det: id | null}}``: the verdict in force
+  on each detection. A page draws every badge from this (after a commit or an undo it asks again), never from a toggle.
+* ``GET edit/step?det=&by=`` (earlier / later along the tracklet), ``GET edit/strip?tracklet=&lo=&hi=&n=`` (a stretch of
+  a tracklet sampled evenly).
+* ``GET edit/thumbs?identities=&k=`` -> ``{people: {id: brief}}``; brief = ``{identity, label, n, n_clear, t0, t1,
+  cameras, tracklets, thumbs}`` (``looks.thumbs``: nearest the person's mean appearance, per camera, over time).
+* ``GET edit/agreement?identity=`` -> ``{identity, scored, look_first: [{tracklet, reasons}]}``.
+* ``GET edit/suggest?tracklets=&exclude=`` -> ``{suggested: [brief + why]}``: where these tracklets may go.
+* ``GET edit/people?q=&t0=&t1=&camera=&exclude=&offset=&limit=`` -> ``{total, people: [brief]}``: the chooser's pool.
+* ``GET edit/gap?identity=&t0=&t1=`` -> ``{candidates: [fragment + reasons], total}``: fragments that may fill a gap.
+* ``GET edit/unassigned?t0=&t1=&camera=&singles=&sort=size|time|camera&offset=&limit=`` -> ``{total, singles_hidden,
+  cameras, people: [fragment]}``; fragment = ``{identity, label, n, n_clear, t0, t1, cameras, n_tracklets, tracklets:
+  [{id, camera, t0, t1, n, det}], all_shown}``.
+* ``GET edit/split-parts?tracklet=&at=&identity=`` -> ``{parts: [{k, first, t0, t1, n, label, thumbs}], labels: [{label,
+  parts, suggestion: {kind: stays | person | unknown, identity?, brief?}, why}]}``.
+* ``GET edit/track-instant?tracklets=&t=`` -> ``{lanes: [{camera, det, t, tracklet, starts}], cuts: [det]}``.
+
 Prompts (12.4)
 * ``GET prompt/next`` -> ``{ready, status, prompt, upcoming, progress}``; ``prompt`` = ``{id, kind (compare | change |
   person), tool (identity | tracklet), sentence {code, values}, targets, focus, cause}`` with every detection id as
@@ -42,12 +60,13 @@ from __future__ import annotations
 import json
 import logging
 
+import numpy as np
 from fastapi import APIRouter, Body, Query, Request
 
-from .. import edits, questions
+from .. import config, edits, looks, questions
 from ..questions import BadAnswer, Engine
 from ..questions import Stale as QuestionStale
-from ..state import EditError, NeedsAccept, NeedsChoice, Stale
+from ..state import BAD_POSE, MIXED, NOT_OBJECT, UNUSABLE, EditError, NeedsAccept, NeedsChoice, Stale
 from . import api_state
 from .errors import CODES, AppError
 
@@ -151,14 +170,14 @@ def edit_overrides(request: Request, dataset: str, author: str | None = Query(No
     return {"overrides": st.overrides(author=author, other_only=other_only, limit=limit)}
 
 
-def _id_list(text: str, field: str) -> list[int]:
+def _id_list(text: str, field: str, cap: int = 200) -> list[int]:
     try:
         out = [int(x) for x in text.split(",") if x.strip()]
     except ValueError:
         raise AppError(422, "error.invalid", field=field) from None
     if not out:
         raise AppError(422, "error.invalid", field=field)
-    return out[:200]
+    return out[:cap]
 
 
 @router.get("/edit/person/{identity}")
@@ -212,6 +231,153 @@ def edit_split_suggest(request: Request, dataset: str, tracklets: str = Query(..
                                                                               max_length=2000)) -> dict:
     st = api_state._state(request, dataset)
     return {"items": edits.split_suggest(st, _id_list(tracklets, "tracklets"), _admin(request))}
+
+
+# --------------------------------------------------------------------------- reads of the tools' pages (de2.looks)
+VERDICT_BITS = (("not_object", NOT_OBJECT), ("mixed", MIXED), ("unusable", UNUSABLE), ("bad_pose", BAD_POSE))
+
+
+@router.get("/edit/verdicts")
+def edit_verdicts(request: Request, dataset: str, dets: str = Query(..., min_length=1, max_length=8000)) -> dict:
+    """The verdict in force on each detection (the badge a page draws, always from here): {verdicts: {det: verdict |
+    null}, tracklet: {det: tracklet | null}}."""
+    st = api_state._state(request, dataset)
+    ids = [d for d in _id_list(dets, "dets", 1000) if 0 <= d < st.n_det]
+    with st.lock:
+        flags = st.flags
+        out, tl = {}, {}
+        for d in ids:
+            f = int(flags[d])
+            out[str(d)] = next((name for name, bit in VERDICT_BITS if f & bit), None)
+            t = int(st.tracklet_of[d])
+            tl[str(d)] = t if t >= 0 else None
+    return {"verdicts": out, "tracklet": tl}
+
+
+@router.get("/edit/step")
+def edit_step(request: Request, dataset: str, det: int = Query(..., ge=0), by: int = Query(..., ge=-200, le=200)) -> dict:
+    """Earlier / later along a detection's tracklet: {det, t, i, n, first, last, tracklet}."""
+    st = api_state._state(request, dataset)
+    with st.lock:
+        if det >= st.n_det or int(st.tracklet_of[det]) < 0:
+            raise AppError(404, "error.not_found")
+        t = int(st.tracklet_of[det])
+        d = np.asarray(st.dets_of(t))
+        i = int(np.flatnonzero(d == det)[0])
+        j = min(len(d) - 1, max(0, i + by))
+        return {"det": int(d[j]), "t": int(st.det["t"][d[j]]), "i": j, "n": int(len(d)), "first": j == 0,
+                "last": j == len(d) - 1, "tracklet": t}
+
+
+@router.get("/edit/strip")
+def edit_strip(request: Request, dataset: str, tracklet: int = Query(..., ge=0), lo: int = Query(0, ge=0),
+               hi: int | None = Query(None, ge=0), n: int = Query(24, ge=1, le=60)) -> dict:
+    """A stretch [lo, hi] (indices along the tracklet) sampled evenly with n images: {tracklet, lo, hi, total,
+    consecutive, dets: [{det, i, t}]}."""
+    st = api_state._state(request, dataset)
+    with st.lock:
+        try:
+            d = np.asarray(st.dets_of(tracklet), np.int64)
+            s = st.tracklet_summary(tracklet)
+        except KeyError:
+            raise AppError(404, "tracklet.unknown") from None
+        if not len(d):
+            raise AppError(404, "tracklet.unknown")
+        hi = len(d) - 1 if hi is None else min(hi, len(d) - 1)
+        lo = min(lo, hi)
+        idx = np.unique(np.linspace(lo, hi, min(n, hi - lo + 1)).round().astype(int))
+        return {"tracklet": {"id": s["id"], "camera": s["camera"], "t0": s["t0"], "t1": s["t1"], "n": int(len(d)),
+                             "identity": s["identity"]},
+                "lo": int(lo), "hi": int(hi), "total": int(len(d)), "consecutive": len(idx) == hi - lo + 1,
+                "dets": [{"det": int(d[i]), "i": int(i), "t": int(st.det["t"][d[i]])} for i in idx]}
+
+
+@router.get("/edit/thumbs")
+def edit_thumbs(request: Request, dataset: str, identities: str = Query(..., min_length=1, max_length=2000),
+                k: int = Query(3, ge=1, le=6)) -> dict:
+    """Cards of people: {people: {id: brief}} (thumbnails nearest each person's mean appearance, looks.thumbs)."""
+    st = api_state._state(request, dataset)
+    out = {}
+    for i in _id_list(identities, "identities", 60):
+        try:
+            out[str(i)] = looks.brief(st, i, k)
+        except KeyError:
+            out[str(i)] = None
+    return {"people": out}
+
+
+@router.get("/edit/agreement")
+def edit_agreement(request: Request, dataset: str, identity: int = Query(..., ge=0)) -> dict:
+    """"Look at these first": the tracklets that agree least with the rest of the person (looks.agreement)."""
+    st = api_state._state(request, dataset)
+    try:
+        return looks.agreement(st, identity, _admin(request))
+    except KeyError:
+        raise AppError(404, "person.unknown") from None
+
+
+@router.get("/edit/suggest")
+def edit_suggest(request: Request, dataset: str, tracklets: str = Query(..., min_length=1, max_length=4000),
+                 exclude: str | None = Query(None, max_length=2000),
+                 limit: int = Query(config.LOOK_SUGGEST_LIMIT, ge=1, le=40)) -> dict:
+    """Where these tracklets may go: {suggested: [brief + why]} (looks.suggest)."""
+    st = api_state._state(request, dataset)
+    ex = _id_list(exclude, "exclude", 100) if exclude else []
+    return {"suggested": looks.suggest(st, _id_list(tracklets, "tracklets", 500), ex, limit, _admin(request))}
+
+
+@router.get("/edit/people")
+def edit_people(request: Request, dataset: str, q: str | None = Query(None, max_length=60),
+                t0: int | None = Query(None), t1: int | None = Query(None), camera: str | None = Query(None, max_length=80),
+                exclude: str | None = Query(None, max_length=2000), offset: int = Query(0, ge=0),
+                limit: int = Query(20, ge=1, le=60), min_clear: int | None = Query(None, ge=0)) -> dict:
+    """The person chooser's pool (looks.people)."""
+    st = api_state._state(request, dataset)
+    ex = _id_list(exclude, "exclude", 100) if exclude else []
+    return looks.people(st, q, t0, t1, camera, ex, offset, limit, min_clear)
+
+
+@router.get("/edit/gap")
+def edit_gap(request: Request, dataset: str, identity: int = Query(..., ge=0), t0: int = Query(...),
+             t1: int = Query(...), limit: int = Query(config.LOOK_GAP_LIMIT, ge=1, le=40)) -> dict:
+    """What might be missing in a gap of a person: fragments seen then, best fit first (looks.gap_candidates)."""
+    st = api_state._state(request, dataset)
+    if t1 < t0:
+        raise AppError(422, "error.invalid", field="t1")
+    try:
+        return looks.gap_candidates(st, identity, t0, t1, limit, _admin(request))
+    except KeyError:
+        raise AppError(404, "person.unknown") from None
+
+
+@router.get("/edit/unassigned")
+def edit_unassigned(request: Request, dataset: str, t0: int | None = Query(None), t1: int | None = Query(None),
+                    camera: str | None = Query(None, max_length=80), singles: bool = Query(False),
+                    sort: str = Query("size", pattern="^(size|time|camera)$"), offset: int = Query(0, ge=0),
+                    limit: int = Query(60, ge=1, le=200), min_clear: int | None = Query(None, ge=0)) -> dict:
+    """Everything below the size threshold, filtered and paged (looks.unassigned)."""
+    st = api_state._state(request, dataset)
+    return looks.unassigned(st, t0, t1, camera, singles, sort, offset, limit, min_clear)
+
+
+@router.get("/edit/split-parts")
+def edit_split_parts(request: Request, dataset: str, tracklet: int = Query(..., ge=0),
+                     at: str = Query(..., min_length=1, max_length=2000), identity: int | None = Query(None, ge=0)) -> dict:
+    """The parts the marks make, which look alike and who each likely is (looks.part_suggestions)."""
+    st = api_state._state(request, dataset)
+    try:
+        return looks.part_suggestions(st, tracklet, _id_list(at, "at", 100), identity, _admin(request))
+    except KeyError:
+        raise AppError(404, "tracklet.unknown") from None
+
+
+@router.get("/edit/track-instant")
+def edit_track_instant(request: Request, dataset: str, tracklets: str = Query(..., min_length=1, max_length=8000),
+                       t: int = Query(..., ge=0)) -> dict:
+    """A track at one instant: per camera the first detection at or after it, and where a track split cuts."""
+    st = api_state._state(request, dataset)
+    tls = _id_list(tracklets, "tracklets", 1000)
+    return {"t": t, "lanes": looks.track_instant(st, tls, t), "cuts": sorted(looks.track_cuts(st, tls, t).values())}
 
 
 # --------------------------------------------------------------------------- prompts

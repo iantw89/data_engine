@@ -1,0 +1,433 @@
+// The tracklet tool's viewer (docs/REDESIGN.md 12.5): an identity as its TRACKS (time-contiguous stretches, containers,
+// never an edit unit) -> CAMERA LANES -> tracklets.
+// * every track and lane folds; a folded lane is ONE filmstrip sampled across all its tracklets in time order (ticks
+//   where a tracklet ends, a thin break where the camera lost the person), with a bar of its stored tracklets and a
+//   count; selection survives folding and a folded part says how many of its tracklets are selected;
+// * what is unfolded on first paint keeps to about 60 images; an unfolded lane shows its tracklets in chunks that load
+//   as they scroll into view; very short tracklets (under one second) are coalesced in one row;
+// * "Look at these first": the tracklets that agree least with the rest of the person (GET edit/agreement);
+// * per tracklet: "Over time" (T) and "More" (I: earlier answers, the machine's reasons, ids for an admin).
+// createViewer(data, opts) -> V; data = GET edit/person/{id}; V.setData(data) re-renders after a re-read, keeping what
+// is open and selected where those tracklets still exist. No page knowledge: opts.onSelection(V) is told.
+import { clock, count, ctx, fill, get, h, kbd, nameOf, say, span, sum, t, thumbImg, when } from './kit.js';
+import { imageCell, trackletOf } from './detection.js';
+
+const LANE_K = 6;   // images in a folded lane's filmstrip
+const BUDGET = 60;  // images on first paint
+const CHUNK = 8;    // tracklet rows added at a time in an unfolded lane
+const SHORT = 10;   // detections: under one second at 10 Hz
+
+export function trackClass(k) { return `sw-${((k ?? 0) % 6 + 6) % 6}`; }
+
+export function rowsOf(data) {
+  const rows = [];
+  for (const tr of data.tracks || []) {
+    for (const c of tr.cameras) {
+      for (const x of c.tracklets) {
+        rows.push({ id: x.id, camera: c.camera, t0: x.t0, t1: x.t1, n: x.n, track: tr.k, one: x.one_person,
+          samples: x.samples.map((s) => s.det), sampleT: x.samples.map((s) => s.t) });
+      }
+    }
+  }
+  for (const x of data.untimed || []) {
+    rows.push({ id: x.id, camera: x.camera, t0: -1, t1: -1, n: x.n, track: 0, one: x.one_person,
+      samples: x.samples.map((s) => s.det), sampleT: x.samples.map((s) => s.t) });
+  }
+  return rows;
+}
+
+export function createViewer(data, opts = {}) {
+  const V = {
+    data, person: data.person, rows: rowsOf(data), sel: new Set(), anchor: null, focus: null,
+    open: new Set(), openCam: new Set(), shown: new Map(), shortOpen: new Set(), more: new Set(), look: null,
+    flagged: [], flaggedAll: false, el: h('section', { class: 'tl-tool', 'aria-label': t('tools.tl.title') }),
+  };
+  const byId = (id) => V.rows.find((r) => r.id === id);
+  V.byId = byId;
+
+  function tracks() {
+    const m = new Map();
+    for (const r of V.rows) {
+      const k = r.track ?? 0;
+      if (!m.has(k)) m.set(k, { k, t0: r.t0, t1: r.t1, rows: [], cams: new Map() });
+      const tr = m.get(k);
+      if (r.t0 >= 0) { tr.t0 = tr.t0 < 0 ? r.t0 : Math.min(tr.t0, r.t0); tr.t1 = Math.max(tr.t1, r.t1); }
+      tr.rows.push(r);
+      if (!tr.cams.has(r.camera)) tr.cams.set(r.camera, []);
+      tr.cams.get(r.camera).push(r);
+    }
+    for (const tr of m.values()) for (const list of tr.cams.values()) list.sort((a, b) => a.t0 - b.t0 || a.id - b.id);
+    return [...m.values()].sort((a, b) => (a.k || 1e9) - (b.k || 1e9));
+  }
+  V.tracks = tracks;
+
+  // what is open on first paint: tracks in time order while about BUDGET images allow (a folded track costs 2)
+  function initialFolding() {
+    const list = tracks();
+    let used = 2 * list.length + (opts.reserved ?? 12);
+    V.open.clear();
+    for (const tr of list) {
+      const cost = tr.cams.size * (LANE_K + 1) - 2;
+      if (used + cost > BUDGET && V.open.size) break;
+      V.open.add(tr.k);
+      used += cost;
+    }
+  }
+  if (opts.openTracks) for (const k of opts.openTracks) V.open.add(k); else initialFolding();
+
+  // ---------------------------------------------------------------- data
+  V.setData = (next) => {
+    V.data = next;
+    V.person = next.person;
+    // a tracklet that is unchanged keeps the images it showed: an image just given a verdict stays where it was,
+    // with its badge (the server's sampling skips flagged images)
+    const before = new Map(V.rows.map((r) => [r.id, r]));
+    V.rows = rowsOf(next).map((r) => {
+      const old = before.get(r.id);
+      return old && old.n === r.n && old.t0 === r.t0 && old.t1 === r.t1 ? { ...r, samples: old.samples, sampleT: old.sampleT } : r;
+    });
+    const ids = new Set(V.rows.map((r) => r.id));
+    V.sel = new Set([...V.sel].filter((x) => ids.has(x)));
+    const ks = new Set(V.rows.map((r) => r.track));
+    V.open = new Set([...V.open].filter((k) => ks.has(k)));
+    V.flagged = V.flagged.filter((f) => ids.has(f.tracklet));
+    render();
+    loadAgreement();
+  };
+  async function loadAgreement() {
+    if (opts.lookFirst === false) return;
+    const id = V.person.id;
+    let got;
+    try { got = await get(`/edit/agreement?identity=${id}`, { quiet: true }); } catch (_) { return; }
+    if (V.person.id !== id) return;
+    const ids = new Set(V.rows.map((r) => r.id));
+    V.flagged = got.look_first.filter((f) => ids.has(f.tracklet));
+    render();
+  }
+  V.loadAgreement = loadAgreement;
+  const flaggedSet = () => new Set(V.flagged.map((f) => f.tracklet));
+
+  // ---------------------------------------------------------------- rendering
+  function render() {
+    const fl = flaggedSet();
+    const list = h('div', { class: 'tl-list' });
+    for (const tr of tracks()) list.append(trackSection(tr, fl));
+    const head = opts.compact ? null : h('div', { class: 'tl-toolbar' },
+      h('h2', {}, t('tools.tl.title'), ' ', h('span', { class: 'muted' }, `(${V.rows.length})`)),
+      h('span', { class: 'muted small-text' }, t('tools.tl.hint')),
+      h('span', { class: 'fold-all' },
+        h('button', { type: 'button', class: 'linkish', onclick: () => { for (const tr of tracks()) V.open.add(tr.k); render(); } }, t('tools.tl.open_all')), ' · ',
+        h('button', { type: 'button', class: 'linkish', onclick: () => { V.open.clear(); V.openCam.clear(); render(); } }, t('tools.tl.fold_all'))));
+    fill(V.el, head, V.flagged.length ? lookFirst() : null, list);
+    paintSelection();
+    opts.onRender && opts.onRender(V);
+  }
+  V.render = render;
+
+  function lookFirst() {
+    const items = V.flagged.map((f) => ({ f, r: byId(f.tracklet) })).filter((x) => x.r);
+    const shown = V.flaggedAll ? items : items.slice(0, 4);
+    return h('div', { class: 'look-first' },
+      h('strong', {}, '⚑ ', t('tools.tl.look_first', { count: items.length })),
+      h('div', { class: 'lf-items' }, shown.map(({ f, r }) => h('button', { type: 'button', class: 'lf-item', onclick: () => reveal(r.id, true) },
+        r.samples.length ? thumbImg(r.samples[Math.floor(r.samples.length / 2)]) : null,
+        h('span', {}, h('strong', {}, r.camera), h('small', {}, `${span(r.t0, r.t1)} · ${count('dets', r.n)}`),
+          h('small', { class: 'ch-why' }, f.reasons.map((x) => say({ ...x, values: { ...x.values, name: nameOf(V.person) } })).join(' ')))))),
+      items.length > 4 ? h('button', { type: 'button', class: 'linkish', onclick: () => { V.flaggedAll = !V.flaggedAll; render(); } },
+        V.flaggedAll ? t('tools.less') : t('tools.tl.show_all_flagged', { count: items.length })) : null);
+  }
+
+  // open the track and lane of a tracklet, select it, focus it
+  function reveal(id, select = false) {
+    const r = byId(id);
+    if (!r) return;
+    V.open.add(r.track);
+    const key = `${r.track}/${r.camera}`;
+    V.openCam.add(key);
+    const lane = V.rows.filter((x) => x.track === r.track && x.camera === r.camera && x.n >= SHORT).sort((a, b) => a.t0 - b.t0);
+    const at = lane.indexOf(r);
+    if (at >= (V.shown.get(key) || CHUNK)) V.shown.set(key, at + 1);
+    if (r.n < SHORT) V.shortOpen.add(key);
+    if (select) { V.sel = new Set([id]); V.anchor = id; }
+    V.focus = id;
+    render();
+    changed();
+    const node = V.el.querySelector(`.trk-row[data-row="${id}"]`);
+    node?.scrollIntoView({ block: 'center' });
+    node?.focus({ preventScroll: true });
+  }
+  V.reveal = reveal;
+  // the track timeline's click: open this track, fold the others (add = keep them)
+  V.openOnly = (k, add = false) => {
+    if (!add) { V.open.clear(); V.openCam.clear(); }
+    V.open.add(k);
+    render();
+    V.el.querySelector(`.track-sec[data-track="${k}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  };
+
+  const selCount = (ids) => ids.filter((x) => V.sel.has(x)).length;
+  const selBadge = (ids) => h('span', { class: 'sel-badge hidden', 'data-ids': ids.join(',') });
+
+  function trackSection(tr, fl) {
+    const ids = tr.rows.map((r) => r.id);
+    const open = V.open.has(tr.k);
+    const sec = h('div', { class: `track-sec${open ? ' open' : ''}`, 'data-track': String(tr.k) });
+    const head = h('div', { class: 'track-head', tabindex: '-1', 'data-track': String(tr.k), 'data-ids': ids.join(','),
+      onclick: (e) => selectMany(ids, e.shiftKey || e.ctrlKey || e.metaKey) },
+    h('button', { type: 'button', class: 'fold-btn', 'aria-expanded': String(open), title: open ? t('tools.tl.fold') : t('tools.tl.unfold'),
+      onclick: (e) => { e.stopPropagation(); if (open) V.open.delete(tr.k); else V.open.add(tr.k); render(); } }, open ? '▾' : '▸'),
+    h('input', { type: 'checkbox', tabindex: '-1', 'aria-label': t('tools.tl.select_track') }),
+    h('span', { class: `sw ${trackClass(tr.k)}` }),
+    h('strong', {}, tr.k ? t('tools.tl.track', { k: tr.k }) : t('tools.tl.no_time')),
+    h('span', { class: 'muted' }, `${tr.k ? `${span(tr.t0, tr.t1)} · ` : ''}${count('cameras', tr.cams.size)} · ${count('tracklets', tr.rows.length)} · ${count('dets', sum(tr.rows, (r) => r.n))}`),
+    open ? null : h('span', { class: 'head-thumbs' }, pick(tr.rows, 2).map((d) => thumbImg(d.det, 'tiny'))),
+    selBadge(ids));
+    sec.append(head);
+    if (open) for (const [camera, list] of [...tr.cams.entries()].sort()) sec.append(...laneBlock(tr, camera, list, fl));
+    return sec;
+  }
+  // k detections spread over the rows' samples in time order
+  function pick(rows, k) {
+    const pool = [];
+    for (const r of rows) r.samples.forEach((d, j) => pool.push({ det: d, row: r.id, t: r.sampleT[j] }));
+    pool.sort((a, b) => a.t - b.t);
+    if (pool.length <= k) return pool;
+    return Array.from({ length: k }, (_, i) => pool[Math.floor(((i + 0.5) * pool.length) / k)]);
+  }
+  function laneBlock(tr, camera, list, fl) {
+    const key = `${tr.k}/${camera}`;
+    const open = V.openCam.has(key);
+    const ids = list.map((r) => r.id);
+    const flags = list.filter((r) => fl.has(r.id)).length;
+    const lane = h('div', { class: `lane-row${open ? ' open' : ''}`, 'data-lane': key, 'data-ids': ids.join(','), tabindex: '-1',
+      onclick: (e) => selectMany(ids, e.shiftKey || e.ctrlKey || e.metaKey) },
+    h('button', { type: 'button', class: 'fold-btn', 'aria-expanded': String(open), title: open ? t('tools.tl.fold') : t('tools.tl.unfold_lane'),
+      onclick: (e) => { e.stopPropagation(); if (open) V.openCam.delete(key); else V.openCam.add(key); render(); } }, open ? '▾' : '▸'),
+    h('input', { type: 'checkbox', tabindex: '-1', 'aria-label': t('tools.tl.select_lane', { camera }) }),
+    h('div', { class: 'tl-meta' }, h('span', { class: 'cam' }, camera), h('span', {}, span(list[0].t0, list[list.length - 1].t1)),
+      h('span', { class: 'muted' }, `${count('tracklets', list.length)} · ${count('dets', sum(list, (r) => r.n))}`),
+      flags ? h('span', { class: 'flag-chip' }, '⚑ ', t('tools.tl.flags', { count: flags })) : null, selBadge(ids)),
+    open ? laneBar(tr, list) : h('div', { class: 'lane-strip' }, filmstrip(list), laneBar(tr, list)));
+    const out = [lane];
+    if (open) out.push(...laneRows(key, list, fl));
+    return out;
+  }
+  function filmstrip(list) {
+    const picks = pick(list, LANE_K);
+    const strip = h('div', { class: 'filmstrip' });
+    const index = new Map(list.map((r, i) => [r.id, i]));
+    picks.forEach((p, i) => {
+      if (i) {
+        const a = index.get(picks[i - 1].row);
+        const b = index.get(p.row);
+        if (b > a) {
+          let gap = false;
+          for (let j = a; j < b; j += 1) if (list[j + 1].t0 - list[j].t1 > 2 * ctx.hz) gap = true;
+          strip.append(h('span', { class: `fs-tick${gap ? ' gap' : ''}`, title: gap ? t('tools.tl.tick_gap') : t('tools.tl.tick') }, b - a > 1 ? `${b - a}` : ''));
+        }
+      }
+      strip.append(imageCell(p.det, 'small', { row: p.row }));
+    });
+    return strip;
+  }
+  function laneBar(tr, list) {
+    const bar = h('div', { class: 'lane-bar', 'aria-hidden': 'true' });
+    const w = Math.max(1, tr.t1 - tr.t0);
+    list.forEach((r, i) => {
+      if (r.t0 < 0) return;
+      const seg = h('span', { class: `lb-seg${i % 2 ? ' odd' : ''}`, 'data-row': String(r.id) });
+      seg.style.left = `${(100 * (r.t0 - tr.t0)) / w}%`;
+      seg.style.width = `${Math.max(0.3, (100 * (r.t1 - r.t0 + 1)) / w)}%`;
+      bar.append(seg);
+    });
+    return bar;
+  }
+  // an unfolded lane: its tracklets in time order, CHUNK more each time the end scrolls into view
+  function laneRows(key, list, fl) {
+    const longs = list.filter((r) => r.n >= SHORT);
+    const shorts = list.filter((r) => r.n < SHORT);
+    const out = [];
+    const limit = V.shown.get(key) || CHUNK;
+    for (const r of longs.slice(0, limit)) {
+      out.push(trackletRow(r, fl));
+      if (V.look && V.look.row === r.id) out.push(V.look.el);
+    }
+    if (longs.length > limit) {
+      const more = h('div', { class: 'more-rows' }, h('button', { type: 'button', class: 'linkish', onclick: () => { V.shown.set(key, limit + CHUNK * 3); render(); } },
+        t('tools.tl.more_rows', { count: Math.min(CHUNK * 3, longs.length - limit), left: longs.length - limit })));
+      observeOnce(more, () => { V.shown.set(key, limit + CHUNK); render(); });
+      out.push(more);
+    }
+    if (shorts.length) {
+      const sids = shorts.map((r) => r.id);
+      const open = V.shortOpen.has(key);
+      out.push(h('div', { class: 'tl-short', 'data-ids': sids.join(','), onclick: () => selectMany(sids, true) },
+        h('input', { type: 'checkbox', tabindex: '-1', 'aria-label': t('tools.tl.short', { count: shorts.length }) }),
+        h('span', {}, t('tools.tl.short', { count: shorts.length }), ` · ${count('dets', sum(shorts, (r) => r.n))}`),
+        h('span', { class: 'crops' }, pick(shorts, 3).map((d) => thumbImg(d.det, 'tiny'))),
+        selBadge(sids),
+        h('button', { type: 'button', class: 'linkish', onclick: (e) => { e.stopPropagation(); if (open) V.shortOpen.delete(key); else V.shortOpen.add(key); render(); } },
+          open ? t('tools.tl.hide') : t('tools.tl.show'))));
+      if (open) {
+        const lim = V.shown.get(`${key}/short`) || CHUNK;
+        for (const r of shorts.slice(0, lim)) out.push(trackletRow(r, fl, true));
+        if (shorts.length > lim) {
+          const more = h('div', { class: 'more-rows' }, h('button', { type: 'button', class: 'linkish', onclick: () => { V.shown.set(`${key}/short`, lim + CHUNK * 4); render(); } },
+            t('tools.tl.more_rows', { count: Math.min(CHUNK * 4, shorts.length - lim), left: shorts.length - lim })));
+          observeOnce(more, () => { V.shown.set(`${key}/short`, lim + CHUNK); render(); });
+          out.push(more);
+        }
+      }
+    }
+    return out;
+  }
+  function observeOnce(node, fn) {
+    if (!window.IntersectionObserver) return;
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) { io.disconnect(); if (node.isConnected) fn(); }
+    }, { rootMargin: '200px' });
+    setTimeout(() => { if (node.isConnected) io.observe(node); }, 50);
+  }
+  function trackletRow(r, fl, small = false) {
+    const node = h('div', { class: `trk-row${small ? ' small' : ''}`, role: 'checkbox', tabindex: V.focus === r.id ? '0' : '-1', 'data-row': String(r.id),
+      'aria-checked': 'false', 'aria-label': `${r.camera} ${span(r.t0, r.t1)}, ${count('dets', r.n)}` },
+    h('input', { type: 'checkbox', tabindex: '-1', 'aria-hidden': 'true' }),
+    h('div', { class: 'tl-meta' }, h('span', {}, span(r.t0, r.t1)), h('span', { class: 'muted' }, count('dets', r.n)),
+      fl.has(r.id) ? h('span', { class: 'flag-chip' }, '⚑ ', t('tools.tl.flag_short')) : null,
+      r.one ? h('span', { class: 'tl-badge' }, '✓ ', t('tools.tl.one_person')) : null,
+      h('span', { class: 'row-tools' },
+        h('button', { type: 'button', class: 'linkish', onclick: (e) => { e.stopPropagation(); toggleLook(r.id); } }, t('tools.tl.over_time'), kbd('T')),
+        h('button', { type: 'button', class: 'linkish', onclick: (e) => { e.stopPropagation(); toggleMore(r.id); } }, V.more.has(r.id) ? t('tools.less') : t('tools.more'), kbd('I')))),
+    h('div', { class: 'tl-crops' }, r.samples.slice(0, small ? 3 : 6).map((d) => imageCell(d, small ? 'small' : 'thumb', { row: r.id }))),
+    V.more.has(r.id) ? rowMore(r) : null);
+    node.addEventListener('click', (e) => clickRow(r.id, e));
+    node.addEventListener('focusin', () => { V.focus = r.id; });
+    return node;
+  }
+  // folded away: earlier answers about it, why the machine put it here, ids (admin)
+  function rowMore(r) {
+    const box = h('div', { class: 'fold-more' }, h('p', { class: 'muted' }, t('app.loading')));
+    Promise.all([get(`/edit/reasons?tracklet=${r.id}`, { quiet: true }).catch(() => null), get(`/edit/about?tracklets=${r.id}&limit=5`, { quiet: true }).catch(() => null)]).then(([reasons, about]) => {
+      const st = about ? about.statements : [];
+      fill(box,
+        h('h4', {}, t('tools.tl.earlier')),
+        st.length ? h('ul', {}, st.map((s) => h('li', {}, h('strong', {}, s.author), ` · ${when(s.ts)} · ${say(s.said)}`))) : h('p', { class: 'muted' }, t('tools.none')),
+        h('h4', {}, t('tools.tl.reasons')),
+        reasons && reasons.machine.length ? h('ul', {}, reasons.machine.slice(0, 6).map((m) => h('li', {}, say(m.sentence)))) : h('p', { class: 'muted' }, t('tools.none')),
+        reasons && reasons.people ? h('p', {}, say(reasons.people)) : null,
+        ctx.admin ? h('p', { class: 'muted small-text' }, t('tools.tl.ids', { tracklet: String(r.id), identity: String(V.person.id) })) : null);
+    });
+    return box;
+  }
+  function toggleMore(id) { if (V.more.has(id)) V.more.delete(id); else V.more.add(id); render(); focusRow(id); }
+  V.toggleMore = toggleMore;
+  function toggleLook(id) {
+    if (V.look && V.look.row === id) { V.look = null; render(); focusRow(id); return; }
+    const r = byId(id);
+    if (!r || !opts.lookFor) return;
+    V.look = { row: id, el: opts.lookFor(r, () => toggleLook(id)) };
+    render();
+  }
+  V.toggleLook = toggleLook;
+
+  // ---------------------------------------------------------------- selection
+  function visibleOrder() {
+    return [...V.el.querySelectorAll('.trk-row, .lane-row:not(.open), .tl-short')]
+      .flatMap((n) => (n.dataset.ids ? n.dataset.ids.split(',').map(Number) : [Number(n.dataset.row)]));
+  }
+  function clickRow(id, e) {
+    if (e.shiftKey && V.anchor !== null) {
+      const order = visibleOrder();
+      const a = order.indexOf(V.anchor);
+      const b = order.indexOf(id);
+      if (a >= 0 && b >= 0) for (const x of order.slice(Math.min(a, b), Math.max(a, b) + 1)) V.sel.add(x);
+    } else if (V.sel.has(id)) V.sel.delete(id); else V.sel.add(id);
+    V.anchor = id;
+    V.focus = id;
+    changed();
+  }
+  V.clickRow = clickRow;
+  function selectMany(ids, add) {
+    const all = ids.length > 0 && ids.every((x) => V.sel.has(x));
+    if (add) { for (const x of ids) if (all) V.sel.delete(x); else V.sel.add(x); }
+    else V.sel = all && V.sel.size === ids.length ? new Set() : new Set(ids);
+    V.anchor = ids[ids.length - 1] ?? null;
+    changed();
+  }
+  V.selectMany = selectMany;
+  V.selectAll = () => { const ids = V.rows.map((r) => r.id); V.sel = ids.every((x) => V.sel.has(x)) ? new Set() : new Set(ids); changed(); };
+  V.clear = () => { V.sel.clear(); changed(); };
+  function changed() { paintSelection(); opts.onSelection && opts.onSelection(V); }
+  V.selected = () => V.rows.filter((r) => V.sel.has(r.id));
+  // exactly one whole track selected (its number), else null
+  V.wholeTrack = () => {
+    if (!V.sel.size) return null;
+    for (const tr of tracks()) {
+      const ids = tr.rows.map((r) => r.id);
+      if (tr.k && ids.length === V.sel.size && ids.every((x) => V.sel.has(x))) return tr;
+    }
+    return null;
+  };
+  function paintSelection() {
+    for (const node of V.el.querySelectorAll('.trk-row')) {
+      const on = V.sel.has(Number(node.dataset.row));
+      node.classList.toggle('on', on);
+      node.setAttribute('aria-checked', String(on));
+      node.querySelector(':scope > input').checked = on;
+      node.tabIndex = Number(node.dataset.row) === V.focus ? 0 : -1;
+    }
+    for (const node of V.el.querySelectorAll('.lane-row, .track-head, .tl-short')) {
+      const ids = node.dataset.ids.split(',').map(Number);
+      const n = selCount(ids);
+      node.classList.toggle('on', n === ids.length && n > 0);
+      node.classList.toggle('some', n > 0 && n < ids.length);
+      const box = node.querySelector(':scope > input');
+      if (box) { box.checked = n === ids.length && n > 0; box.indeterminate = n > 0 && n < ids.length; }
+    }
+    for (const b of V.el.querySelectorAll('.sel-badge')) {
+      const n = selCount(b.dataset.ids.split(',').map(Number));
+      b.textContent = n ? t('tools.tl.n_selected', { count: n }) : '';
+      b.classList.toggle('hidden', !n);
+    }
+    for (const s of V.el.querySelectorAll('.lb-seg')) s.classList.toggle('on', V.sel.has(Number(s.dataset.row)));
+  }
+  V.paintSelection = paintSelection;
+  function focusRow(id) {
+    const node = V.el.querySelector(`.trk-row[data-row="${id}"]`);
+    if (!node) return;
+    V.focus = id;
+    paintSelection();
+    node.focus();
+    node.scrollIntoView({ block: 'nearest' });
+  }
+  V.focusRow = focusRow;
+  // where the edit bar goes: right under the last selected thing on screen (a row, a folded lane or track)
+  V.dockAnchor = () => {
+    const nodes = [...V.el.querySelectorAll('.trk-row, .lane-row, .track-head, .tl-short')].filter((n) => {
+      if (n.classList.contains('trk-row')) return V.sel.has(Number(n.dataset.row));
+      if (n.classList.contains('lane-row') && n.classList.contains('open')) return false;
+      if (n.classList.contains('track-head') && n.closest('.track-sec').classList.contains('open')) return false;
+      return n.dataset.ids.split(',').some((x) => V.sel.has(Number(x)));
+    });
+    let a = nodes[nodes.length - 1] || null;
+    while (a && a.nextElementSibling && a.nextElementSibling.classList.contains('strip-panel')) a = a.nextElementSibling;
+    return a;
+  };
+  // the rest of the person that is on screen: images of its tracklets other than `exclude` (what "not this person"
+  // is measured against; never an image the person did not see)
+  V.restDets = (exclude) => {
+    const skip = new Set(exclude.map(Number));
+    const mine = new Set(V.rows.map((r) => r.id));
+    const extra = opts.extraRest ? opts.extraRest() : [];
+    const shown = [...V.el.querySelectorAll('.img-cell[data-det]')].map((c) => Number(c.dataset.det));
+    return [...new Set([...shown, ...extra])].filter((d) => {
+      const tl = trackletOf(d);
+      return tl !== undefined && tl !== null && mine.has(tl) && !skip.has(tl);
+    }).slice(0, 80);
+  };
+
+  render();
+  loadAgreement();
+  return V;
+}
+

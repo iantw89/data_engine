@@ -317,3 +317,191 @@ PROMPT_CHANGE_MIN_DETS = QUESTION_CUT_MIN_DETS
 PROMPT_CHANGE_IDENTITIES = QUESTION_REFERENCES
 PROMPT_CHANGE_SCAN = 8  # about 3 ms each on felix (2026-11-27): a prompt/next call stays well under 300 ms
 PROMPT_CHANGE_MIN_SCORE = 0.6
+
+# ---------------------------------------------------------------------------------------------------------------
+# looks.py: what the edit tools' pages show to decide with (docs/REDESIGN.md 12.5; the pages builder, 2026-11-28)
+# ---------------------------------------------------------------------------------------------------------------
+# A person's thumbnails: LOOK_THUMBS_KEPT detections nearest the person's mean appearance vector, per camera, spread
+# over time, chosen among the LOOK_THUMB_KEEP share of each camera's detections nearest that mean (never an outlier);
+# with fewer than LOOK_THUMB_MIN_VECTORS vectors, clear views spread over time. Cached for LOOK_CACHE_KEPT identities.
+LOOK_THUMBS_KEPT = 6
+LOOK_THUMB_KEEP = 0.5
+LOOK_THUMB_MIN_VECTORS = 3
+LOOK_CACHE_KEPT = 4000
+# "Look at these first": a tracklet with >= LOOK_FIRST_MIN_DETS detections and >= LOOK_MIN_VECTORS vectors whose
+# mean is far from the rest of its person: cosine distance >= max(LOOK_FIRST_MIN_DIST, median + LOOK_FIRST_MAD x MAD of
+# the person's tracklets); at most LOOK_FIRST_SHARE of them; the 3D agreement (propose.attach, the person measured
+# without it) is added for the first LOOK_ATTACH_MAX.
+LOOK_MIN_VECTORS = 3
+LOOK_FIRST_MIN_DETS = 10
+LOOK_FIRST_MIN_DIST = 0.12
+LOOK_FIRST_MAD = 3.0
+LOOK_FIRST_SHARE = 0.08
+LOOK_ATTACH_MAX = 6
+# Where a set of tracklets may go: propose.attach over its LOOK_SUGGEST_ATTACH largest tracklets (candidates with
+# >= LOOK_SUGGEST_MIN_MATCH matching instants), and people with >= LOOK_SUGGEST_MIN_CLEAR clear detections whose mean
+# vector is within cosine LOOK_SUGGEST_MIN_SIM of the set's; at most LOOK_SUGGEST_LIMIT cards.
+LOOK_SUGGEST_ATTACH = 3
+LOOK_SUGGEST_MIN_MATCH = 3
+LOOK_SUGGEST_MIN_CLEAR = 20
+LOOK_SUGGEST_MIN_SIM = 0.6
+LOOK_SUGGEST_LIMIT = 12
+# Gaps of a person: fragments seen within LOOK_GAP_PAD_S of the gap; one starting (ending) within LOOK_GAP_NEAR_S of
+# where the person was last (first) seen, in that camera, gains LOOK_GAP_CONTINUITY; one seen by a camera that sees
+# the person gains LOOK_GAP_CAMERA; one seen in the same camera at >= LOOK_GAP_CLASH common instants is a second object.
+LOOK_GAP_PAD_S = 5.0
+LOOK_GAP_NEAR_S = 10.0
+LOOK_GAP_CONTINUITY = 0.3
+LOOK_GAP_CAMERA = 0.05
+LOOK_GAP_CLASH = 3
+LOOK_GAP_LIMIT = 12
+# Fragment cards show one image per tracklet, at most LOOK_FRAGMENT_TRACKLETS.
+LOOK_FRAGMENT_TRACKLETS = 4
+# Split parts whose mean vectors are within cosine LOOK_PARTS_SAME get the same label; the 3D check measures at most
+# LOOK_PARTS_CANDIDATES identities per label.
+LOOK_PARTS_SAME = 0.8
+LOOK_PARTS_CANDIDATES = 12
+
+# ---------------------------------------------------------------------------------------------------------------
+# reid_train.py (the recording's own re-identification model trained from the de2 state; appended by the re-id
+# builder, 2026-11-28). Positives are cross-camera pairs of detections at one instant that can hardly be a
+# mis-association (owner, 2026-11-28), within parts that geometry or a person vouches for; every filter is counted.
+# ---------------------------------------------------------------------------------------------------------------
+# Same-edge rules that vouch for "one person" (besides human statements): the old association's components, the
+# projection vote, recovered detections. Not import:link (continuation across gaps, appearance joins).
+REID_VOUCHING_RULES = ("import:assoc", "attach", "recover")
+# 2. Clear views and keypoints: both boxes not cut by the border (REID_BORDER_PX), at least REID_MIN_HEIGHT_PX tall
+# (the clear-view height), no other kept box of the frame overlapping it at all; >= REID_MIN_JOINTS of 17 joints with
+# confidence >= JOINT_PEAK (the old engine's "reliable") in each, >= REID_MIN_JOINTS common; the triangulated joints'
+# median reprojection residual (1280-scale px, both views) <= REID_RESIDUAL_SHARE x MAX_REPROJECTION_PX and their
+# REID_RESIDUAL_HIGH_Q quantile <= MAX_REPROJECTION_PX; ray angle at the hips >= REID_MIN_ANGLE_DEG; in front of both
+# cameras; hip height in RECOVER_ROOT_Z_RANGE_IN (inches).
+REID_BORDER_PX = 4.0
+REID_MIN_HEIGHT_PX = CLEAR_MIN_HEIGHT_PX
+REID_MIN_JOINTS = 12
+REID_RESIDUAL_SHARE = 0.25
+REID_RESIDUAL_HIGH_Q = 0.9
+REID_MIN_ANGLE_DEG = 15.0
+# 1. No competitor: the best other pairing of either detection in the same two cameras at that instant (>=
+# REID_COMPETITOR_MIN_JOINTS common joints) has a median residual > max(MAX_REPROJECTION_PX, REID_COMPETITOR_RATIO x
+# the pair's); and no other part's triangulated hip centre at that instant projects within REID_PROJECTED_MARGIN_H box
+# heights of either detection's box.
+REID_COMPETITOR_MIN_JOINTS = 5
+REID_COMPETITOR_RATIO = 3.0
+# (only to save time: pairs whose hips do not meet within this many px are not tested further as competitors)
+REID_PREFILTER_PX = 3 * MAX_REPROJECTION_PX
+REID_PROJECTED_MARGIN_H = 0.25
+# 3. Stability: the pair (same two tracklets) passes 1-2 over a run of >= REID_RUN_MIN_INSTANTS instants (gaps of at
+# most REID_RUN_MAX_GAP), neither tracklet passes 2 with another tracklet of the other camera inside the run (no flip),
+# and the instant is >= REID_MARGIN_INSTANTS from the run's ends, from either tracklet's first / last instant and from
+# a box jump along either tracklet (centre shift in box heights + |log height ratio| > REID_JUMP_MAX between
+# consecutive detections: a possible change of person; the appearance-based suspects are NOT used - that would let
+# the base model choose).
+REID_RUN_MIN_INSTANTS = 30
+REID_RUN_MAX_GAP = 2
+REID_MARGIN_INSTANTS = 10
+REID_JUMP_MAX = 0.5
+# Veto by the generic model (gross errors only): a pair is dropped when its generic cosine is below the
+# REID_VETO_PERCENTILE percentile of the cosines of the pairs that passed 1-3 in the same camera pair (needs the dense
+# generic vectors). Never adds a pair. OFF (0): on golden @refix, at 1 it dropped 101 of 9,604 pairs; the 11 with a
+# reference were all one person, and 30 rendered were hard views (behind a post, back vs front, overlay text), no
+# mis-association - the filters before it had already left 0 contamination.
+REID_VETO_PERCENTILE = 0.0
+# Classes: a run is cut into windows of REID_CLASS_WINDOW_INSTANTS; the windows of runs sharing a detection at an
+# instant (3+ views) are one class. Crops: the pairs' detections at instants t % REID_STEP_INSTANTS == 0 (windows are
+# short and certified instants few: golden @refix keeps 9,503 pairs; every 10th instant gave 744 crops, every 2nd
+# about five times that), classes with 3+ views first when more than max_crops. Within-camera positives exist only inside a class (<= one window apart).
+REID_CLASS_WINDOW_INSTANTS = 100
+REID_STEP_INSTANTS = 2
+# Negatives: two classes whose triangulated hip centres at >= APART_MIN_INSTANTS common instants are more than
+# APART_M apart (median), or a human "different" between their tracklets.
+REID_HOLDOUT_SHARE = 0.2
+REID_RECIPE_OVERRIDES: dict = {}
+# Training: epochs of REID_EPOCH_STEPS steps (the old 1500 steps = 6 epochs), a checkpoint after each and every
+# REID_CHECKPOINT_MINUTES; GPU memory cap; crops cut in chunks of REID_CROP_CHUNK.
+REID_EPOCH_STEPS = 250
+REID_CHECKPOINT_MINUTES = 5.0
+REID_MAX_GPU_GB = 8.0
+REID_CROP_CHUNK = 1024
+# reid-eval: time-gap bins (s) and pairs drawn per bin.
+REID_EVAL_GAPS_S = (0.0, 10.0, 60.0, 300.0)
+REID_EVAL_PAIRS = 4000
+
+# ---------------------------------------------------------------------------------------------------------------
+# GROUP_* / TWO_VIEW_* / CONSISTENT_*: the first grouping (de2/grouping/, the grouping builder, 2026-11-28). Values
+# start from the old engine's measured RECIPE; a value changed from it says why (measurement in the grouping report).
+# ---------------------------------------------------------------------------------------------------------------
+# Two-view evidence (old RECIPE geometry / association, data_engine.solve.evidence): residual in accept units
+# u = px / max(5 px, 0.025 x box height) (1280-scale); a sample needs >= 5 common body joints; implausible: behind a
+# camera (fewer than 75% of the joints in front), torso below -30 in, body centre above the highest camera or more
+# than 150 in outside the cameras' footprint.
+TWO_VIEW_ACCEPT_PX = 5.0
+TWO_VIEW_ACCEPT_REL = 0.025
+TWO_VIEW_MIN_JOINTS = 5
+TWO_VIEW_U_CLIP = 12.0
+TWO_VIEW_FRONT_SHARE = 0.75
+TWO_VIEW_FLOOR_IN = -30.0
+TWO_VIEW_ROOM_MARGIN_IN = 150.0
+# State check `inconsistent` (geometry3d): two groups are two objects when, at their common instants (at most
+# CONSISTENT_MAX_INSTANTS of them, evenly spread), their cross-camera pairs give >= CONSISTENT_MIN_SAMPLES samples and
+# at most CONSISTENT_CONTRADICT of them lie within 4 accept units (the old association's "contradicted": f4 <= 0.5).
+CONSISTENT_MIN_SAMPLES = 10
+CONSISTENT_CONTRADICT = 0.5
+CONSISTENT_MAX_INSTANTS = 200
+# Partition: a raw tracklet is cut where the tracker bridged more than GROUP_CUT_GAP_S, where the box jumps by more
+# than GROUP_CUT_JUMP (centre shift in box heights + |log height ratio|; the old split_jump_heights) and wherever
+# either Autofit pass changes its track id.
+GROUP_CUT_GAP_S = 1.0
+GROUP_CUT_JUMP = 0.75
+# Pair evidence: cross-camera detection pairs whose torso-centre rays pass further apart than GROUP_PREFILTER_IN are
+# counted as far samples without the joint-by-joint test (a body is ~20 in wide: no such pair is within the gate).
+GROUP_PREFILTER_IN = 40.0
+# autofit: tracklets of different cameras that BOTH passes hold in one track at >= this many common instants (old
+# Constraints.external_min_common). Score = min(common, GROUP_AUTOFIT_CAP) / GROUP_AUTOFIT_CAP.
+GROUP_AUTOFIT_MIN_COMMON = 5
+GROUP_AUTOFIT_CAP = 50
+# geometry (old association, solve/cluster.agglomerate): a tracklet pair is a candidate with >= GROUP_MIN_SAMPLES
+# samples of which >= GROUP_SUPPORT lie within 2 accept units (plausible); the pooled evidence of the two groups must
+# hold the same; a rival (another candidate of either tracklet that taking this one excludes) is comparably good unless
+# its pooled share is GROUP_MARGIN lower, or this one has >= GROUP_STRONG within 1 unit and the rival's mean u is more
+# than 2 x this one's + 0.25. Score = pooled share within 2 units.
+GROUP_MIN_SAMPLES = 10
+GROUP_SUPPORT = 0.8
+GROUP_MARGIN = 0.25
+GROUP_STRONG = 0.8
+# Elimination: at most this many commit rounds per rule (each commits the unambiguous candidates whose groups no earlier
+# commit of the round touched, then rivals are judged again on the new groups).
+GROUP_MAX_ROUNDS = 40
+# colocated (old recover.merge_colocated): identities measured at >= GROUP_COLOCATED_MIN_INSTANTS common instants with
+# median root distance <= GROUP_COLOCATED_M and 80th percentile <= GROUP_COLOCATED_P80_M.
+GROUP_COLOCATED_MIN_INSTANTS = 10
+GROUP_COLOCATED_M = 0.254
+GROUP_COLOCATED_P80_M = 0.457
+# handoff (old recover.merge_handoffs): the later identity's first measured instant within GROUP_HANDOFF_OVERLAP before
+# / GROUP_HANDOFF_GAP after the earlier's last, the two positions (median of 3) within GROUP_HANDOFF_M, and no other
+# identity ending / beginning within GROUP_HANDOFF_CLEAR_M of them in that window (unique both ways). Sync instants, m.
+GROUP_HANDOFF_OVERLAP = 15
+GROUP_HANDOFF_GAP = 10
+GROUP_HANDOFF_M = 0.508
+GROUP_HANDOFF_CLEAR_M = 1.016
+# attach: propose.attach's vote and propose.decisive (ATTACH_*), for tracklets alone in their identity with at least
+# ATTACH_MIN_INSTANTS usable instants; the identity's pose also from up to GROUP_ATTACH_REACH instants earlier / later
+# where it has none of its own (old refine.temporal_reach_frames).
+GROUP_ATTACH_REACH = 10
+# continuation (old solve/identity.link_components): identities with >= GROUP_CONT_MIN_MEASURED measured instants;
+# the only continuation in both directions within GROUP_CONT_GAP_S and GROUP_CONT_RADIUS_M + GROUP_CONT_SPEED_MPS x gap,
+# never farther than GROUP_CONT_MAX_M; or the same spot (GROUP_SPOT_M) within GROUP_SPOT_GAP_S, the only one within
+# GROUP_SPOT_CLEAR_M both ways, nobody else measured within GROUP_SPOT_CLEAR_M of the spot in between. Never two
+# identities whose spans overlap. Score = 1 - distance / (2 x the radius that admitted it), at least 0.05.
+GROUP_CONT_MIN_MEASURED = 5
+GROUP_CONT_GAP_S = 5.0
+GROUP_CONT_RADIUS_M = 0.75
+GROUP_CONT_SPEED_MPS = 2.0
+GROUP_CONT_MAX_M = 1.5
+GROUP_SPOT_GAP_S = 60.0
+GROUP_SPOT_M = 0.4
+GROUP_SPOT_CLEAR_M = 1.0
+# The 3D rules (colocated, handoff, attach, continuation) are repeated while a round still joins, at most this often.
+GROUP_REFINE_ROUNDS = 6
+# Threads for the identities' 3D positions (triangulation is numpy work that releases the GIL in parts).
+GROUP_THREADS = 8

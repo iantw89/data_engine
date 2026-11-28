@@ -1,16 +1,27 @@
-// People: one lane per identity over time, the ones seen most first (docs/REDESIGN.md section 9).
-// API: GET /api/r/{dataset}/people?min_clear=&sort=size|time|id&offset=&limit=&q=
-//      -> {timeline: {instants, hz, seconds}, progress, min_clear, total, hidden, people: [{id, cls, label, n, n_clear,
-//          t0, t1, cameras, reps: [det], tracks: [{k, t0, t1, n_tracklets}]}]}
-// Each lane's status (done / settled within its time / open, and what is open) comes from GET .../done, loaded after the
-// page (it can take seconds the first time): a placeholder until then.
-// A lane links to /r/{dataset}/people/{id}. Select mode: pick two or more and say they are the same person (say-same
-// with each one's thumbnail detection).
-import { api, h, recordingPath } from '../api.js';
-import { t } from '../i18n.js';
-import { action, axis, clock, crop, fill, personName, renameDialog, runEdit } from './person.js';
+// People: two lists with the same identity cards (docs/REDESIGN.md 12.5).
+// * PEOPLE - the sizeable identities as lanes over time (GET people; thumbnails nearest each person's mean appearance),
+//   their status from done.py loaded after the page (GET done), multi-select -> "These are the same person" (identity
+//   same_as requests as one answer, with preview).
+// * UNASSIGNED - everything below the size threshold (GET edit/unassigned: thousands on a long recording, most tiny):
+//   ordered by size, by time or by camera, filtered to a time range or a camera, single-detection fragments hidden by
+//   default (with their count); each fragment a small card that opens in place into the viewer; multi-select ->
+//   "These belong to…" (the person chooser) or "Not a person" (tracklet not_person over the selection), with preview.
+//   The list is windowed: pages are fetched as the end scrolls into view and pages far from the window are replaced
+//   by spacers of their height.
+// The edit bar of both lists is one bar at the bottom; after a commit both lists are read again (kit.onChanged).
+import { api, recordingPath } from '../api.js';
+import {
+  clock, commit, count, ctx, fill, get, h, kbd, loadCatalogue, nameOf, onChanged, preview, results, say, setContext, sum, t,
+  timings, typing, undo,
+} from '../tools/kit.js';
+import { imageCell } from '../tools/detection.js';
+import { chooser, choiceName } from '../tools/chooser.js';
+import { againstView, previewButtons } from '../tools/preview.js';
+import { fragmentCard } from '../tools/identity.js';
 
 const PAGE = 50;
+const FRAG_PAGE = 60;
+let detach = null;
 
 export function progressText(progress) {
   if (!progress) return '';
@@ -18,16 +29,34 @@ export function progressText(progress) {
 }
 
 export async function render(main, context) {
-  const view = { min_clear: null, sort: 'size', q: '', shown: PAGE, selecting: false, selected: new Map() };
-  const root = h('div', { class: 'people-page' });
+  if (detach) detach();
+  setContext({ recording: context.recording, admin: context.dev || (context.user && context.user.role === 'admin'), user: context.user });
+  await loadCatalogue();
+  const params = new URLSearchParams(location.search);
+  const view = { tab: params.get('view') === 'unassigned' ? 'unassigned' : 'people', sort: 'size', shown: PAGE, selected: new Map(),
+    frag: { sort: 'size', camera: '', from: '', to: '', singles: false }, fragSel: new Map(), pending: null };
+  const root = h('div', { class: 'tools people-page' }, h('p', { class: 'muted' }, t('app.loading')));
   main.append(root);
   let data = null;
-  let done = null; // {summary, lanes: {id: {status, estimate, open: {undecided, who, inside, gaps}, whole}}}
-  let doneFailed = false;
+  let done = null;
+  const bar = h('div', { class: 'dock people-dock', hidden: true });
+  const listBox = h('div', {});
 
+  // ---------------------------------------------------------------- the people (lanes)
+  async function loadPeople() {
+    const lanes = [];
+    let page = null;
+    do {
+      const q = new URLSearchParams({ sort: view.sort, offset: String(lanes.length), limit: String(Math.min(200, view.shown - lanes.length)) });
+      page = await api(recordingPath(context.recording, `/people?${q}`));
+      lanes.push(...page.people);
+    } while (lanes.length < view.shown && lanes.length < page.total);
+    data = { ...page, people: lanes };
+    setContext({ hz: data.timeline.hz || 10, seconds: data.timeline.seconds });
+  }
   function statusOf(p) {
-    if (!done) return h('span', { class: 'lane-status muted small-text', 'data-id': String(p.id) }, doneFailed ? '' : t('done.checking'));
-    const lane = done.lanes[String(p.id)] || done.lanes[p.id];
+    if (!done) return h('span', { class: 'lane-status muted small-text', 'data-id': String(p.id) }, t('done.checking'));
+    const lane = done.lanes[String(p.id)];
     if (!lane) return h('span', { class: 'lane-status' });
     const o = lane.open;
     const parts = [];
@@ -38,133 +67,293 @@ export async function render(main, context) {
     return h('span', { class: `lane-status status-${lane.status}` }, h('span', { class: 'badge' }, t(`done.status.${lane.status}`)),
       parts.length ? h('span', { class: 'muted small-text' }, ` ${parts.join(' · ')}`) : null);
   }
-
   async function loadDone() {
-    try {
-      done = await api(recordingPath(context.recording, '/done'), { quiet: true });
-    } catch (_) { doneFailed = true; }
+    try { done = await api(recordingPath(context.recording, '/done'), { quiet: true }); } catch (_) { return; }
     if (!root.isConnected) return;
     for (const node of root.querySelectorAll('.lane-status[data-id]')) {
       const p = data.people.find((x) => String(x.id) === node.dataset.id);
       if (p) node.replaceWith(statusOf(p));
     }
   }
-
-  async function load() {
-    const lanes = [];
-    let page = null;
-    do {
-      const query = new URLSearchParams({ sort: view.sort, offset: String(lanes.length),
-        limit: String(Math.min(200, view.shown - lanes.length)) });
-      if (view.min_clear !== null) query.set('min_clear', String(view.min_clear));
-      if (view.q) query.set('q', view.q);
-      page = await api(recordingPath(context.recording, `/people?${query}`));
-      lanes.push(...page.people);
-    } while (lanes.length < view.shown && lanes.length < page.total);
-    data = { ...page, people: lanes };
-    if (view.min_clear === null) view.min_clear = data.min_clear;
-  }
-
-  async function refresh() {
-    const y = window.scrollY;
-    await load();
-    paint();
-    window.scrollTo(0, y);
-  }
-
-  function lane(p, span) {
-    const href = `/r/${encodeURIComponent(context.recording)}/people/${p.id}`;
+  function lane(p, spanAll) {
     const bars = h('div', { class: 'lane-bars' });
     for (const tr of p.tracks) {
-      const bar = h('span', { class: `bar track-${tr.k % 6}`, title: t('person.track', { k: tr.k, from: clock(tr.t0), to: clock(tr.t1) }) });
-      bar.style.left = `${(100 * tr.t0) / span}%`;
-      bar.style.width = `${Math.max(0.15, (100 * (tr.t1 - tr.t0 + 1)) / span)}%`;
-      bars.append(bar);
+      const b = h('span', { class: `bar track-${tr.k % 6}`, title: t('tools.id.track_title', { k: tr.k, from: clock(tr.t0), to: clock(tr.t1), tracklets: count('tracklets', tr.n_tracklets) }) });
+      b.style.left = `${(100 * tr.t0) / spanAll}%`;
+      b.style.width = `${Math.max(0.15, (100 * (tr.t1 - tr.t0 + 1)) / spanAll)}%`;
+      bars.append(b);
     }
-    const check = view.selecting ? h('input', { type: 'checkbox', checked: view.selected.has(p.id),
-      'aria-label': t('people.select', { name: personName(p) }) }) : null;
-    if (check) {
-      check.addEventListener('change', () => {
-        if (check.checked) view.selected.set(p.id, p);
-        else view.selected.delete(p.id);
-        joinBar();
-      });
-    }
-    return h('li', { class: 'lane' },
-      check,
-      p.reps.length ? h('div', { class: 'lane-thumbs' }, p.reps.map((d) => crop(context.recording, d, 'thumb')))
-        : h('span', { class: 'crop-missing' }, '–'),
-      h('div', { class: 'lane-name' },
-        h('a', { href }, personName(p)),
-        h('button', { type: 'button', class: 'button small', 'aria-label': t('edit.rename_named', { name: personName(p) }),
-          onclick: () => renameDialog(context, p, refresh) }, '✎'),
-        h('span', { class: 'muted small-text' }, t('people.lane_facts', { count: p.n, cameras: p.cameras.length })),
-        statusOf(p)),
+    const check = h('input', { type: 'checkbox', checked: view.selected.has(p.id), 'aria-label': t('people.select', { name: nameOf(p) }),
+      onchange: (e) => { if (e.target.checked) view.selected.set(p.id, p); else view.selected.delete(p.id); view.pending = null; drawBar(); } });
+    return h('li', { class: `lane${view.selected.has(p.id) ? ' on' : ''}` }, check,
+      p.reps.length ? h('div', { class: 'lane-thumbs' }, p.reps.map((d) => imageCell(d, 'small'))) : h('span', { class: 'crop-missing' }, '–'),
+      h('div', { class: 'lane-name' }, h('a', { href: `/r/${encodeURIComponent(context.recording)}/people/${p.id}` }, nameOf(p)),
+        h('span', { class: 'muted small-text' }, t('people.lane_facts', { count: p.n, cameras: p.cameras.length })), statusOf(p)),
       bars);
   }
-
-  const bar = h('div', { class: 'join-bar', hidden: true });
-  function joinBar() {
-    bar.hidden = !view.selecting;
-    const picked = [...view.selected.values()];
-    fill(bar, 
-      h('span', {}, t('people.selected', { count: picked.length })),
-      h('button', { type: 'button', class: 'button primary', disabled: picked.length < 2, onclick: async () => {
-        const [first, ...rest] = picked;
-        await runEdit(context, 'say-same', { a: first.reps.slice(0, 1), b: rest.map((p) => p.reps[0]) }, async () => {
-          view.selected.clear();
-          view.selecting = false;
-          await refresh();
-        });
-      } }, t('people.same')),
-      h('button', { type: 'button', class: 'button', onclick: () => { view.selecting = false; view.selected.clear(); paint(); } }, t('undo.cancel')));
+  function axisRow(spanAll) {
+    const seconds = spanAll / ctx.hz;
+    const step = [60, 120, 300, 600, 900, 1800, 3600].find((s) => seconds / s <= 8) || 3600;
+    const row = h('div', { class: 'axis' });
+    for (let s = 0; s <= seconds; s += step) { const x = h('span', { class: 'tick' }, clock(s * ctx.hz)); x.style.left = `${(100 * s * ctx.hz) / spanAll}%`; row.append(x); }
+    return h('div', { class: 'tl-row' }, h('span', { class: 'tl-label' }), row);
+  }
+  function drawPeople() {
+    const spanAll = Math.max(1, data.timeline.instants);
+    const sort = h('select', { 'aria-label': t('people.sort') }, ['size', 'time', 'id'].map((s) => h('option', { value: s, selected: s === view.sort }, t(`people.sort.${s}`))));
+    sort.addEventListener('change', async () => { view.sort = sort.value; await loadPeople(); drawPeople(); });
+    fill(listBox,
+      h('div', { class: 'controls' }, h('label', { class: 'field inline' }, h('span', {}, t('people.sort')), sort),
+        h('span', { class: 'muted small-text' }, t('tools.people.select_how'))),
+      h('div', { class: 'lanes-head' }, axisRow(spanAll)),
+      data.people.length ? h('ul', { class: 'lanes' }, data.people.map((p) => lane(p, spanAll))) : h('p', {}, t('people.none')),
+      data.total > data.people.length ? h('button', { type: 'button', class: 'button', onclick: async () => { view.shown += PAGE; await loadPeople(); drawPeople(); } },
+        t('people.more', { count: data.total - data.people.length })) : null);
   }
 
-  function controls() {
-    const min = h('input', { type: 'number', min: '0', step: '10', value: String(view.min_clear), class: 'narrow' });
-    min.addEventListener('change', async () => { view.min_clear = Math.max(0, Number(min.value) || 0); view.shown = PAGE; await refresh(); });
-    const sort = h('select', {}, ['size', 'time', 'id'].map((s) => h('option', { value: s, selected: s === view.sort }, t(`people.sort.${s}`))));
-    sort.addEventListener('change', async () => { view.sort = sort.value; await refresh(); });
-    const search = h('input', { type: 'search', value: view.q, placeholder: t('people.search') });
-    let timer = null;
-    search.addEventListener('input', () => {
-      clearTimeout(timer);
-      timer = setTimeout(async () => { view.q = search.value.trim(); await refresh(); document.querySelector('.people-page input[type=search]')?.focus(); }, 300);
+  // ---------------------------------------------------------------- the unassigned fragments (windowed)
+  const frag = { pages: [], total: 0, hidden: 0, cameras: [], loading: false, box: h('div', { class: 'frag-pages' }), sentinel: h('div', { class: 'frag-sentinel' }), measured: {} };
+  function fragQuery(offset) {
+    const f = view.frag;
+    const q = new URLSearchParams({ sort: f.sort, offset: String(offset), limit: String(FRAG_PAGE) });
+    if (f.camera) q.set('camera', f.camera);
+    const t0 = parseClock(f.from);
+    const t1 = parseClock(f.to);
+    if (t0 !== null && t1 !== null) { q.set('t0', String(t0)); q.set('t1', String(t1)); }
+    if (f.singles) q.set('singles', 'true');
+    return q;
+  }
+  function parseClock(text) {
+    const m = /^\s*(\d+)(?::(\d{1,2}))?\s*$/.exec(text || '');
+    if (!m) return null;
+    return (m[2] === undefined ? Number(m[1]) * 60 : Number(m[1]) * 60 + Number(m[2])) * ctx.hz;
+  }
+  async function loadFragPage() {
+    if (frag.loading) return;
+    const offset = frag.pages.reduce((a, p) => a + p.items.length, 0);
+    if (frag.pages.length && offset >= frag.total) return;
+    frag.loading = true;
+    const startedAt = performance.now();
+    let got;
+    try { got = await get(`/edit/unassigned?${fragQuery(offset)}`, { quiet: true }); } catch (_) { frag.loading = false; return; }
+    timings.push({ what: 'unassigned page', ms: Math.round(performance.now() - startedAt) });
+    frag.loading = false;
+    frag.total = got.total;
+    frag.hidden = got.singles_hidden;
+    frag.cameras = got.cameras;
+    const page = { items: got.people, el: null, spacer: null };
+    frag.pages.push(page);
+    drawFragHead();
+    page.el = h('div', { class: 'frag-page' }, got.people.map((f) => card(f)));
+    frag.box.append(page.el);
+    recycle();
+    // keep loading while the end is in view
+    requestAnimationFrame(() => { if (frag.sentinel.getBoundingClientRect().top < innerHeight + 400) loadFragPage(); });
+  }
+  function card(f) {
+    return fragmentCard(f, { selectable: true, selected: view.fragSel.has(f.identity),
+      onToggle: (x, on) => { if (on) view.fragSel.set(x.identity, x); else view.fragSel.delete(x.identity); view.pending = null; root.querySelector(`.frag-card[data-identity="${x.identity}"]`)?.classList.toggle('on', on); drawBar(); } });
+  }
+  // pages more than two windows away become spacers of their height (and come back when they near the window)
+  function recycle() {
+    for (const p of frag.pages) {
+      const node = p.el || p.spacer;
+      if (!node || !node.isConnected) continue;
+      const r = node.getBoundingClientRect();
+      const far = r.bottom < -2 * innerHeight || r.top > 3 * innerHeight;
+      if (far && p.el) {
+        p.spacer = h('div', { class: 'frag-spacer' });
+        p.spacer.style.height = `${r.height}px`;
+        p.el.replaceWith(p.spacer);
+        p.el = null;
+      } else if (!far && !p.el && p.spacer) {
+        p.el = h('div', { class: 'frag-page' }, p.items.map((f) => card(f)));
+        p.spacer.replaceWith(p.el);
+        p.spacer = null;
+      }
+    }
+  }
+  let ticking = false;
+  function onScroll() {
+    if (view.tab !== 'unassigned' || ticking) return;
+    ticking = true;
+    requestAnimationFrame(() => {
+      ticking = false;
+      recycle();
+      if (frag.sentinel.getBoundingClientRect().top < innerHeight + 600) loadFragPage();
     });
-    return h('div', { class: 'controls' },
-      h('label', { class: 'field inline' }, h('span', {}, t('people.min_clear')), min),
-      h('label', { class: 'field inline' }, h('span', {}, t('people.sort')), sort),
-      h('label', { class: 'field inline' }, h('span', {}, t('people.search')), search),
-      action('🔗', t(view.selecting ? 'people.selecting' : 'people.select_mode'), null, () => {
-        view.selecting = !view.selecting;
-        view.selected.clear();
-        paint();
-      }, { 'aria-pressed': String(view.selecting) }));
+  }
+  const fragHead = h('div', { class: 'frag-head-bar' });
+  function drawFragHead() {
+    const f = view.frag;
+    const sort = h('select', { 'aria-label': t('people.sort') }, ['size', 'time', 'camera'].map((s) => h('option', { value: s, selected: s === f.sort }, t(`tools.frag.sort.${s}`))));
+    sort.addEventListener('change', () => { f.sort = sort.value; resetFrag(); });
+    const cam = h('select', { 'aria-label': t('tools.frag.camera') }, h('option', { value: '' }, t('tools.frag.any_camera')),
+      frag.cameras.map((c) => h('option', { value: c, selected: c === f.camera }, c)));
+    cam.addEventListener('change', () => { f.camera = cam.value; resetFrag(); });
+    const from = h('input', { type: 'text', class: 'narrow', value: f.from, placeholder: '0:00', 'aria-label': t('tools.frag.from') });
+    const to = h('input', { type: 'text', class: 'narrow', value: f.to, placeholder: clock(Math.round(ctx.seconds * ctx.hz)), 'aria-label': t('tools.frag.to') });
+    const apply = () => { f.from = from.value; f.to = to.value; resetFrag(); };
+    for (const x of [from, to]) x.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); apply(); } });
+    const singles = h('input', { type: 'checkbox', checked: f.singles, onchange: (e) => { f.singles = e.target.checked; resetFrag(); } });
+    fill(fragHead,
+      h('div', { class: 'controls' },
+        h('label', { class: 'field inline' }, h('span', {}, t('people.sort')), sort),
+        h('label', { class: 'field inline' }, h('span', {}, t('tools.frag.camera')), cam),
+        h('label', { class: 'field inline' }, h('span', {}, t('tools.frag.from')), from),
+        h('label', { class: 'field inline' }, h('span', {}, t('tools.frag.to')), to),
+        h('button', { type: 'button', class: 'button small', onclick: apply }, t('tools.frag.apply')),
+        h('label', { class: 'inline-check' }, singles, ' ', t('tools.frag.singles', { count: frag.hidden }))),
+      h('p', { class: 'muted small-text' }, t('tools.frag.total', { count: frag.total }), ' ', t('tools.frag.how')));
+  }
+  function resetFrag() {
+    frag.pages = [];
+    frag.total = 0;
+    frag.box.replaceChildren();
+    loadFragPage();
+  }
+  function drawUnassigned() {
+    fill(listBox, fragHead, frag.box, frag.sentinel);
+    if (!frag.pages.length) { drawFragHead(); loadFragPage(); }
   }
 
+  // ---------------------------------------------------------------- the edit bar of the lists
+  function drawBar() {
+    const people = view.tab === 'people';
+    const sel = people ? [...view.selected.values()] : [...view.fragSel.values()];
+    bar.hidden = !sel.length;
+    if (!sel.length) { fill(bar); return; }
+    const p = view.pending;
+    const dets = sum(sel, (x) => x.n);
+    const acts = people
+      ? [h('button', { type: 'button', class: 'button', 'aria-pressed': String(Boolean(p)), disabled: sel.length < 2, onclick: () => { view.pending = { action: 'same', memo: {} }; drawBar(); } }, kbd('1'), t('people.same'))]
+      : [h('button', { type: 'button', class: 'button', 'aria-pressed': String(Boolean(p && p.action === 'belongs')), onclick: () => { view.pending = { action: 'belongs', memo: {}, choice: null }; drawBar(); } }, kbd('1'), t('tools.frag.belong')),
+        h('button', { type: 'button', class: 'button', 'aria-pressed': String(Boolean(p && p.action === 'not_person')), onclick: () => { view.pending = { action: 'not_person', memo: {} }; drawBar(); } }, kbd('2'), t('edit.tracklet.not_person'))];
+    fill(bar, h('div', { class: 'dock-top' },
+      h('span', { class: 'sel-text' }, people ? t('tools.people.selected', { count: sel.length }) : t('tools.frag.selected', { count: sel.length, dets: count('dets', dets) })),
+      h('button', { type: 'button', class: 'linkish clear-sel', 'aria-label': t('tools.sel.clear'), onclick: clearSel }, '✕', kbd('Esc')),
+      h('div', { class: 'acts' }, acts)),
+    p ? pendingBody(p, sel, people) : null);
+  }
+  function clearSel() {
+    view.selected.clear(); view.fragSel.clear(); view.pending = null;
+    for (const c of root.querySelectorAll('.frag-card.on, .lane.on')) c.classList.remove('on');
+    for (const c of root.querySelectorAll('.frag-card input[type=checkbox], .lane > input[type=checkbox]')) c.checked = false;
+    drawBar();
+  }
+  const fragSeen = (f) => f.tracklets.filter((x) => x.det !== null).map((x) => x.det);
+  function requestFor(p, sel, people) {
+    if (people) {
+      const [first, ...rest] = sel;
+      return { requests: rest.map((x) => ({ level: 'identity', action: 'same_as', targets: [first.id], seen: first.reps.slice(0, 3),
+        other: { identity: x.id, tracklets: null, seen: x.reps.slice(0, 3) } })) };
+    }
+    if (p.action === 'not_person') {
+      const tls = sel.flatMap((f) => f.tracklets.filter((x) => x.det !== null));
+      return { level: 'tracklet', action: 'not_person', targets: tls.map((x) => x.id), seen: Object.fromEntries(tls.map((x) => [x.id, [x.det]])) };
+    }
+    const c = p.choice;
+    if (!c || c.kind === 'unknown') return null;
+    if (c.kind === 'new') {
+      if (sel.length < 2) return null;
+      const [first, ...rest] = sel;
+      return { requests: rest.map((f) => ({ level: 'identity', action: 'same_as', targets: [f.identity], seen: fragSeen(f),
+        other: { identity: first.identity, tracklets: null, seen: fragSeen(first) } })) };
+    }
+    return { requests: sel.map((f) => ({ level: 'identity', action: 'same_as', targets: [f.identity], seen: fragSeen(f),
+      other: { identity: c.identity, tracklets: null, seen: (c.thumbs || []).slice(0, 3) } })) };
+  }
+  function pendingBody(p, sel, people) {
+    const wrap = h('div', { class: 'pending' });
+    if (!people && p.action === 'not_person' && sel.some((f) => !f.all_shown)) {
+      wrap.append(h('p', { class: 'warn' }, t('tools.frag.open_first')));
+      return wrap;
+    }
+    if (!people && p.action === 'belongs' && (!p.choice || p.open)) {
+      const t0 = Math.min(...sel.map((f) => f.t0).filter((x) => x >= 0));
+      const t1 = Math.max(...sel.map((f) => f.t1));
+      const ch = chooser({ title: t('tools.frag.belong_who', { count: sel.length }), noUnknown: true, noNew: sel.length < 2,
+        about: { tracklets: sel.flatMap((f) => f.tracklets.map((x) => x.id)).slice(0, 300), t0, t1, exclude: sel.map((f) => f.identity) },
+        picked: p.choice, onPick: (c) => { p.choice = c; p.open = false; p.server = undefined; drawBar(); }, onCancel: () => { view.pending = null; drawBar(); } });
+      wrap.append(ch);
+      setTimeout(() => ch.focusFirst(), 0);
+      return wrap;
+    }
+    if (!people && p.action === 'belongs') wrap.append(h('div', { class: 'group-line' }, h('strong', {}, '→ ', choiceName(p.choice)), ' ',
+      h('button', { type: 'button', class: 'linkish', onclick: () => { p.open = true; drawBar(); } }, t('tools.change'))));
+    const slot = h('div', { class: 'pv-slot' }, h('div', { class: 'pv' }, h('p', { class: 'muted' }, t('tools.thinking'))));
+    wrap.append(slot);
+    const body = requestFor(p, sel, people);
+    (async () => {
+      if (!body) return;
+      if (p.server === undefined) {
+        p.server = null;
+        const startedAt = performance.now();
+        p.server = await preview({ ...body, accept: false, give_way: [...(p.memo.picks || [])] });
+        p.ms = Math.round(performance.now() - startedAt);
+      }
+      if (view.pending !== p || !p.server) return;
+      const got = p.server;
+      const box = h('div', { class: 'pv', 'aria-live': 'polite' });
+      if (got.error) { box.append(h('p', { class: 'error' }, t(got.error.code, got.error.values))); slot.replaceChildren(box); return; }
+      const v = againstView(got.preview, p.memo, { onChange: () => { p.server = undefined; drawBar(); } });
+      box.append(h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText,
+        onCommit: async () => {
+          const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay });
+          if (!reply) return;
+          if (reply.refused) { p.server = { preview: reply.refused }; drawBar(); return; }
+          clearSel();
+        },
+        onCancel: () => { view.pending = null; drawBar(); } }));
+      slot.replaceChildren(box);
+    })();
+    return wrap;
+  }
+
+  // ---------------------------------------------------------------- the page
+  function tabs() {
+    const tab = (name, label) => h('button', { type: 'button', role: 'tab', class: `tab-btn${view.tab === name ? ' on' : ''}`, 'aria-selected': String(view.tab === name),
+      onclick: () => { view.tab = name; view.pending = null; history.replaceState(null, '', name === 'unassigned' ? '?view=unassigned' : location.pathname); paint(); } }, label);
+    return h('div', { class: 'list-tabs', role: 'tablist' },
+      tab('people', t('tools.people.tab_people', { count: data.total })),
+      tab('unassigned', t('tools.people.tab_unassigned', { count: data.hidden })));
+  }
   function paint() {
-    const span = Math.max(1, data.timeline.instants);
     const pr = data.progress;
-    fill(root, 
-      h('h1', {}, t('nav.people')),
-      h('p', {}, progressText(pr), ' ', pr.conflicts ? h('strong', {}, t('progress.conflicts', { count: pr.conflicts })) : null),
-      h('p', { class: 'muted' }, t('people.totals', { count: data.detections, length: clock(data.timeline.instants, data.timeline.hz) }),
-        ' ', t('people.hidden', { count: data.hidden, min: data.min_clear })),
-      controls(),
-      view.selecting ? h('p', {}, t('people.select_how')) : null,
-      h('div', { class: 'lanes-head' }, axis(span, data.timeline.hz)),
-      data.people.length ? h('ul', { class: 'lanes' }, data.people.map((p) => lane(p, span))) : h('p', {}, t('people.none')),
-      data.total > data.people.length
-        ? h('button', { type: 'button', class: 'button', onclick: async () => { view.shown += PAGE; await refresh(); } },
-          t('people.more', { count: data.total - data.people.length }))
-        : null,
-      bar);
-    joinBar();
+    fill(root, h('h1', {}, t('nav.people')),
+      h('p', {}, progressText(pr)),
+      h('p', { class: 'muted' }, t('people.totals', { count: data.detections, length: clock(data.timeline.instants) })),
+      tabs(), listBox, bar);
+    if (view.tab === 'people') drawPeople(); else drawUnassigned();
+    drawBar();
   }
 
-  // Thumbnails load lazily, one request each: they are frames far apart in time, so a batched decode (POST /crops,
-  // used for strips) would only queue their seeks one after the other.
-  await load();
+  const started = performance.now();
+  await loadPeople();
   paint();
-  loadDone(); // after the page, never blocking it
+  window.__de2 = { timings, firstPaintMs: Math.round(performance.now() - started), frag };
+  loadDone();
+  const off = onChanged(async () => {
+    await loadPeople();
+    if (view.tab === 'people') drawPeople();
+    else resetFrag();
+    loadDone();
+  });
+  function onKey(e) {
+    if (!root.isConnected) { detach && detach(); return; }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key || '').toLowerCase() === 'z') { if (!typing(e.target)) { e.preventDefault(); undo(); } return; }
+    if (e.ctrlKey || e.metaKey || e.altKey || typing(e.target) || document.querySelector('dialog[open]')) return;
+    if (e.target.closest && e.target.closest('.chooser')) return;
+    if (e.key === 'Escape' && (view.pending || view.selected.size || view.fragSel.size)) { e.preventDefault(); if (view.pending) { view.pending = null; drawBar(); } else clearSel(); return; }
+    if (e.key === 'z' || e.key === 'Z') { e.preventDefault(); undo(); return; }
+    if (e.key === 'Enter' && !(e.target.closest && e.target.closest('button, a'))) {
+      const go = bar.querySelector('.pv-commit:not([disabled])');
+      if (go) { e.preventDefault(); go.click(); }
+      return;
+    }
+    if (/^[12]$/.test(e.key)) { const b = bar.querySelectorAll('.acts .button')[Number(e.key) - 1]; if (b && !b.disabled) { e.preventDefault(); b.click(); } }
+  }
+  document.addEventListener('keydown', onKey);
+  window.addEventListener('scroll', onScroll, { passive: true });
+  detach = () => { document.removeEventListener('keydown', onKey); window.removeEventListener('scroll', onScroll); off(); results.hide(); detach = null; };
 }

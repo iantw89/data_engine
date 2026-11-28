@@ -1,0 +1,327 @@
+"""The Person and People pages' server side (docs/REDESIGN.md 12.5): the reads of de2.looks over HTTP (thumbnails by
+medoid, agreement, suggestions, the chooser's pool, gap candidates, the unassigned listing, split parts, a track at an
+instant), the painted split and the track split as one answer with undo, the verdict badge sequences the owner found
+broken in the mock-up (the badge always reflects the server), and what a labeler may fetch. Throwaway accounts in a
+temporary data root."""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from de2 import config, edits, looks, suspects
+from de2.state import NOT_OBJECT, UNUSABLE, State
+from de2.web.app import STATIC, create_app
+from de2.web.auth import Book
+from synthetic import make_tiny, state_hash
+
+PASSWORD = "correct horse battery"
+POST = {"X-Requested-With": "de2"}
+CATALOG = json.loads((STATIC / "i18n.json").read_text(encoding="utf-8"))
+# person X = tracklets 0, 1, 2 (three cameras, t 0..29, machine links); 3 = X later in camera 0 (t 40..49, linked);
+# 4 = a fragment in camera 1 during X's gap (t 32..37); 5 = a one-detection fragment; 6 = someone else at t 0..29
+SPANS = [(0, 0, 29), (1, 0, 29), (2, 0, 29), (0, 40, 49), (1, 32, 37), (2, 60, 60), (3, 0, 29)]
+EDGES = [(0, 1, 0.9), (1, 2, 0.9), (2, 3, 0.9)]
+
+
+def known(code: str) -> bool:
+    return code in CATALOG or f"{code}.other" in CATALOG
+
+
+@pytest.fixture(autouse=True)
+def _inline(monkeypatch):
+    monkeypatch.setattr(edits.FollowUps, "background", False)
+    monkeypatch.setattr(config, "PEOPLE_MIN_CLEAR", 40)  # X is a person, the rest are fragments
+
+
+@pytest.fixture()
+def rec(tmp_path: Path):
+    data = tmp_path / "data"
+    data.mkdir()
+    with Book(data) as book:
+        book.add_user("boss", PASSWORD, "admin")
+        book.add_user("ana", PASSWORD, "labeler", language="es")
+        book.assign("tiny", "ana", by="boss")
+    st, d = make_tiny(data, SPANS, edges=EDGES, name="tiny")
+    return data, st, d
+
+
+def client(data: Path, who: str = "boss") -> TestClient:
+    c = TestClient(create_app(data), follow_redirects=False)
+    assert c.post("/api/login", json={"name": who, "password": PASSWORD}, headers=POST).status_code == 200
+    return c
+
+
+def call(c, route, body, status=200):
+    r = c.post(f"/api/r/tiny/{route}", json=body, headers=POST)
+    assert r.status_code == status, (route, r.status_code, r.text)
+    out = r.json()
+    if status != 200:
+        assert known(out["code"]), out
+    return out
+
+
+def read(c, route, status=200):
+    r = c.get(f"/api/r/tiny/{route}")
+    assert r.status_code == status, (route, r.status_code, r.text)
+    return r.json()
+
+
+def no_internals(payload) -> None:
+    text = json.dumps(payload)
+    assert '"score"' not in text and '"details"' not in text and '"dist"' not in text and '"fit"' not in text, text[:400]
+    assert not re.search(r"[A-Za-z]:\\\\|/home/|/Users/|\.npz|\.sqlite", text), text[:400]
+
+
+def fake_vectors(monkeypatch, st, outlier: int | None = None, groups: dict | None = None):
+    """Unit vectors for every detection: one direction per tracklet group (default: by identity), plus noise; the
+    detection `outlier` points far away. Installed as the appearance vectors (suspects._vecs)."""
+    rng = np.random.default_rng(0)
+    n = st.n_det
+    base = {}
+    vec = np.zeros((n, 8), np.float32)
+    for d in range(n):
+        t = int(st.tracklet_of[d])
+        key = (groups or {}).get(t, st.identity_of(t) if t >= 0 else -1)
+        if key not in base:
+            base[key] = rng.normal(size=8)
+        vec[d] = base[key] + 0.05 * rng.normal(size=8)
+    if outlier is not None:
+        vec[outlier] = -base[(groups or {}).get(int(st.tracklet_of[outlier]), st.identity_of(int(st.tracklet_of[outlier])))]
+    vec /= np.linalg.norm(vec, axis=1, keepdims=True)
+    monkeypatch.setattr(suspects, "_vecs", lambda s: (np.arange(n, dtype=np.int64), vec, None))
+    looks._caches.pop(st, None)
+    return vec
+
+
+# --------------------------------------------------------------------------- the verdict badge (owner's bug)
+def badge(c, det):
+    return read(c, f"edit/verdicts?dets={det}")["verdicts"][str(det)]
+
+
+def verdict(c, det, v):
+    return call(c, "edit/commit", {"level": "detection", "action": v, "targets": [det]})
+
+
+def test_verdict_then_undo_clears_the_badge_and_the_x_is_a_no_op(rec):
+    data, st, d = rec
+    c = client(data)
+    det = d[0][5]
+    flags0 = st.flags.copy()
+    out = verdict(c, det, "not_object")
+    assert badge(c, det) == "not_object" and st.flags[det] & NOT_OBJECT
+    call(c, "edit/undo", {"answer": out["answer"]})
+    assert badge(c, det) is None                       # the badge is drawn from this: it is gone after Z
+    assert np.array_equal(st.flags, flags0)
+    again = verdict(c, det, "fine")                    # the x on a badge that is no longer there: nothing changes
+    assert again["notes"] and again["notes"][0]["code"] == "edit.note.no_change"
+    assert badge(c, det) is None and np.array_equal(st.flags, flags0)
+    st.verify()
+
+
+def test_verdict_then_x_and_verdict_then_other_then_fine_end_the_same(rec):
+    data, st, d = rec
+    c = client(data)
+    flags0 = st.flags.copy()
+    det = d[1][3]
+    verdict(c, det, "not_object")
+    verdict(c, det, "fine")                            # the badge's x = Fine
+    assert badge(c, det) is None and np.array_equal(st.flags, flags0)
+    verdict(c, det, "mixed")
+    verdict(c, det, "unusable")                        # the latest verdict wins
+    assert badge(c, det) == "unusable" and st.flags[det] & UNUSABLE and not st.flags[det] & 2
+    verdict(c, det, "fine")
+    assert badge(c, det) is None and np.array_equal(st.flags, flags0)
+    st.verify()
+
+
+# --------------------------------------------------------------------------- reads
+def test_thumbnails_are_medoids_never_an_outlier_and_follow_membership(rec, monkeypatch):
+    data, st, d = rec
+    x = st.identity_of(0)
+    out_det = d[0][14]
+    fake_vectors(monkeypatch, st, outlier=out_det)
+    got = looks.thumbs(st, x, 6)
+    assert got and out_det not in got
+    cams = {int(st.det["cam"][g]) for g in got}
+    assert len(cams) >= 3                              # per camera
+    assert got == sorted(got, key=lambda g: st.det["t"][g])  # spread over time, in time order
+    c = client(data, "ana")
+    b = read(c, f"edit/thumbs?identities={x},999999&k=3")["people"]
+    assert b[str(x)]["thumbs"] == got[:3] and b["999999"] is None
+    no_internals(b)
+    # membership changes: the cache follows (tracklet 0 leaves X)
+    call(client(data), "edit/commit", {"level": "tracklet", "action": "not_this", "targets": [0], "seen": {"0": [d[0][3]]},
+                                        "identity": x, "rest": [d[1][3], d[2][3]]})
+    x2 = st.identity_of(1)
+    assert not set(looks.thumbs(st, x2, 6)) & set(d[0])
+
+
+def test_thumbnails_without_vectors_are_clear_views_spread_over_time(rec):
+    data, st, d = rec
+    got = looks.thumbs(st, st.identity_of(0), 3)
+    assert len(got) == 3 and all(st.tracklet_of[g] in st.tracklets_of(st.identity_of(0)) for g in got)
+
+
+def test_agreement_names_the_tracklet_that_looks_least_like_the_person(rec, monkeypatch):
+    data, st, d = rec
+    x = st.identity_of(0)
+    fake_vectors(monkeypatch, st, groups={2: "odd"})  # tracklet 2 looks like someone else
+    c = client(data, "ana")
+    got = read(c, f"edit/agreement?identity={x}")
+    assert [i["tracklet"] for i in got["look_first"]] == [2]
+    assert all(known(r["code"]) for i in got["look_first"] for r in i["reasons"])
+    no_internals(got)
+    admin = read(client(data), f"edit/agreement?identity={x}")
+    assert "details" in admin
+
+
+def test_suggest_people_and_the_chooser_pool(rec, monkeypatch):
+    data, st, d = rec
+    fake_vectors(monkeypatch, st, groups={4: st.identity_of(0)})  # the fragment looks like X
+    c = client(data, "ana")
+    got = read(c, "edit/suggest?tracklets=4")["suggested"]
+    assert got and got[0]["identity"] == st.identity_of(0) and known(got[0]["why"]["code"])
+    no_internals(got)
+    pool = read(c, "edit/people?limit=5")
+    assert pool["total"] >= 1 and all(p["n_clear"] >= 40 for p in pool["people"])
+    found = read(c, f"edit/people?q=%23{st.identity_of(5)}")  # a search looks at every identity
+    assert [p["identity"] for p in found["people"]] == [st.identity_of(5)]
+    timed = read(c, "edit/people?t0=55&t1=70")
+    assert all(p["t0"] <= 70 and p["t1"] >= 55 for p in timed["people"])
+    cam = read(c, "edit/people?camera=cam3")
+    assert all("cam3" in p["cameras"] for p in cam["people"])
+
+
+def test_gap_candidates_rank_what_fits_and_leave_out_what_cannot_be_this_person(rec, monkeypatch):
+    data, st, d = rec
+    x = st.identity_of(0)
+    fake_vectors(monkeypatch, st, groups={4: x})
+    c = client(data, "ana")
+    got = read(c, f"edit/gap?identity={x}&t0=30&t1=40")
+    ids = [f["identity"] for f in got["candidates"]]
+    assert ids[0] == st.identity_of(4)
+    assert all(known(r["code"]) for f in got["candidates"] for r in f["reasons"])
+    no_internals(got)
+    # "Not the same" records it: then it is never a candidate again
+    f = got["candidates"][0]
+    call(c, "edit/commit", {"level": "identity", "action": "apart", "targets": [f["identity"]],
+                            "seen": [f["tracklets"][0]["det"]], "other": {"identity": x, "seen": [d[1][2]]}})
+    assert st.identity_of(4) not in [g["identity"] for g in read(c, f"edit/gap?identity={x}&t0=30&t1=40")["candidates"]]
+
+
+def test_unassigned_listing_filters_sorts_pages_and_hides_single_images(rec):
+    data, st, d = rec
+    c = client(data, "ana")
+    got = read(c, "edit/unassigned")
+    small = {st.identity_of(t) for t in (4, 5, 6)}
+    ids = [f["identity"] for f in got["people"]]
+    assert set(ids) == small - {st.identity_of(5)} and got["singles_hidden"] == 1
+    assert ids == sorted(ids, key=lambda i: -st.identity_summary(i)["n"])
+    assert set(f["identity"] for f in read(c, "edit/unassigned?singles=true")["people"]) == small
+    assert [f["identity"] for f in read(c, "edit/unassigned?camera=cam3")["people"]] == [st.identity_of(6)]
+    assert [f["identity"] for f in read(c, "edit/unassigned?t0=31&t1=38")["people"]] == [st.identity_of(4)]
+    page = read(c, "edit/unassigned?limit=1&offset=1&sort=time")
+    assert page["total"] == 2 and len(page["people"]) == 1
+    f = got["people"][0]
+    assert f["tracklets"] and all(x["det"] is not None for x in f["tracklets"]) and f["all_shown"]
+    no_internals(got)
+
+
+def test_strip_step_split_parts_and_track_instant(rec, monkeypatch):
+    data, st, d = rec
+    c = client(data, "ana")
+    s = read(c, "edit/strip?tracklet=0&lo=5&hi=15&n=4")
+    assert [x["i"] for x in s["dets"]] == [5, 8, 12, 15]
+    assert read(c, f"edit/step?det={d[0][3]}&by=2")["det"] == d[0][5]
+    fake_vectors(monkeypatch, st, groups={0: "x"})
+    parts = read(c, f"edit/split-parts?tracklet=0&at={d[0][10]},{d[0][20]}")
+    assert [p["n"] for p in parts["parts"]] == [10, 10, 10]
+    assert len({p["label"] for p in parts["parts"]}) == 1  # they look alike: one label suggested
+    assert parts["labels"][0]["suggestion"]["kind"] == "stays"
+    no_internals(parts)
+    inst = read(c, "edit/track-instant?tracklets=0,1,2&t=15")
+    assert sorted(inst["cuts"]) == sorted([d[0][15], d[1][15], d[2][15]])
+    assert {x["camera"] for x in inst["lanes"]} == {"cam0", "cam1", "cam2"}
+
+
+# --------------------------------------------------------------------------- the new answers
+def test_painted_split_is_one_answer_and_undo_restores_everything(rec):
+    data, st, d = rec
+    c = client(data)
+    x = st.identity_of(0)
+    h0 = state_hash(st)
+    body = {"level": "tracklet", "action": "split", "targets": [0], "seen": {"0": [d[0][0], d[0][10], d[0][20]]},
+            "identity": x, "rest": [d[1][0], d[2][0]], "at": [d[0][10], d[0][20]],
+            "parts": [{"paint": "A", "seen": [d[0][0]]}, {"paint": "B", "seen": [d[0][10]]}, {"paint": "A", "seen": [d[0][20]]}],
+            "paints": {"A": {"kind": "stays"}, "B": {"kind": "person", "identity": st.identity_of(6), "seen": [d[6][0]]}}}
+    p = call(c, "edit/preview", body)
+    assert p["sentence"]["code"] == "edit.effect.split_painted" and state_hash(st) == h0
+    out = call(c, "edit/commit", body)
+    assert out["answer"] and len({r["answer"] for r in st.log(limit=20) if r["answer"]} & {out["answer"]}) == 1
+    assert st.identity_of(st.tracklet_of[d[0][15]]) == st.identity_of(6)            # B went to that person
+    assert st.identity_of(st.tracklet_of[d[0][25]]) == st.identity_of(1)            # both A parts stayed
+    assert st.identity_of(st.tracklet_of[d[0][5]]) == st.identity_of(1)
+    st.verify()
+    call(c, "edit/undo", {"answer": out["answer"]})
+    assert state_hash(st) == h0
+    # a part painted "unusable": that verdict on every detection of the part, in the same answer
+    body["paints"]["B"] = {"kind": "unusable"}
+    out = call(c, "edit/commit", body)
+    assert all(st.flags[x_] & UNUSABLE for x_ in d[0][10:20]) and not st.flags[d[0][9]] & UNUSABLE
+    call(c, "edit/undo", {"answer": out["answer"]})
+    assert state_hash(st) == h0
+    # no mark painted differently: the whole tracklet painted "stays" = one person all the way
+    one = {**body, "at": [], "parts": [{"paint": "A", "seen": [d[0][0]]}], "paints": {"A": {"kind": "stays"}}}
+    out = call(c, "edit/commit", one)
+    assert out["result"]["code"] == "edit.result.split_painted"
+    st.verify()
+
+
+def test_track_split_at_a_moment_is_one_answer_and_undo_restores_it(rec):
+    data, st, d = rec
+    c = client(data)
+    x = st.identity_of(0)
+    h0 = state_hash(st)
+    targets = [0, 1, 2]
+    inst = read(c, "edit/track-instant?tracklets=0,1,2&t=15")
+    body = {"level": "tracklet", "action": "split_track", "targets": targets, "identity": x, "at_t": 15,
+            "at": inst["cuts"], "seen": {str(t): [d[t][2], d[t][25]] for t in targets}, "rest": [d[3][2]]}
+    p = call(c, "edit/preview", body)
+    assert p["sentence"]["code"] == "edit.effect.split_track" and state_hash(st) == h0
+    out = call(c, "edit/commit", body)
+    before = {st.identity_of(st.tracklet_of[d[t][2]]) for t in targets}
+    after = {st.identity_of(st.tracklet_of[d[t][25]]) for t in targets}
+    assert len(before) == 1 and len(after) == 1 and before != after                 # cut in every camera at once
+    # the rest of the person on screen is not the later part (its only link was to the later part: now alone)
+    assert st.identity_of(st.tracklet_of[d[3][2]]) not in after
+    st.verify()
+    call(c, "edit/undo", {"answer": out["answer"]})
+    assert state_hash(st) == h0
+    # a stale page: the cuts it showed are not the server's
+    bad = call(c, "edit/preview", {**body, "at": [d[0][3]]}, status=409)
+    assert bad["code"] == "edit.stale"
+    # the later part given to a person, in the same answer
+    out = call(c, "edit/commit", {**body, "other": {"identity": st.identity_of(6), "seen": [d[6][1]]}})
+    assert st.identity_of(st.tracklet_of[d[1][25]]) == st.identity_of(st.tracklet_of[d[6][1]])
+    assert out["result"]["code"] == "edit.result.split_track_to"
+    st.verify()
+
+
+# --------------------------------------------------------------------------- access
+def test_a_labeler_reaches_every_page_read_and_sees_no_internals(rec, monkeypatch):
+    data, st, d = rec
+    fake_vectors(monkeypatch, st)
+    ana = client(data, "ana")
+    x = st.identity_of(0)
+    for route in (f"edit/verdicts?dets={d[0][0]}", f"edit/step?det={d[0][0]}&by=1", "edit/strip?tracklet=0",
+                  f"edit/thumbs?identities={x}", f"edit/agreement?identity={x}", "edit/suggest?tracklets=4",
+                  "edit/people", f"edit/gap?identity={x}&t0=30&t1=40", "edit/unassigned",
+                  f"edit/split-parts?tracklet=0&at={d[0][10]}", "edit/track-instant?tracklets=0,1&t=10"):
+        no_internals(read(ana, route))
+    other = TestClient(create_app(data), follow_redirects=False)
+    assert other.get("/api/r/tiny/edit/unassigned").status_code in (401, 303)

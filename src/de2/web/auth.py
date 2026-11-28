@@ -48,6 +48,9 @@ LABELER_API = [(methods.split(), re.compile(f"^{path}$")) for methods, path in (
     ("POST", _R + r"/(say-same|say-different|cut|reject|retract|retry|rename)"),
     # the edit tools (api_edit.py): edit/overrides is the admin's
     ("GET", _R + r"/edit/(catalogue|person/\d+|about|reasons|someone-else|split-suggest)"),
+    # the tools' pages (api_edit.py, de2.looks): no score or path for a labeler
+    ("GET", _R + r"/edit/(verdicts|step|strip|thumbs|agreement|suggest|people|gap|unassigned|split-parts|"
+                 r"track-instant)"),
     ("GET", _R + r"/edit/follow-up"),
     ("POST", _R + r"/edit/(preview|commit|undo)"),
     ("GET", _R + r"/prompt/next"),

@@ -41,7 +41,7 @@ CODES = (
     "edit.not_yours", "edit.unknown_answer", "edit.bad_detections", "edit.nothing_seen", "edit.unknown_detection",
     "edit.bad_tracklet", "edit.unseen_tracklet", "edit.bad_side", "edit.same_tracklet", "edit.bad_label",
     "edit.no_tracklet", "edit.cut_at_start", "edit.bad_verdict", "edit.empty", "edit.self_contradictory",
-    "edit.use_undo", "edit.undo_blocked", "edit.already_undone", "edit.already_redone",
+    "edit.use_undo", "edit.undo_blocked", "edit.already_undone", "edit.already_redone", "edit.split_track_sides",
 )
 
 _BY_STATUS = {404: "error.not_found", 405: "error.method", 401: "auth.required", 403: "auth.admin_only"}

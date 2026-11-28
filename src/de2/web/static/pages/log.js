@@ -5,7 +5,7 @@
 //      POST /api/r/{dataset}/retract {evidence} -> {outcome, summary}
 import { api, h, recordingPath } from '../api.js';
 import { t } from '../i18n.js';
-import { fill, logRow } from './person.js';
+import { fill, logRow } from '../common.js';
 
 const PAGE = 50;
 const KINDS = ['same', 'different', 'cut', 'reject', 'retract'];

@@ -45,6 +45,9 @@ def requests(st, d) -> dict:
                                     "other": {"identity": y, "seen": [d[4][0]]}}
     out[("tracklet", "not_person")] = {**tl([3]), "action": "not_person"}
     out[("tracklet", "split")] = {**tl([3]), "action": "split", "at": [d[3][5]], "seen": {"3": d[3]}}
+    out[("tracklet", "split_track")] = {"level": "tracklet", "action": "split_track", "targets": [0, 1, 2, 3],
+                                        "seen": {str(t): [d[t][0], d[t][9]] for t in (0, 1, 2, 3)}, "identity": x,
+                                        "at_t": 5}
     out[("tracklet", "one_person")] = {**tl([1, 2]), "action": "one_person"}
     out[("tracklet", "not_sure")] = {**tl([1]), "action": "not_sure", "identity": x}
     out[("identity", "same_as")] = {"level": "identity", "action": "same_as", "targets": [y], "seen": [d[4][1]],
@@ -66,11 +69,12 @@ def test_catalogue_is_complete_and_has_one_implementation_per_action():
     assert set(cat["verdicts"]) == set(VERDICTS)  # every detection verdict of 12.1
     assert {a["id"] for a in cat["actions"]["detection"]} == set(VERDICTS) | {"someone_else"}
     assert [a["id"] for a in cat["actions"]["tracklet"]] == ["not_this", "belongs", "not_person", "split",
-                                                            "one_person", "not_sure"]
+                                                            "split_track", "one_person", "not_sure"]
     assert [a["id"] for a in cat["actions"]["identity"]] == ["same_as", "apart", "rename", "not_sure"]
     for lv in cat["levels"]:
-        hot = [a["key"] for a in cat["actions"][lv]]
+        hot = [a["key"] for a in cat["actions"][lv] if a["key"] is not None]  # a step reached via another: no key
         assert len(set(hot)) == len(hot)
+        assert all(a.get("via") for a in cat["actions"][lv] if a["key"] is None)
         for a in cat["actions"][lv]:
             assert known(a["label"]) and (a["hint"] is None or known(a["hint"])), a
     se = next(a for a in cat["actions"]["detection"] if a["id"] == "someone_else")

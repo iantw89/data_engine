@@ -9,16 +9,19 @@ remembered, never evidence) or ``route`` (``someone_else`` on one image is not a
 detections: ``GET edit/someone-else?det=``). ``needs``: what the request must carry besides targets and seen.
 
 ======== level ======== id (key) ================ State actions =========================================
-detection   fine 1, not_object 2, mixed 3,      verdict (applied at once: commit with accept=True)
-            bad_pose 4, unusable 5
-            someone_else 6                       none (route: tracklet / not_this)
+detection   fine F, not_object P, mixed M,      verdict (applied at once: commit with accept=True)
+            bad_pose B, unusable U
+            someone_else O                       none (route: tracklet / not_this)
 tracklet    not_this 1                           not_belong(targets | the rest of their identity seen on screen)
-            belongs 2                            [not_belong(targets | rest)] + belong(targets | other)
+            belongs (via not_this)               [not_belong(targets | rest)] + belong(targets | other)
                                                  (other.new: [not_belong(...)] + belong among the targets)
-            not_person 3                         tracklet_not_object
-            split 4 (one target)                 cut
-            one_person 5                         one_object per target
-            not_sure 6                           none (asked)
+            not_person 2                         tracklet_not_object
+            split 3 (one target)                 cut; with ``parts`` (a painted split, below): cut + per part
+                                                 verdict | belong | not_belong | one_object, as one answer
+            split_track (via split)              a cut in every tracklet of a track at one instant + not_belong(later |
+                                                 earlier) [+ belong among the later pieces] [+ belong(later | other)]
+            one_person 5 (via split)             one_object per target
+            not_sure 4                           none (asked)
 identity    same_as J                            belong(identity | other)
             apart X                              not_belong(identity | other)
             rename R                             rename
@@ -30,7 +33,21 @@ Request (what the PAGE knows; one request, or ``{requests: [...], ...}`` = sever
 targets were shown in), rest: [det] (detections of that identity outside the targets that were on screen),
 other: {identity: id | null, tracklets: [id] | null, seen: [det], new: bool} (the object the statement is about),
 at: [det] (split), label: str | null (rename), cause: evidence id | null (the answer a follow-up confirms),
-prompt: prompt id | null, version: int | null, accept: true | [evidence id | "geometry"], give_way: [evidence id]}``.
+prompt: prompt id | null, version: int | null, accept: true | [evidence id | "geometry"], give_way: [evidence id],
+at_t: instant (split_track), parts: [{seen: [det], paint: label}] with paints: {label: {kind: stays | person | new |
+unknown | not_object | mixed | unusable, identity?, seen?}} (a painted split)}``.
+
+A painted split (``split`` with ``parts``: one per part the cuts ``at`` make, in time order, each with the detections
+of it that were on screen): adjacent parts with the same paint are not cut apart; the parts painted ``stays`` are this
+person (belong with the rest of the person seen, or with each other); a part painted another ``person`` leaves for them
+(not_belong with the rest and the stays parts, belong with that person as seen); ``new`` / ``unknown`` parts leave
+(not_belong), the parts of one label being one object (belong among them) and two such labels that are not adjacent
+kept apart; ``not_object`` / ``mixed`` / ``unusable`` = that verdict on every detection of the part. Nothing is assumed
+about which part keeps the person: only the paints say it. A whole tracklet painted ``stays`` = one_object.
+A track split (``split_track``): targets = the tracklets of one track (each with what was seen of it), ``at_t`` = the
+instant; every tracklet that spans it is cut at its first detection at or after it (``looks.track_cuts``; ``at``, when
+sent, must be exactly those detections: the page showed them); what comes after is one object that is not this person;
+``other`` says who it is (a person, or ``new``), else it is left unassigned (the follow-up suggests).
 ``prompt``, ``accept``, ``give_way``, ``cause`` and ``version`` are read from the top level of a batch.
 
 Preview (``preview(state, request, user, admin=False)``; changes nothing):
@@ -104,31 +121,36 @@ VERDICT_ACTIONS = ("fine", "not_object", "mixed", "bad_pose", "unusable")
 assert set(VERDICT_ACTIONS) == set(VERDICTS)
 
 
-def _a(level, id_, key, needs=(), multi=True, records="evidence", hint=False, route=None) -> dict:
+def _a(level, id_, key, needs=(), multi=True, records="evidence", hint=False, route=None, via=None) -> dict:
     out = {"id": id_, "label": f"edit.{level}.{id_}", "hint": f"edit.{level}.{id_}_hint" if hint else None,
            "key": key, "needs": list(needs), "multi": multi, "records": records}
     if route:
         out["route"] = route
+    if via:
+        out["via"] = via  # a step reached through another action: no key of its own
     return out
 
 
+# Keys: the one hotkey scheme of the pages (mock-up v2): letters for the detection verdicts (they act on the image
+# under the pointer), digits for the tracklet actions, letters for the identity header.
 CATALOGUE = {
     "detection": [
-        _a("detection", "fine", "1", hint=True),
-        _a("detection", "not_object", "2"),
-        _a("detection", "mixed", "3"),
-        _a("detection", "bad_pose", "4", hint=True),
-        _a("detection", "unusable", "5", hint=True),
-        _a("detection", "someone_else", "6", multi=False, records="route", hint=True,
+        _a("detection", "fine", "F", hint=True),
+        _a("detection", "not_object", "P"),
+        _a("detection", "mixed", "M"),
+        _a("detection", "bad_pose", "B", hint=True),
+        _a("detection", "unusable", "U", hint=True),
+        _a("detection", "someone_else", "O", multi=False, records="route", hint=True,
            route={"level": "tracklet", "action": "not_this", "split_first_min_dets": config.EDIT_SPLIT_FIRST_DETS}),
     ],
     "tracklet": [
         _a("tracklet", "not_this", "1", needs=("identity", "rest")),
-        _a("tracklet", "belongs", "2", needs=("other",)),
-        _a("tracklet", "not_person", "3"),
-        _a("tracklet", "split", "4", needs=("at",), multi=False, hint=True),
-        _a("tracklet", "one_person", "5"),
-        _a("tracklet", "not_sure", "6", records="asked"),
+        _a("tracklet", "belongs", None, needs=("other",), via="not_this"),
+        _a("tracklet", "not_person", "2"),
+        _a("tracklet", "split", "3", needs=("at",), multi=False, hint=True),
+        _a("tracklet", "split_track", None, needs=("at_t", "identity"), hint=True, via="split"),
+        _a("tracklet", "one_person", "5", via="split"),
+        _a("tracklet", "not_sure", "4", records="asked"),
     ],
     "identity": [
         _a("identity", "same_as", "J", needs=("other",), multi=False),
@@ -144,7 +166,8 @@ STATE_ACTIONS = {**{("detection", v): ("verdict",) for v in VERDICT_ACTIONS},
                  ("tracklet", "not_this"): ("not_belong",),
                  ("tracklet", "belongs"): ("not_belong", "belong"),
                  ("tracklet", "not_person"): ("tracklet_not_object",),
-                 ("tracklet", "split"): ("cut",),
+                 ("tracklet", "split"): ("cut", "verdict", "belong", "not_belong", "one_object"),
+                 ("tracklet", "split_track"): ("cut", "belong", "not_belong"),
                  ("tracklet", "one_person"): ("one_object",),
                  ("tracklet", "not_sure"): (),
                  ("identity", "same_as"): ("belong",),
@@ -233,10 +256,39 @@ def _parse_one(body: dict) -> dict:
         raise EditError("edit.bad_label")
     if label is not None:
         label = " ".join(label.split())[:LABEL_MAX] or None
+    parts, paints = _parse_parts(body)
     return {"level": level, "action": action, "entry": entry, "targets": targets, "per": per, "seen": flat,
             "identity": _opt_int(body.get("identity"), "identity"),
             "rest": _ints(body.get("rest"), "rest", config.EDIT_MAX_DETS), "other": other,
-            "at": _ints(body.get("at"), "at", config.EDIT_MAX_DETS), "label": label}
+            "at": _ints(body.get("at"), "at", config.EDIT_MAX_DETS), "label": label,
+            "at_t": _opt_int(body.get("at_t"), "at_t"), "parts": parts, "paints": paints}
+
+
+PAINT_KINDS = ("stays", "person", "new", "unknown", "not_object", "mixed", "unusable")
+
+
+def _parse_parts(body: dict) -> tuple[list, dict]:
+    parts, paints = body.get("parts"), body.get("paints")
+    if parts is None and paints is None:
+        return [], {}
+    if not isinstance(parts, list) or not parts or len(parts) > 100 or not isinstance(paints, dict) \
+            or len(paints) > 26:
+        raise EditError("edit.bad_request", field="parts")
+    out_paints = {}
+    for k, v in paints.items():
+        if not isinstance(k, str) or len(k) > 8 or not isinstance(v, dict) or v.get("kind") not in PAINT_KINDS:
+            raise EditError("edit.bad_request", field="paints")
+        p = {"kind": v["kind"], "identity": _opt_int(v.get("identity"), "paints"),
+             "seen": _ints(v.get("seen"), "paints", config.EDIT_MAX_DETS)}
+        if p["kind"] == "person" and (p["identity"] is None or not p["seen"]):
+            raise EditError("edit.bad_request", field="paints")
+        out_paints[k] = p
+    out_parts = []
+    for q in parts:
+        if not isinstance(q, dict) or q.get("paint") not in out_paints:
+            raise EditError("edit.bad_request", field="parts")
+        out_parts.append({"paint": q["paint"], "seen": _ints(q.get("seen"), "parts", config.EDIT_MAX_DETS)})
+    return out_parts, out_paints
 
 
 def parse(body) -> tuple[list[dict], dict]:
@@ -360,10 +412,142 @@ def _not_person(st, r) -> list:
 
 
 def _split(st, r) -> list:
-    if not r["at"]:
+    if not r["at"] and not r["parts"]:
         raise EditError("edit.needs_at")
     t = r["targets"][0]
+    if r["parts"]:
+        return _split_painted(st, r)
     return [{"action": "cut", "tracklet": t, "at": list(r["at"]), "seen": list(r["seen"] or r["at"])}]
+
+
+def _side_seen(identity, seen, tracklets=None) -> dict:
+    return {"tracklets": tracklets, "identity": identity, "seen": list(dict.fromkeys(int(d) for d in seen))}
+
+
+def _split_painted(st, r) -> list:
+    """A split whose parts the person painted (see the module docstring), as one list of State actions."""
+    from .looks import split_parts
+    t = r["targets"][0]
+    if not st.has_tracklet(t):
+        raise Stale(tracklet=t)
+    parts = split_parts(st, t, r["at"])
+    if len(parts) != len(r["parts"]):
+        raise EditError("edit.bad_request", field="parts")
+    for p, q in zip(parts, r["parts"]):
+        if not q["seen"] or not set(q["seen"]) <= set(p["dets"].tolist()):
+            raise EditError("edit.bad_request", field="parts")
+    merged: list[dict] = []  # adjacent parts with the same paint are one part: no cut between them
+    for p, q in zip(parts, r["parts"]):
+        if merged and merged[-1]["paint"] == q["paint"]:
+            merged[-1]["seen"] += q["seen"]
+            merged[-1]["dets"].append(p["dets"])
+        else:
+            merged.append({"paint": q["paint"], "seen": list(q["seen"]), "dets": [p["dets"]], "first": p["first"],
+                           "k": len(merged)})
+    for m in merged:
+        m["dets"] = np.concatenate(m["dets"])
+    paints = r["paints"]
+    me = r["identity"] if r["identity"] is not None else st.identity_of(t)
+    kind = lambda m: paints[m["paint"]]["kind"]  # noqa: E731
+    acts = []
+    points = [m["first"] for m in merged[1:]]
+    if points:
+        seen = list(dict.fromkeys(list(r["seen"]) + [d for m in merged for d in m["seen"]] + points))
+        acts.append({"action": "cut", "tracklet": t, "at": points, "seen": seen})
+    elif kind(merged[0]) == "stays":  # the whole tracklet is this person: one person all the way
+        return [{"action": "one_object", "tracklet": t,
+                 "seen": list(dict.fromkeys(list(r["seen"]) + merged[0]["seen"]))}]
+    by_paint: dict = defaultdict(list)
+    for m in merged:
+        by_paint[m["paint"]].append(m)
+    for label, ms in by_paint.items():
+        if paints[label]["kind"] in ("not_object", "mixed", "unusable"):
+            acts.append({"action": "verdict", "dets": [int(x) for m in ms for x in m["dets"]],
+                         "verdict": paints[label]["kind"]})
+    stays = [m for m in merged if kind(m) == "stays"]
+    stays_seen = [d for m in stays for d in m["seen"]]
+    rest = list(r["rest"])
+    # The State validates every action against the state before the edit, where all parts are still one tracklet: a
+    # not_belong between two parts would be refused (edit.same_tracklet). Adjacent parts are kept apart by the cut
+    # itself; the statements below therefore name the rest of the person (other tracklets) only.
+    ref = rest
+    if me is None and any(kind(m) in ("stays", "person", "new", "unknown") for m in merged):
+        raise EditError("edit.needs_identity")
+    if stays and rest:
+        acts.append({"action": "belong", "a": _side_seen(me, stays_seen), "b": _side_seen(me, rest)})
+    elif len(stays) >= 2:
+        acts.append({"action": "belong", "a": _side_seen(me, stays[0]["seen"]),
+                     "b": _side_seen(me, [d for m in stays[1:] for d in m["seen"]])})
+    for label, ms in by_paint.items():
+        p = paints[label]
+        if p["kind"] not in ("person", "new", "unknown"):
+            continue
+        seen = [d for m in ms for d in m["seen"]]
+        if ref:
+            acts.append({"action": "not_belong", "a": _side_seen(me, seen), "b": _side_seen(me, ref)})
+        if len(ms) >= 2:
+            acts.append({"action": "belong", "a": _side_seen(me, ms[0]["seen"]),
+                         "b": _side_seen(me, [d for m in ms[1:] for d in m["seen"]])})
+        if p["kind"] == "person":
+            if p["identity"] == me:
+                raise EditError("edit.same_person", identity=me)
+            acts.append({"action": "belong", "a": _side_seen(me, seen), "b": _side_seen(p["identity"], p["seen"])})
+    if not acts:
+        raise EditError("edit.nothing_to_do")
+    return acts
+
+
+def _split_track(st, r) -> list:
+    """A track cut at one instant in every camera at once; what comes after is someone else (one object)."""
+    from .looks import track_cuts
+    if r["at_t"] is None:
+        raise EditError("edit.needs_at")
+    me = r["identity"]
+    if me is None:
+        raise EditError("edit.needs_identity")
+    by = _seen_by_tracklet(st, r)
+    at_t = int(r["at_t"])
+    cuts = track_cuts(st, r["targets"], at_t)
+    if r["at"] and set(r["at"]) != set(cuts.values()):
+        raise Stale(det=r["at"][0])
+    tt = st.det["t"]
+    acts, pieces, early_pieces, earlier = [], [], [], []
+    for t in r["targets"]:
+        seen_t = list(by.get(t) or [])
+        if t in cuts:
+            a = cuts[t]
+            acts.append({"action": "cut", "tracklet": t, "at": [a], "seen": list(dict.fromkeys(seen_t + [a]))})
+            pieces.append(list(dict.fromkeys([a] + [x for x in seen_t if tt[x] >= tt[a]])))
+            early = [x for x in seen_t if tt[x] < tt[a]]
+            if early:
+                early_pieces.append(early)
+        elif st.tracklet_summary(t)["t0"] >= at_t:
+            pieces.append(seen_t)
+        else:
+            early_pieces.append(seen_t)
+            earlier += seen_t
+    earlier += list(r["rest"])
+    later = [d for p in pieces for d in p]
+    if not later or not early_pieces:
+        raise EditError("edit.split_track_sides")
+    # the track before the instant is one object, and so is the track after it (what the person saw on each side)
+    for side in (pieces, early_pieces):
+        if len(side) >= 2:
+            acts.append({"action": "belong", "a": _side_seen(me, side[0]),
+                         "b": _side_seen(me, [d for p in side[1:] for d in p])})
+    # each cut keeps its two parts apart; the earlier parts of the cut tracklets cannot be named in the not_belong
+    # below (the State validates it before the cuts, where they are still one tracklet: edit.same_tracklet)
+    if earlier:
+        acts.append({"action": "not_belong", "a": _side_seen(me, later), "b": _side_seen(me, earlier)})
+    o = r["other"]
+    if o and not o["new"]:
+        if o["identity"] is None or not o["seen"]:
+            raise EditError("edit.needs_other", action=r["action"])
+        if o["identity"] == me:
+            raise EditError("edit.same_person", identity=me)
+        acts.append({"action": "belong", "a": _side_seen(me, later),
+                     "b": {"tracklets": o["tracklets"], "identity": o["identity"], "seen": list(o["seen"])}})
+    return acts
 
 
 def _one_person(st, r) -> list:
@@ -405,6 +589,7 @@ HANDLERS = {**{("detection", v): _verdict for v in VERDICT_ACTIONS},
             ("detection", "someone_else"): _route,
             ("tracklet", "not_this"): _not_this, ("tracklet", "belongs"): _belongs,
             ("tracklet", "not_person"): _not_person, ("tracklet", "split"): _split,
+            ("tracklet", "split_track"): _split_track,
             ("tracklet", "one_person"): _one_person, ("tracklet", "not_sure"): _unsure,
             ("identity", "same_as"): _same_as, ("identity", "apart"): _apart, ("identity", "rename"): _rename,
             ("identity", "not_sure"): _unsure}
@@ -557,8 +742,14 @@ def _sentence(st, reqs, plan, done: bool) -> tuple[dict, list]:
                 v = {**v, "identity": r["identity"], "target": r["other"]["identity"]}
         elif a == "not_person":
             code = f"{stem}not_person"
+        elif a == "split" and r["parts"]:
+            code, v = f"{stem}split_painted", {"parts": len(r["parts"]), "dets": dets}
         elif a == "split":
             code, v = f"{stem}split", {"count": len(r["at"]), "parts": len(r["at"]) + 1, "dets": dets}
+        elif a == "split_track":
+            code, v = f"{stem}split_track", {"identity": r["identity"], "t": r["at_t"], "dets": dets}
+            if r["other"] and not r["other"]["new"] and r["other"]["identity"] is not None:
+                code, v = f"{stem}split_track_to", {**v, "target": r["other"]["identity"]}
         elif a == "one_person":
             code = f"{stem}one_person"
         elif a in ("same_as", "apart"):
@@ -839,7 +1030,7 @@ def _context(st, top) -> dict:
 
 
 def _single_split(st, reqs, acts) -> dict | None:
-    if len(reqs) == 1 and reqs[0]["action"] == "split" and len(acts) == 1:
+    if len(reqs) == 1 and reqs[0]["action"] == "split" and len(acts) == 1 and acts[0]["action"] == "cut":
         return _split_parts(st, acts[0])
     return None
 
@@ -890,6 +1081,19 @@ def _excluded_groups(st, reqs) -> set:
     return out
 
 
+def _excluded_dets(reqs) -> list[int]:
+    """Detections whose group (after the commit) the person placed themselves: the parts of a painted split painted
+    stays, a person or a new person (and the rest of the person), the later part of a track split given to someone."""
+    out = []
+    for r in reqs:
+        if r["action"] == "split" and r["parts"]:
+            out += [d for q in r["parts"] if r["paints"][q["paint"]]["kind"] in ("new", "person", "stays")
+                    for d in q["seen"]] + list(r["rest"])
+        elif r["action"] == "split_track" and r["other"]:
+            out += list(r["at"]) + [d for v in r["per"].values() for d in v] + list(r["rest"])
+    return out
+
+
 def commit(st: State, body, user: str, admin: bool = False, lang: str = "en") -> dict:
     """Apply the request as ONE answer and return at once; the follow-up of the groups it detached is computed
     afterwards (FollowUps: ``follow_up_pending``, ``GET edit/follow-up``). Raises EditError / Stale / NeedsAccept /
@@ -910,6 +1114,7 @@ def commit(st: State, body, user: str, admin: bool = False, lang: str = "en") ->
             answer = st.commit(acts, user, accept=accept, give_way=top["give_way"] or None,
                                context=_context(st, top))
             result_plan = answer.plan
+            exclude |= {int(st.tracklet_of[d]) for d in _excluded_dets(reqs) if 0 <= d < st.n_det} - {-1}
         ms["committed"] = time.perf_counter()
         asked = []
         for r in unsure:
@@ -1092,6 +1297,7 @@ def _suggest(st, g, item) -> tuple | None:
         log.exception("attach failed for group %s", g["identity"])
         cands = []
     details["attach"] = cands
+    cands = [c for c in cands if c["n_match"] > 0]  # a pose that matches at no moment is no suggestion
     if cands:
         best = cands[0]
         item["suggestion"] = _person_brief(st, best["identity"])

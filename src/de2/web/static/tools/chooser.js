@@ -1,0 +1,163 @@
+// The ONE person chooser (docs/REDESIGN.md 12.5): everywhere a person is picked.
+// chooser({title, about: {tracklets, t0, t1, camera, exclude}, suggested, noNew, noUnknown, extras, picked, onPick,
+//          onCancel, compact}) -> element (call .focusFirst() to put the keys in it)
+// Order: the machine's suggestions as cards (3 thumbnails nearest the person's mean appearance, name, when seen, one
+// plain reason; GET edit/suggest for the tracklets, unless `suggested` is given); "Show more" extends the ranked list
+// with the people seen around that time (GET edit/people); search by name or number (server side, every identity);
+// quick filters (seen at the same time / in this camera); then the fixed choices: `extras`, "A new person" ({kind:
+// 'new'}: a separate identity the person may name, never suggested elsewhere) and "I don't know yet (leave
+// unassigned)" ({kind: 'unknown'}: left as it is, for the machine's follow-up and a later prompt) - two different
+// choices. Keys: 1-8 the visible cards (while the search box is empty), 9 a new person, 0 I don't know yet, + more,
+// Esc cancel.
+import { clock, count, fill, get, h, kbd, nameOf, say, span, t, thumbImg } from './kit.js';
+
+const FIRST = 3;
+const MORE = 6;
+
+export function chooser(o) {
+  const about = o.about || {};
+  const exclude = new Set((about.exclude || []).map(Number));
+  const st = { suggested: o.suggested || null, pool: [], poolTotal: 0, shown: FIRST, filters: { time: false, camera: false }, found: null, loading: !o.suggested };
+  const root = h('div', { class: `chooser${o.compact ? ' compact' : ''}`, role: 'group', 'aria-label': o.title });
+  const input = h('input', { type: 'search', class: 'ch-search', placeholder: t('tools.ch.search'), 'aria-label': t('tools.ch.search') });
+  const cards = h('div', { class: 'ch-cards' });
+  const moreRow = h('div', { class: 'ch-more' });
+  let visible = [];
+
+  const chip = (k, label) => {
+    const b = h('button', { type: 'button', class: 'chip', 'aria-pressed': 'false', onclick: () => {
+      st.filters[k] = !st.filters[k];
+      b.setAttribute('aria-pressed', String(st.filters[k]));
+      b.classList.toggle('on', st.filters[k]);
+      loadPool(true);
+    } }, label);
+    return b;
+  };
+  const keep = (p) => p && !exclude.has(Number(p.identity));
+  const pass = (p) => (!st.filters.time || about.t0 === undefined || (p.t0 <= about.t1 && about.t0 <= p.t1))
+    && (!st.filters.camera || !about.camera || (p.cameras || []).includes(about.camera));
+  function ranked() {
+    const out = [];
+    const seen = new Set();
+    for (const p of [...(st.suggested || []).map((x) => ({ ...x, likely: true })), ...st.pool]) {
+      if (!keep(p) || seen.has(p.identity) || !pass(p)) continue;
+      seen.add(p.identity);
+      out.push(p);
+    }
+    return out;
+  }
+  function card(p, k) {
+    const picked = o.picked && o.picked.identity === p.identity;
+    return h('button', { type: 'button', class: `ch-card${p.likely ? ' likely' : ''}${picked ? ' picked' : ''}`, onclick: () => o.onPick({ kind: 'person', ...p }) },
+      k < 8 ? kbd(String(k + 1)) : h('span', { class: 'kbd-space' }),
+      h('span', { class: 'ch-thumbs' }, (p.thumbs || []).slice(0, o.compact ? 2 : 3).map((d) => thumbImg(d))),
+      h('span', { class: 'ch-who' }, h('strong', {}, nameOf(p)), h('small', {}, `${span(p.t0, p.t1)} · ${count('cameras', (p.cameras || []).length)}`),
+        h('small', { class: 'ch-why' }, p.why ? say(p.why) : t('tools.ch.seen_then', { from: clock(p.t0) }))));
+  }
+  function draw() {
+    if (st.found) {
+      visible = st.found.filter(keep).slice(0, 8);
+      fill(cards, visible.length ? visible.map(card) : h('p', { class: 'muted' }, t('tools.ch.none')));
+      fill(moreRow, st.foundTotal > 8 ? h('span', { class: 'muted' }, t('tools.ch.more_found', { count: st.foundTotal - 8 })) : null);
+      return;
+    }
+    const list = ranked();
+    visible = list.slice(0, st.shown);
+    fill(cards, visible.length ? visible.map(card) : h('p', { class: 'muted' }, st.loading ? t('tools.thinking') : t('tools.ch.none')),
+      st.loading && visible.length ? h('span', { class: 'muted small-text ch-thinking' }, t('tools.ch.thinking')) : null);
+    const rest = list.length - visible.length + Math.max(0, st.poolTotal - st.pool.length);
+    fill(moreRow,
+      rest > 0 ? h('button', { type: 'button', class: 'linkish', onclick: showMore }, t('tools.ch.show_more', { count: Math.min(MORE, rest), left: rest }), kbd('+')) : null,
+      (st.suggested || []).length ? h('span', { class: 'muted small-text' }, t('tools.ch.counts', { likely: (st.suggested || []).filter(keep).length })) : null);
+  }
+  async function showMore() {
+    st.shown += MORE;
+    if (ranked().length < st.shown && st.pool.length < st.poolTotal) await loadPool(false);
+    draw();
+  }
+  function poolQuery(offset) {
+    const q = new URLSearchParams({ offset: String(offset), limit: '24' });
+    if (exclude.size) q.set('exclude', [...exclude].join(','));
+    // without a filter the pool is the people seen around that time (they are the likeliest), then everyone
+    if (st.filters.time || (!st.filters.camera && about.t0 !== undefined && about.t0 >= 0)) {
+      q.set('t0', String(Math.max(0, about.t0 - (st.filters.time ? 0 : 600))));
+      q.set('t1', String(about.t1 + (st.filters.time ? 0 : 600)));
+    }
+    if (st.filters.camera && about.camera) q.set('camera', about.camera);
+    return q;
+  }
+  async function loadPool(reset) {
+    if (reset) { st.pool = []; st.poolTotal = 0; }
+    try {
+      const data = await get(`/edit/people?${poolQuery(st.pool.length)}`, { quiet: true });
+      st.pool.push(...data.people);
+      st.poolTotal = data.total;
+    } catch (_) { /* the suggestions and the search still work */ }
+    draw();
+  }
+  let timer = null;
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const q = input.value.trim();
+      if (!q) { st.found = null; draw(); return; }
+      const query = new URLSearchParams({ q, limit: '8' });
+      if (exclude.size) query.set('exclude', [...exclude].join(','));
+      try {
+        const data = await get(`/edit/people?${query}`, { quiet: true });
+        if (input.value.trim() !== q) return;
+        st.found = data.people;
+        st.foundTotal = data.total;
+      } catch (_) { st.found = []; st.foundTotal = 0; }
+      draw();
+    }, 180);
+  });
+  const fixed = h('div', { class: 'ch-fixed' },
+    (o.extras || []).map((x, i) => h('button', { type: 'button', class: `button${o.picked && o.picked.kind === x.kind && o.picked.k === x.k ? ' primary' : ''}`, onclick: () => o.onPick(x) },
+      x.key ? kbd(x.key) : null, x.text || nameOf(x))),
+    o.noNew ? null : h('button', { type: 'button', class: `button${o.picked && o.picked.kind === 'new' ? ' primary' : ''}`, onclick: () => o.onPick({ kind: 'new' }) }, kbd('9'), t('tools.ch.new')),
+    o.noUnknown ? null : h('button', { type: 'button', class: `button${o.picked && o.picked.kind === 'unknown' ? ' primary' : ''}`, onclick: () => o.onPick({ kind: 'unknown' }) }, kbd('0'), t('tools.ch.unknown')),
+    o.onCancel ? h('button', { type: 'button', class: 'linkish', onclick: o.onCancel }, t('tools.cancel'), kbd('Esc')) : null);
+  root.append(
+    h('div', { class: 'ch-head' }, h('strong', {}, o.title), input,
+      h('span', { class: 'chips' }, about.t0 !== undefined && about.t0 >= 0 ? chip('time', t('tools.ch.f_time')) : null,
+        about.camera ? chip('camera', t('tools.ch.f_camera', { camera: about.camera })) : null)),
+    cards, moreRow, fixed);
+  root.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const inSearch = e.target === input;
+    if (/^[0-9]$/.test(e.key) && (!inSearch || !input.value)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === '9') { if (!o.noNew) o.onPick({ kind: 'new' }); return; }
+      if (e.key === '0') { if (!o.noUnknown) o.onPick({ kind: 'unknown' }); return; }
+      const p = visible[Number(e.key) - 1];
+      if (p) o.onPick({ kind: 'person', ...p });
+      return;
+    }
+    if ((e.key === '+' || e.key === '=') && !input.value) { e.preventDefault(); e.stopPropagation(); showMore(); return; }
+    if (e.key === 'Escape' && o.onCancel) { e.preventDefault(); e.stopPropagation(); o.onCancel(); return; }
+    if (e.key === 'ArrowDown' && inSearch) { e.preventDefault(); cards.querySelector('button')?.focus(); }
+  });
+  root.focusFirst = () => input.focus({ preventScroll: true });
+  draw();
+  loadPool(true);
+  if (!o.suggested && about.tracklets && about.tracklets.length) {
+    const q = new URLSearchParams({ tracklets: about.tracklets.slice(0, 500).join(',') });
+    if (exclude.size) q.set('exclude', [...exclude].join(','));
+    get(`/edit/suggest?${q}`, { quiet: true }).then((data) => { st.suggested = data.suggested; }).catch(() => { st.suggested = []; })
+      .finally(() => { st.loading = false; draw(); });
+  } else {
+    st.loading = false;
+  }
+  return root;
+}
+
+// what a choice is called in a sentence
+export function choiceName(c) {
+  if (!c) return '';
+  if (c.kind === 'new') return t('tools.ch.new');
+  if (c.kind === 'unknown') return t('tools.ch.unknown');
+  if (c.kind === 'stays') return t('tools.ch.stays', { name: nameOf(c.person) });
+  return c.text || nameOf(c);
+}
