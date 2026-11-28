@@ -17,6 +17,12 @@ directory, opened as a second State); the state itself is not changed and stays 
    identity (alone from the start, or held only by machine edges that were dropped or recomputed), committed as one
    ``add_machine_edges('attach')``.
 
+A NATIVELY GROUPED workspace (``de2.grouping``, meta key ``grouping``) keeps no machine rule in step 2: its machine
+rules are exactly the grouping's proposers (``grouping.RULES``: autofit, geometry, colocated, handoff, attach,
+continuation), and step 3 is ``grouping.rerun`` on the copy - the same proposers, the same commit order and checks, with
+every human statement, cut and flag fixed. It recomputes the whole recording; ``scope`` then only selects which
+differences are listed. The ``import:*`` rules stay as above for imported workspaces.
+
 The difference is between the active machine edges of the state and of the copy, keyed by (rule, the two tracklets):
 ``Plan.items`` = links to remove (with the reason: the refusing check and its detail, or "not proposed again") and
 links to add, each with the detections and identities it touches; ``Plan.effect`` = identities that would split or
@@ -383,7 +389,7 @@ def _alone(state: State, in_scope) -> list[int]:
 def plan(state: State, scope: dict | None = None, progress=None, workdir: Path | None = None,
          cancel: threading.Event | None = None) -> Plan:
     """The difference a reconcile would make (see the module docstring). progress(stage, done, total)."""
-    from . import propose
+    from . import grouping, propose
 
     started = time.perf_counter()
     report = progress or (lambda *a: None)
@@ -413,9 +419,11 @@ def plan(state: State, scope: dict | None = None, progress=None, workdir: Path |
             cs.retract(r["id"], PLAN_AUTHOR, source=SOURCE)
         timings["withdraw_s"] = _s(mark)
 
-        # 2. the kept rules again: out of scope unchecked, in scope checked (active edges first)
+        # 2. the kept rules again: out of scope unchecked, in scope checked (active edges first). A natively grouped
+        # workspace (de2.grouping) keeps no rule: every grouping rule is proposed again in step 3
         mark = time.perf_counter()
-        recomputed = set(config.RECONCILE_RECOMPUTED_RULES)
+        native = grouping.is_grouped(state)
+        recomputed = set(config.RECONCILE_RECOMPUTED_RULES) | (set(grouping.RULES) if native else set())
         skipped_why: dict = {}
         per_rule: dict = defaultdict(lambda: {"outside": [], "active": [], "inactive": []})
         with state.lock:
@@ -462,9 +470,17 @@ def plan(state: State, scope: dict | None = None, progress=None, workdir: Path |
 
         # 3. the proposers again, for every tracklet in scope that is alone
         mark = time.perf_counter()
-        attached = []
+        attached = {}
         declined = _declined(state)
-        if g2 is not None:
+        if g2 is not None and native:
+            # the grouping's proposers (autofit, geometry, colocated, handoff, attach, continuation) on the copy, whose
+            # human statements, cuts and flags stay fixed; edges outside the scope are already back (step 2)
+            report("grouping", 0, 1)
+            rerun = grouping.rerun(cs, PLAN_AUTHOR)
+            for rule, items in rerun["ambiguous"].items():
+                notes.append(f"grouping:{rule}:left_open:{len(items)}")
+            timings["grouping_s"] = _s(mark)
+        elif g2 is not None:
             alone = [t for t in _alone(cs, in_scope) if _usable_instants(cs, t) >= config.ATTACH_MIN_INSTANTS]
             edges, info = [], {}
             for k, tl in enumerate(alone):

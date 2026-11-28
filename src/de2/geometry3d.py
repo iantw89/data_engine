@@ -17,7 +17,11 @@ that instant is the same computation) and new rows are written to ``cache/positi
 the assembled ``Positions`` are kept in memory and spliced over each operation's ``Outcome.changes['ranges']``
 (``State.subscribe``).
 
-``seen_apart(state, tracklets_a, tracklets_b)`` is registered with ``State.register_check``.
+``seen_apart(state, tracklets_a, tracklets_b)`` is registered with ``State.register_check``, followed by
+``inconsistent``: the pooled two-view test of the old association (``two_view``: the residual of the body joints of
+two detections of different cameras at one instant, with the physical vetoes) over the pairs the two groups make at
+their common instants - the test that covers a group seen by one camera only, which has no 3D position for
+seen_apart to compare.
 """
 from __future__ import annotations
 
@@ -212,10 +216,11 @@ class Geometry:
     _lock_of = threading.Lock()
 
     def __init__(self, state: State, cams: list, boxes: np.ndarray, keypoints: np.ndarray,
-                 cache_dir: Path | None = None, seed: Path | None = None):
+                 cache_dir: Path | None = None, seed: Path | None = None, ray_cache: "RayCache | None" = None):
         self.st = state
         self.cams = list(cams)
         self.C = len(self.cams)
+        self.ray_cache = ray_cache  # rays per detection computed once (de2.grouping); dropped on a detection change
         from .detstore import Column
         self.boxes = boxes if isinstance(boxes, (Column, _Given)) else _Given(state, boxes, "boxes")
         self.kp = keypoints if isinstance(keypoints, (Column, _Given)) else _Given(state, keypoints, "kp")
@@ -453,7 +458,10 @@ class Geometry:
                 if not present.any():
                     continue
                 pts = np.asarray(self.kp[dets[present]], np.float64)[:, J]
-                r = self.cams[c].rays(pts[:, :, :2]).astype(np.float32)  # float32 like the old scene's rays
+                if self.ray_cache is not None:  # the same values, computed once per detection
+                    r = self.ray_cache.get(dets[present])[:, J]
+                else:
+                    r = self.cams[c].rays(pts[:, :, :2]).astype(np.float32)  # float32 like the old scene's rays
                 ok = np.isfinite(r).all(axis=-1) & (pts[:, :, 2] >= config.JOINT_PEAK)
                 pix = np.zeros((m, nj, 2))
                 pix[present] = pts[:, :, :2]
@@ -763,6 +771,28 @@ class Geometry:
                                    "double_detections": int(double.sum())}}
         return None
 
+    def _room(self) -> dict | None:
+        r = getattr(self, "_room_cache", None)
+        if r is None:
+            r = self._room_cache = room_bounds(self.cams) or {}
+        return r or None
+
+    def body_rays_of(self, c: int, dets: np.ndarray):
+        """(rays (n, 12, 3), ok (n, 12)) of the body joints of detections of camera c (body_rays; the ray cache when
+        there is one)."""
+        dets = np.asarray(dets, np.int64)
+        cache = self.ray_cache
+        if cache is None:
+            return body_rays(self.cams[c], np.asarray(self.kp[dets]))
+        r = cache.get(dets)[:, BODY]
+        ok = np.isfinite(r).all(axis=-1) & (np.asarray(self.kp[dets], np.float32)[:, BODY, 2] >= config.JOINT_PEAK)
+        return np.nan_to_num(r), ok
+
+    def inconsistent(self, tracklets_a, tracklets_b) -> dict | None:
+        """None, or {kind: 'inconsistent', detail} when the two groups' detections of different cameras at their
+        common instants contradict each other in two-view geometry (the module function ``_consistency``)."""
+        return _consistency(self, tracklets_a, tracklets_b)
+
     # ------------------------------------------------------------------ invalidation
     def _on_outcome(self, outcome) -> None:
         ch = outcome.changes or {}
@@ -775,6 +805,7 @@ class Geometry:
             # positions are assembled again on next use; memo rows are keyed by content, so unchanged instants are
             # not triangulated again
             with self._lock:
+                self.ray_cache = None  # keyed by detection id: computed again from the store
                 self.version += 1
                 self._pos.clear()
                 self._dirty.clear()
@@ -843,6 +874,207 @@ class Geometry:
             self.positions(i)
         self.flush()
         return len(ids)
+
+
+def room_bounds(cams: list) -> dict | None:
+    """The plausible volume of the two-view test (data_engine.solve.evidence.pair_samples), inches: nobody's body
+    centre is above the highest camera or more than TWO_VIEW_ROOM_MARGIN_IN outside the cameras' footprint."""
+    centres = np.array([c.center for c in cams if c is not None], np.float64).reshape(-1, 3)
+    if not len(centres):
+        return None
+    m = config.TWO_VIEW_ROOM_MARGIN_IN
+    return {"ceiling": float(centres[:, 2].max()), "low": centres[:, :2].min(axis=0) - m,
+            "high": centres[:, :2].max(axis=0) + m}
+
+
+TORSO_IN_BODY = np.isin(BODY, [5, 6, 11, 12])
+
+
+def _pair_rays(origin_a, rays_a, focal_a, origin_b, rays_b, focal_b):
+    """data_engine.geometry.pair_ray_evidence in float32 (the same formulas): midpoint, residual (1280-scale px, the
+    larger of the two views), angle (deg), in front of both cameras."""
+    w = (origin_a - origin_b).astype(np.float32)
+    b = np.einsum("...k,...k->...", rays_a, rays_b)
+    d = rays_a @ w
+    e = rays_b @ w
+    den = np.maximum(1.0 - b * b, 1e-9)
+    s = (b * e - d) / den
+    t = (e - b * d) / den
+    pa = origin_a + s[..., None] * rays_a
+    pb = origin_b + t[..., None] * rays_b
+    mid = 0.5 * (pa + pb)
+    half = 0.5 * np.sqrt(np.einsum("...k,...k->...", pa - pb, pa - pb))
+    residual = np.maximum(half / np.maximum(s, 1.0) * focal_a, half / np.maximum(t, 1.0) * focal_b)
+    angle = np.degrees(np.arccos(np.clip(b, -1.0, 1.0)))
+    return mid, residual, angle, (s > 1.0) & (t > 1.0)
+
+
+def _masked_median(x: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Row medians of x over mask (numpy's nanmedian, by sorting; rows without a value: NaN)."""
+    v = np.where(mask, x, np.inf)
+    v.sort(axis=1)
+    n = mask.sum(axis=1)
+    r = np.arange(len(v))
+    lo = v[r, np.maximum((n - 1) // 2, 0)]
+    hi = v[r, np.maximum(n // 2, 0)]
+    out = 0.5 * (lo + hi)
+    return np.where(n > 0, out, np.nan)
+
+
+def two_view(cam_a, cam_b, rays_a: np.ndarray, rays_b: np.ndarray, ok_a: np.ndarray, ok_b: np.ndarray,
+             height_cvat: np.ndarray, room: dict | None):
+    """Two-view evidence of pairs of detections of two cameras at one instant (the old engine's pair evidence,
+    data_engine.solve.evidence.pair_samples, same gates): rays (P, 12, 3) of the 12 body joints (world, unit), ok
+    (P, 12) usable joints, height_cvat (P,) the smaller box height in 1280-scale pixels. Returns (u (P,) float32: the
+    median two-view residual of the common joints in accept units, max(TWO_VIEW_ACCEPT_PX, TWO_VIEW_ACCEPT_REL x
+    height), clipped at TWO_VIEW_U_CLIP; enough (P,) bool: >= TWO_VIEW_MIN_JOINTS common joints - only those are
+    samples; plausible (P,) bool: in front of both cameras, ray angle >= MIN_RAY_ANGLE_DEG, torso not below
+    TWO_VIEW_FLOOR_IN, body centre inside the room)."""
+    common = ok_a & ok_b
+    enough = common.sum(axis=1) >= config.TWO_VIEW_MIN_JOINTS
+    p = len(common)
+    u = np.full(p, config.TWO_VIEW_U_CLIP, np.float32)
+    plausible = np.zeros(p, bool)
+    if not enough.any():
+        return u, enough, plausible
+    k = np.flatnonzero(enough)
+    c = common[k]
+    mid, residual, angle, front = _pair_rays(np.asarray(cam_a.center, np.float32), np.nan_to_num(rays_a[k]),
+                                             cam_a.focal, np.asarray(cam_b.center, np.float32),
+                                             np.nan_to_num(rays_b[k]), cam_b.focal)
+    cost = _masked_median(residual, c)
+    gate = np.maximum(config.TWO_VIEW_ACCEPT_PX, config.TWO_VIEW_ACCEPT_REL * np.asarray(height_cvat)[k])
+    u[k] = np.minimum(cost / gate, config.TWO_VIEW_U_CLIP).astype(np.float32)
+    ok = _masked_median(angle, c) >= config.MIN_RAY_ANGLE_DEG
+    ok &= np.where(c, front, True).mean(axis=1) >= config.TWO_VIEW_FRONT_SHARE
+    torso = c & TORSO_IN_BODY[None, :]
+    has = torso.any(axis=1)
+    below = np.zeros(len(k), bool)
+    if has.any():
+        tz = np.where(torso, mid[..., 2], np.nan)
+        below[has] = np.nanmax(tz[has], axis=1) < config.TWO_VIEW_FLOOR_IN
+    ok &= ~below
+    if room is not None:
+        centre = np.nanmean(np.where(c[..., None], mid, np.nan), axis=1)
+        ok &= ~(centre[:, 2] > room["ceiling"])
+        ok &= ~((centre[:, :2] < room["low"]) | (centre[:, :2] > room["high"])).any(axis=1)
+    plausible[k] = ok
+    return u, enough, plausible
+
+
+class RayCache:
+    """World rays of the 17 joints of every detection (float32, the values ``Cam.rays`` gives: each point is undistorted
+    on its own), computed once per detection on first use. kp: (N, 17, 3) native pixels; cam_of_det: (N,)."""
+
+    def __init__(self, cams: list, kp, cam_of_det: np.ndarray):
+        self.cams, self.kp = list(cams), kp
+        self.cam = np.asarray(cam_of_det, np.int64)
+        n = len(self.cam)
+        self.rays = np.zeros((n, 17, 3), np.float32)
+        self.done = np.zeros(n, bool)
+        self._lock = threading.Lock()
+
+    def fill(self, dets, threads: int = 8) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        dets = np.unique(np.asarray(dets, np.int64))
+        miss = dets[~self.done[dets]]
+        if not len(miss):
+            return
+        cams = self.cam[miss]
+
+        def one(c):
+            m = miss[cams == c]
+            if not len(m) or self.cams[c] is None:
+                return
+            for s in range(0, len(m), 100_000):
+                mm = m[s:s + 100_000]
+                pts = np.asarray(self.kp[mm], np.float64)
+                self.rays[mm] = self.cams[c].rays(pts[:, :, :2]).astype(np.float32)
+                self.done[mm] = True
+
+        with ThreadPoolExecutor(max_workers=max(1, min(threads, len(self.cams)))) as pool:
+            list(pool.map(one, np.unique(cams).tolist()))
+
+    def get(self, dets) -> np.ndarray:
+        dets = np.asarray(dets, np.int64)
+        if not self.done[dets].all():
+            with self._lock:
+                self.fill(dets, threads=1)
+        return self.rays[dets]
+
+
+def body_rays(cam, kp: np.ndarray):
+    """(rays (n, 12, 3) float32 world unit rays of the body joints, ok (n, 12) bool: peak >= JOINT_PEAK and a valid
+    ray) of keypoints (n, 17, 3) native pixels."""
+    pts = np.asarray(kp, np.float64)[:, BODY]
+    if not len(pts):
+        return np.zeros((0, len(BODY), 3), np.float32), np.zeros((0, len(BODY)), bool)
+    r = cam.rays(pts[:, :, :2])
+    ok = np.isfinite(r).all(axis=-1) & (pts[:, :, 2] >= config.JOINT_PEAK)
+    return np.nan_to_num(r).astype(np.float32), ok
+
+
+def _consistency(g: "Geometry", tracklets_a, tracklets_b) -> dict | None:
+    """The pooled two-view test of two groups (the old association's N-view consistency, contradiction side):
+    at their common instants every pair (a detection of one group, a detection of the other, of DIFFERENT cameras)
+    is a two-view sample; with >= CONSISTENT_MIN_SAMPLES samples of which at most CONSISTENT_CONTRADICT share are
+    within 4 accept units and plausible, the two groups are two objects. This is what seen_apart cannot see when one
+    side is measured by one camera only (no 3D position of its own): its rays miss the other group's body."""
+    st = g.st
+    ga, gb = g._group(tracklets_a), g._group(tracklets_b)
+    if ga is None or gb is None:
+        return None
+    t0, t1 = max(ga[2], gb[2]), min(ga[3], gb[3])
+    if t0 > t1:
+        return None
+    ta, tab_a = g._members(sorted({int(x) for x in tracklets_a}), t0, t1)
+    tb, tab_b = g._members(sorted({int(x) for x in tracklets_b}), t0, t1)
+    ia, ib = _join(ta, tb)
+    if not len(ia):
+        return None
+    if len(ia) > config.CONSISTENT_MAX_INSTANTS:  # evenly spread instants (deterministic)
+        keep = np.unique(np.linspace(0, len(ia) - 1, config.CONSISTENT_MAX_INSTANTS).round().astype(np.int64))
+        ia, ib = ia[keep], ib[keep]
+    da, db = tab_a[ia], tab_b[ib]
+    C = da.shape[1]
+    us, ns, examples = [], 0, []
+    room = g._room()
+    for ca in range(C):
+        xa = da[:, ca]
+        if g.cams[ca] is None or not (xa >= 0).any():
+            continue
+        for cb in range(C):
+            if cb == ca or g.cams[cb] is None:
+                continue
+            xb = db[:, cb]
+            sel = (xa >= 0) & (xb >= 0)
+            if not sel.any():
+                continue
+            pa, pb = xa[sel], xb[sel]
+            ra, oka = g.body_rays_of(ca, pa)
+            rb, okb = g.body_rays_of(cb, pb)
+            ba, bb = np.asarray(g.boxes[pa], np.float64), np.asarray(g.boxes[pb], np.float64)
+            h = np.minimum((ba[:, 3] - ba[:, 1]) * g.cams[ca].to_cvat, (bb[:, 3] - bb[:, 1]) * g.cams[cb].to_cvat)
+            u, enough, plausible = two_view(g.cams[ca], g.cams[cb], ra, rb, oka, okb, h, room)
+            v = np.where(plausible, u, config.TWO_VIEW_U_CLIP)[enough]
+            us.append(v)
+            if len(v):
+                k = int(np.argmax(v))
+                examples.append((float(v[k]), int(pa[enough][k]), int(pb[enough][k])))
+    if not us:
+        return None
+    v = np.concatenate(us)
+    if len(v) < config.CONSISTENT_MIN_SAMPLES:
+        return None
+    within = float((v <= 4.0).mean())
+    if within > config.CONSISTENT_CONTRADICT:
+        return None
+    _, xa, xb = max(examples)
+    return {"kind": "inconsistent",
+            "detail": {"samples": int(len(v)), "within_review_gate": round(float((v <= 2.0).mean()), 3),
+                       "within_4": round(within, 3), "median_u": round(float(np.median(v)), 2),
+                       "t": int(st.det["t"][xa]), "example": {"a": [xa], "b": [xb]}}}
 
 
 def _join(ta: np.ndarray, tb: np.ndarray):
@@ -927,9 +1159,12 @@ def _slice(p: Positions, lo: int, hi: int) -> Positions:
 
 
 def check(state: State, tracklets_a, tracklets_b) -> dict | None:
-    """The State check (docs/REDESIGN.md section 5): seen apart / two poses; nothing when geometry is missing."""
+    """The State check (docs/REDESIGN.md section 5): seen apart / two poses / inconsistent (the pooled two-view
+    test, ``Geometry.inconsistent``); nothing when geometry is missing."""
     g = Geometry.maybe(state)
-    return None if g is None else g.seen_apart(tracklets_a, tracklets_b)
+    if g is None:
+        return None
+    return g.seen_apart(tracklets_a, tracklets_b) or g.inconsistent(tracklets_a, tracklets_b)
 
 
 def register() -> None:

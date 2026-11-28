@@ -49,6 +49,8 @@ def _parser() -> argparse.ArgumentParser:
     _reconcile_parsers(commands, common)
     _embed_parsers(commands, common)
     _reimport_parsers(commands, common)
+    _reid_parsers(commands, common)
+    _group_parsers(commands, common)
     return parser
 
 
@@ -132,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "user":
         return _user_add(args)
     return {"import": _import, "status": _status, "verify": _verify, "warm": _warm,
-            "serve": _serve, **DONE_PUBLISH_RECOVER, **RECONCILE, **EMBED, **REIMPORT}[args.command](args)
+            "serve": _serve, **DONE_PUBLISH_RECOVER, **RECONCILE, **EMBED, **REIMPORT, **REID, **GROUP}[args.command](args)
 
 
 # --------------------------------------------------------------------------- done / publish / recover (appended)
@@ -374,3 +376,74 @@ def _reimport(args) -> int:
 
 
 REIMPORT = {"reimport": _reimport}
+
+
+# --------------------------------------------------------------------------- reid-finetune / reid-eval (appended)
+#   reid-finetune DATASET [--prepare] [--limit N] [--epochs E] [--max-gpu-gb G] [--processes P]
+#       the recording's own re-id model from the state (de2.reid_train): sample + crops on the CPU (--prepare stops
+#       there), training on the GPU only under gpuq run; resumable; writes <workspace>/cache/reid/
+#   reid-eval DATASET    held-out AUC per time gap for both models' dense vectors, and fit-links' metrics (CPU)
+def _reid_parsers(commands, common) -> None:
+    command = commands.add_parser("reid-finetune", parents=[common], help="train the recording's re-id model")
+    command.add_argument("dataset")
+    command.add_argument("--prepare", action="store_true", help="sample and crops only (CPU)")
+    command.add_argument("--limit", type=int, default=None, help="trial: this many steps, nothing written but trial.json")
+    command.add_argument("--epochs", type=int, default=None)
+    command.add_argument("--max-gpu-gb", type=float, default=None)
+    command.add_argument("--processes", type=int, default=None, help="decode-and-cut processes")
+    command = commands.add_parser("reid-eval", parents=[common], help="evaluate the re-id models (CPU)")
+    command.add_argument("dataset")
+
+
+def _reid_finetune(args) -> int:
+    import json
+
+    from . import reid_train
+    from .state import State
+    ws = Workspace.of(args.dataset, args.data_root)
+    st = State.open(ws)
+    r = reid_train.run(ws, st, epochs=args.epochs, limit=args.limit, prepare_only=args.prepare,
+                       max_gpu_gb=args.max_gpu_gb, processes=args.processes, log=lambda m: print(m, flush=True))
+    print(json.dumps(r, indent=1, default=str), flush=True)
+    return 0
+
+
+def _reid_eval(args) -> int:
+    import json
+
+    from . import reid_train
+    from .state import State
+    ws = Workspace.of(args.dataset, args.data_root)
+    print(json.dumps(reid_train.evaluate(ws, State.open(ws), log=lambda m: print(m, file=sys.stderr)), indent=1,
+                     default=str))
+    return 0
+
+
+REID = {"reid-finetune": _reid_finetune, "reid-eval": _reid_eval}
+
+# --------------------------------------------------------------------------- group (appended by the grouping builder)
+#   group DATASET [--from-old-workspace DIR] [--autofit DIR]
+#       the first grouping, natively: tracklets cut from the raw tracklets, machine links of the grouping's rules
+#       (de2.grouping); a new workspace (refused when one exists); report in <workspace>/grouping/grouping.json
+def _group_parsers(commands, common) -> None:
+    command = commands.add_parser("group", parents=[common], help="group a recording natively (no human input)")
+    command.add_argument("dataset")
+    command.add_argument("--from-old-workspace", type=Path, default=None,
+                         help="the old engine's workspace to read detections, raw tracklets and Autofit from "
+                              "(default: the old data root / DATASET)")
+    command.add_argument("--autofit", type=Path, default=None,
+                         help="a directory with forward/labels.npz and reverse/labels.npz to use instead of the "
+                              "workspace's evidence/autofit")
+
+
+def _group(args) -> int:
+    import json
+
+    from .grouping import run
+    report = run(args.dataset, old_dir=args.from_old_workspace, autofit_dir=args.autofit, data_root=args.data_root)
+    print(json.dumps({"result": report["result"], "timings_total_s": report["timings"]["total_s"],
+                      "committed": {k: v["committed"] for k, v in report["rules"].items()}}, indent=1))
+    return 0
+
+
+GROUP = {"group": _group}

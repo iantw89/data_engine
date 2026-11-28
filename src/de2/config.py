@@ -505,3 +505,16 @@ GROUP_SPOT_CLEAR_M = 1.0
 GROUP_REFINE_ROUNDS = 6
 # Threads for the identities' 3D positions (triangulation is numpy work that releases the GIL in parts).
 GROUP_THREADS = 8
+# Alignment self-check (grouping.json 'alignment'; it corrects nothing): per camera and GROUP_ALIGN_BLOCK_S block, up to
+# GROUP_ALIGN_PAIRS tracklet pairs with >= GROUP_ALIGN_MIN_SAMPLES samples and >= GROUP_ALIGN_SUPPORT within 2 units are
+# re-tested with the camera shifted by up to +-GROUP_ALIGN_SHIFTS instants; flagged when a shift's median residual is
+# below GROUP_ALIGN_FLAG x that of shift 0.
+GROUP_ALIGN_BLOCK_S = 300.0
+GROUP_ALIGN_MIN_SAMPLES = 30
+GROUP_ALIGN_SUPPORT = 0.9
+GROUP_ALIGN_SHIFTS = 10
+GROUP_ALIGN_PAIRS = 40
+GROUP_ALIGN_FLAG = 0.8
+# propose: the proposers' index is first built in batches of PROPOSE_BUILD_BATCH identities, each under the State's
+# lock (the pages and answers wait at most one batch; felix 2026-11-28: the whole build under one lock took minutes).
+PROPOSE_BUILD_BATCH = 200

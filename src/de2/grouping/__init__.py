@@ -1,0 +1,358 @@
+"""The first grouping of a recording, natively: detections -> tracklets -> machine links -> identities, with no human
+input and nothing of the old engine's solve (docs/REDESIGN.md sections 1, 5-7; owner's decision 2026-11-28).
+
+``group(inputs, workspace) -> report`` (``inputs``: ``grouping.inputs.Inputs``, read today from an old workspace by
+``inputs.from_old_workspace``):
+
+1. the partition (``partition.py``): raw tracklets cut at bridged gaps, box jumps and wherever either Autofit pass
+   changes its track id;
+2. ``State.create`` from it (no links), the workspace's Geometry from the same arrays;
+3. the measured tables (``evidence.py``): two-view evidence per tracklet pair, same-camera clashes;
+4. the proposers (``rules.py``), committed by ``commit.Committer`` through ``State.add_machine_edges`` (the State's
+   checks at every merge) in this order: ``autofit``, ``geometry`` (with rivals and elimination), then the 3D rules
+   repeated while they join (at most GROUP_REFINE_ROUNDS): ``colocated``, ``handoff``, ``attach``; then
+   ``continuation`` round by round (each link changes where an identity begins and ends);
+5. ``grouping/grouping.json`` (counts per rule: proposed / committed / refused by which check / left ambiguous; timings;
+   settings; input fingerprints), ``grouping/links.json`` (every committed link with the sentence that explains it)
+   and ``grouping/ambiguous.json`` (candidates with a comparably good rival: proposals for a person).
+
+``rerun(state, author, context)``: the same proposers (step 3 on) on an existing state, whose human statements stay
+fixed - what ``de2.reconcile`` runs on its copy of a natively grouped workspace.
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+import numpy as np
+
+from .. import config
+from .commit import Committer, RuleReport
+from .evidence import alignment_check, clashes, pair_cells, prepare
+from .inputs import Inputs, from_old_workspace
+from .partition import partition
+from . import rules
+
+RULES = ("autofit", "geometry", "colocated", "handoff", "attach", "continuation")
+META_KEY = "grouping"
+
+
+def settings() -> dict:
+    names = [k for k in dir(config) if k.startswith(("GROUP_", "TWO_VIEW_", "CONSISTENT_", "ATTACH_"))]
+    names += ["APART_M", "APART_MIN_INSTANTS", "VIEW_APART_HEIGHTS", "POSE_TOLERANCE", "POSE_MIN_JOINTS", "JOINT_PEAK",
+              "MIN_RAY_ANGLE_DEG", "MAX_REPROJECTION_PX", "LINK_MAX_SPEED_MPS", "LINK_SLACK_M"]
+    return {k: getattr(config, k) for k in sorted(set(names))}
+
+
+def _write_json(path: Path, value) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(value, indent=1, default=_plain), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _plain(x):
+    if isinstance(x, np.integer):
+        return int(x)
+    if isinstance(x, np.floating):
+        return float(x)
+    if isinstance(x, np.ndarray):
+        return x.tolist()
+    return str(x)
+
+
+def tracks3d(state, g, want_joints: bool = True) -> rules.Tracks3D:
+    """The measured 3D rows of every identity with >= 2 tracklets (Geometry.positions)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    ids, t0, t1 = [], [], []
+    rid, rt, rroot, rdet, rj, rdets = [], [], [], [], [], []
+    rows = [r for r in state.identities() if r["n_tracklets"] >= 2]
+
+    def torso(i):
+        # the root is made of the torso joints, each triangulated on its own: torso-only rows are exactly the full
+        # ones' roots (geometry3d._assemble keeps them per identity in _tpos, dropped on any change)
+        with g._lock:
+            if i in g._pos and i not in g._dirty:
+                full = True
+            else:
+                full, tp, version = False, g._tpos.get(i), g.version
+        if full:
+            return g.positions(i)
+        if tp is None:
+            tp = g._compute_torso(state.tracklets_of(i), None, None)
+            with g._lock:
+                if g.version == version:
+                    g._tpos[i] = tp
+        return tp
+
+    fn = (lambda r: g.positions(r["id"])) if want_joints else (lambda r: torso(r["id"]))
+    with ThreadPoolExecutor(max_workers=config.GROUP_THREADS) as pool:  # triangulation releases the GIL in parts
+        positions = list(pool.map(fn, rows))
+    for r, p in zip(rows, positions):
+        m = np.flatnonzero(p.measured)
+        k = len(ids)
+        ids.append(r["id"])
+        t0.append(r["t0"])
+        t1.append(r["t1"])
+        if not len(m):
+            continue
+        dets = p.dets[m]
+        first = np.argmax(dets >= 0, axis=1)
+        rid.append(np.full(len(m), k, np.int64))
+        rt.append(p.t[m].astype(np.int64))
+        rroot.append(p.root[m].astype(np.float64))
+        rdet.append(dets[np.arange(len(m)), first])
+        rdets.append(dets)
+        if want_joints:
+            rj.append(p.joints[m])
+    C = len(state.cameras)
+    cat = (lambda xs, shape, dt: np.concatenate(xs) if xs else np.zeros(shape, dt))
+    return rules.Tracks3D(np.array(ids, np.int64), np.array(t0, np.int64), np.array(t1, np.int64),
+                          cat(rid, (0,), np.int64), cat(rt, (0,), np.int64), cat(rroot, (0, 3), np.float64),
+                          cat(rdet, (0,), np.int64), cat(rj, (0, 17, 3), np.float32) if want_joints else None,
+                          cat(rdets, (0, C), np.int64))
+
+
+def _attach_candidates(state, inputs_kp, inputs_boxes, cams, tr: rules.Tracks3D, near=None) -> rules.Candidates:
+    """Decisive attach candidates of the tracklets alone in their identity; ``near``: only those within
+    GROUP_ATTACH_REACH of these spans [(t0, t1)] (the identities a commit changed: nothing else can have changed)."""
+    from ..propose import decisive
+
+    alone = []
+    for r in state.identities():
+        if r["n_tracklets"] == 1 and r["n"] >= config.ATTACH_MIN_INSTANTS:  # fewer can never be decisive
+            if near is not None:
+                reach = config.GROUP_ATTACH_REACH
+                if not any(r["t0"] <= t1 + reach and r["t1"] >= t0 - reach for t0, t1 in near):
+                    continue
+            alone.append(state.tracklets_of(r["id"])[0])
+    found = rules.attach(state.det, inputs_kp, inputs_boxes, cams, state.tracklet_of, np.array(alone, np.int64), tr,
+                         state.flags)
+    a, b, s, nm, nc = [], [], [], [], []
+    for item in found:
+        cands = item["candidates"]
+        if decisive(cands):
+            best = cands[0]
+            a.append(best["anchor"][0])
+            b.append(best["anchor"][1])
+            s.append(best["score"])
+            nm.append(best["n_match"])
+            nc.append(best["n_compared"])
+    n = len(a)
+    return rules.Candidates("attach", np.array(a, np.int64), np.array(b, np.int64), np.full(n, -1), np.full(n, -1),
+                            np.array(s, np.float64), {"n_match": np.array(nm, np.int64),
+                                                      "n_compared": np.array(nc, np.int64)}), len(found)
+
+
+def propose_and_commit(state, g, forward: np.ndarray, backward: np.ndarray, kp, boxes, cams, author="grouping",
+                       context=None, log=print) -> dict:
+    """Steps 3-4 of the module docstring on `state` (its partition and human statements as they are)."""
+    timings = {}
+    mark = time.perf_counter()
+    tl_of = np.asarray(state.tracklet_of)
+    n_tl = int(tl_of.max(initial=-1)) + 1
+    n_tl = max(n_tl, state.next_tracklet_id())
+    det = state.det
+    clash = clashes(det, tl_of, kp, boxes)
+    timings["clashes_s"] = round(time.perf_counter() - mark, 2)
+    mark = time.perf_counter()
+    prep = prepare(det, tl_of, kp, boxes, cams, ray_cache=getattr(g, "ray_cache", None))
+    timings["rays_s"] = round(time.perf_counter() - mark, 2)
+    mark = time.perf_counter()
+    n_instants = int(np.asarray(det["t"]).max(initial=-1)) + 1
+    cells, cell_stats = pair_cells(prep, cams, n_instants)
+    mark2 = time.perf_counter()
+    alignment = {state.cameras[int(c)]: v for c, v in alignment_check(prep, cells, cams, n_instants).items()}
+    timings["alignment_check_s"] = round(time.perf_counter() - mark2, 2)
+    del prep
+    timings["pair_evidence_s"] = round(time.perf_counter() - mark, 2)
+    log(f"grouping: evidence {cell_stats} ({timings['pair_evidence_s']} s), {len(clash)} same-camera pairs")
+    cm = Committer(state, cells, clash, n_tl, author=author, context=context)
+    mark = time.perf_counter()
+    cand = rules.autofit(det, tl_of, forward, backward)
+    timings["autofit_propose_s"] = round(time.perf_counter() - mark, 2)
+    cm.run(cand)
+    log(f"grouping: autofit {cm.reports['autofit'].as_dict()}")
+    mark = time.perf_counter()
+    cand = rules.geometry(cells)
+    timings["geometry_propose_s"] = round(time.perf_counter() - mark, 2)
+    cm.run(cand, rivals=True, pooled_support=True)
+    log(f"grouping: geometry {cm.reports['geometry'].as_dict()}")
+    reports3d = {name: RuleReport(name) for name in ("colocated", "handoff", "attach", "continuation")}
+    t3d = {"positions_s": 0.0, "propose_s": 0.0}
+    refine_rounds = 0
+    cm.touched = set()
+    near = None  # first round: every alone tracklet; later: those near the identities changed since
+    for r in range(config.GROUP_REFINE_ROUNDS):
+        before = sum(x.committed for x in reports3d.values())
+        refine_rounds += 1
+        for name in ("colocated", "handoff", "attach"):
+            mark = time.perf_counter()
+            tr = tracks3d(state, g, want_joints=(name == "attach"))
+            t3d["positions_s"] += time.perf_counter() - mark
+            mark = time.perf_counter()
+            if name == "attach":
+                cand, n_alone = _attach_candidates(state, kp, boxes, cams, tr, near)
+            else:
+                cand = getattr(rules, name)(tr)
+            t3d["propose_s"] += time.perf_counter() - mark
+            cm.run(cand, rounds=1 if name != "colocated" else None, report=reports3d[name])
+        if sum(x.committed for x in reports3d.values()) == before:
+            break
+        near = []
+        for i in sorted(cm.touched):
+            if state.has_identity(i):
+                s = state.identity_summary(i)
+                near.append((s["t0"], s["t1"]))
+        cm.touched = set()
+    for r in range(config.GROUP_MAX_ROUNDS):
+        mark = time.perf_counter()
+        tr = tracks3d(state, g, want_joints=False)
+        t3d["positions_s"] += time.perf_counter() - mark
+        mark = time.perf_counter()
+        cand = rules.continuation(tr)
+        t3d["propose_s"] += time.perf_counter() - mark
+        before = reports3d["continuation"].committed
+        cm.run(cand, rounds=1, report=reports3d["continuation"])
+        if reports3d["continuation"].committed == before:
+            break
+    timings["refine_rounds"] = refine_rounds
+    timings.update({k: round(v, 2) for k, v in t3d.items()})
+    for name in ("colocated", "handoff", "attach", "continuation"):
+        log(f"grouping: {name} {reports3d[name].as_dict()}")
+    return {"rules": {k: cm.reports[k].as_dict() for k in RULES if k in cm.reports}, "timings": timings,
+            "evidence": cell_stats, "links": cm.log, "ambiguous": cm.left,
+            "clash_pairs": int(sum(1 for v in clash.values() if v[1] >= 1)), "alignment": alignment}
+
+
+def _summary(state) -> dict:
+    rows = state.identities()
+    multi = [r for r in rows if r["n_tracklets"] >= 2]
+    return {"identities": len(rows), "identities_2plus_tracklets": len(multi),
+            "identities_50plus_clear": sum(1 for r in rows if r["n_clear"] >= config.PEOPLE_MIN_CLEAR),
+            "tracklets": len(state._tracklets), "alone_tracklets": len(rows) - len(multi)}
+
+
+def _links_json(links) -> list:
+    out = []
+    for rule, a, b, s, rnd, measures in links:
+        m = {k: _plain(v) for k, v in measures.items()}
+        try:
+            why = rules.SENTENCES[rule].format(**{k: (round(v, 2) if isinstance(v, float) else v) for k, v in m.items()})
+        except (KeyError, IndexError, ValueError):
+            why = None
+        out.append({"rule": rule, "a": a, "b": b, "score": s, "round": rnd, "measures": m, "why": why})
+    return out
+
+
+def group(inputs: Inputs, workspace, log=print) -> dict:
+    """Create the de2 workspace `workspace` from `inputs` (see the module docstring); returns the report."""
+    from ..geometry3d import Geometry
+    from ..state import State
+
+    started = time.perf_counter()
+    timings = {"inputs": inputs.timings}
+    mark = time.perf_counter()
+    part = partition(inputs.det, inputs.raw, inputs.forward, inputs.backward, inputs.boxes)
+    timings["partition_s"] = round(time.perf_counter() - mark, 2)
+    log(f"grouping: partition {part['stats']} ({timings['partition_s']} s)")
+    mark = time.perf_counter()
+    det = {k: inputs.det[k] for k in ("cam", "frame", "idx", "t", "gen", "clear", "kept", "cameras")}
+    state = State.create(workspace, det, part["tracklet_of"], {k: {"origin": v} for k, v in part["origins"].items()},
+                         source=inputs.source)
+    state.meta_set(META_KEY, json.dumps({"version": 1, "rules": list(RULES)}))
+    from ..geometry3d import RayCache
+    # the triangulation memo is written to disk once at the end (persist_memo), not in thousands of small shards
+    g = Geometry.install(state, Geometry(state, inputs.cams, inputs.boxes, inputs.kp, cache_dir=None,
+                                         ray_cache=RayCache(inputs.cams, inputs.kp, inputs.det["cam"])))
+    timings["create_s"] = round(time.perf_counter() - mark, 2)
+    result = propose_and_commit(state, g, inputs.forward, inputs.backward, inputs.kp, inputs.boxes, inputs.cams,
+                                log=log)
+    timings.update(result["timings"])
+    mark = time.perf_counter()
+    state.verify()
+    timings["verify_s"] = round(time.perf_counter() - mark, 2)
+    timings["total_s"] = round(time.perf_counter() - started, 2)
+    report = {"dataset": workspace.dataset, "partition": part["stats"], "rules": result["rules"],
+              "evidence": result["evidence"], "clash_pairs": result["clash_pairs"], "alignment": result["alignment"], "result": _summary(state),
+              "left_open": {k: len(v) for k, v in result["ambiguous"].items()}, "timings": timings,
+              "settings": settings(), "inputs": inputs.fingerprints}
+    out = Path(workspace.root) / "grouping"
+    _write_json(out / "grouping.json", report)
+    _write_json(out / "links.json", _links_json(result["links"]))
+    _write_json(out / "ambiguous.json", {rule: [{"a": a, "b": b, "score": s, "left": why} for a, b, s, why in v]
+                                         for rule, v in result["ambiguous"].items()})
+    persist_memo(g, workspace.cache / "positions")
+    return report
+
+
+def persist_memo(g, directory: Path) -> int:
+    """Write every triangulated instant of the Geometry's memo as one shard (geometry3d's memo layout and fingerprint),
+    so that the workspace's own Geometry starts warm."""
+    import json as _json
+
+    from ..geometry3d import MEMO_KEY_FORMAT
+
+    memo = g.memo
+    if not memo.n:
+        return 0
+    directory.mkdir(parents=True, exist_ok=True)
+    keys = sorted(memo.index.items(), key=lambda kv: kv[1])
+    rows = np.frombuffer(b"".join(k for k, _ in keys), np.int64).reshape(-1, memo.C)
+    src = g.st.ws.source()
+    fingerprint = {"calibration": src.get("calibration"), "key": MEMO_KEY_FORMAT,
+                   "gates": [config.JOINT_PEAK, config.MIN_RAY_ANGLE_DEG, config.MAX_REPROJECTION_PX]}
+    (directory / "memo.json").write_text(_json.dumps(fingerprint), encoding="utf-8")
+    tmp = directory / "memo_grouping.tmp.npz"
+    np.savez(tmp, rows=rows, xyz=memo.xyz[:memo.n], views=memo.views[:memo.n])
+    os.replace(tmp, directory / "memo_grouping.npz")
+    return int(memo.n)
+
+
+def _autofit_by_det(state) -> tuple[np.ndarray, np.ndarray]:
+    """The Autofit passes named in source.json, per detection id (detections the import did not make: -1)."""
+    from .inputs import _autofit
+
+    src = state.ws.source()
+    n = state.n_det
+    out = []
+    cam = np.asarray(state.det["cam"])
+    lengths = np.bincount(cam[: n], minlength=len(state.cameras)).tolist()
+    for key in ("forward", "backward"):
+        info = (src.get("autofit") or {}).get(key)
+        arr = np.full(n, -1, np.int64)
+        if info and Path(info["path"]).is_file() and (np.diff(cam) >= 0).all():
+            arr = _autofit(Path(info["path"]), state.cameras, lengths)
+        out.append(arr)
+    return out[0], out[1]
+
+
+def is_grouped(state) -> bool:
+    return state.meta_get(META_KEY) is not None
+
+
+def rerun(state, author: str, context=None, log=lambda *a: None) -> dict:
+    """The grouping's proposers on `state` as it is (human statements, cuts and flags fixed)."""
+    from ..geometry3d import Geometry
+
+    g = Geometry.of(state)
+    forward, backward = _autofit_by_det(state)
+    return propose_and_commit(state, g, forward, backward, g.kp, g.boxes, g.cams, author=author, context=context,
+                              log=log)
+
+
+def run(dataset: str, old_dir=None, autofit_dir=None, data_root=None, log=print) -> dict:
+    """``python -m de2 group DATASET [--from-old-workspace DIR] [--autofit DIR] [--data-root DIR]``."""
+    from ..workspace import OLD_DATA_ROOT, Workspace
+
+    old = Path(old_dir) if old_dir else OLD_DATA_ROOT / dataset
+    workspace = Workspace.of(dataset, data_root)
+    if workspace.db.exists():
+        raise FileExistsError(f"{workspace.root} already holds a state; remove it to group again")
+    inputs = from_old_workspace(old, autofit_dir)
+    log(f"grouping: read {inputs.n} detections from {old} ({inputs.timings})")
+    report = group(inputs, workspace, log=log)
+    return report

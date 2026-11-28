@@ -212,7 +212,9 @@ def test_admin_routes_plan_apply_and_the_lock(tmp_path):
     assert items["total"] == 1 and items["items"][0]["reason"]["kind"] == "seen_apart"
     # while the recording is locked, changes by anybody are refused
     with reconcile.hold(st, "boss", "reconcile"):
-        r = ana.post("/api/r/tiny/say-same", json={"a": [dets[0][0]], "b": [dets[3][0]]}, headers=post)
+        same = {"level": "identity", "action": "same_as", "targets": [st.identity_of(3)], "seen": [dets[3][0]],
+                "other": {"identity": st.identity_of(0), "seen": [dets[0][0]]}}
+        r = ana.post("/api/r/tiny/edit/commit", json=same, headers=post)
         assert r.status_code == 409 and r.json()["code"] == "recording.locked"
         assert boss.get("/api/r/tiny/admin/reconcile").json()["locked"]["by"] == "boss"
     out = boss.post("/api/r/tiny/admin/reconcile/apply", json={"items": None}, headers=post).json()
