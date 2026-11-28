@@ -515,3 +515,92 @@ def test_machine_never_overrides_a_membership_statement(tmp_path):
     st.commit([not_belong(st, d, 0, 1)], "u")
     o = st.add_machine_edges("attach", [(d[0][0], d[1][0], 0.99)])
     assert o.changes["skipped"] and not same_identity(st, 0, 1)
+
+
+# ---------------------------------------------------------------------------------------------- painted split (one edit)
+def test_painted_split_is_one_answer_naming_the_parts(tmp_path):
+    st, d = scene3(tmp_path, edges=[(0, 1, 0.9)])
+    x = st.identity_of(1)
+    nxt = st.next_tracklet_id()
+    h0 = state_hash(st)
+    edit = [{"action": "cut", "tracklet": 0, "at": [d[0][3], d[0][6]], "seen": [d[0][3], d[0][6]]},
+            # part 3 by the id next_tracklet_id predicted, part 1 by the id of the tracklet it was part of
+            {"action": "not_belong", "a": {"tracklets": [0], "seen": [d[0][1]]},
+             "b": {"tracklets": [nxt + 1], "seen": [d[0][8]]}},
+            {"action": "verdict", "dets": d[0][3:6], "verdict": "unusable"},
+            {"action": "belong", "a": {"tracklets": [0], "identity": x, "seen": [d[0][1]]},
+             "b": {"tracklets": [1], "identity": x, "seen": [d[1][0]]}},
+            {"action": "belong", "a": {"tracklets": [nxt + 1], "seen": [d[0][9]]}, "b": side(st, d, 3)}]
+    p = st.preview(edit, "u")
+    assert state_hash(st) == h0 and not p["blocked"] and len(p["actions"]) == 5
+    a = st.commit(edit, "u")
+    assert a.plan["effect"] == p["effect"] and len(a.statements) == 5
+    p1, p2, p3 = (st.tracklet_of_det(d[0][k]) for k in (1, 4, 8))
+    assert (p1, p2, p3) == (0, nxt, nxt + 1)
+    assert st.identity_of(p1) == st.identity_of(1) and st.identity_of(p2) is None
+    assert same_identity(st, p3, 3) and not same_identity(st, p1, p3)
+    st.verify()
+    h1 = state_hash(st)
+    u = st.undo(a.answer, "u")
+    assert state_hash(st) == h0
+    st.undo(u.answer, "u")
+    assert state_hash(st) == h1
+    st.verify()
+
+
+def test_later_action_on_a_part_that_does_not_exist_yet_is_stale_outside_the_edit(tmp_path):
+    st, d = scene3(tmp_path)
+    nxt = st.next_tracklet_id()
+    with pytest.raises(Stale):  # without the cut first, tracklet nxt does not exist
+        st.preview([{"action": "not_belong", "a": {"tracklets": [nxt], "seen": [d[0][8]]}, "b": side(st, d, 1)}],
+                   "u")
+    with pytest.raises(Stale):  # the seen detection is not in the part named
+        st.preview([{"action": "cut", "tracklet": 0, "at": [d[0][5]]},
+                    {"action": "not_belong", "a": {"tracklets": [nxt], "seen": [d[0][1]]}, "b": side(st, d, 1)}], "u")
+    assert st.verify()
+
+
+# ---------------------------------------------------------------------------------------------- chains with machine links
+def test_machine_chain_is_reported_and_cut_by_default(tmp_path):
+    st, d = scene3(tmp_path, edges=[(0, 1, 0.9)])
+    s = st.commit([belong(st, d, 1, 2)], "u")
+    p = st.preview([not_belong(st, d, 0, 2)], "u")
+    [c] = [i for i in p["against"] if i["kind"] == "chain"]
+    assert c["machine"] and c["gives_way"] == "machine" and not p["needs_choice"] and not p["blocked"]
+    assert c["tracklets"] == [0, 1, 2]
+    m, h, close = c["links"]
+    assert (m["machine"], m["score"], m["cut"]) == ("machine:link", 0.9, True) and m["edge"] in c["cut"]
+    assert (h["evidence"], h["machine"]) == (s.answer, None)
+    assert (close["evidence"], close["relation"], close["new"]) == (None, "different", True)
+    a = st.commit([not_belong(st, d, 0, 2)], "u")
+    assert a.superseded == [] and st.evidence(s.answer)["status"] == "applied"
+    assert same_identity(st, 1, 2) and not same_identity(st, 0, 1)
+    st.verify()
+
+
+def test_machine_chain_person_chooses_own_statement_instead(tmp_path):
+    st, d = scene3(tmp_path, edges=[(0, 1, 0.9)])
+    s = st.commit([belong(st, d, 1, 2)], "u")
+    h0 = state_hash(st)
+    p = st.preview([not_belong(st, d, 0, 2)], "u", give_way=[s.answer])
+    [c] = [i for i in p["against"] if i["kind"] == "chain"]
+    assert c["gives_way"] == [s.answer] and p["machine"]["cut"] == []
+    a = st.commit([not_belong(st, d, 0, 2)], "u", give_way=[s.answer])
+    assert a.superseded == [s.answer] and same_identity(st, 0, 1) and not same_identity(st, 1, 2)
+    st.verify()
+    u = st.undo(a.answer, "u")
+    assert state_hash(st) == h0
+    r = st.undo(u.answer, "u")
+    assert r.superseded == [s.answer] and same_identity(st, 0, 1)
+    st.verify()
+
+
+def test_machine_chain_on_belong(tmp_path):
+    st, d = scene3(tmp_path, edges=[(0, 1, 0.9)])
+    n = st.commit([not_belong(st, d, 1, 2)], "u")
+    p = st.preview([belong(st, d, 0, 2)], "u")
+    [c] = [i for i in p["against"] if i["kind"] == "chain"]
+    assert c["machine"] and [x["evidence"] for x in c["links"]][-1] == n.answer and not p["needs_choice"]
+    st.commit([belong(st, d, 0, 2)], "u")  # default: the machine link 0-1 goes, the not_belong stands
+    assert same_identity(st, 0, 2) and not same_identity(st, 0, 1) and st.evidence(n.answer)["status"] == "noop"
+    st.verify()

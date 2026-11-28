@@ -470,8 +470,9 @@ def model_paths(ws) -> dict:
 
     site = load_site()
     src = ws.source()
+    own = Path(ws.cache) / "reid" / "model.pt"  # de2's (reid_train), preferred to the old engine's
     return {"repo": Path(site.repo("fast_reid")), "weights": Path(site.model("reid_fastreid")),
-            "recording": Path(src["old_workspace"]) / "reid_finetune" / "model.pt"}
+            "recording": own if own.is_file() else Path(src["old_workspace"]) / "reid_finetune" / "model.pt"}
 
 
 def model_identity(ws, model: str) -> dict:
@@ -483,7 +484,9 @@ def model_identity(ws, model: str) -> dict:
         return {**base, "name": "generic", "weights_sha256": base["base_weights_sha256"],
                 "input": "data_engine.appearance.prepare: box crop, cv2 bilinear 128x384, RGB 0..255"}
     info = paths["recording"].with_suffix(".json")
-    return {**base, "name": "recording", "weights": str(paths["recording"]), "weights_sha256": sha256_file(paths["recording"]),
+    source = "de2" if paths["recording"].parent == Path(ws.cache) / "reid" else "old engine"
+    return {**base, "name": "recording", "source": source, "weights": str(paths["recording"]),
+            "weights_sha256": sha256_file(paths["recording"]),
             "trained": json.loads(info.read_text(encoding="utf-8")).get("trained_at") if info.is_file() else None,
             "input": "data_engine.reid_finetune.regions.crop_and_mask + model_input: others blanked (FrameContext)"}
 
@@ -664,9 +667,12 @@ def run(ws, models=MODELS, out: Path | None = None, limit: int | None = None, ba
     for m in models:
         identities[m] = {"name": m, "weights_sha256": "test"} if nets is not None else model_identity(ws, m)
         held = (manifest.get("models") or {}).get(m)
-        if held and held.get("weights_sha256") != identities[m]["weights_sha256"]:
-            raise RuntimeError(f"embed.model_changed: {out} holds {m} vectors of another model "
-                               f"({held.get('weights_sha256', '?')[:12]}); use another --out")
+        if held and held.get("weights_sha256") != identities[m]["weights_sha256"] and not trial:
+            # vectors of another model: invalidated and computed again with this one, never mixed
+            log(f"embed: {m} vectors were made by another model ({held.get('weights_sha256', '?')[:12]}, "
+                f"{held.get('source', '?')}); they are discarded and computed again")
+            invalidate(out, m)
+            manifest = read_manifest(out) or {}
     if trial:
         work = []
         for c in np.unique(p["cam"]).tolist():
@@ -925,6 +931,20 @@ def run(ws, models=MODELS, out: Path | None = None, limit: int | None = None, ba
         return summary
     _finish(ws, out, p, models, identities, summary, log)
     return summary
+
+
+def invalidate(out: Path, model: str) -> None:
+    """Forget one model's vectors in ``out``: the manifest first (readers stop using them at once), then its
+    done-markers and ranking copy; its rows are overwritten as the chunks are done again."""
+    out = Path(out)
+    manifest = read_manifest(out) or {}
+    for key in ("models", "complete", "reduced", "counts", "chunks_done"):
+        (manifest.get(key) or {}).pop(model, None)
+    _write_json(out / "manifest.json", manifest)
+    for p in (out / "done").glob(f"{model}.*.npy"):
+        p.unlink()
+    for p in out.glob(f"{model}.r*.npy"):
+        p.unlink()
 
 
 def _progress(out: Path, p: dict, models, summary: dict, started: float) -> None:

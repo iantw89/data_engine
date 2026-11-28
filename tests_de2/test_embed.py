@@ -470,7 +470,7 @@ def test_batch_vectors_equal_the_old_per_crop_functions_on_real_golden_crops():
     rec.load_state_dict(torch.load(GOLDEN / "reid_finetune" / "model.pt", map_location="cpu", weights_only=True),
                         strict=False)
     old_net["recording"] = rec.eval()
-    ws = type("W", (), {"source": lambda self: {"old_workspace": str(GOLDEN)}})()
+    ws = type("W", (), {"source": lambda self: {"old_workspace": str(GOLDEN)}, "cache": Path("Z:/no-de2-model")})()
     new_net = {m: embed.load_model(ws, m, "cpu") for m in ("recording", "generic")}
     b = embed._Batcher(new_net, "cpu", 8, False)
     got = {}

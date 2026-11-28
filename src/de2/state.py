@@ -69,10 +69,15 @@ row made by ``commit`` is refused (``EditError('edit.use_undo')``). Kept: reads,
 
 Edits (docs/REDESIGN.md section 12): preview / commit / undo
 -----------------------------------------------------------
-An EDIT is a list of actions (or ``{'actions': [...]}``, or one action dict), applied in order as ONE answer. Every
-action is validated against the state BEFORE the edit (the page the person saw); later actions of the same edit follow
-the seen detections through what earlier ones changed. Detection ids are ``det`` ids; ``seen`` = the detections that
-were on the screen.
+An EDIT is a list of actions (or ``{'actions': [...]}``, or one action dict), applied in order as ONE answer (one
+preview, one commit, one undo). Each action is validated in turn, after the earlier actions of the same edit: a
+tracklet may be named by the id it had when the edit began (it then names the part of it that holds the action's
+seen detections) or by the id an earlier cut of the edit gave a part (the first part keeps the tracklet's id, the
+others get ``next_tracklet_id()``, +1, ... in time order, as predicted before the edit); an identity is named by the id
+it had when the edit began. So a painted split is one edit: ``[cut(t, at=[x, y]), not_belong(a={seen in part 1},
+b={seen in part 3}), verdict(part 2's dets, ...), belong(a={seen in part 1}, b={identity: X})]``. Detection ids are
+``det`` ids; ``seen`` = the detections that were on the screen. One cut action per part: cut points of one action that
+now lie in different parts are ``Stale``.
 
 * ``{'action': 'verdict', 'dets': [d..], 'verdict': 'not_object'|'mixed'|'bad_pose'|'unusable'|'fine'}``: the latest
   verdict on a detection wins (``fine`` = none); an earlier verdict (or old ``reject``) whose every detection now has
@@ -123,7 +128,15 @@ traced back to the FEWEST human statements whose ``same`` links hold its two end
   new, author, ts, statement}], 'gives_way': [ids]}`` - several earlier statements that only together contradict it:
   links[i] joins tracklets[i] and tracklets[(i+1) % len]; the last link is the closing ``different``. Blocks until
   ``give_way`` names a link (all named links are superseded). Chains are of human statements only.
-* ``{'kind': 'geometry', 'check': 'seen_apart'|'two_poses'|..., 'detail', 'gives_way'}`` (belong only): accept needed.
+  Blocking chains carry ``'machine': False`` (and every link ``'machine': None``).
+* ``{'kind': 'chain', 'machine': True, 'tracklets', 'links', 'cut': [edge ids of the minimum cut], 'gives_way':
+  'machine' | [ids]}`` - for a belong / not_belong whose `different` is held inside only through MACHINE links, when
+  an earlier human statement is on the way (or is that `different`; else plan['machine'] alone tells): the shortest
+  path, each link either a human statement (as above,
+  ``machine: None``) or a machine link ``{evidence: None, relation: 'same', new: False, machine: rule, edge, score,
+  cut: bool}`` (``cut``: in the minimum cut, the default), closed by the `different`. It never blocks: by default the
+  ``cut`` machine links go (``gives_way: 'machine'``); ``give_way`` naming a human statement of the chain (not this
+  edit's) supersedes that statement instead and the machine links stay (``gives_way: [ids]``).
 * ``{'kind': 'other_author', 'evidence', 'author'}``: a statement that gives way is another person's (listed, no
   extra accept; ``overrides()``).
 
@@ -2836,7 +2849,19 @@ class State:
             raise Stale(what=what, tracklet=t)
         return t
 
-    def _check_side(self, side, name, stale=True) -> dict:
+    def _names(self, ctx, t: int, named) -> bool:
+        """Does a set of tracklet ids name tracklet t? Its own id (also an id an earlier cut of the same edit gave
+        it, as next_tracklet_id predicts), or the id of the tracklet it was part of when the edit began."""
+        return t in named or (ctx is not None and self._start_tracklet(ctx, t) in named)
+
+    def _ident_at_start(self, ctx, t: int):
+        """The identity tracklet t (or the tracklet it was part of) had when the edit began."""
+        if ctx is None or self._trk is None:
+            return self._ident.get(t)
+        s = self._start_tracklet(ctx, t)
+        return self._trk["tl"][s] if s in self._trk["tl"] else self._ident.get(s)
+
+    def _check_side(self, side, name, stale=True, ctx=None) -> dict:
         if not isinstance(side, dict):
             raise EditError("edit.bad_side", side=name)
         seen = self._edit_seen(side.get("seen"), name)
@@ -2847,21 +2872,25 @@ class State:
         cur: dict = {}
         for d in seen:
             t = int(self._tl_of[d])
-            if t < 0 or (stale and named is not None and t not in named):
+            if t < 0 or (stale and named is not None and not self._names(ctx, t, named)):
                 raise Stale(side=name, det=d, tracklet=t if t >= 0 else None)
             cur.setdefault(t, d)
-        if stale and named is not None and named - set(cur):
-            raise EditError("edit.unseen_tracklet", side=name, tracklets=sorted(named - set(cur)))
+        if stale and named is not None:
+            reached = set(cur) | ({self._start_tracklet(ctx, t) for t in cur} if ctx is not None else set())
+            if named - reached:
+                raise EditError("edit.unseen_tracklet", side=name, tracklets=sorted(named - reached))
         if stale and identity is not None:
-            if identity not in self._identities:
+            if ctx is None and identity not in self._identities:
                 raise Stale(side=name, identity=identity)
-            wrong = sorted(t for t in cur if self._ident.get(t) != identity)
+            wrong = sorted(t for t in cur if self._ident_at_start(ctx, t) != identity)
             if wrong:
                 raise Stale(side=name, identity=identity, tracklets=wrong)
         return {"tracklets": sorted(cur), "identity": identity if stale else None, "seen": seen}
 
-    def _check_action(self, a, stale=True) -> dict:
-        """Validate one action against the state now and return it normalised (see the module docstring)."""
+    def _check_action(self, a, stale=True, ctx=None) -> dict:
+        """Validate one action and return it normalised (see the module docstring). Inside an edit (ctx) it is
+        validated after the earlier actions of the same edit: a tracklet may be named by the id it had when the edit
+        began or by the id an earlier cut gave it; an identity by the id it had when the edit began."""
         if not isinstance(a, dict) or a.get("action") not in EDIT_ACTIONS:
             raise EditError("edit.unknown_action", action=a.get("action") if isinstance(a, dict) else None)
         kind = a["action"]
@@ -2870,7 +2899,7 @@ class State:
                 raise EditError("edit.bad_verdict", verdict=a.get("verdict"))
             return {"action": kind, "dets": sorted(self._edit_seen(a.get("dets"), "dets")), "verdict": a["verdict"]}
         if kind in ("belong", "not_belong"):
-            sa, sb = self._check_side(a.get("a"), "a", stale), self._check_side(a.get("b"), "b", stale)
+            sa, sb = self._check_side(a.get("a"), "a", stale, ctx), self._check_side(a.get("b"), "b", stale, ctx)
             both = sorted(set(sa["tracklets"]) & set(sb["tracklets"]))
             if kind == "not_belong" and both:
                 raise EditError("edit.same_tracklet", tracklet=both[0])
@@ -2879,9 +2908,15 @@ class State:
             identity = a.get("identity")
             anchor = None if stale else a.get("anchor")
             if anchor is None:
-                if identity is None or int(identity) not in self._identities:
+                members = None
+                if identity is not None and int(identity) in self._identities:
+                    members = self._members[int(identity)]
+                elif identity is not None and self._trk is not None and int(identity) in self._trk["labels"]:
+                    members = [t for t in self._trk["labels"][int(identity)][1] if t in self._tracklets
+                               and self._ident.get(t) is not None]  # merged away by an earlier action of the edit
+                if not members:
                     raise Stale(identity=identity)
-                t = min(self._members[int(identity)])
+                t = min(members)
                 d = self._dets_of(t)
                 anchor = int(d[np.flatnonzero((self._flags[d] & OUT) == 0)[0]])
             label = a.get("label")
@@ -2896,9 +2931,14 @@ class State:
             if not tls:
                 raise EditError("edit.no_tracklet")
             for d in seen:
-                if int(self._tl_of[d]) not in tls:
+                if not self._names(ctx, int(self._tl_of[d]), tls):
                     raise Stale(det=d, tracklet=int(self._tl_of[d]))
-            unseen = sorted(set(tls) - {int(self._tl_of[d]) for d in seen})
+            reached = {int(self._tl_of[d]) for d in seen}
+            if ctx is not None:
+                reached |= {self._start_tracklet(ctx, t) for t in reached}
+            unseen = sorted(set(tls) - reached)
+            if ctx is not None:
+                tls = sorted({int(self._tl_of[d]) for d in seen})  # the parts it saw, now
             if unseen:
                 raise EditError("edit.unseen_tracklet", tracklets=unseen)
             return {"action": kind, "tracklets": sorted(set(tls)), "seen": seen}
@@ -2909,10 +2949,17 @@ class State:
         else:
             seen = self._edit_seen(a.get("seen"), "seen")
             at = []
-        t = self._edit_tracklet(a.get("tracklet"), "tracklet") if stale else int(self._tl_of[(at or seen)[0]])
-        for d in seen + at:
-            if int(self._tl_of[d]) != t:
-                raise Stale(det=d, tracklet=t)
+        if stale:
+            named = self._edit_tracklet(a.get("tracklet"), "tracklet")
+            t = int(self._tl_of[(at or seen)[0]]) if ctx is not None else named
+            for d in seen + at:
+                if int(self._tl_of[d]) < 0 or not self._names(ctx, int(self._tl_of[d]), {named}):
+                    raise Stale(det=d, tracklet=named)
+            if any(int(self._tl_of[d]) != t for d in at):  # cut points in two parts: one cut action per part
+                raise Stale(det=at[0], tracklet=named)
+            seen = [d for d in seen if int(self._tl_of[d]) == t] or at
+        else:
+            t = int(self._tl_of[(at or seen)[0]])
         if kind == "one_object":
             return {"action": kind, "tracklet": t, "seen": seen}
         first = int(self._dets_of(t)[0])
@@ -3126,6 +3173,58 @@ class State:
                     q.append(v)
         return None
 
+    def _machine_chain(self, ctx, edges, S, T, cut_ids, closing: _Edge):
+        """The shortest path of links (machine edges one by one, human statements as one hop each) joining S to T
+        inside the identity graph, closed by the `different` that lies inside: (chain item, the earlier human
+        statements on it that could give way instead of the machine links)."""
+        t2s, s2t, madj = defaultdict(set), defaultdict(set), defaultdict(list)
+        for u, v, e in edges:
+            if e.source == "human":
+                t2s[u].add(e.evidence)
+                t2s[v].add(e.evidence)
+                s2t[e.evidence] |= {u, v}
+            else:
+                madj[u].append((v, e))
+                madj[v].append((u, e))
+        prev = {x: None for x in S}
+        q, used, targets, end = deque(sorted(S)), set(), set(T), None
+        while q and end is None:
+            u = q.popleft()
+            hops = [(v, ("m", e)) for v, e in sorted(madj[u], key=lambda x: x[1].id)]
+            for s in sorted(t2s[u]):
+                if s not in used:
+                    used.add(s)
+                    hops += [(v, ("h", s)) for v in sorted(s2t[s])]
+            for v, link in hops:
+                if v not in prev:
+                    prev[v] = (u, link)
+                    if v in targets:
+                        end = v
+                        break
+                    q.append(v)
+        tls, links = [end], []
+        x = end
+        while prev[x] is not None:
+            x, link = prev[x]
+            tls.append(x)
+            links.append(link)
+        tls, links = tls[::-1], links[::-1]
+        out, humans = [], []
+        for kind, v in links:
+            if kind == "h":
+                out.append(self._link(ctx, v, "same") | {"machine": None})
+                if v not in ctx["own"]:
+                    humans.append(int(v))
+            else:
+                out.append({"evidence": None, "relation": "same", "new": False, "machine": v.source, "edge": v.id,
+                            "score": v.score, "cut": v.id in cut_ids})
+        out.append(self._link(ctx, closing.evidence, "different") | {"machine": None})
+        if closing.evidence not in ctx["own"]:
+            humans.append(int(closing.evidence))
+        item = {"kind": "chain", "machine": True, "tracklets": [int(t) for t in tls], "links": out,
+                "cut": sorted(cut_ids)}
+        return item, list(dict.fromkeys(humans))
+
     def _link(self, ctx, s, relation) -> dict:
         own = s in ctx["own"]
         row = None if own else self._conn.execute("SELECT author, ts, kind FROM evidence WHERE id=?",
@@ -3149,7 +3248,9 @@ class State:
                     "look": dv and dv["look"]}, others
         links = [self._link(ctx, s, "same") for s in path["links"]] + [self._link(ctx, closing.evidence,
                                                                                     "different")]
-        return {"kind": "chain", "tracklets": [int(t) for t in path["tracklets"]], "links": links}, others
+        links = [x | {"machine": None} for x in links]
+        return {"kind": "chain", "machine": False, "tracklets": [int(t) for t in path["tracklets"]],
+                "links": links}, others
 
     def _settle(self, ctx, eid, seeds, odd=None, group_own=False) -> bool:
         """Recompute after an action's raw change, then resolve every active `different` now inside an identity:
@@ -3183,6 +3284,21 @@ class State:
                 cut = self._min_separation(nodes, edges, S, T, odd if e0.evidence in ctx["own"] else None)
                 if not cut:
                     raise RuntimeError(f"no link to cut inside identity {i}")
+                if e0.source == "human" and ctx.get("cur_action") in ("belong", "not_belong") \
+                        and ctx["mode"] != "undo" and (e0.evidence not in ctx["own"] or any(
+                            e.source == "human" and e.evidence not in ctx["own"] for _, _, e in edges)):
+                    # a chain with machine links and an earlier statement: report it, let the person choose
+                    item, humans = self._machine_chain(ctx, edges, S, T, {e.id for e in cut}, e0)
+                    chosen = [s for s in humans if s in ctx["give_way"]]
+                    item["gives_way"] = chosen or "machine"
+                    if humans:  # only machine links and this edit: nothing to choose (plan['machine'] tells)
+                        ctx["against"].append(item)
+                    if chosen:  # the person's statement gives way instead: the machine links stay
+                        sd: set = set()
+                        for s in chosen:
+                            sd |= self._supersede(s, eid, ctx)
+                        recompute(sd)
+                        continue
                 for e in cut:
                     self._set_active(e, False, eid)
                 recompute({x for e in cut for x in (e.ta, e.tb)})
@@ -3377,7 +3493,9 @@ class State:
         handlers = {"verdict": self._do_verdict, "tracklet_not_object": self._do_verdict, "cut": self._do_cut,
                     "one_object": self._do_one_object, "belong": self._do_member, "not_belong": self._do_member,
                     "rename": self._do_rename}
-        for k, act in enumerate(acts):
+        for k, raw in enumerate(acts):
+            act = self._check_action(raw, ctx.get("stale", True), ctx)  # after the earlier actions of the edit
+            ctx["cur_action"] = act["action"]
             n0 = self._trk["n"]
             eid, status, extra = handlers[act["action"]](ctx, act)
             if ctx["blocked"]:
@@ -3525,11 +3643,11 @@ class State:
         docstring for the Plan. Direct statements and geometry are shown as giving way (as with accept=True); a chain
         blocks the edit there unless `give_way` names a link."""
         with self._lock:
-            acts = [self._check_action(a) for a in self._edit_list(edit)]
-            return self._preview_locked(acts, author, give_way, context, source)
+            return self._preview_locked(self._edit_list(edit), author, give_way, context, source)
 
-    def _preview_locked(self, acts, author, give_way, context, source) -> dict:
+    def _preview_locked(self, acts, author, give_way, context, source, stale=True) -> dict:
         ctx = self._ctx("preview", author, True, give_way, context, None, source)
+        ctx["stale"] = stale
         self._begin(ctx)
         try:
             self._apply_edit(acts, ctx)
@@ -3543,13 +3661,13 @@ class State:
         {'cause': evidence id of the statement that raised the prompt, ...}. Raises NeedsAccept / NeedsChoice (with
         the fresh plan) when more stands against it than these cover; Stale / EditError for an invalid edit."""
         with self._lock:
-            acts = [self._check_action(a) for a in self._edit_list(edit)]
-            answer = self._commit_locked(acts, author, accept, give_way, ts, context, source)
+            answer = self._commit_locked(self._edit_list(edit), author, accept, give_way, ts, context, source)
         return self._notify(answer)
 
     def _commit_locked(self, acts, author, accept, give_way, ts, context, source, before=None,
-                       after=None) -> "Answer":
+                       after=None, stale=True) -> "Answer":
         ctx = self._ctx("commit", author, accept, give_way, context, ts, source)
+        ctx["stale"] = stale
         self._begin(ctx)
         try:
             if before is not None:
@@ -3564,7 +3682,7 @@ class State:
             raise
         if blocked:
             self._abort()
-            plan = self._preview_locked(acts, author, give_way, context, source)
+            plan = self._preview_locked(acts, author, give_way, context, source, stale)
             raise (NeedsChoice if plan["needs_choice"] else NeedsAccept)(plan)
         return self._finish_edit(ctx, plan)
 
@@ -3810,7 +3928,7 @@ class State:
         for r in orig:
             a = (r["payload"] or {}).get("action")
             if a is not None:
-                acts.append(self._check_action(a, stale=False))
+                acts.append(a)
         sup = [int(s) for r in orig for s, _ in (r["result"] or {}).get("superseded", [])]
         # the same choices as the answer made: the chain links it named, accept for what it accepted
         named = [s for s in ((orig[0]["result"] or {}).get("answer") or {}).get("give_way") or [] if s in sup]
@@ -3839,7 +3957,7 @@ class State:
         was = dict((orig[0]["payload"] or {}).get("context") or {}) if orig else {}
         return self._commit_locked(acts, author, sup + ["geometry"], named, ts, {**was, **(context or {}),
                                                                              "redo": target},
-                                   source, before=mark, after=follow)
+                                   source, before=mark, after=follow, stale=False)
 
     def overrides(self, author=None, other_only=False, limit=500) -> list[dict]:
         """The log of supersessions, newest first: {evidence, kind, author, ts (the statement that gave way), by,

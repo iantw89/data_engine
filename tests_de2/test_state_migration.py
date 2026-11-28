@@ -1,5 +1,6 @@
 """de2.state schema 1 -> 2 on the owner's real workspaces: COPIES of them (state.sqlite3 + its WAL, arrays/,
-source.json, import/; never cache/) open, gain the new evidence columns once, verify, and take an edit + undo.
+source.json, import/; never cache/) open, gain the new columns once, verify, and take an edit + undo that returns the same state; no assertion
+depends on what the workspace holds.
 The real workspaces are only read (file copies). Skipped where they do not exist."""
 import shutil
 import sqlite3
@@ -7,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from de2.state import State
+from de2.state import NeedsChoice, State
 from de2.workspace import Workspace
 from synthetic import state_hash
 
@@ -43,25 +44,33 @@ def test_real_workspace_copy_migrates_and_verifies(tmp_path, name):
     assert st.meta_get("schema_version") == "3"
     assert {"answer", "appended"} <= {r[1] for r in st._conn.execute("PRAGMA table_info(asked)")}
     assert st._conn.execute("SELECT COUNT(*) FROM evidence").fetchone()[0] == n_rows
-    assert st._conn.execute("SELECT COUNT(*) FROM evidence WHERE answer IS NOT NULL").fetchone()[0] == 0
     st.verify()
     h = state_hash(st)
     st.close()
     st = State.open(ws)  # idempotent
     st.verify()
     assert state_hash(st) == h
-    # an edit and its undo on the copy
-    big = max(st.identities(), key=lambda r: r["n_tracklets"])
-    tl = st.tracklets_of(big["id"])
-    lone = next(r for r in st.identities() if r["n_tracklets"] == 1 and r["id"] != big["id"])
-    t1 = st.tracklets_of(lone["id"])[0]
-    edit = [{"action": "belong", "a": {"tracklets": [t1], "identity": lone["id"], "seen": [int(st.dets_of(t1)[0])]},
-             "b": {"tracklets": [tl[0]], "identity": big["id"], "seen": [int(st.dets_of(tl[0])[0])]}}]
+    # an edit and its undo on the copy, whatever it holds: join a lone tracklet to the largest identity
+    ids = st.identities()
+    big = max(ids, key=lambda r: r["n_tracklets"])
+    lone = [r for r in ids if r["n_tracklets"] == 1 and r["id"] != big["id"]]
+    if not lone:
+        st.close()
+        return
+    t1, t2 = st.tracklets_of(lone[0]["id"])[0], st.tracklets_of(big["id"])[0]
+    edit = [{"action": "belong", "a": {"tracklets": [t1], "identity": lone[0]["id"], "seen": [int(st.dets_of(t1)[0])]},
+             "b": {"tracklets": [t2], "identity": big["id"], "seen": [int(st.dets_of(t2)[0])]}}]
     plan = st.preview(edit, "test")
-    a = st.commit(edit, "test", accept=True, give_way=[x["evidence"] for i in plan["against"] if i["kind"] == "chain"
-                                                       for x in i["links"] if x["evidence"]][:1])
-    st.verify()
-    st.undo(a.answer, "test")
     assert state_hash(st) == h
+    give = [x["evidence"] for i in plan["against"] if i["kind"] == "chain" and not i.get("machine")
+            for x in i["links"] if x["evidence"]][:1]
+    try:
+        a = st.commit(edit, "test", accept=True, give_way=give)
+    except NeedsChoice:
+        assert state_hash(st) == h
+    else:
+        st.verify()
+        st.undo(a.answer, "test")
+        assert state_hash(st) == h
     st.verify()
     st.close()
