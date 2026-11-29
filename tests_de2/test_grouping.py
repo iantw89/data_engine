@@ -187,8 +187,33 @@ def test_group_end_to_end_people_and_report(tmp_path):
     srcs = {e.source for e in st._edges.values()}
     assert srcs <= {f"machine:{r}" for r in grouping.RULES}
     assert all(0 < e.score <= 1 for e in st._edges.values())
+    # every supported link is kept (not only the merging ones), once per tracklet pair per rule, inside identities
+    assert sum(v["supporting"] for v in rep["rules"].values()) >= 1
+    keys = [(e.source, min(e.ta, e.tb), max(e.ta, e.tb)) for e in st._edges.values() if e.active]
+    assert len(keys) == len(set(keys))
+    assert all(st.identity_of(e.ta) == st.identity_of(e.tb) for e in st._edges.values() if e.active)
+    merging = sum(v["committed"] for v in rep["rules"].values())
+    assert len(keys) == merging + sum(v["supporting"] for v in rep["rules"].values())
     st.verify()
     assert grouping.is_grouped(st)
+
+
+def test_supporting_links_change_no_identity(tmp_path, monkeypatch):
+    """With the supporting links left out (the old commit), the same identities come out: they add evidence only."""
+    a, _, person, _ = group_tmp(tmp_path, name="full")
+    orig = gcommit.Committer._linked
+    monkeypatch.setattr(gcommit.Committer, "_linked", lambda self, rule: _AllPairs())
+    b, _, _, _ = group_tmp(tmp_path, name="tree")
+    monkeypatch.setattr(gcommit.Committer, "_linked", orig)
+    part = lambda s: sorted(sorted(int(x) for t in s.tracklets_of(r["id"]) for x in s.dets_of(t)[:1])
+                            for r in s.identities())
+    assert part(a) == part(b)
+    assert sum(e.active for e in a._edges.values()) > sum(e.active for e in b._edges.values())
+
+
+class _AllPairs(set):
+    def __contains__(self, item):  # every pair "already linked": supporting candidates are not stored
+        return True
 
 
 def test_group_is_deterministic(tmp_path):
@@ -290,6 +315,8 @@ def test_reconcile_on_a_grouped_workspace_reruns_the_grouping(tmp_path, monkeypa
     plan = reconcile.plan(st, workdir=tmp_path)
     # nothing human changed: the rules give the same grouping back (no identity splits or merges)
     assert not plan.effect["splits"] and not plan.effect["merges"], plan.effect
+    # and the same full set of links, supporting ones included (nothing to add or remove)
+    assert not plan.items, [(i.get("op") or i.get("kind"), i.get("rule")) for i in plan.items][:5]
     assert "grouping_s" in plan.timings
 
 

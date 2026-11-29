@@ -41,9 +41,9 @@ CODES = (
     "edit.no_tracklet", "edit.cut_at_start", "edit.bad_verdict", "edit.empty", "edit.self_contradictory",
     "edit.use_undo", "edit.undo_blocked", "edit.already_undone", "edit.already_redone", "edit.split_track_sides",
     # the pipeline of a new recording (api_admin.py; de2.pipeline)
-    "pipeline.unknown", "pipeline.busy", "pipeline.job_running", "pipeline.job_failed",
+    "pipeline.unknown", "recording.preparing", "pipeline.busy", "pipeline.job_running", "pipeline.job_failed",
     "alignment.unknown_generation", "alignment.unknown_stretch", "alignment.superseded", "alignment.stale_generation",
-    "alignment.rejected_stretch", "alignment.not_confirmed", "alignment.legacy_generation",
+    "alignment.rejected_stretch", "alignment.not_confirmed",
     "calibration.bad_choice", "calibration.unknown_camera", "calibration.no_correction", "calibration.not_confirmed",
 )
 

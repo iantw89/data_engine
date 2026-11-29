@@ -69,7 +69,8 @@ export function againstView(pv, memo, { onChange, onSplitFirst, onNode } = {}) {
     }
   }
   if (!items.some((x) => x.kind !== 'other_author')) box.append(h('p', { class: 'pv-ok' }, '✓ ', t('tools.pv.nothing_against')));
-  for (const n of pv.notes || []) box.append(h('p', { class: 'muted small-text' }, say(n)));
+  // what would fall off with the moved tracklets is said before the commit, where it is seen (the person may cancel)
+  for (const n of pv.notes || []) box.append(h('p', { class: n.code.startsWith('edit.note.falloff') ? 'warn' : 'muted small-text' }, say(n)));
   // a pick may already have opened a chain: the server's preview then no longer blocks
   out.giveWay = [...memo.picks];
   return out;

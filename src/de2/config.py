@@ -304,6 +304,10 @@ EDIT_LINK_MIN_P = QUESTION_MIN_P
 EDIT_GROUP_ATTACH_TRACKLETS = 6
 EDIT_FOLLOWUP_RETRIES = 2
 EDIT_FOLLOWUP_KEPT = 500
+# What fell off with an answer (tracklets of the person that hung on the moved ones alone) is said in the result line:
+# a part of at least EDIT_FALLOFF_LARGE_DETS detections as "the person is now two people", smaller ones together
+# (felix natively regrouped 2026-11-29: large fall-off parts have a median of 75 tracklets on 6 cameras).
+EDIT_FALLOFF_LARGE_DETS = 1000
 # The most targets / detections one request may name.
 EDIT_MAX_TARGETS = 500
 EDIT_MAX_DETS = 5000
@@ -534,6 +538,11 @@ PIPELINE_TIMEOUT_S = {"ingest": 3600, "detect": 600, "calibration": 2400, "align
                       "autofit": 5400, "group": 7200, "reid": 3600, "warm": 3600}
 # The library's check of an admin's corrected offset (check_correction: the changed windows), seconds.
 PIPELINE_VERIFY_TIMEOUT_S = 1800
+# The group stage replaces a recording's state.sqlite3 and arrays: how long it waits for a running server to release
+# them (de2.web.app checks for the rebuild marker on every request to the recording and every
+# PIPELINE_RELEASE_CHECK_S seconds), in seconds.
+PIPELINE_RELEASE_TIMEOUT_S = 120
+PIPELINE_RELEASE_CHECK_S = 2.0
 # The owner wants a person to validate every machine-proposed alignment at ingestion. True: a generation in which no
 # stretch is flagged (the gate, ALIGN_* below) is confirmed by the gate (logged as such); False (default): it waits.
 ALIGN_AUTO_CONFIRM = False

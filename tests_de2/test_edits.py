@@ -284,17 +284,18 @@ def test_the_cards_do_it_request_is_applied_on_every_page(tmp_path, monkeypatch)
     monkeypatch.setattr(edits, "_geometry", lambda s: _G())
     monkeypatch.setattr(edits, "_links", lambda s, i: [])
     monkeypatch.setattr(edits, "_attach", fake_attach({0: [(y, 6, 10, d[5][0])], 1: [(y, 5, 10, d[5][1])]}))
-    out = edits.commit(st, {"level": "tracklet", "action": "not_this", "targets": [2], "seen": {"2": [d[2][1]]},
-                            "identity": x, "rest": [d[0][1], d[1][1], d[3][1], d[4][1]]}, "u")
-    # 2 held 0-1 to 3-4: the person fell apart; the side that did not keep the id is a group of two
-    [g] = [g for g in out["follow_up"] if len(g["tracklets"]) == 2]
+    out = edits.commit(st, {"level": "tracklet", "action": "not_this", "targets": [0, 1],
+                            "seen": {"0": [d[0][1]], "1": [d[1][1]]}, "identity": x,
+                            "rest": [d[2][1], d[3][1], d[4][1]]}, "u")
+    # the person left 0 and 1 without a destination: they are the card's one group
+    [g] = out["follow_up"]
     a, b = sorted(t["id"] for t in g["tracklets"])
-    rest = 3 if a == 0 else 0
-    assert (a, b) in ((0, 1), (3, 4)) and all(t["thumbs"] for t in g["tracklets"]) and not g["auto"]
+    rest = 3
+    assert (a, b) == (0, 1) and all(t["thumbs"] for t in g["tracklets"]) and not g["auto"]
     h = state_hash(st)
     if g["suggestion"]:
         done = edits.commit(st, card_request(g, g["suggestion"], out["answer"]), "u")
-        assert done["answer"] and st.identity_of(a) == st.identity_of(b) == g["suggestion"]["identity"]
+        assert done["answer"] and st.identity_of(a) == st.identity_of(b) == st.identity_of(5)  # (the larger keeps its id)
         edits.undo(st, done["answer"], "u")
         assert state_hash(st) == h
     keep = st.identity_of(rest)
@@ -305,6 +306,76 @@ def test_the_cards_do_it_request_is_applied_on_every_page(tmp_path, monkeypatch)
     assert state_hash(st) == h
     done = edits.commit(st, card_request(g, "new", out["answer"]), "u")
     assert done["answer"] and st.identity_of(a) == st.identity_of(b) not in (st.identity_of(rest), y)
+    st.verify()
+
+
+HUB_SPANS = [(0, 0, 9), (1, 0, 9), (2, 0, 9), (3, 0, 9), (0, 20, 29), (1, 20, 29)]
+HUB = [(0, 1, 0.9), (1, 2, 0.9), (1, 3, 0.9)]  # tracklet 1 holds 0, 2 and 3 together (a spanning tree)
+
+
+def _move_out(st, d, t, rest, other=None):
+    body = {"level": "tracklet", "action": "belongs" if other is not None else "not_this", "targets": [t],
+            "seen": {str(t): [d[t][1]]}, "identity": st.identity_of(t), "rest": [d[r][1] for r in rest]}
+    if other is not None:
+        body["other"] = {"identity": st.identity_of(other), "seen": [d[other][1]]}
+    return body
+
+
+def test_a_hub_leaving_a_tree_says_what_fell_off_and_raises_prompts(tmp_path, monkeypatch):
+    st, d = make_tiny(tmp_path, HUB_SPANS, edges=HUB)
+    x, y = st.identity_of(0), st.identity_of(4)
+    monkeypatch.setattr(edits, "_geometry", lambda s: _G())
+    monkeypatch.setattr(edits, "_links", lambda s, i: [])
+    # the machine would decisively attach 2 and 3 to Y: what the person did not touch is never attached anywhere
+    monkeypatch.setattr(edits, "_attach", fake_attach({2: [(y, 9, 10, d[4][0])], 3: [(y, 9, 10, d[4][1])]}))
+    h = state_hash(st)
+    body = _move_out(st, d, 1, [0, 2, 3], other=5)
+    p = edits.preview(st, body, "u")
+    assert state_hash(st) == h
+    assert p["sentence"]["values"]["dets"] == 10  # the moved tracklet's detections, not what fell off with it
+    [note] = [n for n in p["notes"] if n["code"].startswith("edit.note.falloff")]
+    assert note["code"] == "edit.note.falloff_would" and note["values"]["count"] == 2 and known(note["code"])
+    assert note["values"]["identity_name"] == f"Person {x}"
+    out = edits.commit(st, body, "u")
+    assert out["result"]["values"]["dets"] == 10 and out["follow_up"] == []  # named a person: nothing to ask
+    assert [n["code"] for n in out["notes"] if "falloff" in n["code"]] == ["edit.note.falloff"]
+    assert st.identity_of(1) == st.identity_of(5)
+    assert len({st.identity_of(t) for t in (0, 2, 3)}) == 3 and st.identity_of(4) not in {st.identity_of(t) for t in (0, 2, 3)}
+    assert len(out["raised"]) == 2
+    eng = Engine.of(st)
+    prompts = questions._falloff_options(eng, set())
+    assert {p["id"] for p in prompts} == set(out["raised"])
+    assert all(p["cause"] == out["answer"] and p["sentence"]["code"] == "prompt.falloff" for p in prompts)
+    refs = {p["targets"]["identity"] for p in prompts}
+    cands = {c["identity"] for p in prompts for c in p["targets"]["candidates"]}
+    assert len(refs) == 1 and refs <= {st.identity_of(t) for t in (0, 2, 3)} and len(cands) == 2 and not refs & cands
+    assert questions.prompt_cause(st, out["raised"][0]) == out["answer"]
+    shown = questions.resolve_prompt(st, out["raised"][0])
+    assert shown["cause"] == out["answer"] and shown["sentence"]["code"] == "prompt.falloff" and known("prompt.falloff")
+    # undo: everything back, the prompts withdrawn with the answer
+    edits.undo(st, out["answer"], "u")
+    assert state_hash(st) == h and questions._falloff_options(eng, set()) == []
+    st.verify()
+
+
+def test_supporting_links_keep_the_rest_when_a_hub_leaves(tmp_path):
+    st, d = make_tiny(tmp_path, HUB_SPANS, edges=HUB + [(0, 2, 0.8), (2, 3, 0.8)])
+    x = st.identity_of(0)
+    p = edits.preview(st, _move_out(st, d, 1, [0, 2, 3]), "u")
+    assert p["falloff"] == [] and not [n for n in p["notes"] if "falloff" in n["code"]]
+    out = edits.commit(st, _move_out(st, d, 1, [0, 2, 3]), "u")
+    assert st.identity_of(0) == st.identity_of(2) == st.identity_of(3) == x and st.identity_of(1) != x
+    assert out["raised"] == [] and [sorted(t["id"] for t in g["tracklets"]) for g in out["follow_up"]] == [[1]]
+    st.verify()
+
+
+def test_what_hangs_on_a_moved_tracklet_alone_never_goes_with_it(tmp_path):
+    """0-1-2 chain plus 3 hanging on 1 alone: moving 1 to Y takes 1 only (a minimum cut would carry 3 along)."""
+    st, d = make_tiny(tmp_path, HUB_SPANS, edges=[(0, 1, 0.9), (1, 2, 0.9), (0, 2, 0.9), (1, 3, 0.9)])
+    y = st.identity_of(4)
+    out = edits.commit(st, _move_out(st, d, 1, [0, 2], other=4), "u")
+    assert st.identity_of(1) == y and st.identity_of(3) != y and st.identity_of(0) == st.identity_of(2)
+    assert out["falloff"] == [{"from": st.identity_of(0), "tracklets": 1, "dets": 10, "large": False}]
     st.verify()
 
 

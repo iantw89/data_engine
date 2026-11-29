@@ -1726,6 +1726,36 @@ class State:
         assert all(e.source != "human" for e in cut)
         return cut
 
+    @staticmethod
+    def _carried_along(edges, cut, side) -> list:
+        """After the minimum cut that takes `side` out: the machine edges that would carry along tracklets the
+        statement did not name (on side's part of the cut, joined to it only by machine links). Cutting them too
+        leaves those tracklets where their other links hold them, or on their own. `side` is first closed over human
+        `same` edges (a human statement keeps its tracklets together)."""
+        gone = {e.id for e in cut}
+        side = set(side)
+        grow = True
+        while grow:
+            grow = False
+            for u, v, e in edges:
+                if e.source == "human" and (u in side) != (v in side):
+                    side |= {u, v}
+                    grow = True
+        adj = defaultdict(list)
+        for u, v, e in edges:
+            if e.id not in gone:
+                adj[u].append(v)
+                adj[v].append(u)
+        part, todo = set(side), list(side)
+        while todo:
+            for v in adj[todo.pop()]:
+                if v not in part:
+                    part.add(v)
+                    todo.append(v)
+        extra = [e for u, v, e in edges if e.id not in gone and (u in side) != (v in side) and u in part and v in part]
+        assert all(e.source != "human" for e in extra)
+        return extra
+
     def _plan_separation(self, ident, S, T, odd=None, split=None, weights=None):
         """Minimum cut of an identity's `same` edges separating tracklets S from T. Returns (conflict, edges to cut).
         Human edges cannot be cut: a human path from S to T is a `said_same` conflict."""
@@ -3252,10 +3282,15 @@ class State:
         return {"kind": "chain", "machine": False, "tracklets": [int(t) for t in path["tracklets"]],
                 "links": links}, others
 
-    def _settle(self, ctx, eid, seeds, odd=None, group_own=False) -> bool:
+    def _settle(self, ctx, eid, seeds, odd=None, group_own=False, isolate=None) -> bool:
         """Recompute after an action's raw change, then resolve every active `different` now inside an identity:
         machine `same` links are cut by a minimum cut; a machine `different` held inside by human links gives way;
-        human statements against it are resolved (_resolve) or block (returns False, ctx['blocked'])."""
+        human statements against it are resolved (_resolve) or block (returns False, ctx['blocked']).
+
+        isolate (a not_belong's side-a tracklets): after the minimum cut of the edit's own `different`, the tracklets
+        the cut would carry along with side a (on its part, not named by the statement, not joined to it by a human
+        statement) are cut from side a too: they stay where other links hold them, or fall off on their own (owner's
+        decision 2026-11-29: what the person did not touch never goes with what they moved)."""
         check: set = set()
 
         def recompute(sd):
@@ -3282,6 +3317,8 @@ class State:
             path = self._statement_path(edges, S, T)
             if path is None:
                 cut = self._min_separation(nodes, edges, S, T, odd if e0.evidence in ctx["own"] else None)
+                if isolate and e0.evidence == eid and set(S) <= isolate:
+                    cut += self._carried_along(edges, cut, set(S) | (isolate & nodes))
                 if not cut:
                     raise RuntimeError(f"no link to cut inside identity {i}")
                 if e0.source == "human" and ctx.get("cur_action") in ("belong", "not_belong") \
@@ -3463,7 +3500,7 @@ class State:
                     self._add_edge("different", dx, dy, ctx["source"], None, eid)
             self._jk(self._member_st, eid)
             self._member_st[eid] = (rel, np.asarray(sa["seen"], np.int64), np.asarray(sb["seen"], np.int64))
-            self._settle(ctx, eid, set(fa) | set(fb), odd="a", group_own=True)
+            self._settle(ctx, eid, set(fa) | set(fb), odd="a", group_own=True, isolate=set(fa))
             if not ctx["blocked"]:  # which side keeps the identity id (and label): the larger overlap, as always
                 for x in sorted({i for i in before.values() if i is not None}):
                     if x in self._identities:

@@ -834,7 +834,10 @@ def _prompt_options(eng: Engine, user, t0) -> list[dict]:
     busy = {i for q in same for i in [q["reference"]["identity"]] + [c["identity"] for c in q["candidates"]]}
     persons = [_person_prompt(q) for q in eng._object_options(user, aside) if q["identity"] not in busy]
     changes = _change_options(eng, user, aside)
-    rest = sorted(compares + persons + changes, key=lambda p: -(p["leverage"] or 0.0))
+    falloffs = _falloff_options(eng, aside)
+    ids = {p["id"] for p in falloffs}
+    rest = sorted(falloffs + [p for p in compares if p["id"] not in ids] + persons + changes,
+                  key=lambda p: -(p["leverage"] or 0.0))
     if sticky is not None and sticky["id"] not in aside and rest:
         sp = _compare_prompt(sticky)
         if sp["leverage"] >= config.QUESTION_STICKY_SHARE * (rest[0]["leverage"] or 0.0):
@@ -856,7 +859,12 @@ def resolve_prompt(state: State, prompt_id: str) -> dict:
     kind, rest = _prompt_kind(prompt_id)
     if kind == "compare":
         q = eng.resolve("same:" + rest)
-        return _compare_prompt(q)
+        p = _compare_prompt(q)
+        cause = prompt_cause(state, prompt_id)
+        if cause is not None:  # a fall-off prompt: said as one, answered against the answer that raised it
+            p["cause"] = cause
+            p["sentence"] = {"code": "prompt.falloff", "values": {"identity": q["reference"]["identity"]}}
+        return p
     if kind == "person":
         return _person_prompt(eng.resolve("object:" + rest))
     try:
@@ -930,8 +938,70 @@ def refresh_prompt(state: State, prompt_id: str, people: list | None = None) -> 
 
 
 def prompt_cause(state: State, prompt_id: str) -> int | None:
-    """The statement a prompt was raised because of (12.4 ``cause``); None for every kind so far."""
+    """The answer a prompt was raised because of (12.4 ``cause``): a fall-off compare (``raise_falloff``) names the
+    answer that took out the tracklet the part hung on; every other prompt has none."""
+    eng = Engine.of(state)
+    for r in reversed(eng._rows("falloff")):
+        if r["anchors"].get("prompt") == prompt_id:
+            return r.get("answer")
     return None
+
+
+# --------------------------------------------------------------------------- fall-off prompts
+# When an answer takes a tracklet out of a person and other tracklets of that person hung on it alone (no other link
+# joins them to the rest), those parts become their own identities (the State does that) and each is put to people as
+# a "same person?" compare with the person it came from, carrying the answer as its ``cause`` (a reply that
+# contradicts the answer supersedes it; undoing the answer is refused while such a reply is in force). The prompt is
+# remembered as an ``asked`` row (shape ``falloff``, state ``raised``, ``answer`` = the answer, anchors {key, prompt,
+# from, part}); it is offered while that row is the latest of its key and the prompt still fits the state; undoing
+# the answer appends ``withdrawn`` (answer_undone). Ordered with the other prompts by leverage.
+def raise_falloff(state: State, answer_id: int, user: str, parts: list[dict]) -> list[str]:
+    """Raise a fall-off prompt per part ({identity, from}: the part's identity and the person it came from, both as
+    they are after the answer). Returns the prompt ids."""
+    eng = Engine.of(state)
+    out = []
+    with state.lock:
+        for p in parts:
+            ref, part = p.get("from"), p.get("identity")
+            if ref is None or part is None or ref == part or not _exists(state, ref) or not _exists(state, part):
+                continue
+            tls = state.tracklets_of(part)
+            cand = {"kind": "tracklet" if len(tls) == 1 else "identity", "identity": int(part),
+                    "tracklet": tls[0] if len(tls) == 1 else None, "p": 0.5,
+                    "n_clear": state.identity_summary(part)["n_clear"]}
+            q = eng._same(int(ref), [cand])
+            if not q["candidates"]:
+                continue
+            pid = "compare:" + q["id"].partition(":")[2]
+            _new_rows(eng, "falloff", {"key": _prompt_key(pid), "prompt": pid, "from": int(ref), "part": int(part)},
+                      "raised", user, answer=int(answer_id),
+                      evidence={"answer": int(answer_id), "leverage": q["leverage"]})
+            out.append(pid)
+    return out
+
+
+def _falloff_options(eng: Engine, aside: set) -> list[dict]:
+    latest: dict = {}
+    keys = {r["anchors"].get("key") for r in eng._rows("falloff")}
+    for r in eng._rows():
+        k = r["anchors"].get("key")
+        if k in keys and (k not in latest or (r["ts"] or "", r["id"]) >= (latest[k]["ts"] or "", latest[k]["id"])):
+            latest[k] = r
+    out = []
+    for k, r in latest.items():
+        if r["shape"] != "falloff" or r["state"] != "raised" or k in aside:
+            continue
+        pid = r["anchors"]["prompt"]
+        try:
+            q = eng.resolve("same:" + pid.partition(":")[2])
+        except (Stale, BadAnswer):
+            continue
+        q["leverage"] = (r.get("evidence") or {}).get("leverage")
+        p = _compare_prompt(q)
+        p["cause"] = r.get("answer")
+        p["sentence"] = {"code": "prompt.falloff", "values": {"identity": q["reference"]["identity"]}}
+        out.append(p)
+    return out
 
 
 def _new_rows(eng: Engine, shape: str, anchors: dict, state_: str, user, answer=None, evidence=None) -> list[int]:
@@ -1041,3 +1111,7 @@ def answer_undone(state: State, answer_id: int) -> None:
             if (r.get("answer") or (r.get("evidence") or {}).get("answer")) == int(answer_id):
                 _new_rows(eng, r["shape"], r["anchors"], "undone", r["by"], answer=int(answer_id),
                           evidence={"answer": int(answer_id), "undone": True})
+        for r in eng._rows("falloff", ("raised",)):  # the prompts it raised go with it
+            if r.get("answer") == int(answer_id):
+                _new_rows(eng, "falloff", r["anchors"], "withdrawn", r["by"], answer=int(answer_id),
+                          evidence={"answer": int(answer_id), "withdrawn": True})

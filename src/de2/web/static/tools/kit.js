@@ -215,8 +215,10 @@ export async function undo(answerId = null) {
 }
 
 // ------------------------------------------------------------------ the result bar and the "Where do these go?" card
-// One fixed bar at the bottom of the window: the plain result of the last answer and Undo (Z); the groups the answer
-// detached (follow_up) each with the machine's suggestion pre-selected, "thinking…" while it is computed. The same on
+// One fixed bar at the bottom of the window: the plain result of the last answer (with what fell off, in its notes)
+// and Undo (Z); the tracklets the person acted on and left without a destination ("I don't know yet": follow_up)
+// each with the machine's suggestion pre-selected, "thinking…" while it is computed - never tracklets the person did
+// not touch (those are said in the result and come back as prompts). The same on
 // every page: "Change" opens the person chooser, "Do it" commits an ordinary `belongs` of the group's tracklets (cause =
 // the answer) whose seen detections are exactly the images the card shows (one per tracklet, and the chosen person's
 // two); a refusal is said in the card, in words, and the button goes.
@@ -277,7 +279,7 @@ export const results = {
     box.hidden = false;
     const text = say(r.result) || t('tools.done');
     const line = h('div', { class: 'rb-line' },
-      h('span', { class: 'rb-text' }, '✓ ', text, ...(r.notes || []).map((n) => h('span', { class: 'muted' }, ` ${say(n)}`))),
+      h('span', { class: 'rb-text' }, '✓ ', text, ...(r.notes || []).map((n) => h('span', { class: n.code.startsWith('edit.note.falloff') ? 'rb-falloff' : 'muted' }, ` ${say(n)}`))),
       r.answer ? h('button', { type: 'button', class: 'button small', onclick: () => undo(r.answer) }, t('edit.undo'), kbd('Z')) : null,
       this.extra,
       h('button', { type: 'button', class: 'toast-close', 'aria-label': t('toast.dismiss'), onclick: () => this.hide() }, '×'));

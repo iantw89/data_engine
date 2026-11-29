@@ -94,10 +94,12 @@ def test_machine_links_only_are_cut_by_min_cut(tmp_path):
     st, d = scene3(tmp_path, edges=[(0, 1, 0.9), (1, 2, 0.2), (2, 3, 0.9)])
     assert same_identity(st, 0, 1, 2, 3)
     p = st.preview([not_belong(st, d, 0, 3)], "u")
-    assert p["against"] == [] and [e["score"] for e in p["machine"]["cut"]] == [0.2]
+    # the minimum cut (the weak 1-2 link) would carry 1 along with 0, which the statement did not name: 1 is cut from
+    # 0 too and stays where its other links hold it (here: nowhere - it hung on 0 alone on that side)
+    assert p["against"] == [] and sorted(e["score"] for e in p["machine"]["cut"]) == [0.2, 0.9]
     a = st.commit([not_belong(st, d, 0, 3)], "u")
-    assert same_identity(st, 0, 1) and same_identity(st, 2, 3) and not same_identity(st, 0, 3)
-    assert len(a.detached) == 1 and a.detached[0]["tracklets"] in ([0, 1], [2, 3])
+    assert same_identity(st, 2, 3) and not same_identity(st, 0, 1) and not same_identity(st, 0, 3)
+    assert not same_identity(st, 1, 3)
     st.verify()
     st.undo(a.answer, "u")
     assert same_identity(st, 0, 1, 2, 3)  # the machine link it cut is back

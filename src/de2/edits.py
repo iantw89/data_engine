@@ -71,12 +71,21 @@ seconds}] (earlier answers' follow-ups finished since, each delivered once), ask
 prompt}``; group = ``{group (its identity), tracklets: [{id, camera, t0, t1, n, thumbs}], from, t0, t1, pending,
 suggestion: null | {identity, label, thumbs}, why: {code, values}, alternatives: [{identity, label, thumbs, why}],
 auto}``. While ``pending`` the suggestion is computed in the background (``FollowUps``); ``GET edit/follow-up?answer=``
-(``follow_up_of``) gives it. Suggestions come from ``propose.attach`` summed over the group's
-``config.EDIT_GROUP_ATTACH_TRACKLETS`` largest tracklets (groups with 3D overlap), else ``propose.links``
-(``config.EDIT_LINK_MIN_P``). The machine commits only where ``propose.decisive`` holds, per group, as one
-``add_machine_edges('attach', ..., no_bridge=True, follows=answer)`` (``auto: true``) after a guard (FollowUps);
-otherwise the page confirms or changes the suggestion with an ordinary ``belongs`` request (``cause`` = this answer).
-Groups made of the targets of ``belongs`` with ``new`` are left alone (the person chose).
+(``follow_up_of``) gives it. The follow-up is ONLY about what the person acted on (owner's decision 2026-11-29): a
+group is one the answer detached that holds tracklets the request named (or the parts a cut of them made) and that
+the person left without a destination ("I don't know yet"); groups placed with a person or as a new person are left
+alone. Suggestions come from ``propose.attach`` summed over the group's ``config.EDIT_GROUP_ATTACH_TRACKLETS`` largest
+tracklets (groups with 3D overlap), else ``propose.links`` (``config.EDIT_LINK_MIN_P``). The machine commits only where
+``propose.decisive`` holds, per group, as one ``add_machine_edges('attach', ..., no_bridge=True, follows=answer)``
+(``auto: true``) after a guard (FollowUps); otherwise the page confirms or changes the suggestion with an ordinary
+``belongs`` request (``cause`` = this answer).
+What FELL OFF - tracklets the person did not name that hung on the moved ones alone (``falloff``: per person the
+acted-on tracklets were in, its other tracklets grouped by where they are after the answer; the largest part is the
+person, every other part fell off) - is never attached, suggested for or shown in a card: the result says it
+(``notes``: ``edit.note.falloff`` / ``_split``; the preview says it before the commit: ``edit.note.falloff_would``),
+``falloff`` lists it, and each part is raised as a "same person?" prompt for the person it came from with this answer
+as its cause (``questions.raise_falloff``; reply ``raised`` = the prompt ids; undo withdraws them). A moving request's
+sentence counts the detections of the tracklets it moves, not what fell off with them.
 Sentences name people as ``identity_name`` / ``target_name`` ("Ana (Person 12)", in ``lang``) beside the ids, and
 instants as ``time`` (m:ss.s) beside ``t``. A preview of a ``belong`` always has the geometric check (built on
 demand, ``_checks_ready``), or says ``edit.note.no_geometry`` when the recording has no 3D.
@@ -731,15 +740,17 @@ def _statement_item(st, row: dict, user: str, shown: int = config.EDIT_SEEN_SHOW
 
 
 # --------------------------------------------------------------------------- presenting a plan
-def _sentence(st, reqs, plan, done: bool) -> tuple[dict, list]:
-    """The plain sentence of the effect (future in a preview, past after a commit) and one per request."""
+def _sentence(st, reqs, plan, done: bool, moved: dict | None = None) -> tuple[dict, list]:
+    """The plain sentence of the effect (future in a preview, past after a commit) and one per request. A request that
+    moves tracklets counts THEIR detections (``moved``: request index -> detections); what fell off with them is said
+    apart (``falloff``)."""
     eff = (plan or {}).get("effect") or {}
     dets = int(eff.get("dets") or 0)
     stem = "edit.result." if done else "edit.effect."
     parts = []
-    for r in reqs:
+    for k, r in enumerate(reqs):
         a, n = r["action"], len(r["targets"])
-        v: dict = {"count": n, "dets": dets}
+        v: dict = {"count": n, "dets": (moved or {}).get(k, dets)}
         if r["level"] == "detection":
             code, v = f"{stem}verdict.{a}", {"count": n}
         elif a == "not_this":
@@ -981,9 +992,10 @@ def _flagged_inside(st, reqs) -> list[dict]:
 
 
 def present(st, plan: dict | None, reqs: list[dict], user: str, admin: bool = False, done: bool = False,
-            split: dict | None = None, unsure=(), lang: str = "en", labels: dict | None = None) -> dict:
+            split: dict | None = None, unsure=(), lang: str = "en", labels: dict | None = None,
+            moved: dict | None = None, fell: list | None = None) -> dict:
     """What a page shows of a plan (see the module docstring)."""
-    sentence, parts = _sentence(st, reqs, plan, done)
+    sentence, parts = _sentence(st, reqs, plan, done, moved)
     labels = _labels(st, reqs) if labels is None else labels
     sentence, parts = _named(st, sentence, lang, labels), [_named(st, p, lang, labels) for p in parts]
     plan = plan or {}
@@ -1009,6 +1021,7 @@ def present(st, plan: dict | None, reqs: list[dict], user: str, admin: bool = Fa
     flagged = _flagged_inside(st, reqs)
     if flagged:
         notes.append({"code": "edit.note.flagged_inside", "values": {"count": len(flagged)}})
+    notes += [_named(st, n, lang, labels) for n in _falloff_notes(fell or [], done)]
     out = {"version": _version(st), "sentence": sentence, "parts": parts if len(parts) > 1 else [],
            "effect": {"dets": int(eff.get("dets") or 0), "merged": len(eff.get("merged") or []),
                       "split": len(eff.get("split") or []), "cut": len(eff.get("cut") or []),
@@ -1018,7 +1031,9 @@ def present(st, plan: dict | None, reqs: list[dict], user: str, admin: bool = Fa
            "needs_accept": bool(plan.get("needs_accept")), "needs_choice": bool(plan.get("needs_choice")),
            "blocked": bool(plan.get("blocked")), "flipped": int(plan.get("flipped") or 0),
            "accept": list(dict.fromkeys(accept)), "split": _split_report(st, split, plan) if split else None,
-           "notes": notes, "flagged": flagged}
+           "notes": notes, "flagged": flagged,
+           "falloff": [{"from": p["from"], "tracklets": len(p["tracklets"]), "dets": p["dets"], "large": p["large"]}
+                       for p in fell or []]}
     if admin:
         out["details"] = {"actions": plan.get("actions"), "superseded": plan.get("superseded"),
                           "against": plan.get("against")}
@@ -1097,10 +1112,14 @@ def preview(st: State, body, user: str, admin: bool = False, lang: str = "en") -
         plan = None
         split = None
         ready = _checks_ready(st, acts)
+        acted = _acted(st, reqs)
+        before = _before(st, acted)
+        moved = _moved(st, reqs)
         if acts:
             split = _single_split(st, reqs, acts)
             plan = st.preview(acts, user, give_way=top["give_way"] or None, context=_context(st, top))
-        out = present(st, plan, reqs, user, admin, split=split, unsure=unsure, lang=lang)
+        fell = falloff(st, before, acted, _plan_after(plan, before)) if plan and not plan.get("blocked") else []
+        out = present(st, plan, reqs, user, admin, split=split, unsure=unsure, lang=lang, moved=moved, fell=fell)
         if not ready:
             out["notes"].append({"code": "edit.note.no_geometry", "values": {}})
         return out
@@ -1134,6 +1153,80 @@ def _excluded_dets(reqs) -> list[int]:
     return out
 
 
+TRACKLET_ACTIONS = ("not_this", "belongs", "not_person", "split", "split_track", "one_person")
+MOVING_ACTIONS = ("not_this", "belongs", "not_person")
+
+
+def _moved(st, reqs) -> dict:
+    """request index -> the detections of the tracklets it moves (what the sentence counts)."""
+    return {k: _dets_of_tracklets(st, [int(t) for t in r["targets"]]) for k, r in enumerate(reqs)
+            if r["level"] == "tracklet" and r["action"] in MOVING_ACTIONS}
+
+
+def _acted(st, reqs) -> set:
+    """The tracklets the person acted on (named as targets of a tracklet-level request)."""
+    return {int(t) for r in reqs if r["level"] == "tracklet" and r["action"] in TRACKLET_ACTIONS
+            for t in r["targets"] if st.has_tracklet(int(t))}
+
+
+def _before(st, acted) -> dict:
+    """{identity: its tracklets} of the people the acted-on tracklets are in, before the answer."""
+    ids = {st.identity_of(t) for t in acted} - {None}
+    return {int(i): set(st.tracklets_of(i)) for i in ids}
+
+
+def _dets_of_tracklets(st, tls) -> int:
+    return int(sum(st.tracklet_summary(t)["n"] for t in tls if st.has_tracklet(t)))
+
+
+def falloff(st, before: dict, acted: set, after) -> list[dict]:
+    """What fell off with the answer: per person the acted-on tracklets were in, the rest of its tracklets (those not
+    acted on) grouped by where they are after it (``after(t)`` -> a key, None = in no person); the part with the
+    most detections is the person's remainder, every other part fell off because it hung on the acted-on tracklets
+    alone. [{from: identity before, tracklets, dets, key, remainder: a tracklet of the remainder, large}]."""
+    out = []
+    for i, members in sorted(before.items()):
+        parts: dict = {}
+        for t in sorted(members - acted):
+            k = after(t)
+            if k is not None:
+                parts.setdefault(k, []).append(t)
+        if len(parts) < 2:
+            continue
+        sized = sorted(((_dets_of_tracklets(st, tls), k, tls) for k, tls in parts.items()),
+                       key=lambda x: (-x[0], str(x[1])))
+        rem = sized[0][2][0]
+        for n, k, tls in sized[1:]:
+            out.append({"from": i, "tracklets": tls, "dets": n, "key": k, "remainder": rem,
+                        "large": n >= config.EDIT_FALLOFF_LARGE_DETS})
+    return out
+
+
+def _falloff_notes(parts, done: bool) -> list[dict]:
+    """The plain words for what fell off (a preview says what would): short parts per person in one note, each large
+    part on its own ("Person 17 is now two people")."""
+    notes = []
+    stem = "edit.note.falloff" if done else "edit.note.falloff_would"
+    by: dict = {}
+    for p in parts:
+        if p["large"]:
+            notes.append({"code": f"{stem}_split", "values": {"identity": p["from"], "dets": p["dets"]}})
+        else:
+            x = by.setdefault(p["from"], {"identity": p["from"], "count": 0, "dets": 0})
+            x["count"] += len(p["tracklets"])
+            x["dets"] += p["dets"]
+    notes += [{"code": stem, "values": v} for _, v in sorted(by.items())]
+    return notes
+
+
+def _plan_after(plan, before):
+    """after(t) for a preview: the dry-run identity of the group a tracklet left in, else the person it stays in."""
+    where = {int(t): int(g["identity"]) for g in (plan or {}).get("effect", {}).get("groups") or []
+             for t in g["tracklets"]}
+    home = {t: i for i, m in before.items() for t in m}
+    return lambda t: where.get(int(t), ("stays", home.get(int(t))))
+
+
 def commit(st: State, body, user: str, admin: bool = False, lang: str = "en") -> dict:
     """Apply the request as ONE answer and return at once; the follow-up of the groups it detached is computed
     afterwards (FollowUps: ``follow_up_pending``, ``GET edit/follow-up``). Raises EditError / Stale / NeedsAccept /
@@ -1149,20 +1242,33 @@ def commit(st: State, body, user: str, admin: bool = False, lang: str = "en") ->
         result_plan = None
         _checks_ready(st, acts)
         labels = _labels(st, reqs)
+        acted = _acted(st, reqs)
+        before = _before(st, acted)
+        moved = _moved(st, reqs)
         if acts:
             accept = True if _verdicts_only(reqs) else top["accept"]
             answer = st.commit(acts, user, accept=accept, give_way=top["give_way"] or None,
                                context=_context(st, top))
             result_plan = answer.plan
             exclude |= {int(st.tracklet_of[d]) for d in _excluded_dets(reqs) if 0 <= d < st.n_det} - {-1}
+            # the parts of an acted-on tracklet that a cut made are acted on too
+            acted |= {int(new) for old, new in answer.changes.get("cut") or [] if int(old) in acted}
         ms["committed"] = time.perf_counter()
         asked = []
         for r in unsure:
             asked += questions.record_unsure(st, user, top["prompt"], r)
         if answer is not None and top["prompt"]:
             asked += questions.prompt_answered(st, top["prompt"], user, answer.answer)
-        groups = detached_groups(st, answer, exclude) if answer is not None else []
-        out = present(st, result_plan, reqs, user, admin, done=True, unsure=unsure, lang=lang, labels=labels)
+        fell, raised = [], []
+        if answer is not None:
+            fell = falloff(st, before, acted, lambda t: st.identity_of(t) if st.has_tracklet(t) else None)
+            raised = questions.raise_falloff(st, answer.answer, user, [
+                {"identity": p["key"], "from": st.identity_of(p["remainder"])} for p in fell])
+        # the "Where do these go?" card: only what the person acted on (and left without a destination)
+        groups = [g for g in detached_groups(st, answer, exclude) if set(g["tracklets"]) & acted] \
+            if answer is not None else []
+        out = present(st, result_plan, reqs, user, admin, done=True, unsure=unsure, lang=lang, labels=labels,
+                      moved=moved, fell=fell)
         superseded = []
         for s in (answer.superseded if answer else []):
             row = st.evidence(int(s)) or {}
@@ -1172,7 +1278,8 @@ def commit(st: State, body, user: str, admin: bool = False, lang: str = "en") ->
         reply = {"answer": answer.answer if answer else None, "statements": list(answer.statements) if answer else [],
                  "superseded": superseded, "result": out["sentence"], "parts": out["parts"],
                  "effect": out["effect"], "machine": out["machine"], "follow_up": [], "follow_up_pending": False,
-                 "asked": asked, "notes": out["notes"], "version": _version(st), "prompt": top["prompt"]}
+                 "asked": asked, "notes": out["notes"], "falloff": out["falloff"], "raised": raised,
+                 "version": _version(st), "prompt": top["prompt"]}
         if admin:
             reply["details"] = out.get("details")
     fu = FollowUps.of(st)
