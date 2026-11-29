@@ -9,7 +9,7 @@
 // * per tracklet: "Over time" (T) and "More" (I: earlier answers, the machine's reasons, ids for an admin).
 // createViewer(data, opts) -> V; data = GET edit/person/{id}; V.setData(data) re-renders after a re-read, keeping what
 // is open and selected where those tracklets still exist. No page knowledge: opts.onSelection(V) is told.
-import { clock, count, ctx, fill, get, h, kbd, nameOf, say, span, sum, t, thumbImg, when } from './kit.js';
+import { clock, count, ctx, fill, get, h, kbd, nameOf, notePlace, restorePlace, say, span, sum, t, thumbImg, when } from './kit.js';
 import { imageCell, trackletOf } from './detection.js';
 
 const LANE_K = 6;   // images in a folded lane's filmstrip
@@ -120,9 +120,11 @@ export function createViewer(data, opts = {}) {
       h('span', { class: 'fold-all' },
         h('button', { type: 'button', class: 'linkish', onclick: () => { for (const tr of tracks()) V.open.add(tr.k); render(); } }, t('tools.tl.open_all')), ' · ',
         h('button', { type: 'button', class: 'linkish', onclick: () => { V.open.clear(); V.openCam.clear(); render(); } }, t('tools.tl.fold_all'))));
+    const place = V.el.isConnected ? notePlace() : null; // a redraw keeps the reader's place (kit.keepPlace)
     fill(V.el, head, V.flagged.length ? lookFirst() : null, list);
     paintSelection();
     opts.onRender && opts.onRender(V);
+    if (place) restorePlace(place);
     requestAnimationFrame(() => V.windowRows && V.windowRows());
   }
   V.render = render;

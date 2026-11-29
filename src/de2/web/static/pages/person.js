@@ -7,7 +7,6 @@ import {
   ctx, fill, get, h, helpSheet, loadCatalogue, nameOf, onChanged, results, setContext, t, timings, typing, undo,
 } from '../tools/kit.js';
 import { host } from '../tools/someone.js';
-import { chooser } from '../tools/chooser.js';
 import { createViewer } from '../tools/viewer.js';
 import { createEditBar } from '../tools/editbar.js';
 import { identityTool } from '../tools/identity.js';
@@ -103,16 +102,6 @@ export async function render(main, context) {
   fill(root,
     h('p', {}, h('a', { href: `/r/${encodeURIComponent(context.recording)}/people` }, t('person.back'))),
     T.el, leftBox, V.el);
-
-  // the "Where do these go?" card of the result bar: the same chooser, a belongs request per group
-  results.chooserFor = (g, onPick, onCancel) => chooser({ title: t('tools.where_group'), compact: true,
-    about: { tracklets: (g.tracklets || []).map((x) => x.id), t0: g.t0, t1: g.t1, exclude: [g.group] }, onPick, onCancel });
-  results.groupRequest = (g, choice, answer) => {
-    if (choice.kind === 'new') return null;
-    return { level: 'tracklet', action: 'belongs', targets: g.tracklets.map((x) => x.id),
-      seen: Object.fromEntries(g.tracklets.map((x) => [x.id, (x.thumbs || []).slice(0, 2)])), identity: g.group, rest: [],
-      other: { identity: choice.identity, tracklets: null, seen: (choice.thumbs || []).slice(0, 3) }, cause: answer };
-  };
 
   // after every commit or undo: the person read again; every part re-renders from the server's answer
   const off = onChanged(async () => {

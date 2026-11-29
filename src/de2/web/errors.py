@@ -43,7 +43,7 @@ CODES = (
     # the pipeline of a new recording (api_admin.py; de2.pipeline)
     "pipeline.unknown", "pipeline.busy", "pipeline.job_running", "pipeline.job_failed",
     "alignment.unknown_generation", "alignment.unknown_stretch", "alignment.superseded", "alignment.stale_generation",
-    "alignment.rejected_stretch", "alignment.not_confirmed",
+    "alignment.rejected_stretch", "alignment.not_confirmed", "alignment.legacy_generation",
     "calibration.bad_choice", "calibration.unknown_camera", "calibration.no_correction", "calibration.not_confirmed",
 )
 

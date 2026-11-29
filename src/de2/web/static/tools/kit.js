@@ -6,6 +6,7 @@ import { api, h, recordingPath, toast } from '../api.js';
 import { language, t } from '../i18n.js';
 import { cropSource, requestHeight } from '../crop.js';
 import { modal } from '../popup.js';
+import { chooser } from './chooser.js'; // a cycle (chooser.js uses kit's helpers at call time only)
 
 export { h, t, toast };
 
@@ -74,14 +75,79 @@ export function typing(target) {
   return Boolean(input) && !['checkbox', 'radio', 'button', 'submit', 'range'].includes(input.type);
 }
 
+// ------------------------------------------------------------------ keeping the reader's place
+// A re-read after an edit redraws what changed; the reader must stay where they were: the same images at the same
+// height in the window, the same control focused. keepPlace(fn) notes the element at the top of the window and the
+// focused element by WHAT THEY SHOW (the nearest data-det / data-row / ... ancestor), runs fn (awaited), and puts
+// both back if the redraw moved or replaced them. The change bus runs every listener inside it; a component that
+// redraws outside the bus (a viewer re-reading itself, or redrawing late when its folded-away reads arrive) uses it
+// too (notePlace / restorePlace around a synchronous redraw). Nothing found again (another prompt): left as is.
+const PLACE_KEYS = ['data-det', 'data-row', 'data-identity', 'data-track', 'data-lane', 'data-k'];
+const FOCUSABLE = 'button, a[href], input, select, textarea, [tabindex]';
+function placeKey(el) {
+  for (let n = el; n && n.nodeType === 1 && n !== document.body; n = n.parentElement) {
+    for (const k of PLACE_KEYS) {
+      if (n.hasAttribute(k)) {
+        const sel = `[${k}="${CSS.escape(n.getAttribute(k))}"]`;
+        return { node: n, sel, nth: [...document.querySelectorAll(sel)].indexOf(n) };
+      }
+    }
+  }
+  return null;
+}
+function findKey(key) {
+  const all = document.querySelectorAll(key.sel);
+  return all[key.nth] || all[0] || null;
+}
+export function notePlace() {
+  const place = { anchors: [], focus: null };
+  const active = document.activeElement;
+  if (active && active !== document.body && !active.closest('dialog[open], .result-bar')) {
+    const key = placeKey(active);
+    if (key) place.focus = { ...key, el: active, i: key.node === active ? -1 : [...key.node.querySelectorAll(FOCUSABLE)].indexOf(active) };
+  }
+  // several anchors down the window: one image may move or appear elsewhere after the redraw, most do not
+  const seen = new Set();
+  place.anchors = [];
+  for (let y = 60; y < window.innerHeight - 40 && place.anchors.length < 8; y += 50) {
+    for (const x of [window.innerWidth / 2, window.innerWidth / 4]) {
+      const under = document.elementFromPoint(x, y);
+      if (!under || under.closest('dialog, .result-bar')) continue;
+      const key = placeKey(under);
+      if (key && !seen.has(key.node)) { seen.add(key.node); place.anchors.push({ ...key, top: key.node.getBoundingClientRect().top }); }
+    }
+  }
+  return place;
+}
+export function restorePlace(place) {
+  const shifts = place.anchors.map((a) => { const el = findKey(a); return el ? el.getBoundingClientRect().top - a.top : null; })
+    .filter((x) => x !== null).sort((a, b) => a - b);
+  if (shifts.length) {
+    const dy = shifts[Math.floor((shifts.length - 1) / 2)];
+    if (Math.abs(dy) >= 1) window.scrollBy(0, dy);
+  }
+  const f = place.focus;
+  if (f && !f.el.isConnected && (!document.activeElement || document.activeElement === document.body)) {
+    const node = findKey(f);
+    const target = node && (f.i < 0 ? node : node.querySelectorAll(FOCUSABLE)[f.i] || node);
+    if (target && target.focus) target.focus({ preventScroll: true });
+  }
+}
+export async function keepPlace(fn) {
+  const place = notePlace();
+  try { return await fn(); } finally { restorePlace(place); }
+}
+
 // ------------------------------------------------------------------ the change bus
 const listeners = new Set();
 export function onChanged(fn) { listeners.add(fn); return () => listeners.delete(fn); }
-// after any commit or undo: every component re-reads from the server
+// after any commit or undo: every component re-reads from the server (awaited), the reader's place kept
 export async function changed(info = {}) {
-  for (const fn of [...listeners]) {
-    try { await fn(info); } catch (err) { console.error(err); }
-  }
+  await keepPlace(async () => {
+    for (const fn of [...listeners]) {
+      try { await fn(info); } catch (err) { console.error(err); }
+    }
+  });
 }
 
 // ------------------------------------------------------------------ the edit API
@@ -102,8 +168,9 @@ export async function preview(body) {
 }
 
 // POST edit/commit. Returns the reply, or {refused: preview} when the server wants an accept or a choice first
-// (409 edit.needs_accept / needs_choice with the fresh preview), or null after an error (toast shown).
-export async function commit(body, { quietResult = false } = {}) {
+// (409 edit.needs_accept / needs_choice with the fresh preview), or null after an error (toast shown; with
+// `errorReply` the error comes back as {error: {code, values}} for the caller to show in place, no toast).
+export async function commit(body, { quietResult = false, errorReply = false } = {}) {
   const started = performance.now();
   let reply;
   try {
@@ -113,6 +180,7 @@ export async function commit(body, { quietResult = false } = {}) {
     if (err.status === 409 && (err.code === 'edit.needs_accept' || err.code === 'edit.needs_choice') && err.values && err.values.preview) {
       return { refused: err.values.preview };
     }
+    if (errorReply) return { error: { code: err.code || 'error.internal', values: err.values || {} } };
     toast(t(err.code || 'error.internal', err.values || {}), 'error');
     return null;
   }
@@ -148,12 +216,23 @@ export async function undo(answerId = null) {
 
 // ------------------------------------------------------------------ the result bar and the "Where do these go?" card
 // One fixed bar at the bottom of the window: the plain result of the last answer and Undo (Z); the groups the answer
-// detached (follow_up) each with the machine's suggestion pre-selected, "thinking…" while it is computed. Pages hook
-// `results.chooserFor` (the person chooser) and `results.groupBody` (how a group is turned into a request).
+// detached (follow_up) each with the machine's suggestion pre-selected, "thinking…" while it is computed. The same on
+// every page: "Change" opens the person chooser, "Do it" commits an ordinary `belongs` of the group's tracklets (cause =
+// the answer) whose seen detections are exactly the images the card shows (one per tracklet, and the chosen person's
+// two); a refusal is said in the card, in words, and the button goes.
+const GROUP_SEEN = 1; // images of each tracklet of a group the card shows (and the request names as seen)
+const CHOICE_SEEN = 2; // images of the chosen person the card shows
 export const results = {
   el: null, reply: null, groups: [], pending: false, timer: null, extra: null,
-  chooserFor: null, // (group, onPick, onCancel) -> element
-  groupRequest: null, // (group, choice) -> request body for edit/commit (cause = the answer)
+  chooserFor: (g, onPick, onCancel) => chooser({ title: t('tools.where_group'), compact: true,
+    about: { tracklets: (g.tracklets || []).map((x) => x.id), t0: g.t0, t1: g.t1, exclude: [g.group] }, onPick, onCancel }),
+  groupRequest: (g, choice, answer) => {
+    const other = choice.kind === 'new' ? { identity: null, tracklets: null, seen: [], new: true }
+      : { identity: choice.identity, tracklets: null, seen: (choice.thumbs || []).slice(0, CHOICE_SEEN) };
+    return { level: 'tracklet', action: 'belongs', targets: g.tracklets.map((x) => x.id),
+      seen: Object.fromEntries(g.tracklets.map((x) => [x.id, (x.thumbs || []).slice(0, GROUP_SEEN)])), identity: g.group, rest: [],
+      other, cause: answer };
+  },
   ensure() {
     if (this.el && this.el.isConnected) return this.el;
     this.el = h('section', { class: 'result-bar', role: 'status', 'aria-live': 'polite', hidden: true });
@@ -214,7 +293,7 @@ export const results = {
     fill(box, line, card);
   },
   groupLine(g) {
-    const thumbs = (g.tracklets || []).flatMap((x) => x.thumbs || []).slice(0, 3);
+    const thumbs = (g.tracklets || []).flatMap((x) => (x.thumbs || []).slice(0, GROUP_SEEN));
     const cams = [...new Set((g.tracklets || []).map((x) => x.camera))];
     const head = h('div', { class: 'rb-group-head' },
       h('span', { class: 'rb-thumbs' }, thumbs.map((d) => thumbImg(d))),
@@ -224,31 +303,43 @@ export const results = {
     if (g.pending) return h('div', { class: 'rb-group' }, head, h('span', { class: 'muted' }, t('tools.thinking')));
     const choice = g.choice || (g.suggestion ? { ...g.suggestion, suggested: true } : null);
     const body = h('div', { class: 'rb-group-choice' },
-      choice ? h('span', {}, '→ ', h('span', { class: 'rb-thumbs' }, (choice.thumbs || []).slice(0, 2).map((d) => thumbImg(d, 'tiny'))), ' ', h('strong', {}, nameOf(choice)),
+      choice ? h('span', {}, '→ ', h('span', { class: 'rb-thumbs' }, (choice.thumbs || []).slice(0, CHOICE_SEEN).map((d) => thumbImg(d, 'tiny'))), ' ', h('strong', {}, choice.kind === 'new' ? t('tools.ch.new') : nameOf(choice)),
         choice.suggested ? h('small', { class: 'muted' }, ` · ${t('tools.suggested')} · ${say(g.why)}`) : null) : h('span', { class: 'muted' }, say(g.why) || t('tools.no_suggestion')),
-      choice ? h('button', { type: 'button', class: 'button small primary', onclick: () => this.place(g, choice) }, t('tools.do_it')) : null,
+      g.refused ? h('span', { class: 'error-line', role: 'alert' }, '⚠ ', g.refused) : null,
+      choice && !g.refused && !g.busy ? h('button', { type: 'button', class: 'button small primary', onclick: () => this.place(g, choice) }, t('tools.do_it')) : null,
       h('button', { type: 'button', class: 'linkish', onclick: () => { g.open = !g.open; this.paint(); } }, g.open ? t('tools.cancel') : t('tools.change')),
       h('button', { type: 'button', class: 'linkish', onclick: () => { g.done = t('tools.left_unassigned'); this.paint(); } }, t('tools.leave_unassigned')));
     const chooser = g.open && this.chooserFor ? this.chooserFor(g, (c) => {
       g.open = false;
       if (c.kind === 'unknown') { g.done = t('tools.left_unassigned'); this.paint(); return; }
       g.choice = c;
+      g.refused = null;
       this.paint();
     }, () => { g.open = false; this.paint(); }) : null;
     return h('div', { class: 'rb-group' }, head, body, chooser);
   },
   async place(g, choice) {
-    if (!this.groupRequest) return;
     const body = this.groupRequest(g, choice, this.reply.answer);
-    if (!body) return;
-    const reply = await commit(body, { quietResult: true });
-    if (reply && reply.answer) {
-      g.done = say(reply.result);
-      this.paint();
-    }
+    g.busy = true;
+    this.paint();
+    const reply = await commit(body, { quietResult: true, errorReply: true });
+    g.busy = false;
+    if (reply && reply.answer) g.done = say(reply.result);
+    else if (reply && reply.refused) g.refused = refusal(reply.refused);
+    else if (reply && reply.error) g.refused = t(reply.error.code, reply.error.values);
+    else g.done = say(reply && reply.result) || t('tools.done'); // applied, nothing changed (noop)
+    this.paint();
   },
 };
 
+// why the server did not apply a card's answer, in words: what stands against it (an earlier answer, a chain of
+// answers, what the cameras measured); the full choice is made in the person tool, not in the card
+function refusal(pv) {
+  const items = (pv.against || []).map((a) => (a.kind === 'geometry' && a.sentence ? say(a.sentence)
+    : a.kind === 'statement' ? t('tools.refused.statement', { author: a.author || '', when: when(a.ts) })
+      : a.kind === 'chain' ? t('tools.refused.chain') : '')).filter(Boolean);
+  return [t(pv.needs_choice ? 'edit.needs_choice' : 'edit.needs_accept'), ...new Set(items), t('tools.refused.open')].join(' ');
+}
 // a plain image (inside buttons and cards: no nested controls)
 export function thumbImg(det, cls = '') {
   const img = h('img', { class: `thumb-img ${cls}`.trim(), alt: t('crop.alt', { det }), loading: 'lazy', decoding: 'async', src: cropSource(ctx.recording, det, requestHeight('small')) });

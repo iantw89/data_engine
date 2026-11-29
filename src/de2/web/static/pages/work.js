@@ -7,7 +7,7 @@
 // Skip through prompt/unsure and prompt/skip.
 import { warmCrops } from '../crop.js';
 import {
-  clock, commit, count, ctx, fill, get, h, helpSheet, kbd, loadCatalogue, nameOf, onChanged, post, preview, results, say,
+  clock, commit, count, ctx, fill, get, h, helpSheet, kbd, keepPlace, loadCatalogue, nameOf, onChanged, post, preview, results, say,
   setContext, span, t, timings, toast, typing, undo,
 } from '../tools/kit.js';
 import { imageCell, setVerdict } from '../tools/detection.js';
@@ -45,14 +45,16 @@ export async function render(main, context) {
   }
 
   // ---------------------------------------------------------------- loading prompts
-  async function load(reply = null, { keep = false } = {}) {
+  // keep: the marks and unfolded cards stay if the same people come back; next: ask prompt/next even so (an undo
+  // may bring back the prompt it answered)
+  async function load(reply = null, { keep = false, next = false } = {}) {
     clearTimeout(W.timer);
     const was = keep && W.prompt ? { id: W.prompt.id, state: W.state } : null;
     W.state = null;
     W.keys = null;
     let data = reply;
     try {
-      if (!data && was && W.prompt.kind === 'compare') {
+      if (!data && was && !next && W.prompt.kind === 'compare') {
         // an edit made inside a compare prompt (a thumbnail moved away): the SAME prompt, its thumbnails picked again
         const shown = [W.prompt.targets.identity, ...W.prompt.targets.candidates.map((c) => c.identity)].join(',');
         const got = await get(`/prompt/show?id=${encodeURIComponent(W.prompt.id)}&again=1&people=${shown}`, { quiet: true }).catch(() => null);
@@ -71,6 +73,7 @@ export async function render(main, context) {
     W.det = null;
     if (!data.ready) {
       drawHead(null, data.status);
+      body.dataset.prompt = '';
       fill(body, h('p', { class: 'muted getting-ready' }, t('tools.work.getting_ready', { stage: t(`tools.work.stage.${(data.status && data.status.stage) || 'waiting'}`) }),
         data.status && data.status.total ? ` (${data.status.done}/${data.status.total})` : ''));
       W.timer = setTimeout(() => load(), 2000);
@@ -124,24 +127,34 @@ export async function render(main, context) {
         h('button', { type: 'button', class: 'linkish', onclick: guide }, t('tools.work.how')),
         h('button', { type: 'button', class: 'linkish', onclick: () => helpSheet(EXTRA) }, t('help.keys.title'), kbd('?'))));
   }
+  // A new prompt replaces the page (from the top); the SAME prompt drawn again (a mark, an edit made inside it) is
+  // redrawn in place - never blanked first, which collapsed the page and threw the reader to the top - with the
+  // reader's place kept (kit.keepPlace).
   async function draw() {
     const p = W.prompt;
     if (!p) {
       const pr = W.progress;
+      body.dataset.prompt = '';
       fill(body, h('h1', { class: 'question-text' }, t('tools.work.nothing_left')),
         pr ? h('p', {}, t('tools.work.progress', { people: pr.people ?? 0, share: `${((pr.settled_share ?? 0) * 100).toFixed(1)}%` })) : null,
         h('p', {}, h('a', { href: `/r/${encodeURIComponent(context.recording)}/people` }, t('tools.work.to_people'))));
       return;
     }
-    fill(body, h('p', { class: 'muted' }, t('app.loading')));
-    try {
-      if (p.kind === 'compare') await comparePrompt(p);
-      else if (p.kind === 'change') await changePrompt(p);
-      else if (p.kind === 'person') await personPrompt(p);
-      else if (p.kind === 'detection') await detectionPrompt(p);
-    } catch (err) {
-      fill(body, h('p', { class: 'error' }, t(err.code || 'error.internal', err.values || {})), bottom());
-    }
+    const again = body.dataset.prompt === p.id;
+    if (!again) { body.dataset.prompt = ''; fill(body, h('p', { class: 'muted' }, t('app.loading'))); }
+    const run = async () => {
+      try {
+        if (p.kind === 'compare') await comparePrompt(p);
+        else if (p.kind === 'change') await changePrompt(p);
+        else if (p.kind === 'person') await personPrompt(p);
+        else if (p.kind === 'detection') await detectionPrompt(p);
+        if (W.prompt === p) body.dataset.prompt = p.id;
+      } catch (err) {
+        body.dataset.prompt = '';
+        fill(body, h('p', { class: 'error' }, t(err.code || 'error.internal', err.values || {})), bottom());
+      }
+    };
+    await (again ? keepPlace(run) : run());
   }
 
   // ---------------------------------------------------------------- shared parts
@@ -394,13 +407,11 @@ export async function render(main, context) {
   // after any commit or undo the people are read again. An undo may bring back the prompt it answered (ask what is
   // next); an edit made INSIDE a compare prompt (a thumbnail moved away, its "Where do these go?", a verdict) asks the
   // SAME prompt again, its thumbnails picked again and the marks kept - the fix happens before the answer
-  let again = null;
-  const off = onChanged((info) => {
+  // (awaited by the change bus, which keeps the reader's place around it)
+  const off = onChanged(async (info) => {
     W.persons.clear();
-    if (info && info.undo) { load(); return; }
-    if (info && info.reply && !W.busy && W.prompt && W.prompt.kind === 'compare' && !again) {
-      again = setTimeout(() => { again = null; if (!W.busy) load(null, { keep: true }); }, 0);
-    }
+    if (info && info.undo) { await load(null, { keep: true, next: true }); return; }
+    if (info && info.reply && !W.busy && W.prompt && W.prompt.kind === 'compare') await load(null, { keep: true });
   });
   detach = () => { document.removeEventListener('keydown', onKey); off(); offFlag(); clearTimeout(W.timer); results.hide(); detach = null; };
   window.__de2 = { W, timings };

@@ -1,6 +1,7 @@
 """de2.edits (docs/REDESIGN.md 12.3): the catalogue, one State path per action, preview changes nothing, multi-target
 answers, the follow-up of detached groups, unusable detections, prompts (12.4) and their asked memory."""
 import json
+import re
 
 import numpy as np
 import pytest
@@ -262,6 +263,70 @@ def test_a_group_is_never_attached_to_two_identities(tmp_path, monkeypatch):
     assert st.identity_of(5) != st.identity_of(6)
     assert sum(st.identity_of(0) == i for i in (y, z)) <= 1 and st.identity_of(0) == st.identity_of(1)
     st.verify()
+
+
+def card_request(g, choice, answer):
+    """What the result bar's "Where do these go?" card sends for "Do it" (static/tools/kit.js, results.groupRequest):
+    the group's tracklets seen at the image the card shows of each, the chosen person at the two it shows."""
+    other = {"identity": None, "tracklets": None, "seen": [], "new": True} if choice == "new" else \
+        {"identity": choice["identity"], "tracklets": None, "seen": (choice["thumbs"] or [])[:2]}
+    return {"level": "tracklet", "action": "belongs", "targets": [x["id"] for x in g["tracklets"]],
+            "seen": {str(x["id"]): x["thumbs"][:1] for x in g["tracklets"]}, "identity": g["group"], "rest": [],
+            "other": other, "cause": answer}
+
+
+def test_the_cards_do_it_request_is_applied_on_every_page(tmp_path, monkeypatch):
+    """The card's request (one implementation, kit.js, for every page: the Work page had none, so "Do it" sent
+    nothing) is a valid answer for the suggestion, for another person and for "a new person", and undoes alone."""
+    st, d = make_tiny(tmp_path, [(0, 0, 9), (1, 0, 9), (2, 0, 9), (3, 0, 9), (4, 0, 9), (0, 20, 29), (1, 20, 29)],
+                      edges=[(0, 1, 0.9), (1, 2, 0.1), (2, 3, 0.9), (3, 4, 0.9)])
+    x, y = st.identity_of(0), st.identity_of(5)
+    monkeypatch.setattr(edits, "_geometry", lambda s: _G())
+    monkeypatch.setattr(edits, "_links", lambda s, i: [])
+    monkeypatch.setattr(edits, "_attach", fake_attach({0: [(y, 6, 10, d[5][0])], 1: [(y, 5, 10, d[5][1])]}))
+    out = edits.commit(st, {"level": "tracklet", "action": "not_this", "targets": [2], "seen": {"2": [d[2][1]]},
+                            "identity": x, "rest": [d[0][1], d[1][1], d[3][1], d[4][1]]}, "u")
+    # 2 held 0-1 to 3-4: the person fell apart; the side that did not keep the id is a group of two
+    [g] = [g for g in out["follow_up"] if len(g["tracklets"]) == 2]
+    a, b = sorted(t["id"] for t in g["tracklets"])
+    rest = 3 if a == 0 else 0
+    assert (a, b) in ((0, 1), (3, 4)) and all(t["thumbs"] for t in g["tracklets"]) and not g["auto"]
+    h = state_hash(st)
+    if g["suggestion"]:
+        done = edits.commit(st, card_request(g, g["suggestion"], out["answer"]), "u")
+        assert done["answer"] and st.identity_of(a) == st.identity_of(b) == g["suggestion"]["identity"]
+        edits.undo(st, done["answer"], "u")
+        assert state_hash(st) == h
+    keep = st.identity_of(rest)
+    done = edits.commit(st, card_request(g, {"identity": keep, "thumbs": [d[rest][0], d[rest + 1][0]]},
+                                         out["answer"]), "u")
+    assert st.identity_of(a) == st.identity_of(rest) and done["answer"]
+    edits.undo(st, done["answer"], "u")
+    assert state_hash(st) == h
+    done = edits.commit(st, card_request(g, "new", out["answer"]), "u")
+    assert done["answer"] and st.identity_of(a) == st.identity_of(b) not in (st.identity_of(rest), y)
+    st.verify()
+
+
+def test_the_card_has_one_implementation():
+    """Every page gets the card's "Change" and "Do it" from kit.js; no page installs its own."""
+    kit = (STATIC / "tools" / "kit.js").read_text(encoding="utf-8")
+    assert re.search(r"chooserFor: \(g, onPick, onCancel\) =>", kit) and re.search(r"groupRequest: \(g, choice, answer\) =>", kit)
+    for path in (STATIC / "pages").glob("*.js"):
+        text = path.read_text(encoding="utf-8")
+        assert "results.groupRequest" not in text and "results.chooserFor" not in text, path.name
+
+
+def test_the_readers_place_is_kept_by_one_mechanism():
+    """After an edit or undo every re-read runs inside kit.keepPlace (the change bus, a viewer redrawing itself); a
+    page does not blank and redraw what it shows, nor keep its own scroll position (the jump to the top on Work)."""
+    kit = (STATIC / "tools" / "kit.js").read_text(encoding="utf-8")
+    bus = kit[kit.index("export async function changed"):]
+    assert "keepPlace(" in bus[:bus.index("\n}\n")]
+    assert "restorePlace(place)" in (STATIC / "tools" / "viewer.js").read_text(encoding="utf-8")
+    assert "keepPlace(" in (STATIC / "tools" / "someone.js").read_text(encoding="utf-8")
+    for path in (STATIC / "pages").glob("*.js"):
+        assert "window.scrollY" not in path.read_text(encoding="utf-8"), path.name
 
 
 def test_no_geometry_means_no_suggestion_and_no_wait(tmp_path):

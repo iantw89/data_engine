@@ -11,7 +11,7 @@
 // An image in no tracklet (untracked) has no person to leave: that is said plainly, with the detection verdicts.
 // Pages only declare their hosts (host(el, {identity, viewer, unfold})); they keep no handler of their own.
 // viewerWithBar(data, opts) is the viewer + edit bar every host shows (the Person page's tool, compact or not).
-import { ctx, fill, get, h, t, toast } from './kit.js';
+import { ctx, fill, get, h, keepPlace, t, toast } from './kit.js';
 import { createViewer } from './viewer.js';
 import { createEditBar } from './editbar.js';
 import { splitView } from './split.js';
@@ -45,7 +45,7 @@ export function viewerWithBar(data, opts = {}) {
     onRender: () => { if (bar) bar.render(); },
     lookFor: (r, close) => { const el = splitView({ rows: [r], mode: 'look', identity: V.person }); el.append(h('button', { type: 'button', class: 'button small', onclick: close }, t('crop.close'))); return el; },
   });
-  const reread = async () => { try { V.setData(await get(`/edit/person/${V.person.id}?per=6`, { quiet: true })); } catch (_) { /* the person is gone: its host is redrawn by its page */ } };
+  const reread = () => keepPlace(async () => { try { V.setData(await get(`/edit/person/${V.person.id}?per=6`, { quiet: true })); } catch (_) { /* the person is gone: its host is redrawn by its page */ } });
   bar = createEditBar(V, { prompt: opts.prompt, resultNote: opts.resultNote,
     onCommitted: (reply) => { if (!reply || reply.refused) return; if (opts.onCommitted) opts.onCommitted(reply, V); else reread(); } });
   V.bar = bar;

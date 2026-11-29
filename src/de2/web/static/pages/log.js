@@ -6,7 +6,7 @@
 import { api, h, recordingPath } from '../api.js';
 import { t } from '../i18n.js';
 import { fill, logRow } from '../common.js';
-import { loadCatalogue, onChanged, setContext } from '../tools/kit.js';
+import { keepPlace, loadCatalogue, onChanged, setContext } from '../tools/kit.js';
 import { imageCell } from '../tools/detection.js';
 
 const PAGE = 50;
@@ -32,23 +32,22 @@ export async function render(main, context) {
       KINDS.map((k) => h('option', { value: k, selected: k === view.kind }, t(`kind.${k}`))));
     kind.addEventListener('change', () => { view.kind = kind.value; view.offset = 0; paint(); });
     const last = Math.min(data.total, view.offset + data.entries.length);
-    const y = window.scrollY;
-    fill(root, 
+    fill(root,
       h('h1', {}, t('nav.log')),
       h('p', {}, t('log.intro_now')),
       h('div', { class: 'controls' },
         h('label', { class: 'field inline' }, h('span', {}, t('log.author')), author),
         h('label', { class: 'field inline' }, h('span', {}, t('log.kind')), kind)),
       h('p', { class: 'muted' }, t('log.range', { from: data.total ? view.offset + 1 : 0, to: last, count: data.total })),
-      data.entries.length ? h('ul', { class: 'log' }, data.entries.map((item) => logRow(context, item, paint, (d) => imageCell(d, 'small'))))
+      data.entries.length ? h('ul', { class: 'log' }, data.entries.map((item) => logRow(context, item, () => keepPlace(paint), (d) => imageCell(d, 'small'))))
         : h('p', {}, t('log.empty')),
       h('div', { class: 'actions' },
-        view.offset > 0 ? h('button', { type: 'button', class: 'button', onclick: () => { view.offset = Math.max(0, view.offset - PAGE); paint(); window.scrollTo(0, 0); } }, t('log.newer')) : null,
-        last < data.total ? h('button', { type: 'button', class: 'button', onclick: () => { view.offset += PAGE; paint(); window.scrollTo(0, 0); } }, t('log.older')) : null));
-    window.scrollTo(0, y);
+        view.offset > 0 ? h('button', { type: 'button', class: 'button', onclick: async () => { view.offset = Math.max(0, view.offset - PAGE); await paint(); window.scrollTo(0, 0); } }, t('log.newer')) : null,
+        last < data.total ? h('button', { type: 'button', class: 'button', onclick: async () => { view.offset += PAGE; await paint(); window.scrollTo(0, 0); } }, t('log.older')) : null));
   }
 
   await paint();
-  // an edit made from a Log image (a verdict, "Someone else"): the log read again; forgotten with the page
+  // an edit made from a Log image (a verdict, "Someone else"): the log read again (the change bus keeps the reader's
+  // place); forgotten with the page
   const off = onChanged(() => { if (root.isConnected) return paint(); off(); return null; });
 }
