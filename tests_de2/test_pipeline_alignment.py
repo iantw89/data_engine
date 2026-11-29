@@ -228,6 +228,60 @@ def test_grouping_self_check_against_a_windowed_generation(p):
     assert v["per_camera"]["cam1"]["flags"][0]["explained"] is True
 
 
+def _old_format_generation(p, n=3):
+    """A generation as the per-segment aligner of 2026-11-28 wrote it (the real felix gen_003's shape): status.json
+    with a per-segment gate (``passes``) and per-segment states, proposal / verification / segments files, and its
+    confirmation statements; in use by the recording (source.json)."""
+    d = alignment.gen_dir(p, n)
+    d.mkdir(parents=True)
+    segs = {"cam0": {"0": {"state": "confirmed", "by": "local", "at": "2026-11-29T05:40:00+00:00", "statement": 3}},
+            "cam1": {"0": {"state": "confirmed", "by": "local", "at": "2026-11-29T05:40:00+00:00", "statement": 4}}}
+    status = {"gen": n, "made_by": "correction", "parent": n - 1, "created": "2026-11-29T05:37:30+00:00",
+              "inputs_key": alignment.inputs_key(p), "inputs": alignment.inputs_of(p),
+              "gate": {"cam0": {"0": {"passes": True, "reasons": []}}, "cam1": {"0": {"passes": False,
+                                                                                     "reasons": ["block_residual"]}}},
+              "gate_settings": {"frames": 0.5, "min_instants": 100}, "segments": segs, "state": "confirmed",
+              "sync_table_sha256": "x", "library": {"data_management": {"git_commit": "3d054b8"}}, "note": None,
+              "updated": "2026-11-29T05:40:00+00:00"}
+    (d / "status.json").write_text(json.dumps(status), encoding="utf-8")
+    for name in ("proposal.json", "verification.json", "segments.json", "settings.json", "library.json"):
+        (d / name).write_text("{}", encoding="utf-8")
+    np.savez(d / "sync_table.npz", cameras=np.array(["cam0", "cam1"]), aligned_time=np.arange(10) / 10.,
+             native=np.stack([np.arange(10), np.arange(10) + 3], axis=1).astype(np.int32))
+    with open(alignment.statements_path(p), "a", encoding="utf-8") as fh:
+        for i, cam in ((3, "cam0"), (4, "cam1")):
+            fh.write(json.dumps({"id": i, "ts": "2026-11-29T05:40:00+00:00", "by": "local", "action": "confirm",
+                                 "gen": n, "camera": cam, "segment": 0,
+                                 "shown": {"note": "on the owner's behalf"}}) + "\n")
+    p.update_source(sync_table={"path": str(d / "sync_table.npz"), "generation": n},
+                    alignment_generation={"generation": n, "dir": str(d)})
+
+
+def test_a_generation_of_an_earlier_aligner_is_history_and_never_breaks_the_stage(p):
+    from de2.pipeline import writeback
+    _old_format_generation(p)
+    assert alignment.current(p) is None and alignment.confirmed(p) is None  # never read as a current one
+    r = stages.run_align(p)  # stale align stage: proposes the next generation with the current library
+    assert r.status == "needs_admin" and r.evidence["generation"] == 4
+    assert p.source()["sync_table"]["generation"] == 3  # still in use until the new one is confirmed
+    with pytest.raises(alignment.AlignmentError) as e:
+        alignment.confirm(p, 3, None, "boss")
+    assert e.value.code == "alignment.legacy_generation"
+    with pytest.raises(writeback.Refused) as e:
+        writeback.plan(p)
+    assert e.value.code == "writeback.legacy_generation"
+    old = alignment.view(p, 3)
+    assert old["legacy"] and [s["id"] for s in old["statements"]] == [3, 4] and old["in_use"] == 3
+    v = alignment.view(p)
+    assert v["generation"]["gen"] == 4 and not v["generation"]["legacy"] and v["in_use"] == 3
+    assert [g["legacy"] for g in v["generations"]] == [True, False]
+    alignment.confirm(p, 4, None, "boss")
+    alignment.confirm(p, 4, ["cam1:4-5"], "boss")
+    r = stages.run_align(p)
+    assert r.status == "done" and p.source()["sync_table"]["generation"] == 4
+    assert [s["id"] for s in alignment.statements(p)][:2] == [3, 4]  # the old statements stay in the log
+
+
 # --------------------------------------------------------------------------- calibration decision
 def _check(p, shifted=True):
     base = p.root / "base.json"

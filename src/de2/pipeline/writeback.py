@@ -37,6 +37,9 @@ def plan(p: Pipeline) -> dict:
         raise Refused("writeback.pending_generation")
     d = Path(gen["dir"])
     status = read_json(d / "status.json") or {}
+    from .alignment import is_legacy
+    if is_legacy(status):  # an earlier aligner's generation cannot be stored as the library's Alignment
+        raise Refused("writeback.legacy_generation")
     if not status.get("stretches") or not all(v.get("state") == "confirmed" for v in status["stretches"].values()):
         raise Refused("writeback.not_confirmed")
     said = [s for s in _statements(p) if s.get("gen") == gen["generation"]]

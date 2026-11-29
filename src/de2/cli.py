@@ -540,7 +540,15 @@ def _pipeline(args) -> int:
     if args.json:
         print(json.dumps(st, indent=1, default=str))
         return 0
-    print(f"{args.dataset}: {'READY' if st['ready'] else 'preparing'}" + (" (running)" if st["running"] else ""))
+    head = f"{args.dataset}: READY - labelers work on it" if st["ready"] else f"{args.dataset}: preparing"
+    if st["ready"] and st.get("in_use_generation"):
+        head += f", on alignment generation {st['in_use_generation']}"
+    if st["ready"] and st.get("pending"):
+        first = next(r for r in st["stages"] if r["stage"] == st["pending"][0])
+        how = (first.get("progress") or {}).get("status")
+        head += (f"; a re-run is pending from '{first['stage']}' ({first['state']}"
+                 + (f", {how}" if how and how != "done" else "") + "): the recording stays as it is until it completes")
+    print(head + (" (running)" if st["running"] else ""))
     for r in st["stages"]:
         prog = r.get("progress") or {}
         extra = f" [{prog.get('status')}] {prog.get('message') or ''}" if prog and r["state"] != "done" else ""

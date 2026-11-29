@@ -304,7 +304,8 @@ def human_statements(p: Pipeline) -> int:
 
 
 def remove_state(p: Pipeline) -> None:
-    """A regroup from scratch: the state and everything derived from it (only when no human statement exists)."""
+    """A regroup from scratch: the state and what is derived from it move aside (only when no human statement
+    exists)."""
     from ..state import State
     p.ready_path.unlink(missing_ok=True)
     if p.ws.db.is_file():
@@ -312,11 +313,16 @@ def remove_state(p: Pipeline) -> None:
         if st.statements():
             raise RuntimeError("pipeline.regroup_refused: the workspace holds human statements")
         st.close()
-    for name in ("state.sqlite3", "state.sqlite3-wal", "state.sqlite3-shm"):
-        (p.root / name).unlink(missing_ok=True)
-    for name in ("arrays", "grouping", "import"):
-        shutil.rmtree(p.root / name, ignore_errors=True)
-    shutil.rmtree(p.ws.cache / "positions", ignore_errors=True)
+    # kept, not deleted: the replaced state goes to pipeline/replaced/<time>/ (cache/appearance and cache/reid stay:
+    # they are keyed by detection ids, which a regroup from the same detection store keeps)
+    kept = p.dir / "replaced" / time.strftime("%Y%m%d_%H%M%S")
+    for name in ("state.sqlite3", "state.sqlite3-wal", "state.sqlite3-shm", "arrays", "grouping", "import"):
+        if (p.root / name).exists():
+            kept.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(p.root / name), str(kept / name))
+    if (p.ws.cache / "positions").exists():
+        kept.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(p.ws.cache / "positions"), str(kept / "cache_positions"))
 
 
 def run_group(p: Pipeline) -> Result:
@@ -354,7 +360,9 @@ def alignment_agreement(p: Pipeline, check: dict) -> dict:
     |s| = 1 and the camera alternates between two neighbouring offsets there (a half-frame camera). A block with a
     step, carried or unresolved windows is reported but not held against the generation (the admin saw it)."""
     g = alignment.confirmed(p)
-    a = alignment.alignment_dict(p, g["gen"]) if g else {"windows": []}
+    if g is None:  # nothing of this format confirmed: nothing to compare against
+        return {"per_camera": {}, "disagree": [], "generation": None}
+    a = alignment.alignment_dict(p, g["gen"])
     with np.load(alignment.gen_dir(p, g["gen"]) / "sync_table.npz") as z:
         aligned = z["aligned_time"].astype(float)
     per_camera, disagree = {}, []

@@ -338,8 +338,10 @@ def status(p: Pipeline) -> dict:
     ready = p.ready_path.is_file()
     current = next((r for r in rows if r["state"] not in ("done", "skipped") and not
                     (BY_NAME[r["stage"]].optional)), None)
-    return {"dataset": p.dataset, "ready": ready, "stages": rows, "options": opts,
-            "current": current["stage"] if current else None,
+    gen = (p.source().get("alignment_generation") or {}).get("generation")
+    pending = [r["stage"] for r in rows if r["state"] not in ("done", "skipped") and not BY_NAME[r["stage"]].optional]
+    return {"dataset": p.dataset, "ready": ready, "stages": rows, "options": opts, "in_use_generation": gen,
+            "pending": pending, "current": current["stage"] if current else None,
             "running": _alive((read_json(p.lock_path, {}) or {}).get("pid"))}
 
 
