@@ -320,6 +320,24 @@ def _embed_parsers(commands, common) -> None:
     command.add_argument("--seed", type=int, default=0)
 
 
+class _exit_on_failure:
+    """GPU jobs run under the queue: on any error print it and leave AT ONCE with exit code 1 (no interpreter
+    shutdown that could wait on a stuck thread and hold the queue's slot)."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, value, tb):
+        if kind is None:
+            return False
+        import os
+        import traceback
+        traceback.print_exception(kind, value, tb)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(1)
+
+
 def _embed(args) -> int:
     import json
 
@@ -330,12 +348,18 @@ def _embed(args) -> int:
         return 1
     models = [m.strip() for m in args.models.split(",") if m.strip()]
     if args.dry_run:
-        print(json.dumps(embed.describe(ws, embed.plan(ws), models), indent=1))
+        out = args.out or embed.default_out(ws)
+        held = embed.load_plan(out)  # a pass already planned: what a rerun would do
+        d = embed.describe(ws, held if held is not None else embed.plan(ws), models)
+        if held is not None:
+            d["remaining"] = embed.remaining(out, held, models)
+        print(json.dumps(d, indent=1))
         return 0
-    summary = embed.run(ws, models, out=args.out, limit=args.limit, batch=args.batch, half=args.half,
-                        processes=args.processes, decode=args.decode, max_gpu_gb=args.max_gpu_gb,
-                        channels_last=args.channels_last, benchmark=args.benchmark,
-                        log=lambda m: print(m, flush=True))
+    with _exit_on_failure():
+        summary = embed.run(ws, models, out=args.out, limit=args.limit, batch=args.batch, half=args.half,
+                            processes=args.processes, decode=args.decode, max_gpu_gb=args.max_gpu_gb,
+                            channels_last=args.channels_last, benchmark=args.benchmark,
+                            log=lambda m: print(m, flush=True))
     print(json.dumps(summary, indent=1), flush=True)
     return 0
 
@@ -402,8 +426,9 @@ def _reid_finetune(args) -> int:
     from .state import State
     ws = Workspace.of(args.dataset, args.data_root)
     st = State.open(ws)
-    r = reid_train.run(ws, st, epochs=args.epochs, limit=args.limit, prepare_only=args.prepare,
-                       max_gpu_gb=args.max_gpu_gb, processes=args.processes, log=lambda m: print(m, flush=True))
+    with _exit_on_failure():
+        r = reid_train.run(ws, st, epochs=args.epochs, limit=args.limit, prepare_only=args.prepare,
+                           max_gpu_gb=args.max_gpu_gb, processes=args.processes, log=lambda m: print(m, flush=True))
     print(json.dumps(r, indent=1, default=str), flush=True)
     return 0
 

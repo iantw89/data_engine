@@ -490,3 +490,70 @@ def test_batch_vectors_equal_the_old_per_crop_functions_on_real_golden_crops():
                   f"lowest cosine {np.sum(old * new, axis=1).min():.6f}")
             assert np.abs(old - new).max() < 2e-3, m
             assert (np.sum(old * new, axis=1) > 0.9999).all(), m
+
+
+# --------------------------------------------------------------------------- damaged video, failures that must exit
+def corrupt_packet(path, packet: int) -> None:
+    """Overwrite one (non-key) packet's payload: PyAV then raises InvalidDataError from that frame to the next key
+    frame, as felix_20251222153033's camera 6 did on 2026-11-28."""
+    with av.open(str(path)) as c:
+        pk = [(p.pos, p.size) for p in c.demux(c.streams.video[0]) if p.size]
+    pos, size = pk[packet]
+    raw = bytearray(Path(path).read_bytes())
+    raw[pos + 4:pos + size] = bytes([0xFF]) * (size - 4)
+    Path(path).write_bytes(bytes(raw))
+
+
+def test_a_damaged_packet_costs_only_its_frame(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "EMBED_CHUNK_CROPS", 16)
+    ws, st = make_ws(tmp_path)
+    corrupt_packet(Path(ws.source()["old_workspace"]) / "cam0.mp4", 12)  # frame 12; key frames every 10
+    out = tmp_path / "dense"
+    s = embed.run(ws, out=out, device="cpu", nets=nets(), batch=8, processes=2, log=quiet)
+    assert s["frames_opencv"] >= 1  # frames 13-19: PyAV gives up until the next key frame, OpenCV reads them
+    m = embed.read_manifest(out)
+    assert m["complete"]["generic"] and m["counts"]["generic"]["no_vector"] == {"undecodable frame": 2}
+    det, _ = embed.load_dense(ws, out=out)["generic"]
+    lost = {int(st.det_of_key("cam0/12/0")), int(st.det_of_key("cam0/12/1"))}
+    assert not lost & set(det.tolist())  # no vector: appearance unknown, never a zero vector
+    assert int(st.det_of_key("cam0/13/0")) in det.tolist() and len(det) == 4 * FRAMES - 2
+    p = embed.load_plan(out)
+    k = [i for i, (r0, r1) in enumerate(embed.chunk_ranges(p)) if any(x in p["det"][r0:r1] for x in lost)][0]
+    why = np.load(out / "done" / f"generic.{k:05d}.why.npy")
+    assert (why == embed.WHY_UNDECODABLE).sum() == 2
+
+
+def test_read_frame_falls_back_from_pyav_to_opencv(tmp_path):
+    from data_engine.video import ExactDecoder
+
+    clip = tmp_path / "c.mp4"
+    times = encode_clip(clip)
+    corrupt_packet(clip, 12)
+    dec = ExactDecoder(str(clip), times)
+    image, dec, how = embed.read_frame(dec, 12, times)
+    assert image is None and how == "undecodable"
+    image, dec, how = embed.read_frame(dec, 14, times)
+    assert image is not None and how == "opencv"
+    image, dec, how = embed.read_frame(dec, 21, times)
+    assert image is not None and how in ("ok", "reseek")
+    dec.close()
+
+
+def test_a_failure_exits_at_once_even_with_a_stuck_thread(tmp_path):
+    """The CLI's guard: an error inside it ends the process with code 1 even when a thread would block the
+    interpreter's shutdown (the 2026-11-28 hang: a queue feeder thread waiting on a pipe nobody read)."""
+    import subprocess
+    import sys
+    import time
+
+    script = tmp_path / "s.py"
+    script.write_text(
+        "import threading, time\n"
+        "from de2.cli import _exit_on_failure\n"
+        "threading.Thread(target=lambda: time.sleep(3600)).start()  # non-daemon: shutdown would wait for it\n"
+        "with _exit_on_failure():\n"
+        "    raise RuntimeError('embed.cutting_failed: test')\n", encoding="utf-8")
+    t = time.time()
+    r = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=120,
+                       env={**os.environ, "PYTHONPATH": str(Path(embed.__file__).parents[1]), "CUDA_VISIBLE_DEVICES": ""})
+    assert r.returncode == 1 and "embed.cutting_failed" in r.stderr and time.time() - t < 60

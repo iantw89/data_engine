@@ -89,6 +89,16 @@ def _marker(out: Path, model: str, k: int) -> Path:
     return Path(out) / "done" / f"{model}.{k:05d}.npy"
 
 
+# why a row has no vector (``done/<model>.<chunk>.why.npy``, uint8 per row; written with the chunk's marker)
+WHY_VECTOR, WHY_NO_CROP, WHY_UNDECODABLE, WHY_GONE = 0, 1, 2, 3
+WHY_NAMES = {WHY_VECTOR: "vector", WHY_NO_CROP: "box too small to cut", WHY_UNDECODABLE: "undecodable frame",
+             WHY_GONE: "detection changed or retired since the plan"}
+
+
+def _why(out: Path, model: str, k: int) -> Path:
+    return Path(out) / "done" / f"{model}.{k:05d}.why.npy"
+
+
 def read_manifest(out: Path) -> dict | None:
     p = Path(out) / "manifest.json"
     return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
@@ -376,6 +386,78 @@ def _views(buffer) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 BLOCK_BYTES = BLOCK * (2 * REC_BYTES + MASK_BYTES)
 
 
+DECODE_ERRORS: tuple = (OSError, RuntimeError, EOFError)  # + av.error.FFmpegError (added where av is imported)
+
+
+def read_frame(decoder, local: int, times, log=None):
+    """(image or None, decoder, how): ``decoder.read``; on a decoding error (a damaged packet: PyAV raises where
+    ffmpeg itself would warn and go on) a fresh decoder that seeks again from the key frame before it, then the
+    OpenCV reader (the old engine's CPU reader, byte-identical frames, tolerant of damaged packets). None when the
+    frame cannot be read at all: its detections get no vector (``WHY_UNDECODABLE``). ``how``: 'ok' | 'reseek' |
+    'opencv' | 'undecodable'."""
+    import av
+
+    from data_engine.video import ExactDecoder
+
+    errors = DECODE_ERRORS + (av.error.FFmpegError,)
+    try:
+        return decoder.read(int(local)), decoder, "ok"
+    except errors:
+        pass
+    path = decoder.path
+    decoder.close()
+    decoder = ExactDecoder(path, times)
+    try:
+        return decoder.read(int(local)), decoder, "reseek"
+    except errors:
+        decoder.close()
+        decoder = ExactDecoder(path, times)
+    image = _opencv_frame(path, np.asarray(times, np.float64), int(local))
+    return (image, decoder, "opencv") if image is not None else (None, decoder, "undecodable")
+
+
+def _opencv_frame(path: str, times: np.ndarray, index: int):
+    """One frame through OpenCV's reader (``video.ExactReader``'s decoder and time check), stepping over frames it
+    cannot decode on the way (a damaged packet costs its own frame there, not the rest of the group). None if the
+    frame itself cannot be read."""
+    import cv2
+
+    spacing = np.diff(times)
+    tol = 0.4 * 1000 * float(spacing[spacing > 0].min()) if (spacing > 0).any() else 1.0
+    for back in (40, 160, 640, index):
+        start = max(0, index - back)
+        cap = cv2.VideoCapture(str(path))
+        try:
+            if not cap.isOpened():
+                return None
+            if start:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, start)
+            first, misses = True, 0
+            for _ in range(back + 400):
+                ok, frame = cap.read()
+                if not ok or frame is None:
+                    misses += 1
+                    if misses > 8:
+                        break
+                    continue
+                ms = cap.get(cv2.CAP_PROP_POS_MSEC)
+                i = int(np.searchsorted(times * 1000, ms - tol))
+                if i >= len(times) or abs(times[i] * 1000 - ms) > tol:
+                    continue
+                if first and i > index:
+                    break  # the seek landed past it: back further
+                first = False
+                if i == index:
+                    return frame
+                if i > index:
+                    return None  # stepped over it: this frame cannot be decoded
+        finally:
+            cap.release()
+        if start == 0:
+            return None
+    return None
+
+
 def _cutter(tasks, results, free, names: list[str], index_dirs_: list[str], context_dir: str) -> None:
     """A process: decode the frames of each task and cut both crops of each wanted detection into shared memory."""
     from multiprocessing import shared_memory
@@ -404,9 +486,17 @@ def _cutter(tasks, results, free, names: list[str], index_dirs_: list[str], cont
                     decoder.close()
                 decoder = ExactDecoder(path, times_of(path))
             index, used, slots, ok_rec, ok_gen, small = None, 0, [], [], [], []
-            before = decoder.decoded
+            undecodable, repaired = [], {"reseek": 0, "opencv": 0, "undecodable": 0}
+            decoded = 0
             for local, rows, row_slots in zip(frames.tolist(), rows_of_frame, slots_of_frame):
-                image = decoder.read(int(local))
+                before = decoder.decoded
+                image, decoder, how = read_frame(decoder, int(local), times_of(path))
+                decoded += decoder.decoded - before if how == "ok" else 0
+                if how != "ok":
+                    repaired[how] += 1
+                if image is None:
+                    undecodable += [int(x) for x in row_slots.tolist()]
+                    continue
                 for row, slot in zip(rows.tolist(), row_slots.tolist()):
                     rec = crop_and_mask(image, *context.people(0, row))
                     gen = generic_crop(image, boxes[row, :4])
@@ -429,7 +519,7 @@ def _cutter(tasks, results, free, names: list[str], index_dirs_: list[str], cont
                         index, slots, ok_rec, ok_gen, small = None, [], [], [], []
             if index is not None or small:
                 results.put(("crops", chunk, index, slots, ok_rec, ok_gen, small))
-            results.put(("task", chunk, int(len(frames)), int(decoder.decoded - before)))
+            results.put(("task", chunk, int(len(frames)), int(decoded), undecodable, repaired))
         if decoder is not None:
             decoder.close()
     except Exception as exc:  # the parent raises it; a process never dies silently
@@ -760,7 +850,8 @@ def run(ws, models=MODELS, out: Path | None = None, limit: int | None = None, ba
         state[k] = {"r0": r0, "r1": r1, "models": ms, "tasks": 0, "outstanding": 0, "frames": 0, "decoded": 0,
                     "crops": 0, "t0": time.perf_counter(),
                     "vec": {m: np.zeros((r1 - r0, DIM), np.float16) for m in ms},
-                    "ok": {m: np.zeros(r1 - r0, bool) for m in ms}, "ok_in": {}}
+                    "ok": {m: np.zeros(r1 - r0, bool) for m in ms}, "ok_in": {},
+                    "undecodable": np.zeros(r1 - r0, bool)}
         t = make_tasks(p, local, dataset, k, r0, r1)
         state[k]["tasks"] = len(t)
         return t
@@ -788,9 +879,13 @@ def run(ws, models=MODELS, out: Path | None = None, limit: int | None = None, ba
         s = state.pop(k)
         seconds = max(time.perf_counter() - s["t0"], 1e-9)
         if not trial:
+            gone = local[s["r0"]:s["r1"]] < 0
             for m in s["models"]:
                 vec[m][s["r0"]:s["r1"]] = s["vec"][m]
                 vec[m].flush()
+                why = np.where(s["ok"][m], WHY_VECTOR, np.where(gone, WHY_GONE, np.where(
+                    s["undecodable"], WHY_UNDECODABLE, WHY_NO_CROP))).astype(np.uint8)
+                _save_npy(_why(out, m, k), why)  # before the marker: a trusted chunk always has its reasons
                 _save_npy(_marker(out, m, k), s["ok"][m])
             _progress(out, p, models, summary, started)
         finished.append(k)
@@ -844,8 +939,10 @@ def run(ws, models=MODELS, out: Path | None = None, limit: int | None = None, ba
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
+    failed = True
     try:
         refill()
+        last = time.perf_counter()
         while state:
             tick = time.perf_counter()
             try:
@@ -853,14 +950,24 @@ def run(ws, models=MODELS, out: Path | None = None, limit: int | None = None, ba
             except queue.Empty:
                 if not any(worker.is_alive() for worker in workers):
                     raise RuntimeError("embed.cutters_died: the cutting processes ended without finishing") from None
+                if time.perf_counter() - last > 60 * config.EMBED_STALL_MINUTES:
+                    raise RuntimeError(f"embed.stalled: no crops for {config.EMBED_STALL_MINUTES:g} min") from None
                 continue
+            last = time.perf_counter()
             clock["wait"] += time.perf_counter() - tick
             if message[0] == "error":
                 raise RuntimeError(f"embed.cutting_failed: {message[1]}")
             if message[0] == "task":
-                _, k, n_frames, n_decoded = message
+                _, k, n_frames, n_decoded, undecodable, repaired = message
                 s = state[k]
                 s["tasks"] -= 1
+                if undecodable:
+                    s["undecodable"][np.asarray(undecodable, np.int64) - s["r0"]] = True
+                for how, n in repaired.items():
+                    summary["frames_" + how] = summary.get("frames_" + how, 0) + n
+                if repaired.get("undecodable") or repaired.get("opencv"):
+                    log(f"embed: chunk {k + 1}: {repaired} (damaged packets; {len(undecodable)} detections without "
+                        f"a frame get no vector)")
                 s["frames"] += n_frames
                 s["decoded"] += n_decoded
                 summary["frames"] += n_frames
@@ -886,12 +993,20 @@ def run(ws, models=MODELS, out: Path | None = None, limit: int | None = None, ba
                 complete(k)
             refill()
         batcher.flush(sink)
+        failed = False
     finally:
+        # never wait on a worker or on a queue's feeder thread once something went wrong: a feeder thread blocked on
+        # a full pipe nobody reads kept the interpreter from exiting (2026-11-29: hung two hours after an error)
         for worker in workers:
-            if worker.is_alive():
-                worker.join(timeout=5)
+            if worker.is_alive() and not failed:
+                worker.join(timeout=10)
             if worker.is_alive():
                 worker.terminate()
+        for worker in workers:
+            worker.join(timeout=5)
+        for q in (tasks, results, free):
+            q.cancel_join_thread()
+            q.close()
         del views
         for block in blocks:
             try:
@@ -967,7 +1082,8 @@ def _finish(ws, out: Path, p: dict, models, identities: dict, summary: dict, log
     for m in models:
         done, ok = done_mask(out, p, m)
         manifest.setdefault("counts", {})[m] = {"vectors": int(ok.sum()), "rows": int(len(ok)),
-                                                "chunks_done": int(done.sum()), "chunks": int(len(done))}
+                                                "chunks_done": int(done.sum()), "chunks": int(len(done)),
+                                                "no_vector": why_counts(out, p, m)}
         if done.all():
             if (manifest.get("reduced") or {}).get(m, {}).get("rows") != int(ok.sum()):
                 manifest.setdefault("reduced", {})[m] = finalize(out, p, m, ok, log)
@@ -979,6 +1095,39 @@ def _finish(ws, out: Path, p: dict, models, identities: dict, summary: dict, log
     if complete:
         shutil.rmtree(out / "_context", ignore_errors=True)
     log(f"embed: {json.dumps(manifest.get('counts', {}))}")
+
+
+def remaining(out: Path, p: dict, models=MODELS) -> dict:
+    """Per model: chunks done / to do (1-based numbers, as the log prints them), rows to do, and the done chunks' rows
+    without a vector by reason (from the manifest's run so far)."""
+    out_ = {}
+    for m in models:
+        done, ok = done_mask(out, p, m)
+        ranges = chunk_ranges(p)
+        todo = np.flatnonzero(~done)
+        out_[m] = {"chunks_done": int(done.sum()), "chunks_to_do": [int(k) + 1 for k in todo],
+                   "rows_to_do": int(sum(ranges[k][1] - ranges[k][0] for k in todo)),
+                   "vectors_held": int(ok.sum()), "no_vector_in_done_chunks": why_counts(out, p, m)}
+    return out_
+
+
+def why_counts(out: Path, p: dict, model: str) -> dict:
+    """Rows of the done chunks without a vector, by reason (chunks made before reasons were recorded: 'not recorded')."""
+    counts: dict = {}
+    for k, (r0, r1) in enumerate(chunk_ranges(p)):
+        if not _marker(out, model, k).is_file():
+            continue
+        wp = _why(out, model, k)
+        if wp.is_file():
+            why = np.load(wp)
+            for code, n in zip(*np.unique(why[why != WHY_VECTOR], return_counts=True)):
+                name = WHY_NAMES[int(code)]
+                counts[name] = counts.get(name, 0) + int(n)
+        else:
+            n = int((~np.load(_marker(out, model, k))).sum())
+            if n:
+                counts["not recorded"] = counts.get("not recorded", 0) + n
+    return counts
 
 
 def finalize(out: Path, p: dict, model: str, ok: np.ndarray, log=print) -> dict:

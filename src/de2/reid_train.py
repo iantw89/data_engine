@@ -736,20 +736,27 @@ def prepare_crops(ws, sample: dict, processes: int | None = None, log=print) -> 
         log(f"reid crops: chunk {k + 1}/{len(chunks)} written ({out['cut']} of {len(todo)} crops, "
             f"{time.perf_counter() - started:.0f} s)")
 
+    failed = True
     try:
         for k in [k for k in state if state[k]["tasks"] == 0]:
             finish(k)
+        last = time.perf_counter()
         while state:
             try:
                 msg = results.get(timeout=5)
             except queue.Empty:
                 if not any(w.is_alive() for w in workers):
                     raise RuntimeError("reid.cutters_died") from None
+                if time.perf_counter() - last > 60 * config.EMBED_STALL_MINUTES:
+                    raise RuntimeError(f"reid.stalled: no crops for {config.EMBED_STALL_MINUTES:g} min") from None
                 continue
+            last = time.perf_counter()
             if msg[0] == "error":
                 raise RuntimeError(f"reid.cutting_failed: {msg[1]}")
-            if msg[0] == "task":
+            if msg[0] == "task":  # crops of undecodable frames stay invalid (no crop, never trained on)
                 state[msg[1]]["tasks"] -= 1
+                if msg[4]:
+                    out["undecodable"] = out.get("undecodable", 0) + len(msg[4])
             else:
                 _, k, index, slots, ok_rec, _ok_gen, _small = msg
                 if index is not None:
@@ -762,12 +769,18 @@ def prepare_crops(ws, sample: dict, processes: int | None = None, log=print) -> 
                     free.put(index)
             for k in [k for k in state if state[k]["tasks"] == 0]:
                 finish(k)
-    finally:
+        failed = False
+    finally:  # as embed.run: no waiting on workers or queue feeder threads after an error
         for w in workers:
-            if w.is_alive():
-                w.join(timeout=5)
+            if w.is_alive() and not failed:
+                w.join(timeout=10)
             if w.is_alive():
                 w.terminate()
+        for w in workers:
+            w.join(timeout=5)
+        for q in (tasks, results, free):
+            q.cancel_join_thread()
+            q.close()
         del views
         for b in blocks:
             try:
@@ -853,10 +866,10 @@ def train(ws, sample: dict, images: np.ndarray, others: np.ndarray, *, epochs: i
     if cuda and not os.environ.get("GPUQ_JOB_ID"):
         raise RuntimeError("reid.not_in_queue: training runs on the GPU and starts only under 'gpuq run'")
     if cuda:
-        total = torch.cuda.get_device_properties(torch.device(device)).total_memory
         gb = float(max_gpu_gb or config.REID_MAX_GPU_GB)
         index = torch.device(device).index
         index = torch.cuda.current_device() if index is None else index
+        total = torch.cuda.get_device_properties(index).total_memory
         torch.cuda.set_per_process_memory_fraction(min(1.0, gb * 1e9 / total), index)
         torch.backends.cudnn.benchmark = False
     epoch_steps = int(config.REID_EPOCH_STEPS)

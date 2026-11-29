@@ -261,6 +261,8 @@ EMBED_PROCESSES = 8
 EMBED_CROPS_PER_S_ESTIMATE = 400
 EMBED_GPU_MEM_GB = 6
 EMBED_MAX_GPU_GB = 8
+# The pass stops (non-zero exit) when no crop has arrived for this long (a stuck decoder must not hold the queue's slot).
+EMBED_STALL_MINUTES = 10.0
 EMBED_RANK_DIM = 256
 EMBED_PCA_SAMPLE = 200_000
 
