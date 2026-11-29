@@ -116,15 +116,17 @@ def recording_summary(workspace: Workspace, images: Images) -> dict:
     return summary
 
 
-def create_app(data_root: Path | str | None = None, dev: bool = False) -> FastAPI:
+def create_app(data_root: Path | str | None = None, dev: bool = False, warm: bool = True) -> FastAPI:
     data_root = Path(data_root or workspaces.DATA_ROOT)
     images = Images(data_root)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         # warm every recording's geometry and question caches in the background (warm_all): the first
-        # question or statement then does not wait for the geometry to load
-        threading.Thread(target=warm_all, args=(data_root, state_of), name="de2-warm-all", daemon=True).start()
+        # question or statement then does not wait for the geometry to load. ``warm=False`` (serve --no-warm): no
+        # recording is opened at start-up (a server that must not touch the other recordings of the data root)
+        if warm:
+            threading.Thread(target=warm_all, args=(data_root, state_of), name="de2-warm-all", daemon=True).start()
         yield
         images.close()
 

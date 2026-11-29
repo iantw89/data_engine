@@ -478,7 +478,7 @@ async function renderAlignment(root, context) {
     const confirmed = seg.state.state === 'confirmed';
     const offset = h('input', { type: 'number', class: 'narrow', step: '1', value: String(seg.offset_frames ?? 0), 'aria-label': t('alignment.correct_label') });
     const reason = h('input', { type: 'text', 'aria-label': t('alignment.reject_reason'), placeholder: t('alignment.reject_reason') });
-    const shown = () => view.shown || { page: 'alignment-table' };
+    const shown = () => ({ ...(view.shown || { page: 'alignment-table' }), ...(view.note ? { note: view.note } : {}) });
     return h('div', { class: 'actions' },
       confirmed ? null : h('button', { type: 'button', class: 'button small primary', onclick: () => act('/confirm', { gen, items: [{ camera: cam.camera, segment: seg.segment }], shown: shown() }) }, t('alignment.confirm')),
       h('label', { class: 'field inline' }, h('span', { class: 'small-text' }, t('alignment.correct_label')), offset),
@@ -512,6 +512,9 @@ async function renderAlignment(root, context) {
     parts.push(h('div', { class: 'controls' }, h('label', { class: 'field inline' }, h('span', {}, t('alignment.generation_label')), select),
       h('span', { class: g.state === 'confirmed' ? 'badge' : 'badge warn' }, t(`alignment.gen_state.${g.state}`))));
     parts.push(h('p', { class: 'muted' }, t(data.auto_confirm ? 'alignment.auto_on' : 'alignment.auto_off', { frames: data.gate_settings.frames })));
+    const note = h('input', { type: 'text', value: view.note || '', 'aria-label': t('alignment.note'), placeholder: t('alignment.note') });
+    note.addEventListener('input', () => { view.note = note.value.slice(0, 500); });
+    parts.push(h('label', { class: 'field' }, h('span', {}, t('alignment.note')), note));
     if (g.state === 'superseded') parts.push(h('p', { class: 'badge warn' }, t('alignment.superseded_by', { gen: g.superseded_by })));
     for (const cam of data.cameras) {
       const drift = cam.drift || {};
@@ -540,7 +543,7 @@ async function renderAlignment(root, context) {
       }
     }
     if (g.state === 'proposed') {
-      parts.push(h('div', { class: 'actions' }, h('button', { type: 'button', class: 'button primary', onclick: () => act('/confirm', { gen: g.gen, items: null, shown: { page: 'alignment-all' } }) }, t('alignment.confirm_all'))));
+      parts.push(h('div', { class: 'actions' }, h('button', { type: 'button', class: 'button primary', onclick: () => act('/confirm', { gen: g.gen, items: null, shown: { page: 'alignment-all', ...(view.note ? { note: view.note } : {}) } }) }, t('alignment.confirm_all'))));
     }
     if (g.state === 'confirmed') parts.push(h('p', {}, t('alignment.go_on')), h('a', { class: 'button', href: `/r/${encodeURIComponent(context.recording)}/admin?section=pipeline` }, t('admin.section.pipeline')));
     if (data.statements.length) {

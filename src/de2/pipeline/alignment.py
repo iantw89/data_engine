@@ -338,7 +338,9 @@ def _shown(status: dict, camera: str, segment, shown: dict | None) -> dict:
     """What the admin had in front of them: the gate's verdict and numbers for the segment, plus what the page
     reports (the visual check's moment and the shifts looked at)."""
     g = (status.get("gate") or {}).get(str(camera), {}).get(str(int(segment)))
-    page = {k: v for k, v in (shown or {}).items() if k in ("moment", "shifts", "reference", "center", "page")}
+    page = {k: v for k, v in (shown or {}).items() if k in ("moment", "shifts", "reference", "center", "page", "note")}
+    if "note" in page:
+        page["note"] = str(page["note"])[:500]
     return {"gate": g, **page}
 
 

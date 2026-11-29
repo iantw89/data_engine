@@ -969,5 +969,6 @@
   "alignment.superseded": {"en": "Generation {gen} was replaced: reload.", "es": "La generación {gen} fue reemplazada: recarga."},
   "alignment.stale_generation": {"en": "Generation {gen} was made from other inputs.", "es": "La generación {gen} se hizo con otras entradas."},
   "alignment.rejected_segment": {"en": "{camera} segment {segment} was rejected: enter the right offset first.", "es": "{camera} segmento {segment} fue rechazado: primero introduce el desfase correcto."},
-  "alignment.not_confirmed": {"en": "Generation {gen} is not confirmed.", "es": "La generación {gen} no está confirmada."}
+  "alignment.not_confirmed": {"en": "Generation {gen} is not confirmed.", "es": "La generación {gen} no está confirmada."},
+  "alignment.note": {"en": "Note for the log (who looked, on whose behalf)", "es": "Nota para el historial (quién lo miró, en nombre de quién)"}
 }

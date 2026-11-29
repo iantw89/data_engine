@@ -315,6 +315,8 @@ def test_every_code_and_every_key_used_by_the_pages_exists():
         assert known(code, keys), code
     used = set()
     for path in STATIC.rglob("*"):
+        if "mock" in path.relative_to(STATIC).parts:
+            continue  # the temporary mock-up brings its own words (mock/text.js, merged into the catalogue at load)
         if path.suffix in (".js", ".html"):
             text = re.sub(r"(?m)^\s*//.*$", "", path.read_text(encoding="utf-8"))  # not the comments
             used |= set(re.findall(r"""\bt\(\s*['"]([\w.]+)['"]""", text))

@@ -1,4 +1,4 @@
-"""``python -m de2 ...`` (docs/REDESIGN.md section 10).
+﻿"""``python -m de2 ...`` (docs/REDESIGN.md section 10).
 
     import DATASET [--round N]     copy a recording in from the old engine's workspace (de2.importer)
     status DATASET                 what the workspace holds
@@ -39,6 +39,7 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--host", default=LOCALHOST)
     command.add_argument("--port", type=int, default=8610)
     command.add_argument("--dev", action="store_true", help="no sign-in, everybody is admin 'local' (127.0.0.1 only)")
+    command.add_argument("--no-warm", action="store_true", help="open no recording at start-up")
 
     users = commands.add_parser("user", help="accounts").add_subparsers(dest="action", required=True)
     command = users.add_parser("add", parents=[common], help="add an account (the password is asked for)")
@@ -108,7 +109,7 @@ def _serve(args) -> int:
     import uvicorn
 
     from .web.app import create_app
-    uvicorn.run(create_app(args.data_root, dev=args.dev), host=args.host, port=args.port, log_level="info")
+    uvicorn.run(create_app(args.data_root, dev=args.dev, warm=not args.no_warm), host=args.host, port=args.port, log_level="info")
     return 0
 
 
