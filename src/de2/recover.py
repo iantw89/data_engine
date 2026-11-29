@@ -65,6 +65,8 @@ from . import config
 from .state import BAD_POSE, OUT, STORE_RECOVERED, State
 
 STORE_DIR = "recovered"
+# declared like de2.grouping.rules.SIMULTANEOUS: a recovered detection joins its identity by triangulation at its instant
+RULE_SIMULTANEOUS = {"recover": True}
 WHY = ("missing_view", "unmeasured")
 TIER_SCORE = {"A": 1.0, "B": 0.8}
 GPUQ_DEFAULT = Path(os.environ.get("GPUQ_HOME", r"G:\My Drive\gpu-allocation"))

@@ -369,9 +369,11 @@ LOOK_PARTS_CANDIDATES = 12
 # builder, 2026-11-28). Positives are cross-camera pairs of detections at one instant that can hardly be a
 # mis-association (owner, 2026-11-28), within parts that geometry or a person vouches for; every filter is counted.
 # ---------------------------------------------------------------------------------------------------------------
-# Same-edge rules that vouch for "one person" (besides human statements): the old association's components, the
-# projection vote, recovered detections. Not import:link (continuation across gaps, appearance joins).
-REID_VOUCHING_RULES = ("import:assoc", "attach", "recover")
+# Which machine links may make a training part is each rule's own declaration (de2.grouping.rules.SIMULTANEOUS and
+# the importer's / recovery's RULE_SIMULTANEOUS), not a list here. A sample smaller than REID_MIN_CLASSES usable
+# classes or REID_MIN_CROPS crops is a failure (the stage that removed everything is named), never trained on.
+REID_MIN_CLASSES = 20
+REID_MIN_CROPS = 1000
 # 2. Clear views and keypoints: both boxes not cut by the border (REID_BORDER_PX), at least REID_MIN_HEIGHT_PX tall
 # (the clear-view height), no other kept box of the frame overlapping it at all; >= REID_MIN_JOINTS of 17 joints with
 # confidence >= JOINT_PEAK (the old engine's "reliable") in each, >= REID_MIN_JOINTS common; the triangulated joints'

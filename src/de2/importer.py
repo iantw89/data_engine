@@ -46,6 +46,9 @@ from .workspace import OLD_DATA_ROOT, Workspace
 ASSOC_CAP_INSTANTS = config.IMPORT_ASSOC_CAP_INSTANTS
 ASSOC_GAP_SCORE = config.IMPORT_ASSOC_GAP_SCORE
 LINK_SCORE = config.IMPORT_LINK_SCORE
+# the import's machine rules, declared like de2.grouping.rules.SIMULTANEOUS: the old association's components rest on
+# simultaneous multi-view agreement; the old linked-track chains join components across time
+RULE_SIMULTANEOUS = {"import:assoc": True, "import:link": False}
 COPY_MAX_BYTES = config.IMPORT_COPY_MAX_BYTES
 ROUND_FILES = ("solution.npz", "tracks3d.npz", "solve.json")
 NOTE_KINDS = ("undeterminable", "calibration", "alignment")

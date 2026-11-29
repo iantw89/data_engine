@@ -5,9 +5,9 @@ What it learns from - the old ``data_engine.reid_finetune.sample`` ported onto t
 machine join is never feedback: only human answers and measured geometry are" (no label is invented):
 
 * **parts** (one class each): tracklets joined by active ``same`` edges that geometry or a person vouches for -
-  human statements and the rules in ``config.REID_VOUCHING_RULES`` (the old association's components
-  ``import:assoc``, the projection vote ``attach``, recovered detections ``recover``). Links of any other rule (the
-  old engine's linked-track chains ``import:link``: continuation across a gap and appearance joins) do not join parts:
+  human statements and the machine rules that declare themselves simultaneous (``grouping.rules.simultaneous``:
+  autofit, geometry, colocated, attach, import:assoc, recover). Links across time (handoff, continuation, the old
+  engine's linked-track chains import:link) do not join parts:
   an identity is cut back into its parts, which are unknown to each other - neither positives nor negatives. A part
   counts only when it spans two cameras or more and is measured in 3D at ``config.APART_MIN_INSTANTS`` instants or
   more (``Geometry.group_positions``).
@@ -68,18 +68,30 @@ def _write_json(path: Path, value) -> None:
 
 # --------------------------------------------------------------------------- the sample
 def vouching(edge: dict) -> bool:
-    """Does this ``same`` edge say "one person" on the strength of geometry or a person?"""
+    """Does this ``same`` edge say "one person" on the strength of geometry or a person? Human statements, and the
+    machine rules declared simultaneous (``grouping.rules.simultaneous``); a rule nobody declared raises, so that a new
+    rule cannot silently fall out of the sample."""
+    from .grouping.rules import simultaneous
+
     src = str(edge["source"])
-    return src in HUMAN_SOURCES or src.startswith("human") or \
-        (src.startswith("machine:") and src[len("machine:"):] in config.REID_VOUCHING_RULES)
+    if src in HUMAN_SOURCES or src.startswith("human"):
+        return True
+    if not src.startswith("machine:"):
+        return False
+    nature = simultaneous(src[len("machine:"):])
+    if nature is None:
+        raise RuntimeError(f"reid.undeclared_rule: links of {src}: declare whether the rule is simultaneous "
+                           f"(de2.grouping.rules.SIMULTANEOUS or its module's RULE_SIMULTANEOUS)")
+    return nature
 
 
 def parts(state) -> list[list[int]]:
     """Tracklets (in identities) grouped by the active vouching ``same`` edges; every group, sorted, largest first."""
     with state.lock:
         tls = [t for t, r in state._tracklets.items() if r.identity is not None]
-        edges = [(e.ta, e.tb) for e in state._edges.values()
-                 if e.active and e.kind == "same" and vouching({"source": e.source})]
+        same = [(e.ta, e.tb, e.source) for e in state._edges.values() if e.active and e.kind == "same"]
+    nature = {src: vouching({"source": src}) for src in {s for _, _, s in same}}
+    edges = [(a, b) for a, b, s in same if nature[s]]
     parent = {t: t for t in tls}
 
     def find(x):
@@ -514,9 +526,15 @@ def build_sample(state, seed: int = 0, holdout: float | None = None, generic=Non
     lab = np.r_[cls[grid], cls[grid]]
     rows, first_ix = np.unique(rows, return_index=True)
     lab = lab[first_ix]
-    if len(rows) > int(rc["max_crops"]):  # classes with 3+ views first
-        pri = rng.random(len(rows)) + (views[lab] >= 3) * 1.0
-        keep = np.sort(np.argsort(-pri, kind="stable")[:int(rc["max_crops"])])
+    if len(rows) > int(rc["max_crops"]):  # round-robin over the classes (every class keeps crops); 3+ views first
+        shuffle = rng.permutation(len(rows))
+        order = shuffle[np.argsort(lab[shuffle], kind="stable")]
+        first = np.r_[True, lab[order][1:] != lab[order][:-1]]
+        start = np.maximum.accumulate(np.where(first, np.arange(len(order)), 0))
+        rank = np.empty(len(rows), np.int64)
+        rank[order] = np.arange(len(order)) - start
+        keep = np.lexsort((rng.random(len(rows)), -(views[lab] >= 3).astype(int), rank))[:int(rc["max_crops"])]
+        keep = np.sort(keep)
         rows, lab = rows[keep], lab[keep]
     d = obs[rows]
     order = np.lexsort((d, state.det["frame"][d], state.det["cam"][d]))
@@ -583,6 +601,26 @@ def build_sample(state, seed: int = 0, holdout: float | None = None, generic=Non
               "fingerprint": h.hexdigest()[:20], "seed": seed, "_pairs": sp}
     log(f"reid sample {state.ws.dataset}: {json.dumps(counts)}")
     return sample
+
+
+def check_sample(sample: dict) -> None:
+    """An empty or tiny sample is a failure, naming the stage of the cascade that removed (nearly) everything."""
+    c = sample["counts"]
+    if c["classes_usable"] >= config.REID_MIN_CLASSES and c["crops"] >= config.REID_MIN_CROPS:
+        return
+    rows = [r for r in sample["cascade"] if "pairs" in r and r.get("pairs") is not None]
+    worst = None
+    for r in rows:
+        if r["pairs"] == 0:
+            worst = r
+            break
+    if worst is None and rows:
+        worst = max(rows, key=lambda r: r["removed"] / max(r["pairs_before"], 1))
+    where = (f"stage '{worst['stage']}' left {worst['pairs']} of {worst['pairs_before']} pairs" if worst else
+             "no stage ran")
+    raise RuntimeError(f"reid.sample_too_small: {c['classes_usable']} usable classes, {c['crops']} crops (at least "
+                       f"{config.REID_MIN_CLASSES} and {config.REID_MIN_CROPS}); {where}; parts {c['parts']}; "
+                       f"cascade {[(r['stage'], r.get('pairs')) for r in sample['cascade']]}")
 
 
 def save_sample(path: Path, s: dict) -> None:
@@ -885,8 +923,9 @@ def train(ws, sample: dict, images: np.ndarray, others: np.ndarray, *, epochs: i
     classes = int(different.shape[0])
     by_label = [np.flatnonzero(label == k) for k in range(classes)]
     usable = np.array([len(m) >= 2 for m in by_label]) if classes else np.zeros(0, bool)
-    if usable.sum() < 2:
-        raise ValueError("reid.too_few_identities: fewer than two parts with two crops: nothing to learn from")
+    if usable.sum() < max(2, config.REID_MIN_CLASSES) or len(label) < config.REID_MIN_CROPS:
+        raise ValueError(f"reid.sample_too_small: {int(usable.sum())} usable classes, {len(label)} crops (at least "
+                         f"{config.REID_MIN_CLASSES} and {config.REID_MIN_CROPS}): not trained")
     span = np.array([[t[m].min(), t[m].max()] if len(m) else [0, -1] for m in by_label])
     base = base or base_identity()
     fingerprint = hashlib.sha256(json.dumps({"sample": sample["fingerprint"], "crops": int(len(label)),
@@ -1109,8 +1148,15 @@ def run(ws, state, *, epochs=None, limit=None, prepare_only=False, device="cuda"
     d = reid_dir(ws)
     d.mkdir(parents=True, exist_ok=True)
     sample = load_sample(d / "sample.npz")
+    if sample is not None:
+        try:
+            check_sample(sample)
+        except RuntimeError as exc:  # e.g. an empty sample saved before this check existed
+            log(f"reid: the saved sample is not usable ({exc}); building it again")
+            sample = None
     if sample is None:
         sample = build_sample(state, seed=seed, generic=generic_source(ws, state.det), log=log)
+        check_sample(sample)  # a failure is not saved: a rerun builds it again
         sample["det_table"] = {"n_det": int(state.n_det), "state_version": int(state.version())}
         save_sample(d / "sample.npz", sample)
     crops = prepare_crops(ws, sample, processes=processes, log=log)

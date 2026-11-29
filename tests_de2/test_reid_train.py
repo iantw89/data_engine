@@ -14,6 +14,13 @@ from test_geometry3d import build_scene
 torch = pytest.importorskip("torch")
 
 
+@pytest.fixture(autouse=True)
+def small_samples_allowed(monkeypatch):
+    """The synthetic scenes are tiny; the minimum sample size is tested on its own below."""
+    monkeypatch.setattr(config, "REID_MIN_CLASSES", 2)
+    monkeypatch.setattr(config, "REID_MIN_CROPS", 1)
+
+
 @pytest.fixture
 def loose(monkeypatch):
     """The synthetic scene is small (60 instants, small boxes): shorter runs and margins, no height gate."""
@@ -221,3 +228,46 @@ def test_embed_prefers_the_de2_model_and_recomputes_vectors_of_another(tmp_path,
     m = embed.read_manifest(out)
     assert m["models"]["recording"]["weights_sha256"] == "test" and m["complete"]["recording"]
     assert m["complete"]["generic"]
+
+
+# --------------------------------------------------------------------------- natively grouped workspaces
+def test_every_machine_rule_declares_whether_it_is_simultaneous():
+    from de2 import grouping
+    from de2.grouping import rules
+
+    assert set(rules.SIMULTANEOUS) == set(grouping.RULES)  # a new rule must declare itself
+    assert {r: rules.simultaneous(r) for r in ("autofit", "geometry", "colocated", "attach", "import:assoc", "recover")}         == dict.fromkeys(("autofit", "geometry", "colocated", "attach", "import:assoc", "recover"), True)
+    assert not any(rules.simultaneous(r) for r in ("handoff", "continuation", "import:link"))
+    assert rules.simultaneous("made-up") is None
+    with pytest.raises(RuntimeError, match="undeclared_rule"):
+        reid_train.vouching({"source": "machine:made-up"})
+
+
+def test_a_natively_grouped_workspace_gives_a_sample_and_time_joins_make_no_part(tmp_path, loose):
+    from test_grouping import group_tmp
+
+    st, report, person, _ = group_tmp(tmp_path)
+    assert report["rules"]["autofit"]["committed"] >= 1
+    sample = reid_train.build_sample(st, log=lambda m: None)
+    assert sample["counts"]["pairs_kept"] > 0 and sample["counts"]["classes"] > 0
+    # P2 continues P0 after a gap (handoff / continuation): the identity may hold both, a part never does
+    groups = reid_train.parts(st)
+    for g in groups:
+        people = set(np.unique(person[np.concatenate([st.dets_of(t) for t in g])]).tolist()) - {9}
+        assert not ({0, 2} <= people), people
+    # and no positive pair mixes people
+    sp = sample["_pairs"]
+    assert (person[sp["obs"][sp["A"]]] == person[sp["obs"][sp["B"]]]).all()
+
+
+def test_an_empty_sample_is_a_failure_and_is_never_trained_on(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "REID_MIN_CLASSES", 20)
+    monkeypatch.setattr(config, "REID_MIN_CROPS", 1000)
+    empty = {"counts": {"classes_usable": 0, "crops": 0, "parts": 0},
+             "cascade": [{"stage": "same vouched part, two cameras, one instant", "pairs_before": 900, "pairs": 0,
+                          "removed": 900}]}
+    with pytest.raises(RuntimeError, match="same vouched part.*left 0 of 900"):
+        reid_train.check_sample(empty)
+    sample, images, others = tiny_sample()
+    with pytest.raises(ValueError, match="sample_too_small"):
+        reid_train.train(WS(tmp_path), sample, images, others, device="cpu", net=Tiny(), base=BASE, log=lambda m: None)
