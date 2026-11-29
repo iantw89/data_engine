@@ -28,6 +28,13 @@ The difference is between the active machine edges of the state and of the copy,
 links to add, each with the detections and identities it touches; ``Plan.effect`` = identities that would split or
 merge, detections changing identity, tracklets that would become alone (open as questions) or stop being alone.
 
+Links that change NO identity (both ends in one identity in the state and on the copy) are not items: the supported
+links missing from the state and the stored links no longer supported go to ``Plan.supporting`` ({add, remove,
+status}; ``counts['supporting_add' / 'supporting_remove']``), reviewed as one line and applied with the items
+(``accept`` None, or containing ``"supporting"``): the adds FIRST - the rerun holds identities together through them
+while the plan's removals take old links away - and the removes last, only where the two ends stay joined. A
+workspace grouped before every supported link was kept (a tree) is brought up to the full set this way.
+
 Items are ordered by ``affected`` (the detections that would change person: the smaller part an identity splits
 into, or the smaller identity a link would join) and carry ``status`` (open | applied | kept | gone |
 needs_recompute) with ``why``; a seen-apart / two-poses removal carries ``view`` (one camera's frame showing both
@@ -274,6 +281,10 @@ class Plan:
     timings: dict = field(default_factory=dict)
     notes: list = field(default_factory=list)
     id: str = ""
+    # links that change no identity (both ends in one identity before and after): supported links missing from the
+    # state ("add") and stored links no longer supported ("remove"), each {rule, a, b, ta, tb, score}; reviewed as ONE
+    # line ("N supporting links added, M removed"), applied with the items (status open | applied)
+    supporting: dict = field(default_factory=lambda: {"add": [], "remove": [], "status": "open"})
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -510,18 +521,21 @@ def plan(state: State, scope: dict | None = None, progress=None, workdir: Path |
         after_rows = _evidence_rows(cs)
         after_edges = active_machine_edges(cs, after_rows)
         after_ident, _ = _partition(cs)
+        supporting = {"add": [], "remove": [], "status": "open"}
         items = _items(state, cs, g2, before_edges, after_edges, before_ident, skipped_why, attached, in_scope,
-                       recomputed, after_ident, weight)
+                       recomputed, after_ident, weight, supporting)
         effect = _effect(state, before_ident, after_ident, weight, in_scope)
         timings["difference_s"] = _s(mark)
         timings["total_s"] = _s(started)
         counts = {"remove": sum(1 for i in items if i["op"] == "remove"),
                   "add": sum(1 for i in items if i["op"] == "add"),
+                  "supporting_add": len(supporting["add"]), "supporting_remove": len(supporting["remove"]),
                   "remove_by_reason": dict(Counter(i["reason"]["kind"] for i in items if i["op"] == "remove")),
                   "add_by_rule": dict(Counter(i["rule"] for i in items if i["op"] == "add")),
                   "machine_edges_before": sum(len(v) for v in before_edges.values()),
                   "machine_edges_after": sum(len(v) for v in after_edges.values())}
-        return Plan(state.ws.dataset, scope, fp, _now(), items, effect, counts, timings, notes, uuid.uuid4().hex[:12])
+        return Plan(state.ws.dataset, scope, fp, _now(), items, effect, counts, timings, notes, uuid.uuid4().hex[:12],
+                    supporting)
     finally:
         if g2 is not None:
             g2.close()
@@ -539,10 +553,21 @@ def _s(t0: float) -> float:
     return round(time.perf_counter() - t0, 3)
 
 
+def _link(rule, e) -> dict:
+    return {"rule": rule, "a": int(e["a"]), "b": int(e["b"]), "ta": int(e["ta"]), "tb": int(e["tb"]),
+            "score": e.get("score")}
+
+
 def _items(state, cs, g2, before, after, before_ident, skipped_why, attached, in_scope, recomputed,
-           after_ident=None, weight=None) -> list[dict]:
+           after_ident=None, weight=None, supporting=None) -> list[dict]:
+    """The items to review (links that change identities); links that change none go to `supporting` (one line)."""
     items = []
     after_ident, weight = after_ident or {}, weight or {}
+    supporting = supporting if supporting is not None else {"add": [], "remove": []}
+
+    def unchanged(ta, tb):  # both ends in one identity before and after: the link adds or takes away evidence only
+        return before_ident.get(ta) is not None and before_ident.get(ta) == before_ident.get(tb) \
+            and after_ident.get(ta) is not None and after_ident.get(ta) == after_ident.get(tb)
     groups_after: dict = defaultdict(set)
     for t, g in after_ident.items():
         groups_after[g].add(t)
@@ -551,7 +576,12 @@ def _items(state, cs, g2, before, after, before_ident, skipped_why, attached, in
         rule, ta, tb = k
         if not (in_scope(ta) or in_scope(tb)):
             continue
-        if k in before and k not in after:
+        if k in before and k not in after and unchanged(ta, tb) \
+                and not any(skipped_why.get((rule, int(x["a"]), int(x["b"]))) for x in before[k]):
+            supporting["remove"].append(_link(rule, before[k][0]))
+        elif k in after and k not in before and unchanged(ta, tb):
+            supporting["add"].append(_link(rule, after[k][0]))
+        elif k in before and k not in after:
             e = before[k][0]
             why = None
             for x in before[k]:
@@ -784,8 +814,10 @@ def _check_item(state: State, it: dict, current: dict) -> tuple:
                 it["sig"] = sig
                 return "open", None
         return "gone", "no_longer_apart"
-    if key in current or (ia is not None and ia == ib):
-        return "gone", "already_together"
+    if key in current:
+        return "gone", "already_linked"
+    if ia is not None and ia == ib:
+        return "open", "supporting"  # together already: the supported link is still kept (it adds evidence)
     if ia is None or ib is None:
         return "gone", "tracklet_changed"
     sig = _signature(state, it)
@@ -825,7 +857,8 @@ def apply(state: State, plan_: Plan, author: str, accept=None, ident: str | None
     the state first (``revalidate``): one that no longer holds is not applied and is reported in ``refused``. The plan
     stays: applied items are marked, the others re-checked. Raises Locked when another locked operation runs."""
     plan_ = plan_ if isinstance(plan_, Plan) else Plan.from_dict(plan_)
-    wanted = None if accept is None else {int(x) for x in accept}
+    with_supporting = accept is None or "supporting" in accept  # the one line of links that change no identity
+    wanted = None if accept is None else {int(x) for x in accept if x != "supporting"}
     started = time.perf_counter()
     with hold(state, author, "reconcile", ident) as h:
         tag = AUTHOR_PREFIX + h.id
@@ -838,6 +871,10 @@ def apply(state: State, plan_: Plan, author: str, accept=None, ident: str | None
         current = active_machine_edges(state, rows)
         ctx = {"reconcile": h.id, "plan": plan_.id, "by": author}
         written: list = []
+        sup = plan_.supporting or {}
+        sup_open = with_supporting and sup.get("status", "open") == "open"
+        if sup_open:  # FIRST: the links that keep identities together while the removals below take old links away
+            written += _supporting_adds(state, sup, tag, ctx)
         removed = {_key(i["rule"], i["ta"], i["tb"]) for i in chosen if i["op"] == "remove"}
         edge_ids = sorted({e["id"] for k in removed for e in current.get(k, ()) if e["active"]})
         if edge_ids:
@@ -859,6 +896,9 @@ def apply(state: State, plan_: Plan, author: str, accept=None, ident: str | None
                 i["status"], i["why"] = "gone", "refused_by_checks"
             else:
                 i["status"], i["why"], i["applied"] = "applied", None, h.id
+        if sup_open:
+            written += _supporting_removes(state, sup, tag, ctx)
+            sup["status"] = "applied"
         mark = time.perf_counter()
         state.verify()
         after_ident, _ = _partition(state)
@@ -875,6 +915,55 @@ def apply(state: State, plan_: Plan, author: str, accept=None, ident: str | None
         tmp.write_text(json.dumps(record, indent=1), encoding="utf-8")
         os.replace(tmp, path)
         return record
+
+
+def _supporting_adds(state: State, sup: dict, tag: str, ctx: dict) -> list:
+    """The supported links missing from the state, checked against it now: added only where both ends are still in
+    one identity and the pair has no link of the rule (applied BEFORE the plan's removals: the rerun holds those
+    identities together through them). Machine statements, like every item."""
+    written = []
+    current = active_machine_edges(state)
+    adds: dict = defaultdict(list)
+    for x in sup.get("add") or []:
+        ta, tb = state.tracklet_of_det(int(x["a"])), state.tracklet_of_det(int(x["b"]))
+        if ta < 0 or tb < 0 or ta == tb or _key(x["rule"], ta, tb) in current:
+            continue
+        ia = state.identity_of(ta)
+        if ia is None or ia != state.identity_of(tb):
+            continue
+        adds[x["rule"]].append((int(x["a"]), int(x["b"]), x.get("score")))
+    for rule, edges in sorted(adds.items()):
+        o = state.add_machine_edges(rule, edges, author=tag, checks=True, context={**ctx, "supporting": True})
+        written.append({"evidence": o.evidence_id, "op": "add_supporting", "rule": rule, "edges": len(edges),
+                        "status": o.status, "skipped": len(o.changes.get("skipped", []))})
+    return written
+
+
+def _supporting_removes(state: State, sup: dict, tag: str, ctx: dict) -> list:
+    """Stored links no longer supported, removed only where their two ends stay joined without them."""
+    written = []
+    current = active_machine_edges(state)
+    gone, gone_set = [], set()
+    for x in sup.get("remove") or []:
+        key = _key(x["rule"], x["ta"], x["tb"])
+        es = [e for e in current.get(key, ()) if e["active"]]
+        try:
+            ia = state.identity_of(int(x["ta"]))
+        except KeyError:
+            continue
+        if not es or ia is None or ia != state.identity_of(int(x["tb"])):
+            continue
+        ids = {e["id"] for e in es}
+        members = set(state.tracklets_of(ia))
+        other = [(e["ta"], e["tb"]) for e in state.edges_between(ia, ia, "same") if e["id"] not in ids
+                 and e["id"] not in gone_set]
+        if int(x["tb"]) in _component(other, int(x["ta"]), members):
+            gone += sorted(ids)
+            gone_set |= ids
+    if gone:
+        o = state.retract_edges(gone, tag, source=SOURCE, context={**ctx, "supporting": True})
+        written.append({"evidence": o.evidence_id, "op": "unlink_supporting", "edges": len(gone), "status": o.status})
+    return written
 
 
 def keep(state: State, plan_: Plan, item_id: int, author: str) -> dict:

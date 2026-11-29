@@ -306,6 +306,8 @@
   "reconcile.why_status.no_check": {"en": "this person changed and cannot be checked here", "es": "esta persona cambió y no se puede comprobar aquí"},
   "reconcile.why_status.no_longer_apart": {"en": "after the changes they are no longer measured apart", "es": "después de los cambios ya no se miden separados"},
   "reconcile.why_status.already_together": {"en": "they are together already", "es": "ya están juntos"},
+  "reconcile.why_status.already_linked": {"en": "the link is there already", "es": "el vínculo ya está"},
+  "reconcile.why_status.supporting": {"en": "together already: the link is kept as evidence", "es": "ya están juntos: el vínculo se guarda como evidencia"},
   "reconcile.why_status.changed": {"en": "these people changed since", "es": "estas personas cambiaron desde entonces"},
   "reconcile.why_status.no_longer_proposed": {"en": "the rule no longer proposes it", "es": "la regla ya no lo propone"},
   "reconcile.why_status.refused_by_checks": {"en": "refused by the checks when applied", "es": "las comprobaciones lo rechazaron al aplicarlo"},

@@ -211,6 +211,43 @@ def test_supporting_links_change_no_identity(tmp_path, monkeypatch):
     assert sum(e.active for e in a._edges.values()) > sum(e.active for e in b._edges.values())
 
 
+def _autofit_source(st, inp, tmp_path):
+    fwd_path, bwd_path = tmp_path / f"{st.ws.dataset}_fwd.npz", tmp_path / f"{st.ws.dataset}_bwd.npz"
+    off = np.r_[0, np.cumsum(np.bincount(inp.det["cam"], minlength=4))]
+    np.savez(fwd_path, **{f"raw_cam{c}": inp.forward[off[c]:off[c + 1]] for c in range(4)})
+    np.savez(bwd_path, **{f"raw_cam{c}": inp.backward[off[c]:off[c + 1]] for c in range(4)})
+    src = st.ws.source()
+    src["autofit"] = {"forward": {"path": str(fwd_path)}, "backward": {"path": str(bwd_path)}}
+    st.ws.source_json.write_text(json.dumps(src))
+
+
+def test_reconcile_brings_a_tree_up_to_every_supported_link(tmp_path, monkeypatch):
+    """A workspace grouped before supporting links were kept (a tree): reconcile lists the missing links as ONE
+    summarised difference (no items, no identity change) and apply adds them; a second plan has nothing to do."""
+    from de2 import reconcile
+
+    full, _, _, _ = group_tmp(tmp_path, name="full2")
+    n_full = sum(e.active for e in full._edges.values())
+    orig = gcommit.Committer._linked
+    monkeypatch.setattr(gcommit.Committer, "_linked", lambda self, rule: _AllPairs())
+    st, _, person, inp = group_tmp(tmp_path, name="tree2")
+    monkeypatch.setattr(gcommit.Committer, "_linked", orig)
+    _autofit_source(st, inp, tmp_path)
+    monkeypatch.setattr(reconcile, "_geometry_for_copy", lambda s, c: Geometry.install(
+        c, Geometry(c, inp.cams, inp.boxes, inp.kp, cache_dir=c.ws.cache / "positions")))
+    before = sorted(sorted(st.tracklets_of(r["id"])) for r in st.identities())
+    n_tree = sum(e.active for e in st._edges.values())
+    plan = reconcile.plan(st, workdir=tmp_path)
+    assert not plan.items and not plan.effect["splits"] and not plan.effect["merges"]
+    assert plan.counts["supporting_add"] == n_full - n_tree > 0 and plan.counts["supporting_remove"] == 0
+    reconcile.apply(st, plan, "test")
+    assert sum(e.active for e in st._edges.values()) == n_full
+    assert sorted(sorted(st.tracklets_of(r["id"])) for r in st.identities()) == before
+    st.verify()
+    again = reconcile.plan(st, workdir=tmp_path)
+    assert not again.items and again.counts["supporting_add"] == again.counts["supporting_remove"] == 0
+
+
 class _AllPairs(set):
     def __contains__(self, item):  # every pair "already linked": supporting candidates are not stored
         return True
