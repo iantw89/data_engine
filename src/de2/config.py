@@ -520,3 +520,42 @@ GROUP_ALIGN_FLAG = 0.8
 # propose: the proposers' index is first built in batches of PROPOSE_BUILD_BATCH identities, each under the State's
 # lock (the pages and answers wait at most one batch; felix 2026-11-28: the whole build under one lock took minutes).
 PROPOSE_BUILD_BATCH = 200
+
+# ---------------------------------------------------------------------------------------------------------------
+# pipeline/ (a new recording from its videos to a workspace a labeler can open; appended by the pipeline builder,
+# 2026-11-28; docs/REDESIGN.md section 2)
+# ---------------------------------------------------------------------------------------------------------------
+# Wall-clock limit of each stage's child process (seconds; killed with its workers when exceeded, the stage is then
+# `failed` with the message). Measured (felix hour, CPU): ingest 1-6 min (Drive catalog scan), calibration 1-3 min,
+# align 2-3 min, tracklets 1-2 min, autofit 3-4 min, group 6-12 min, warm 2-5 min.
+PIPELINE_TIMEOUT_S = {"ingest": 3600, "detect": 600, "calibration": 2400, "align": 3600, "tracklets": 2400,
+                      "autofit": 5400, "group": 7200, "reid": 3600, "warm": 3600}
+# A re-verification after an admin's corrected offset (data_management's verifier on one generation), seconds.
+PIPELINE_VERIFY_TIMEOUT_S = 1800
+# The alignment gate: a segment passes when its status is `resolved`, its pooled best shift is 0 and every 5-minute
+# block with >= ALIGN_GATE_MIN_INSTANTS person-instants has |sub-frame residual| <= ALIGN_GATE_FRAMES (frames at the
+# sample rate). The drift the verifier reports is shown, not gated (offsets are constant per segment in this version).
+ALIGN_GATE_FRAMES = 0.5
+ALIGN_GATE_MIN_INSTANTS = 100
+# The owner wants a person to validate every machine-proposed alignment at ingestion. True: a generation whose every
+# segment passes the gate is confirmed by the gate (logged as such); False (default): it waits for the admin.
+ALIGN_AUTO_CONFIRM = False
+# The visual check of a segment: moments with sharp motion (a wrist or ankle moving >= ALIGN_CHECK_MIN_SPEED box
+# heights per frame, seen by two cameras whose torsos agree within ALIGN_CHECK_MATCH_PX of the epipolar lines), the
+# best ALIGN_CHECK_MOMENTS per segment, shown at shifts -ALIGN_CHECK_SHIFT..+ALIGN_CHECK_SHIFT frames; epipolar curves
+# sampled at ALIGN_CHECK_DEPTHS depths between ALIGN_CHECK_DEPTH_IN (inches).
+ALIGN_CHECK_MIN_SPEED = 0.04
+ALIGN_CHECK_MATCH_PX = 25.0
+ALIGN_CHECK_MOMENTS = 3
+ALIGN_CHECK_SHIFT = 2
+ALIGN_CHECK_DEPTHS = 48
+ALIGN_CHECK_DEPTH_IN = (20.0, 1500.0)
+# Calibration: mount-check samples per camera (the old stage's SAMPLES); statuses that need the admin.
+CALIBRATION_SAMPLES = 9
+CALIBRATION_ATTENTION = ("shifted", "moved", "inconclusive")
+# GPU stages are submitted by the orchestrator through the owner's queue (never run here): estimates for gpuq submit.
+# detect: RF-DETR 2XL + ViTPose-H one pass (TensorRT), frames per minute measured on the 4090 by the old engine.
+DETECT_GPU_MEM_GB = 12
+DETECT_FRAMES_PER_MINUTE = 1500
+REID_FINETUNE_GPU_MEM_GB = 8
+REID_FINETUNE_MINUTES = 60

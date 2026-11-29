@@ -90,14 +90,37 @@ def can_publish(state: State, done_result: dict | None = None) -> list[dict]:
     return blocks
 
 
-def publish(state: State, *args, **kwargs):
-    """Publishing into a label store: refused in this milestone (see the module docstring)."""
-    raise Refused("publish.drafts_only")
+PUBLISH_ENABLED = False  # publication needs an explicit human confirmation flow that has not been designed yet
+
+
+def publish(state: State, *args, labels_store=None, calibration_store=None, **kwargs):
+    """Publishing into a label store: refused in this milestone (see the module docstring). Once enabled, a pipeline
+    workspace's confirmed alignment generation and calibration decision are written back to data_management after
+    the sets are published (``de2.pipeline.writeback.write_back``)."""
+    if not PUBLISH_ENABLED:
+        raise Refused("publish.drafts_only")
+    _publish_sets(state, labels_store)  # pragma: no cover - not designed yet
+    _write_back(state, labels_store, calibration_store)  # pragma: no cover
+
+
+def _publish_sets(state: State, labels_store) -> None:  # pragma: no cover
+    raise NotImplementedError("publication into the label store needs its confirmation flow first")
+
+
+def _write_back(state: State, labels_store, calibration_store) -> dict | None:
+    """After publication: a pipeline workspace's confirmed alignment generation and calibration decision go back to
+    data_management (``de2.pipeline.writeback``)."""
+    from .pipeline.core import Pipeline
+    from .pipeline.writeback import write_back
+    p = Pipeline(state.ws.dataset, state.ws.root.parent)
+    return write_back(p, labels_store, calibration_store, real=True) if p.exists() else None
 
 
 # --------------------------------------------------------------------------- inputs from source.json
 def _inputs(state: State) -> dict:
     src = state.ws.source()
+    if src.get("pipeline"):
+        return _pipeline_inputs(state, src)
     old = Path(src["old_workspace"])
     with np.load(src["sync_table"]["path"]) as z:
         cameras = [str(c) for c in z["cameras"]]
@@ -111,6 +134,27 @@ def _inputs(state: State) -> dict:
             "alignment": alignment, "alignment_provenance": json.loads(prov.read_text(encoding="utf-8"))
             if prov.is_file() else None, "calibration_path": calibration if calibration.is_file() else None,
             "dataset_json": Path(src["dataset_json"]["path"])}
+
+
+def _pipeline_inputs(state: State, src: dict) -> dict:
+    """A pipeline workspace's draft carries its CONFIRMED alignment generation (its engine-format alignment.json and
+    provenance, ``de2.pipeline.alignment.activate``) and its calibration DECISION (the decided calibration file)."""
+    gen = src.get("alignment_generation")
+    if not gen or (src.get("pending") or {}):
+        raise ValueError("publish.no_confirmed_generation: the state's alignment generation is missing or pending")
+    with np.load(src["sync_table"]["path"]) as z:
+        cameras = [str(c) for c in z["cameras"]]
+        native, aligned_time = z["native"].astype(np.int64), z["aligned_time"].astype(np.float64)
+    if cameras != list(state.cameras):
+        raise ValueError("the sync table lists other cameras than the workspace")
+    root = Path(src["detections_from"]) if src.get("detections_from") else state.ws.root / "inputs"
+    return {"src": src, "old": root, "cameras": cameras, "native": native, "aligned_time": aligned_time,
+            "alignment": json.loads(Path(gen["alignment_json"]).read_text(encoding="utf-8")),
+            "alignment_provenance": json.loads(Path(gen["provenance_json"]).read_text(encoding="utf-8")),
+            "calibration_path": Path(src["calibration"]["path"]), "dataset_json": Path(src["dataset_json"]["path"]),
+            "generations": {"alignment": {k: gen.get(k) for k in ("generation", "made_by", "confirmations",
+                                                                  "confirmed_by", "library")},
+                            "calibration": src.get("calibration_decision")}}
 
 
 def _positions(state: State, geometry) -> dict:
@@ -349,10 +393,11 @@ def build_draft(state: State, out: Path | None = None, stride: int | None = None
     for name, record in provenances.items():
         publish_dm.write_json(work / "provenance" / f"{name}.json", record)
     spec = {"dataset": dataset, "tag": tag, "names": names, "provenances": provenances, "dependencies": dependencies,
-            "notes": notes}
+            "notes": notes, "generations": inputs.get("generations")}
     publish_dm.write_json(work / "draft.json", spec)
     summary = {"dataset": dataset, "workspace": state.ws.dataset, "tag": tag, "stride": stride, "shift": shift,
                "sets": names, "evidence_last_id": counts["last_evidence"],
+               "generations": inputs.get("generations"),  # pipeline workspaces: confirmed alignment + calibration
                "sync_indices": int(len(aligned)), "published_sync_indices": int(published.sum()),
                "detections": {"kept_total": kept_total, "published": total, "in_3d_tracks": in_3d,
                               "recovered_published": int(sum(s["recovered_detections"] for s in per_camera.values())),

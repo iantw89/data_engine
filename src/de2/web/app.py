@@ -159,6 +159,8 @@ def create_app(data_root: Path | str | None = None, dev: bool = False) -> FastAP
                     labeler = book.labeler_of(dataset)
                     item["labeler"] = labeler["name"] if labeler else None
                 found.append(item)
+        if user["role"] == "admin":  # recordings the pipeline is preparing: admins only (api_admin.preparing_item)
+            found += [api_admin.preparing_item(dataset, data_root) for dataset in workspaces.preparing(data_root)]
         return {"recordings": found}
 
     @app.get("/api/r/{dataset}/summary")

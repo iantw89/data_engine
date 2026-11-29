@@ -126,13 +126,19 @@ class Source:
 
     def __init__(self, workspace: Workspace):
         try:
-            old = Path(workspace.source()["old_workspace"])
-            self.dataset = Dataset.load(old / "dataset.json")
+            src = workspace.source()
+            if src.get("pipeline"):  # a pipeline workspace names its own inputs and the store (de2.pipeline)
+                self.dataset = Dataset.load(Path(src["dataset_json"]["path"]))
+                index, store = Path(src["frame_index"]["path"]), src.get("detection_store", {}).get("path")
+            else:
+                old = Path(src["old_workspace"])
+                self.dataset = Dataset.load(old / "dataset.json")
+                index, store = old / "frame_index", old / "detections" / "raw"
         except (OSError, KeyError, ValueError, TypeError) as exc:
             log.warning("%s: no image source (%s)", workspace.dataset, exc)
             raise AppError(404, "image.unavailable") from exc
-        self.frames = _Frames(self.dataset, old / "frame_index", workspace.cache / "frame_index")
-        self.store = DetectionStore(old / "detections" / "raw", self.dataset)
+        self.frames = _Frames(self.dataset, index, workspace.cache / "frame_index")
+        self.store = DetectionStore(Path(store), self.dataset) if store else None
         self._camera_locks = {camera: threading.Lock() for camera in self.dataset.cameras}
 
     def detection(self, camera: str, frame: int, index: int) -> tuple[np.ndarray, np.ndarray]:

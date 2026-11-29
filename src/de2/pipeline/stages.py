@@ -1,0 +1,430 @@
+"""The stages of a new recording (docs/REDESIGN.md section 2). Each has ``fingerprint_<name>(p)`` (what its result
+depends on, besides the upstream stages' output digests that ``core`` adds) and ``run_<name>(p) -> Result``.
+
+What is reused from the old engine (``src/data_engine``, frozen; imported, never forked): the ingest worker and
+``verify_boundaries``; the detect stage's one-pass worker (``gpu.py``, queue only); the calibration stage's
+``resolve_base`` / ``reusable_mount_check`` / ``describe`` and its mount-check worker; the align worker's evidence
+helpers (in ``workers/align_worker.py``); the tracklets stage itself (``stages.tracklets.run`` on an ``OldView``);
+Autofit's workers with the old stage's command lines and settings (``tracker_settings``, ``native_worker``), started
+through ``workers/autofit_shim.py``. Never the old solve.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import time
+from pathlib import Path
+
+import numpy as np
+
+from .. import config
+from . import alignment, calibration, gpu
+from .core import (OLD_WORKERS, SRC, WORKERS, Pipeline, Result, child_env, digest, file_sha256, now, read_json,
+                   run_process, tree_digest, write_json)
+from .oldview import OldContext
+
+STORE_GLOB = "*/[0-9]*.npz"
+
+
+def _site():
+    from data_engine.config import load_site
+    return load_site()
+
+
+# --------------------------------------------------------------------------- a. ingest
+def fingerprint_ingest(p: Pipeline) -> dict:
+    return {"dataset": p.dataset, "video_root": str(_site()["video_root"]),
+            "limit_frames": p.options().get("limit_frames"), "worker": file_sha256(OLD_WORKERS / "ingest_dm.py"),
+            "verify": file_sha256(SRC / "data_engine" / "stages" / "ingest.py")}
+
+
+def run_ingest(p: Pipeline) -> Result:
+    """Catalog + verified chunk layout + frame index: the old ingest worker (data_management's interpreter), then the
+    old ``verify_boundaries`` (pixel check of unverified file joins), then the pilot slice of ``--limit-frames``."""
+    from data_engine.dataset import Dataset, Part
+    from data_engine.stages import ingest as old
+
+    ctx = OldContext(p, "ingest")
+    site = ctx.workspace.site
+    p.inputs.mkdir(parents=True, exist_ok=True)
+    cmd = [site.interpreter("data_management"), OLD_WORKERS / "ingest_dm.py", "--dataset", p.source_dataset,
+           "--video-root", site["video_root"], "--out", p.dataset_json]
+    code, last = run_process(cmd, p.log_path("ingest"), config.PIPELINE_TIMEOUT_S["ingest"],
+                             env=child_env(PYTHONPATH=str(SRC)))
+    if code != 0 or not p.dataset_json.is_file():
+        return Result("failed", f"ingest worker exited with code {code}: {last}")
+    old.verify_boundaries(ctx)
+    limit = p.options().get("limit_frames")
+    if limit:  # the old ingest stage's pilot slice (stages/ingest.py run): the first N native frames of every camera
+        full = Dataset.load(p.dataset_json)
+        for camera in full.cameras.values():
+            remaining, parts = int(limit), []
+            for part in camera.parts:
+                if remaining <= 0:
+                    break
+                parts.append(Part(part.path, part.trim, min(part.count, remaining), part.verified,
+                                  min(part.overlap, min(part.count, remaining))))
+                remaining -= parts[-1].count
+            camera.parts = parts
+            camera.notes.append(f"pilot slice: first {limit} frames only")
+        full.dataset_id = p.dataset
+        full.save(p.dataset_json)
+    dataset = Dataset.load(p.dataset_json)
+    issues = {c: cam.issues for c, cam in sorted(dataset.cameras.items()) if cam.issues}
+    per_camera = {c: {"frames": cam.frame_count, "parts": len(cam.parts), "fps": round(cam.fps, 4),
+                      "calibration_id": cam.calibration_id, "notes": list(cam.notes)}
+                  for c, cam in sorted(dataset.cameras.items())}
+    if issues:
+        return Result("failed", "pipeline.stream_layout: unresolved stream layout (an operator decides how the files "
+                                f"form one frame sequence, or leaves the camera out): {issues}",
+                      metrics={"per_camera": per_camera})
+    p.update_source(dataset_json={"path": str(p.dataset_json), "sha256": file_sha256(p.dataset_json)},
+                    frame_index={"path": str(p.frame_index)},
+                    videos={c: [part.path for part in cam.parts] for c, cam in sorted(dataset.cameras.items())})
+    frames = sum(v["frames"] for v in per_camera.values())
+    return Result(outputs={"dataset_json": file_sha256(p.dataset_json)},
+                  metrics={"cameras": len(per_camera), "frames": frames, "per_camera": per_camera},
+                  message=f"{len(per_camera)} cameras, {frames} frames")
+
+
+# --------------------------------------------------------------------------- b. detect
+def store_of(p: Pipeline) -> Path:
+    old = p.options().get("detections_from")
+    return Path(old) / "detections" / "raw" if old else p.root / "detections" / "raw"
+
+
+def fingerprint_detect(p: Pipeline) -> dict:
+    return {"detections_from": p.options().get("detections_from"), "store": tree_digest(store_of(p), STORE_GLOB),
+            "job": (gpu.done(p, "detect") or {}).get("finished")}
+
+
+def run_detect(p: Pipeline) -> Result:
+    """With ``--detections-from OLD``: verify that OLD's store covers this recording frame for frame (same files, same
+    layout) and adopt it, read in place. Without: the queue job's lines, then wait for its marker."""
+    old = p.options().get("detections_from")
+    store = store_of(p)
+    if not old and gpu.done(p, "detect") is None:
+        lines = gpu.job(p, "detect", config.DETECT_GPU_MEM_GB, gpu.detect_minutes(p),
+                        f"de2 detect {p.dataset}", str(p.root))
+        return Result("waiting_gpu", "pipeline.waiting_gpu: the detect job runs through the GPU queue (lines in "
+                                     "pipeline/gpu/detect.json)", evidence={"queue": lines})
+    problems = _store_matches(p, Path(old) if old else None, store)
+    if problems:
+        return Result("failed", "pipeline.detections_mismatch: " + "; ".join(problems[:10]))
+    pin = read_json((Path(old) if old else p.inputs) / "detections" / "pose_model.json")
+    tree = tree_digest(store, STORE_GLOB)
+    info = {"path": str(store), "adopted_from": old, "sha256_of_sizes_mtimes": tree, "pose_model": pin,
+            "checked": now()}
+    write_json(p.inputs / "detect.json", info)
+    p.update_source(detection_store={"path": str(store), "shards": int(tree.split(":")[0]),
+                                     "sha256_of_sizes_mtimes": tree}, detections_from=old, pose_model=pin)
+    return Result(outputs={"store": tree, "pose_model": digest(pin)},
+                  metrics={"adopted_from": old, "shards": int(tree.split(":")[0])},
+                  message=("adopted the detection store of " + old) if old else "detections from the queue job")
+
+
+def _store_matches(p: Pipeline, old: Path | None, store: Path) -> list:
+    """Why the store cannot serve this recording (empty: it can): the camera files and layout must be the old
+    workspace's exactly, and every frame of every camera must have been processed."""
+    from data_engine.dataset import Dataset
+    from data_engine.store import load_camera
+    mine = Dataset.load(p.dataset_json)
+    problems = []
+    if old is not None:
+        theirs = Dataset.load(old / "dataset.json")
+        if sorted(theirs.cameras) != sorted(mine.cameras):
+            return [f"cameras {sorted(mine.cameras)} here, {sorted(theirs.cameras)} there"]
+        for c, cam in sorted(mine.cameras.items()):
+            a = [(pt.path, pt.trim, pt.count, pt.overlap) for pt in cam.parts]
+            b = [(pt.path, pt.trim, pt.count, pt.overlap) for pt in theirs.cameras[c].parts]
+            if a != b or (cam.width, cam.height) != (theirs.cameras[c].width, theirs.cameras[c].height):
+                problems.append(f"{c}: file layout differs ({a} here, {b} there)")
+    if problems:
+        return problems
+    for c, cam in sorted(mine.cameras.items()):
+        det = load_camera(store, c, cam.frame_count)
+        covered = int(det.covered.sum())
+        if covered != cam.frame_count:
+            problems.append(f"{c}: {covered} of {cam.frame_count} frames detected")
+    return problems
+
+
+# --------------------------------------------------------------------------- c. calibration
+def fingerprint_calibration(p: Pipeline) -> dict:
+    d = calibration.decision(p) or {}
+    return {"samples": config.CALIBRATION_SAMPLES, "worker": file_sha256(OLD_WORKERS / "calibration_dm.py"),
+            "mount_check": d.get("mount_check_sha256"),
+            "choices": {c: v.get("choice") for c, v in sorted((d.get("cameras") or {}).items())
+                        if v.get("state") == "confirmed"}}
+
+
+def run_calibration(p: Pipeline) -> Result:
+    checked = calibration.check(p)
+    value = calibration.propose(p, checked)
+    counts = {}
+    for v in value["cameras"].values():
+        counts[v["status"]] = counts.get(v["status"], 0) + 1
+    if value["state"] != "confirmed":
+        waiting = {c: v.get("evidence") for c, v in value["cameras"].items() if v["state"] != "confirmed"}
+        return Result("needs_admin", f"pipeline.calibration_needs_admin: {len(waiting)} camera(s) need the admin's "
+                                     f"decision ({', '.join(waiting)}): Admin -> Calibration",
+                      evidence={"cameras": waiting, "counts": counts})
+    path = calibration.write_calibration(p, value)
+    p.use_source(calibration={"path": str(path), "sha256": file_sha256(path)},
+                    calibration_decision={"path": str(calibration.folder(p) / "decision.json"),
+                                          "mount_check_sha256": value["mount_check_sha256"],
+                                          "base": value["base"].get("source"),
+                                          "choices": {c: v["choice"] for c, v in value["cameras"].items()},
+                                          "decided_by": sorted({v.get("by") for v in value["cameras"].values()})})
+    return Result(outputs={"calibration": calibration.geometry_digest(path)},
+                  metrics={"counts": counts, "choices": {c: v["choice"] for c, v in value["cameras"].items()},
+                           "per_camera": {c: {k: v.get(k) for k in ("status", "median_shift_px", "rotation_deg",
+                                                                    "residual_px", "choice", "by")}
+                                          for c, v in value["cameras"].items()}},
+                  message=", ".join(f"{n} {s}" for s, n in sorted(counts.items())))
+
+
+# --------------------------------------------------------------------------- d. align
+def fingerprint_align(p: Pipeline) -> dict:
+    g = alignment.confirmed(p)
+    return {"worker": file_sha256(WORKERS / "align_worker.py"),
+            "gate": [config.ALIGN_GATE_FRAMES, config.ALIGN_GATE_MIN_INSTANTS], "auto": config.ALIGN_AUTO_CONFIRM,
+            "confirmed": None if g is None else [g["gen"], g["sync_table_sha256"]]}
+
+
+def run_align(p: Pipeline) -> Result:
+    """An alignment generation from the current inputs (proposed by the shared library, gated); only a confirmed one
+    is activated and lets the pipeline go on."""
+    g = alignment.current(p)
+    if g is None:
+        p.progress("align", "running", "data_management's propose_alignment + verify_alignment")
+        g = alignment.propose(p)
+    gates = g["gate"]
+    passing = sum(1 for cam in gates.values() for s in cam.values() if s["passes"])
+    total = sum(len(cam) for cam in gates.values())
+    if g["state"] != "confirmed":
+        waiting = [(c, k) for c, cam in g["segments"].items() for k, v in cam.items() if v["state"] != "confirmed"]
+        return Result("needs_admin", f"pipeline.alignment_needs_admin: generation {g['gen']} is {g['state']}: "
+                                     f"{len(waiting)} segment(s) wait for the admin (gate: {passing} of {total} pass): "
+                                     "Admin -> Alignment",
+                      evidence={"generation": g["gen"], "state": g["state"], "gate": gates,
+                                "waiting": [{"camera": c, "segment": int(k)} for c, k in waiting]})
+    entry = alignment.activate(p, g)
+    return Result(outputs={"generation": g["gen"], "sync_table": entry["sha256"]},
+                  metrics={"generation": g["gen"], "made_by": g["made_by"], "gate_passing": passing,
+                           "segments": total},
+                  message=f"generation {g['gen']} confirmed and in use")
+
+
+# --------------------------------------------------------------------------- e. tracklets
+def fingerprint_tracklets(p: Pipeline) -> dict:
+    from data_engine.config import RECIPE
+    return {"policy": file_sha256(_site().repo("cvat_labeling") / "prelabel_policy.json"),
+            "recipe": digest({k: RECIPE.get(k) for k in ("postfilter", "tracklets", "detector_scores")}),
+            "code": file_sha256(SRC / "data_engine" / "stages" / "tracklets.py")}
+
+
+def run_tracklets(p: Pipeline) -> Result:
+    """The old tracklets stage itself (post-filter + BoT-SORT per camera, cvat_labeling's adopted policy) on the
+    pipeline's inputs and the shared store; writes ``inputs/tracklets``."""
+    from data_engine.stages import tracklets as old
+    ctx = OldContext(p, "tracklets", store_of(p))
+    result = old.run(ctx)
+    if result.status != "done":
+        return Result("failed", result.message)
+    folder = p.inputs / "tracklets"
+    outputs = {f.stem: file_sha256(f) for f in sorted(folder.glob("*.npz"))}
+    p.update_source(tracklets={"path": str(folder), "index_sha256": outputs.get("index")})
+    return Result(outputs=outputs, message=result.message,
+                  metrics={k: v for k, v in result.metrics.items() if k != "per_camera"})
+
+
+# --------------------------------------------------------------------------- f. autofit
+def _autofit_setup():
+    from data_engine.config import RECIPE
+    from data_engine.stages import autofit as old
+    site = _site()
+    return site, old, old.tracker_settings(), old.native_worker(site), bool(RECIPE["autofit_replay"].get("backward"))
+
+
+def fingerprint_autofit(p: Pipeline) -> dict:
+    site, old, settings, native, backward = _autofit_setup()
+    return {"settings": settings, "native": native is not None, "backward": backward, "hints": None,
+            "worker": file_sha256(OLD_WORKERS / "autofit_tracks.py"), "shim": file_sha256(WORKERS / "autofit_shim.py"),
+            "native_worker": file_sha256(native[0]) if native else None}
+
+
+def run_autofit(p: Pipeline) -> Result:
+    """Autofit forward + backward with NO reviewer hints, on the confirmed alignment generation (its sync table in
+    ``inputs/alignment``) and the decided calibration: the old stage's command lines, through the shim (the store is
+    read in place). CPU, Autofit's interpreter, from its repository."""
+    site, old, settings, native, backward = _autofit_setup()
+    repo, interpreter = site.repo("autofit"), site.interpreter("autofit")
+    if not (repo / "trackers" / "human_bot_sort.py").is_file() or not Path(interpreter).is_file():
+        return Result("failed", "pipeline.autofit_unavailable: Autofit's repository or interpreter is not here")
+    out = p.inputs / "autofit"
+    out.mkdir(parents=True, exist_ok=True)
+    settings_path = out / "tracker_config.json"
+    if settings:
+        write_json(settings_path, settings)
+    inputs = ["--workspace", str(p.inputs), "--calibration", str(p.inputs / "calibration" / "calibration.json"),
+              "--variant", "kept"] + (["--tracker-config", str(settings_path)] if settings else [])
+    shim = [str(interpreter), str(WORKERS / "autofit_shim.py"), "--store", str(store_of(p)), "--"]
+    env = child_env()
+    env.pop("PYTHONPATH", None)  # Autofit's flat imports come from its own repository
+    passes = [("forward", out / "forward", [])] + ([("backward", out / "reverse", ["--reverse"])] if backward else [])
+    used = {}
+    for name, target, direction in passes:
+        tick = time.time()
+        (target / "labels.npz").unlink(missing_ok=True)
+        if native is not None:
+            tool, weights = native
+            cmd = [*shim, str(tool), *inputs, *direction, "--weights", str(weights), "--out", str(target)]
+        else:
+            cmd = [*shim, str(OLD_WORKERS / "autofit_tracks.py"), *inputs, "--no-merger", *direction, "--out",
+                   str(target), "--progress", str(p.dir / "progress" / "autofit_worker.json")]
+        p.progress("autofit", "running", f"{name} pass ({'native' if native else 'python'} tracker)")
+        code, last = run_process(cmd, p.log_path("autofit"), config.PIPELINE_TIMEOUT_S["autofit"], cwd=repo, env=env)
+        if code != 0 or not (target / "labels.npz").is_file():
+            return Result("failed", f"Autofit worker ({name} pass) exited with code {code}: {last}")
+        used[name] = {"tracker": "native" if native else "python", "seconds": round(time.time() - tick, 1)}
+    entries = {name: {"path": str(target / "labels.npz"), "sha256": file_sha256(target / "labels.npz")}
+               for name, target, _ in passes}
+    p.update_source(autofit={"forward": entries["forward"], "backward": entries.get("backward"), "hints": None})
+    return Result(outputs={k: v["sha256"] for k, v in entries.items()}, metrics={"passes": used},
+                  message=" and ".join(f"{k} {v['seconds']} s" for k, v in used.items()))
+
+
+# --------------------------------------------------------------------------- g. group
+def fingerprint_group(p: Pipeline) -> dict:
+    from .. import grouping
+    code = {f.name: file_sha256(f) for f in sorted((SRC / "de2" / "grouping").glob("*.py"))}
+    return {"settings": digest(grouping.settings()), "code": digest(code)}
+
+
+def human_statements(p: Pipeline) -> int:
+    return p.human_statements()
+
+
+def remove_state(p: Pipeline) -> None:
+    """A regroup from scratch: the state and everything derived from it (only when no human statement exists)."""
+    from ..state import State
+    p.ready_path.unlink(missing_ok=True)
+    if p.ws.db.is_file():
+        st = State.open(p.ws)
+        if st.statements():
+            raise RuntimeError("pipeline.regroup_refused: the workspace holds human statements")
+        st.close()
+    for name in ("state.sqlite3", "state.sqlite3-wal", "state.sqlite3-shm"):
+        (p.root / name).unlink(missing_ok=True)
+    for name in ("arrays", "grouping", "import"):
+        shutil.rmtree(p.root / name, ignore_errors=True)
+    shutil.rmtree(p.ws.cache / "positions", ignore_errors=True)
+
+
+def run_group(p: Pipeline) -> Result:
+    """``de2.grouping`` from the pipeline's own tracklets and Autofit passes; creates the State. A workspace with
+    human statements is never regrouped (the generation-change path, ``change.py``, keeps them)."""
+    from .. import grouping
+    from ..grouping.inputs import from_pipeline
+    n = human_statements(p)
+    if n:
+        return Result("failed", f"pipeline.regroup_refused: the workspace holds {n} human statement(s); its inputs "
+                                f"changed: `python -m de2 pipeline {p.dataset} --change` recomputes positions and "
+                                "machine links with the statements fixed")
+    remove_state(p)
+    inputs = from_pipeline(p)
+    report = grouping.group(inputs, p.ws, log=lambda m: p.log("group", m))
+    verdict = alignment_agreement(p, report.get("alignment") or {})
+    p.update_source(grouping={"report": str(p.root / "grouping" / "grouping.json")})
+    metrics = {"result": report["result"], "partition": report["partition"],
+               "committed": {k: v["committed"] for k, v in report["rules"].items()},
+               "alignment_check": verdict, "timings_total_s": report["timings"]["total_s"]}
+    if verdict["disagree"]:
+        return Result("failed", "pipeline.alignment_disagrees: the grouping's alignment self-check finds blocks the "
+                                "confirmed generation does not explain: " + json.dumps(verdict["disagree"][:6]),
+                      metrics=metrics)
+    return Result(outputs={"state": digest(report["result"]), "created": now()}, metrics=metrics,
+                  message=f"{report['result']['identities']} identities ({report['result']['identities_2plus_tracklets']}"
+                          f" with 2+ tracklets), {report['result']['tracklets']} tracklets")
+
+
+def alignment_agreement(p: Pipeline, check: dict) -> dict:
+    """The grouping's per-camera self-check against the confirmed generation's verification: a block the self-check
+    flags (another shift agrees clearly better than 0) disagrees unless the generation's verifier saw a residual of
+    at least one frame in that camera's blocks of the same time (the admin confirmed it knowingly)."""
+    g = alignment.confirmed(p)
+    ver = read_json(alignment.gen_dir(p, g["gen"]) / "verification.json") if g else {}
+    with np.load(alignment.gen_dir(p, g["gen"]) / "sync_table.npz") as z:
+        aligned = z["aligned_time"].astype(float)
+    per_camera, disagree = {}, []
+    for c, blocks in check.items():
+        flagged = [b for b in blocks if b.get("flag")]
+        mine = ((ver or {}).get("cameras") or {}).get(c, {}).get("blocks", [])
+        rows = []
+        for b in flagged:
+            t0 = aligned[min(int(b["t0"]), len(aligned) - 1)]
+            t1 = t0 + config.GROUP_ALIGN_BLOCK_S
+            seen = [v for v in mine if v.get("best_shift") not in (None, 0) and v["t"][0] < t1 and v["t"][1] > t0]
+            rows.append({"t0_s": round(float(t0), 1), "shift": b["best_shift"], "explained": bool(seen)})
+            if not seen:
+                disagree.append({"camera": c, "t0_s": round(float(t0), 1), "shift": b["best_shift"]})
+        per_camera[c] = {"blocks": len(blocks), "flagged": len(flagged), "flags": rows}
+    return {"per_camera": per_camera, "disagree": disagree, "generation": (g or {}).get("gen")}
+
+
+# --------------------------------------------------------------------------- h. reid (optional, GPU)
+def fingerprint_reid(p: Pipeline) -> dict:
+    return {"jobs": {n: (gpu.done(p, n) or {}).get("finished") for n in ("reid-finetune", "embed")}}
+
+
+def run_reid(p: Pipeline) -> Result:
+    """CPU prepare (the sample and its crops), then the fine-tune and the dense embedding (both models) as queue jobs
+    in that order; done when both markers are there. The recording is usable without it: warm picks the vectors up
+    when they appear (warm depends on this stage's output once it is done)."""
+    from .. import reid_train
+    from ..state import State
+    done = {n: gpu.done(p, n) for n in ("reid-finetune", "embed")}
+    if all(done.values()):
+        return Result(outputs={n: v["finished"] for n, v in done.items()}, message="re-id model and vectors ready")
+    if not (reid_train.reid_dir(p.ws) / "sample.npz").is_file():
+        p.progress("reid", "running", "preparing the sample and crops (CPU)")
+        reid_train.run(p.ws, State.open(p.ws), prepare_only=True, log=lambda m: p.log("reid", m))
+    lines = {"reid-finetune": gpu.job(p, "reid-finetune", config.REID_FINETUNE_GPU_MEM_GB, config.REID_FINETUNE_MINUTES,
+                                      f"de2 reid-finetune {p.dataset}", str(p.ws.cache / "reid")),
+             "embed": gpu.job(p, "embed", config.EMBED_GPU_MEM_GB, 60, f"de2 embed {p.dataset} (after reid-finetune)",
+                              str(p.ws.cache / "appearance"))}
+    return Result("waiting_gpu", "pipeline.waiting_gpu: reid-finetune, then embed, run through the GPU queue",
+                  evidence={"queue": lines, "done": {n: bool(v) for n, v in done.items()}})
+
+
+# --------------------------------------------------------------------------- i. warm
+def fingerprint_warm(p: Pipeline) -> dict:
+    reid = None if p.options().get("no_reid") else (p.manifest("reid") or {}).get("output_digest")
+    return {"reid": reid, "code": file_sha256(SRC / "de2" / "questions.py")}
+
+
+def run_warm(p: Pipeline) -> Result:
+    """Geometry positions, the proposers' index, the first prompts; then the recording is READY for labelers."""
+    from .. import questions
+    from ..state import State
+    st = State.open(p.ws)
+    t0 = time.perf_counter()
+    eng = questions.Engine.of(st)
+    eng.warm()
+    warm_s = round(time.perf_counter() - t0, 1)
+    t1 = time.perf_counter()
+    prompts = questions.prompt_options(st, None)[:20]
+    prompts_s = round(time.perf_counter() - t1, 1)
+    first = [{"kind": q["kind"], "sentence": q["sentence"], "leverage": q.get("leverage"),
+              "targets": {k: (len(v) if isinstance(v, list) else v) for k, v in (q.get("targets") or {}).items()},
+              "details": {k: v for k, v in (q.get("details") or {}).items() if k in ("settles", "seconds", "score")}}
+             for q in prompts]
+    write_json(p.dir / "first_prompts.json", first)
+    t2 = time.perf_counter()
+    st.verify()
+    verify_s = round(time.perf_counter() - t2, 1)
+    write_json(p.ready_path, {"ready": now(), "state_version": st.version()})
+    return Result(outputs={"ready": True}, message=f"ready: {len(first)} first prompts",
+                  metrics={"warm_s": warm_s, "prompts_s": prompts_s, "verify_s": verify_s, "timings": eng.timings,
+                           "first_prompts": len(first)})

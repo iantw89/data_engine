@@ -51,6 +51,7 @@ def _parser() -> argparse.ArgumentParser:
     _reimport_parsers(commands, common)
     _reid_parsers(commands, common)
     _group_parsers(commands, common)
+    _pipeline_parsers(commands, common)
     return parser
 
 
@@ -134,7 +135,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "user":
         return _user_add(args)
     return {"import": _import, "status": _status, "verify": _verify, "warm": _warm,
-            "serve": _serve, **DONE_PUBLISH_RECOVER, **RECONCILE, **EMBED, **REIMPORT, **REID, **GROUP}[args.command](args)
+            "serve": _serve, **DONE_PUBLISH_RECOVER, **RECONCILE, **EMBED, **REIMPORT, **REID, **GROUP,
+            **PIPELINE}[args.command](args)
 
 
 # --------------------------------------------------------------------------- done / publish / recover (appended)
@@ -472,3 +474,88 @@ def _group(args) -> int:
 
 
 GROUP = {"group": _group}
+
+
+# --------------------------------------------------------------------------- new / pipeline / gpu-stage (appended by the pipeline builder)
+#   new DATASET [--until STAGE] [--from STAGE] [--detections-from OLD] [--no-reid] [--limit-frames N]
+#       the staged, resumable pipeline of a new recording (de2.pipeline); stops where the admin is needed or a GPU job
+#       must run through the queue; rerun to go on
+#   pipeline DATASET [--change [--apply] [--author A]] [--json]
+#       status per stage; --change: a new alignment / calibration generation on a workspace that already has a state
+#   gpu-stage DATASET detect|reid-finetune|embed    the GPU side of a pipeline stage (only under gpuq run)
+def _pipeline_parsers(commands, common) -> None:
+    from .pipeline.core import ORDER
+    command = commands.add_parser("new", parents=[common], help="the pipeline of a new recording (resumable)")
+    command.add_argument("dataset")
+    command.add_argument("--until", choices=ORDER, default=None)
+    command.add_argument("--from", dest="from_", choices=ORDER, default=None, help="rerun from this stage on")
+    command.add_argument("--detections-from", type=Path, default=None,
+                         help="adopt this old workspace's detection store (read in place) instead of detecting")
+    command.add_argument("--no-reid", action="store_true", help="leave the optional re-id stage out")
+    command.add_argument("--limit-frames", type=int, default=None, help="a pilot slice: the first N frames per camera")
+    command.add_argument("--in-process", action="store_true", help="run the stages in this process (debugging)")
+    command = commands.add_parser("pipeline", parents=[common], help="a pipeline workspace's status per stage")
+    command.add_argument("dataset")
+    command.add_argument("--change", action="store_true",
+                         help="plan the recomputation after a new alignment or calibration generation")
+    command.add_argument("--apply", action="store_true", help="with --change: apply it")
+    command.add_argument("--author", default="cli")
+    command.add_argument("--json", action="store_true")
+    command = commands.add_parser("gpu-stage", parents=[common], help="the GPU side of a stage (only under gpuq run)")
+    command.add_argument("dataset")
+    command.add_argument("job", choices=("detect", "reid-finetune", "embed"))
+
+
+def _new(args) -> int:
+    import json
+
+    from .pipeline import core
+    options = {"detections_from": str(args.detections_from.resolve()) if args.detections_from else None,
+               "no_reid": True if args.no_reid else None, "limit_frames": args.limit_frames}
+    try:
+        out = core.run(args.dataset, args.data_root, until=args.until, from_=args.from_, in_process=args.in_process,
+                       **options)
+    except core.Busy as exc:
+        print(str(exc), file=sys.stderr)
+        return 3
+    print(json.dumps({"stopped": out["stopped"], "ready": out["ready"],
+                      "stages": {r["stage"]: r["state"] for r in out["stages"]}}, indent=1, default=str))
+    return 0 if out["stopped"] is None or out["stopped"]["status"] in ("needs_admin", "waiting_gpu") else 1
+
+
+def _pipeline(args) -> int:
+    import json
+
+    from .pipeline import change, core
+    p = core.Pipeline(args.dataset, args.data_root)
+    if not p.exists():
+        print(f"{args.dataset}: not a pipeline workspace ({p.root})", file=sys.stderr)
+        return 1
+    if args.change:
+        out = change.run(p, apply=args.apply, author=args.author, log=lambda m: print(m, file=sys.stderr))
+        print(json.dumps(out, indent=1, default=str))
+        return 0
+    st = core.status(p)
+    if args.json:
+        print(json.dumps(st, indent=1, default=str))
+        return 0
+    print(f"{args.dataset}: {'READY' if st['ready'] else 'preparing'}" + (" (running)" if st["running"] else ""))
+    for r in st["stages"]:
+        prog = r.get("progress") or {}
+        extra = f" [{prog.get('status')}] {prog.get('message') or ''}" if prog and r["state"] != "done" else ""
+        took = f" {r['seconds']} s" if r.get("seconds") is not None and r["state"] == "done" else ""
+        print(f"  {r['stage']:<12} {r['state']:<8}{took}{extra}"[:300])
+    return 0
+
+
+def _gpu_stage(args) -> int:
+    import json
+
+    from .pipeline import gpu
+    with _exit_on_failure():
+        out = gpu.run_job(args.dataset, args.job, args.data_root, log=lambda m: print(m, flush=True))
+    print(json.dumps(out, indent=1, default=str), flush=True)
+    return 0
+
+
+PIPELINE = {"new": _new, "pipeline": _pipeline, "gpu-stage": _gpu_stage}

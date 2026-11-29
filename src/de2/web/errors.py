@@ -40,6 +40,11 @@ CODES = (
     "edit.bad_tracklet", "edit.unseen_tracklet", "edit.bad_side", "edit.same_tracklet", "edit.bad_label",
     "edit.no_tracklet", "edit.cut_at_start", "edit.bad_verdict", "edit.empty", "edit.self_contradictory",
     "edit.use_undo", "edit.undo_blocked", "edit.already_undone", "edit.already_redone", "edit.split_track_sides",
+    # the pipeline of a new recording (api_admin.py; de2.pipeline)
+    "pipeline.unknown", "pipeline.busy", "pipeline.job_running", "pipeline.job_failed",
+    "alignment.unknown_generation", "alignment.unknown_segment", "alignment.superseded", "alignment.stale_generation",
+    "alignment.rejected_segment", "alignment.not_confirmed",
+    "calibration.bad_choice", "calibration.unknown_camera", "calibration.no_correction", "calibration.not_confirmed",
 )
 
 _BY_STATUS = {404: "error.not_found", 405: "error.method", 401: "auth.required", 403: "auth.admin_only"}

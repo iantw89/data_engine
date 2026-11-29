@@ -60,7 +60,19 @@ class Workspace:
 
 
 def datasets(data_root: Path | None = None) -> list[str]:
+    """The recordings with a state that people may work on: a workspace the pipeline is still preparing (its warm
+    stage not finished, ``de2.pipeline.is_ready``) is left out; ``preparing`` lists those."""
+    from .pipeline.core import is_ready
     root = Path(data_root or DATA_ROOT)
     if not root.exists():
         return []
-    return sorted(p.name for p in root.iterdir() if (p / "state.sqlite3").exists())
+    return sorted(p.name for p in root.iterdir() if (p / "state.sqlite3").exists() and is_ready(p))
+
+
+def preparing(data_root: Path | None = None) -> list[str]:
+    """Recordings the pipeline is preparing (``de2.pipeline``): shown to admins only, with the stage and progress."""
+    from .pipeline.core import is_ready
+    root = Path(data_root or DATA_ROOT)
+    if not root.exists():
+        return []
+    return sorted(p.name for p in root.iterdir() if (p / "pipeline" / "options.json").is_file() and not is_ready(p))

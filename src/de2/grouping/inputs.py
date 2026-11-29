@@ -1,10 +1,12 @@
 """What the first grouping reads: detections, the single-camera tracker's raw tracklets, the two Autofit passes.
 
-``Inputs`` is plain arrays indexed by detection id (0..N-1), whatever produced them. Today they are read from an old
-engine workspace (``from_old_workspace``, strictly read-only): the raw detection store, ``tracklets/<cam>.npz``
-(``kept``, ``tracklet``: the post-filter and BoT-SORT raw tracklets) and ``evidence/autofit/labels.npz`` /
-``reverse/labels.npz`` (``raw_<cam>``: Autofit's raw track id per store row). Never the old ``rounds/`` or
-``solve_state/``. A later pipeline stage that tracks natively fills the same arrays.
+``Inputs`` is plain arrays indexed by detection id (0..N-1), whatever produced them. The normal source is a pipeline
+workspace's own ``inputs/`` (``from_pipeline``; ``de2.pipeline``'s tracklets and autofit stages, the confirmed
+alignment generation, the decided calibration). ``from_old_workspace`` reads an old engine workspace instead
+(explicit override, strictly read-only): the raw detection store, ``tracklets/<cam>.npz`` (``kept``, ``tracklet``:
+the post-filter and BoT-SORT raw tracklets) and ``evidence/autofit/labels.npz`` / ``reverse/labels.npz``
+(``raw_<cam>``: Autofit's raw track id per store row). Never the old ``rounds/`` or ``solve_state/``. Both go through
+``read`` (every file named).
 
 Detection ids are the store's rows camera by camera (det = camera offset + row), as ``de2.importer`` makes them, so a
 grouped workspace and an imported one name the same detection with the same id.
@@ -75,10 +77,39 @@ def _autofit(path: Path, cameras: list, lengths: list) -> np.ndarray:
     return np.concatenate(out) if out else np.zeros(0, np.int64)
 
 
+def from_pipeline(p) -> Inputs:
+    """The normal source: a pipeline workspace's own ``inputs/`` (``de2.pipeline``: ingest's ``dataset.json``, the
+    confirmed alignment generation's sync table, the decided calibration, the tracklets and Autofit stages' outputs)
+    and the detection store ``source.json`` names. ``source`` is the workspace's whole ``source.json``."""
+    src = p.source()
+    autofit = src["autofit"]
+    inputs = read(Path(src["dataset_json"]["path"]), Path(src["sync_table"]["path"]),
+                  Path(src["detection_store"]["path"]), Path(src["tracklets"]["path"]),
+                  Path(autofit["forward"]["path"]),
+                  Path(autofit["backward"]["path"]) if autofit.get("backward") else None,
+                  Path(src["calibration"]["path"]))
+    inputs.source = {**src, "grouped_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    return inputs
+
+
 def from_old_workspace(old_dir, autofit_dir=None) -> Inputs:
-    """Read an old engine workspace (read-only). ``autofit_dir``: a directory holding ``forward/labels.npz`` and
-    ``reverse/labels.npz`` (or ``labels.npz`` + ``reverse/labels.npz``) to use in place of the workspace's own
-    ``evidence/autofit`` (e.g. passes run without reviewer hints)."""
+    """Read an old engine workspace (read-only; an explicit override of the pipeline's inputs). ``autofit_dir``: a
+    directory holding ``forward/labels.npz`` and ``reverse/labels.npz`` (or ``labels.npz`` + ``reverse/labels.npz``)
+    to use in place of the workspace's own ``evidence/autofit`` (e.g. passes run without reviewer hints)."""
+    old = Path(old_dir)
+    af = Path(autofit_dir) if autofit_dir else old / "evidence" / "autofit"
+    fwd_path = af / "forward" / "labels.npz" if (af / "forward" / "labels.npz").is_file() else af / "labels.npz"
+    bwd_path = af / "reverse" / "labels.npz"
+    inputs = read(old / "dataset.json", old / "alignment" / "sync_table.npz", old / "detections" / "raw",
+                  old / "tracklets", fwd_path, bwd_path if bwd_path.is_file() else None,
+                  old / "calibration" / "calibration.json")
+    inputs.source.update({"old_workspace": str(old), "old_database": str(old / "engine.sqlite3")})
+    return inputs
+
+
+def read(dataset_json: Path, sync_table: Path, store: Path, tracklets: Path, fwd_path: Path, bwd_path: Path | None,
+         calibration: Path) -> Inputs:
+    """The arrays of ``Inputs`` from files named one by one (read-only)."""
     from data_engine.config import RECIPE
     from data_engine.dataset import Dataset
     from data_engine.geometry import load_calibration
@@ -87,9 +118,8 @@ def from_old_workspace(old_dir, autofit_dir=None) -> Inputs:
     from ..importer import clear_views
 
     started = time.perf_counter()
-    old = Path(old_dir)
-    dataset = Dataset.load(old / "dataset.json")
-    with np.load(old / "alignment" / "sync_table.npz") as table:
+    dataset = Dataset.load(dataset_json)
+    with np.load(sync_table) as table:
         cameras = [str(c) for c in table["cameras"]]
         native = table["native"].astype(np.int64)
     peak = float(RECIPE["geometry"]["joint_peak"])
@@ -97,9 +127,9 @@ def from_old_workspace(old_dir, autofit_dir=None) -> Inputs:
     def one(c: int) -> dict:
         name = cameras[c]
         info = dataset.cameras[name]
-        d = load_camera(old / "detections" / "raw", name, info.frame_count)
+        d = load_camera(store, name, info.frame_count)
         m = len(d.boxes)
-        with np.load(old / "tracklets" / f"{name}.npz") as z:
+        with np.load(tracklets / f"{name}.npz") as z:
             kept, raw = z["kept"].astype(bool), z["tracklet"].astype(np.int64)
         if len(kept) != m or len(raw) != m:
             raise ValueError(f"{name}: tracklets/{name}.npz has {len(kept)} rows, the raw store {m}")
@@ -125,34 +155,31 @@ def from_old_workspace(old_dir, autofit_dir=None) -> Inputs:
     det["gen"] = np.zeros(n, np.int16)
     det["cameras"] = np.array(cameras)
     lengths = [len(x["cam"]) for x in tables]
-    af = Path(autofit_dir) if autofit_dir else old / "evidence" / "autofit"
-    fwd_path = af / "forward" / "labels.npz" if (af / "forward" / "labels.npz").is_file() else af / "labels.npz"
-    bwd_path = af / "reverse" / "labels.npz"
     forward = _autofit(fwd_path, cameras, lengths)
-    backward = _autofit(bwd_path, cameras, lengths) if bwd_path.is_file() else np.full(n, -1, np.int64)
-    calibration = old / "calibration" / "calibration.json"
+    backward = _autofit(bwd_path, cameras, lengths) if bwd_path is not None and bwd_path.is_file() \
+        else np.full(n, -1, np.int64)
     widths = {dataset.cameras[c].calibration_id: float(dataset.cameras[c].width) for c in cameras
               if dataset.cameras[c].calibration_id is not None}
     calib = load_calibration(calibration, widths)
     cams = [calib.get(dataset.cameras[c].calibration_id) for c in cameras]
-    shards = sorted((old / "detections" / "raw").glob("*/[0-9]*.npz"))
-    store = hashlib.sha256()
+    shards = sorted(Path(store).glob("*/[0-9]*.npz"))
+    digest = hashlib.sha256()
     for shard in shards:
         s = shard.stat()
-        store.update(f"{shard.relative_to(old).as_posix()}:{s.st_size}:{s.st_mtime_ns};".encode())
-    fingerprints = {"detection_store": {"path": str(old / "detections" / "raw"), "shards": len(shards),
-                                        "sha256_of_sizes_mtimes": store.hexdigest()},
-                    "tracklets": {c: _digest(old / "tracklets" / f"{c}.npz") for c in cameras},
-                    "autofit_forward": _digest(fwd_path), "autofit_backward": _digest(bwd_path),
-                    "dataset_json": _digest(old / "dataset.json"), "calibration": _digest(calibration),
-                    "sync_table": _digest(old / "alignment" / "sync_table.npz")}
+        digest.update(f"{shard.relative_to(Path(store).parents[1]).as_posix()}:{s.st_size}:{s.st_mtime_ns};".encode())
+    fingerprints = {"detection_store": {"path": str(store), "shards": len(shards),
+                                        "sha256_of_sizes_mtimes": digest.hexdigest()},
+                    "tracklets": {c: _digest(tracklets / f"{c}.npz") for c in cameras},
+                    "autofit_forward": _digest(fwd_path),
+                    "autofit_backward": _digest(bwd_path) if bwd_path is not None else None,
+                    "dataset_json": _digest(dataset_json), "calibration": _digest(calibration),
+                    "sync_table": _digest(sync_table)}
     videos = {camera: [part.path for part in info.parts] for camera, info in sorted(dataset.cameras.items())}
-    source = {"old_workspace": str(old), "grouped_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "origin": "grouping",
-              "detection_store": fingerprints["detection_store"], "tracklets": {"path": str(old / "tracklets")},
+    source = {"grouped_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "origin": "grouping",
+              "detection_store": fingerprints["detection_store"], "tracklets": {"path": str(tracklets)},
               "autofit": {"forward": fingerprints["autofit_forward"], "backward": fingerprints["autofit_backward"]},
               "dataset_json": fingerprints["dataset_json"], "calibration": fingerprints["calibration"],
-              "sync_table": fingerprints["sync_table"], "old_database": str(old / "engine.sqlite3"),
-              "videos": videos}
+              "sync_table": fingerprints["sync_table"], "videos": videos}
     raw = np.concatenate([x["raw"] for x in tables])
     inputs = Inputs(det=det, raw=raw, forward=forward, backward=backward,
                     boxes=np.concatenate([x["boxes"] for x in tables]), kp=np.concatenate([x["kp"] for x in tables]),

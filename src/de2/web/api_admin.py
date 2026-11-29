@@ -171,3 +171,280 @@ def undo(request: Request, dataset: str, body: UndoBody) -> dict:
         raise AppError(409, "recording.locked", by=str(exc.marker.get("by", ""))[:80],
                        what=str(exc.marker.get("what", ""))) from None
     return {"undone": record["id"], "written": len(record["undone"]["written"])}
+
+
+# --------------------------------------------------------------------------- the pipeline of a new recording
+# (appended by the pipeline builder; de2.pipeline, docs/REDESIGN.md section 2). Admin only, like everything here; these
+# routes work on a recording the pipeline is still PREPARING (no State yet, invisible to labelers), so they check the
+# role and the pipeline workspace themselves instead of opening the State.
+#   GET  pipeline                     status per stage (state, progress, timings, queue lines), the first prompts
+#   POST pipeline/continue            run `python -m de2 new DATASET` in the background (refused while one runs)
+#   GET  pipeline/frame?cam=&frame=&w=  a camera frame (JPEG) for the alignment check
+#   GET  alignment[?gen=]             the generation: per camera / segment offset, status, confidence, gate, state;
+#                                     per 5-minute block the residual and the cost-versus-shift curve; drift; statements
+#   GET  alignment/check?gen=&camera=&segment=&center=   the visual check (moments, frames at shifts, epipolar curves)
+#   POST alignment/confirm {gen, items: [{camera, segment}] | null, shown}
+#   POST alignment/reject {gen, camera, segment, reason, shown}
+#   POST alignment/correct {gen, camera, segment, offset_frames, shown}   re-verified in the background -> a new generation
+#   GET  alignment/job                the correction's background job
+#   GET  calibration; POST calibration/confirm {camera, choice}
+#   GET  change; POST change/apply    a new generation on a workspace that has a State (de2.pipeline.change)
+import os as _os
+import subprocess as _subprocess
+import sys as _sys
+import threading as _threading
+
+from fastapi.responses import Response as _Response
+
+from ..pipeline import alignment as _alignment
+from ..pipeline import calibration as _calibration
+from ..pipeline import change as _change
+from ..pipeline import core as _core
+
+_JOBS: dict = {}
+_JOBS_LOCK = _threading.Lock()
+_RUNS: dict = {}
+
+
+def _pipeline(request: Request, dataset: str):
+    user = request.state.user
+    if user is None or user["role"] != "admin":
+        raise AppError(403, "auth.admin_only")
+    p = _core.Pipeline(dataset, request.app.state.data_root)
+    if not p.exists():
+        raise AppError(404, "pipeline.unknown", recording=dataset[:120])
+    return p, user
+
+
+def preparing_item(dataset: str, data_root) -> dict:
+    """A recording the pipeline is preparing, as the recordings list shows it to an admin (no paths)."""
+    p = _core.Pipeline(dataset, data_root)
+    st = _core.status(p)
+    cur = next((r for r in st["stages"] if r["stage"] == st["current"]), None) if st["current"] else None
+    prog = (cur or {}).get("progress") or {}
+    return {"dataset": dataset, "summary": {"imported": False, "detections": 0, "cameras": 0, "progress": None},
+            "preparing": {"stage": st["current"], "state": (cur or {}).get("state"), "status": prog.get("status"),
+                          "done": prog.get("done"), "total": prog.get("total"), "running": st["running"]}}
+
+
+def _public_status(p) -> dict:
+    st = _core.status(p)
+    for r in st["stages"]:
+        prog = r.get("progress") or {}
+        if prog.get("message"):
+            prog["message"] = str(prog["message"])[:600]
+    st["options"] = {k: v for k, v in st["options"].items() if k in ("no_reid", "limit_frames", "created")} | {
+        "detections_shared": bool(st["options"].get("detections_from"))}
+    st["first_prompts"] = _core.read_json(p.dir / "first_prompts.json")
+    with _JOBS_LOCK:
+        run = _RUNS.get(str(p.root))
+    st["started_here"] = bool(run is not None and run.poll() is None)
+    return st
+
+
+@router.get("/pipeline")
+def pipeline_status(request: Request, dataset: str) -> dict:
+    p, _ = _pipeline(request, dataset)
+    return _public_status(p)
+
+
+@router.post("/pipeline/continue")
+def pipeline_continue(request: Request, dataset: str) -> dict:
+    p, user = _pipeline(request, dataset)
+    held = _core.read_json(p.lock_path)
+    if held and _core._alive(held.get("pid")):
+        raise AppError(409, "pipeline.busy")
+    src = _core.SRC
+    env = {**_os.environ, "PYTHONPATH": str(src), "CUDA_VISIBLE_DEVICES": "", "PYTHONUNBUFFERED": "1"}
+    log = open(p.dir / "logs" / "run.log", "a", encoding="utf-8")
+    flags = 0x00000200 if _os.name == "nt" else 0
+    proc = _subprocess.Popen([_sys.executable, "-m", "de2", "new", p.dataset, "--data-root", str(p.data_root)],
+                             cwd=str(src.parent), env=env, stdout=log, stderr=_subprocess.STDOUT, creationflags=flags,
+                             start_new_session=(_os.name != "nt"))
+    log.close()
+    with _JOBS_LOCK:
+        _RUNS[str(p.root)] = proc
+    return _public_status(p)
+
+
+@router.get("/pipeline/frame")
+def pipeline_frame(request: Request, dataset: str, cam: str = Query(..., min_length=1, max_length=64),
+                   frame: int = Query(..., ge=0), w: int = Query(1024, ge=64, le=2048)):
+    from .images import render_frame
+    _pipeline(request, dataset)
+    source = request.app.state.images.source(dataset)
+    data = render_frame(source.image(cam, frame), w)
+    return _Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+
+def _alignment_error(exc: _alignment.AlignmentError):
+    return AppError(409, exc.code, **{k: v for k, v in exc.values.items()})
+
+
+@router.get("/alignment")
+def alignment_view(request: Request, dataset: str, gen: int | None = Query(None, ge=1)) -> dict:
+    p, _ = _pipeline(request, dataset)
+    try:
+        return _alignment.view(p, gen)
+    except _alignment.AlignmentError as exc:
+        raise _alignment_error(exc) from None
+
+
+@router.get("/alignment/check")
+def alignment_check(request: Request, dataset: str, gen: int = Query(..., ge=1),
+                    camera: str = Query(..., min_length=1, max_length=64), segment: int = Query(..., ge=0),
+                    center: int = Query(0, ge=-200, le=200)) -> dict:
+    p, _ = _pipeline(request, dataset)
+    try:
+        _alignment.generation(p, gen)
+        return _alignment.check(p, gen, camera, segment, center)
+    except _alignment.AlignmentError as exc:
+        raise _alignment_error(exc) from None
+    except (KeyError, IndexError, ValueError):
+        raise AppError(404, "alignment.unknown_segment", camera=camera[:60], segment=str(segment)) from None
+
+
+class SegmentRef(BaseModel):
+    camera: str = Field(..., min_length=1, max_length=64)
+    segment: int = Field(..., ge=0, le=10000)
+
+
+class ConfirmBody(BaseModel):
+    gen: int = Field(..., ge=1)
+    items: list[SegmentRef] | None = Field(None, max_length=1000)
+    shown: dict | None = None
+
+
+class RejectBody(SegmentRef):
+    gen: int = Field(..., ge=1)
+    reason: str = Field("", max_length=500)
+    shown: dict | None = None
+
+
+class CorrectBody(SegmentRef):
+    gen: int = Field(..., ge=1)
+    offset_frames: int = Field(..., ge=-100000, le=100000)
+    shown: dict | None = None
+
+
+def _small(shown: dict | None) -> dict | None:
+    import json as _json
+    if shown is None:
+        return None
+    text = _json.dumps(shown, default=str)
+    if len(text) > 20000:
+        raise AppError(422, "error.invalid", field="shown")
+    return shown
+
+
+@router.post("/alignment/confirm")
+def alignment_confirm(request: Request, dataset: str, body: ConfirmBody) -> dict:
+    p, user = _pipeline(request, dataset)
+    try:
+        items = None if body.items is None else [i.model_dump() for i in body.items]
+        status = _alignment.confirm(p, body.gen, items, user["name"], _small(body.shown))
+    except _alignment.AlignmentError as exc:
+        raise _alignment_error(exc) from None
+    return {"generation": _alignment._brief(status)}
+
+
+@router.post("/alignment/reject")
+def alignment_reject(request: Request, dataset: str, body: RejectBody) -> dict:
+    p, user = _pipeline(request, dataset)
+    try:
+        status = _alignment.reject(p, body.gen, body.camera, body.segment, user["name"], body.reason, _small(body.shown))
+    except _alignment.AlignmentError as exc:
+        raise _alignment_error(exc) from None
+    return {"generation": _alignment._brief(status)}
+
+
+def _job(p, kind: str) -> dict | None:
+    with _JOBS_LOCK:
+        return _JOBS.get((str(p.root), kind))
+
+
+def _start(p, kind: str, fn) -> dict:
+    with _JOBS_LOCK:
+        held = _JOBS.get((str(p.root), kind))
+        if held and held["status"] == "running":
+            raise AppError(409, "pipeline.job_running")
+        job = {"kind": kind, "status": "running", "started": _core.now(), "result": None, "error": None}
+        _JOBS[(str(p.root), kind)] = job
+
+    def work():
+        try:
+            job["result"] = fn()
+            job["status"] = "done"
+        except _alignment.AlignmentError as exc:
+            job.update(status="failed", error={"code": exc.code, "values": exc.values})
+        except Exception as exc:  # the page shows the failure; the log has the details
+            import logging
+            logging.getLogger("de2.web").exception("%s job failed", kind)
+            job.update(status="failed", error={"code": "pipeline.job_failed", "values": {"what": type(exc).__name__}})
+        job["finished"] = _core.now()
+    _threading.Thread(target=work, name=f"de2-{kind}", daemon=True).start()
+    return job
+
+
+@router.post("/alignment/correct")
+def alignment_correct(request: Request, dataset: str, body: CorrectBody) -> dict:
+    p, user = _pipeline(request, dataset)
+    try:
+        _alignment._usable(p, body.gen)
+        _alignment._segment(_alignment.generation(p, body.gen), body.camera, body.segment)
+    except _alignment.AlignmentError as exc:
+        raise _alignment_error(exc) from None
+    job = _start(p, "correct", lambda: _alignment._brief(_alignment.correct(
+        p, body.gen, body.camera, body.segment, body.offset_frames, user["name"], _small(body.shown))))
+    return {"job": job}
+
+
+@router.get("/alignment/job")
+def alignment_job(request: Request, dataset: str) -> dict:
+    p, _ = _pipeline(request, dataset)
+    return {"job": _job(p, "correct")}
+
+
+@router.get("/calibration")
+def calibration_view(request: Request, dataset: str) -> dict:
+    p, _ = _pipeline(request, dataset)
+    d = _calibration.decision(p)
+    if d is None:
+        return {"decision": None, "statements": []}
+    cams = {c: {k: v.get(k) for k in ("calibration_id", "status", "median_shift_px", "rotation_deg", "residual_px",
+                                      "matches", "inliers", "reason", "correction_available", "frames", "choice",
+                                      "state", "by", "at", "automatic")}
+            | ({"explanation": (v.get("evidence") or {}).get("explanation")} if v.get("evidence") else {})
+            for c, v in d["cameras"].items()}
+    return {"decision": {"state": d["state"], "cameras": cams, "base": (d.get("base") or {}).get("source"),
+                         "samples": d.get("samples")}, "statements": _calibration.statements(p)[-50:]}
+
+
+class CalibrationBody(BaseModel):
+    camera: str = Field(..., min_length=1, max_length=64)
+    choice: str = Field(..., pattern="^(use_standard|use_corrected|exclude_camera)$")
+
+
+@router.post("/calibration/confirm")
+def calibration_confirm(request: Request, dataset: str, body: CalibrationBody) -> dict:
+    p, user = _pipeline(request, dataset)
+    try:
+        d = _calibration.confirm(p, body.camera, body.choice, user["name"])
+    except _calibration.CalibrationError as exc:
+        raise AppError(409, exc.code, **exc.values) from None
+    return {"state": d["state"]}
+
+
+@router.get("/change")
+def change_plan(request: Request, dataset: str) -> dict:
+    p, _ = _pipeline(request, dataset)
+    return {"plan": _change.plan(p), "job": _job(p, "change")}
+
+
+@router.post("/change/apply")
+def change_apply(request: Request, dataset: str) -> dict:
+    p, user = _pipeline(request, dataset)
+    if reconcile.is_locked(p.ws) if p.ws.db.is_file() else False:
+        raise AppError(409, "recording.locked", by="", what="reconcile")
+    job = _start(p, "change", lambda: _change.run(p, apply=True, author=user["name"]).get("result"))
+    return {"job": job}

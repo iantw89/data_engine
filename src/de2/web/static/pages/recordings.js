@@ -49,7 +49,16 @@ export async function render(main, context) {
     }
     return;
   }
-  main.append(h('ul', { class: 'cards' }, recordings.map((item) => h('li', { class: 'card' },
+  // a recording the pipeline is still preparing (admins only): its step and a link to the pipeline page
+  const preparing = (item) => {
+    const p = item.preparing;
+    const stage = p.stage ? t(`pipeline.stage.${p.stage}`) : '–';
+    return h('li', { class: 'card' }, h('h2', {}, item.dataset),
+      h('p', { class: 'facts' }, h('span', {}, t('recordings.preparing', { stage })),
+        p.status ? h('span', { class: p.status === 'needs_admin' ? 'badge warn' : 'badge' }, t(`pipeline.status.${p.status}`)) : null),
+      h('a', { class: 'button', href: `/r/${encodeURIComponent(item.dataset)}/admin?section=pipeline` }, t('recordings.preparing_open')));
+  };
+  main.append(h('ul', { class: 'cards' }, recordings.map((item) => item.preparing ? preparing(item) : h('li', { class: 'card' },
     h('h2', {}, h('a', { href: `/r/${encodeURIComponent(item.dataset)}/work` }, item.dataset)),
     h('p', { class: 'facts' }, facts(item.summary)),
     admin && labelers.length ? labelerChoice(item, labelers) : null))));
