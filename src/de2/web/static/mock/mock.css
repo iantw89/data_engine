@@ -48,3 +48,16 @@
 .c-strip .c-gap-count { color: #c2410c; font-weight: 600; }
 .c-strip de-crop { --h: 120px; }
 .c-acts { display: flex; gap: .4rem; flex-wrap: wrap; margin: .3rem 0; }
+/* the decided design: suggestions inside the existing tools */
+.trk-row.mock-sug { box-shadow: inset 4px 0 0 #c2410c; }
+.trk-row.mock-band { box-shadow: inset 4px 0 0 #9ca3af; }
+.trk-row.mock-flag { box-shadow: inset 4px 0 0 var(--focus); }
+.mock-tag { display: inline-block; margin: .2rem .4rem; padding: 0 .4rem; border-radius: 999px; border: 1px solid #c2410c; color: #c2410c; white-space: nowrap; }
+.trk-row.mock-band .mock-tag { border-color: #9ca3af; color: var(--muted); }
+.trk-row.mock-flag .mock-tag { border-color: var(--focus); color: var(--focus); }
+.mock-barline { margin: .3rem 0; }
+.after-seg.after-gap { background: repeating-linear-gradient(45deg, transparent 0 4px, #6b7280 4px 6px); outline: 1px dashed #6b7280; }
+.c-split .img-cell.c-owner { box-shadow: 0 -5px 0 0 #f59e0b inset; }
+.c-split .img-cell.c-owner::after { content: "✋"; position: absolute; top: 2px; left: 4px; font-size: .9rem; }
+.c-split .img-cell { position: relative; }
+.c-split .strip .img-cell.c-in { outline: 3px solid #6b7280; outline-offset: 1px; border-radius: var(--radius); }
