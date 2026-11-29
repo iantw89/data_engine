@@ -321,7 +321,7 @@ async function renderCalibration(root, context) {
 // offset; a camera alternating between two neighbouring integers near a half frame is one stretch). Flagged stretches
 // come first; one button confirms the whole generation when nothing is flagged.
 function minutes(s) { const v = Math.max(0, s); return `${Math.floor(v / 60)}:${String(Math.floor(v % 60)).padStart(2, '0')}`; }
-const STATUS_COLOR = ['#16a34a', '#d97706', '#dc2626']; // solved, carried, unresolved
+const STATUS_COLOR = ['#16a34a', '#d97706', '#dc2626', '#2563eb']; // solved, carried, unresolved, manual
 
 // The offset of one camera over the recording: x = common time, y = offset (frames); joins / dropouts marked.
 function offsetTimeline(cam, span, label) {
@@ -487,12 +487,14 @@ async function renderAlignment(root, context) {
     const offset = h('input', { type: 'number', class: 'narrow', step: '1', value: String(s.offsets[0] ?? 0), 'aria-label': t('alignment.correct_label') });
     const reason = h('input', { type: 'text', 'aria-label': t('alignment.reject_reason'), placeholder: t('alignment.reject_reason') });
     const shown = () => withNote(view.open === s.key && view.shown ? view.shown : { page: 'alignment-list' });
-    const counts = s.counts;
+    const counts = { solved: 0, carried: 0, unresolved: 0, manual: 0, ...s.windows };
     const card = h('div', { class: 'statement' },
       h('p', {}, h('strong', {}, `${s.camera} · ${minutes(s.start)}–${minutes(s.end)}`), ' · ', stretchText(s),
         s.stored_shift ? h('span', { class: 'badge warn' }, t('alignment.stored_differs', { shift: s.stored_shift > 0 ? `+${s.stored_shift}` : s.stored_shift })) : null),
-      h('p', { class: 'muted small-text' }, t('alignment.counts', { windows: s.windows, solved: counts.solved, carried: counts.carried, unresolved: counts.unresolved, depth: s.depth ?? '–' }),
-        s.step ? ` · ${t(s.step_at_break ? 'alignment.step_at_break' : 'alignment.step_free', { step: s.step > 0 ? `+${s.step}` : s.step })}` : ''),
+      h('p', { class: 'muted small-text' }, t('alignment.counts', { windows: s.last_window - s.first_window + 1, solved: counts.solved, carried: counts.carried, unresolved: counts.unresolved, manual: counts.manual }),
+        s.step ? ` · ${t('alignment.step', { step: s.step > 0 ? `+${s.step}` : s.step })}` : ''),
+      s.vs_solver !== null && s.vs_solver !== undefined ? h('p', {}, h('span', { class: s.vs_solver > 0 ? 'badge warn' : 'badge' },
+        t(s.vs_solver > 0 ? 'alignment.vs_solver_worse' : 'alignment.vs_solver_better', { px: Math.abs(s.vs_solver).toFixed(2) }))) : null,
       s.flags.length ? h('p', {}, h('span', { class: 'badge warn' }, s.flags.map((f) => t(`alignment.flag.${f}`)).join(' · '))) : null,
       h('p', {}, confirmed ? h('span', { class: 'badge' }, t('alignment.confirmed_by', { by: st.by, when: when(st.at) }))
         : h('span', { class: st.state === 'rejected' ? 'badge warn' : 'badge' }, t(`alignment.seg_state.${st.state || 'proposed'}`))),

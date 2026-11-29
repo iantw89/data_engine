@@ -45,28 +45,59 @@ def alignment_doc(plan: dict, breaks: dict | None = None) -> dict:
             "summary": {}, "seconds": {"total": 1.0}}
 
 
+def fake_stretches(doc: dict) -> dict:
+    """What the library's Alignment.stretches gives for these small plans (runs of equal offset; flags as the library
+    names them - the rules themselves are the library's and are tested there)."""
+    out = {}
+    for c in doc["cameras"]:
+        runs = []
+        for w in doc["windows"]:
+            cw = w["cameras"][c]
+            if runs and runs[-1]["offsets"] == ([] if cw["offset"] is None else [cw["offset"]]):
+                runs[-1]["last_window"] = w["index"]
+                runs[-1]["end"] = w["span"][1]
+                runs[-1]["windows"][cw["status"]] = runs[-1]["windows"].get(cw["status"], 0) + 1
+            else:
+                runs.append({"first_window": w["index"], "last_window": w["index"], "start": w["span"][0],
+                             "end": w["span"][1], "offsets": [] if cw["offset"] is None else [cw["offset"]],
+                             "position": cw.get("position"), "windows": {cw["status"]: 1}, "flags": []})
+        for k, r in enumerate(runs):
+            if not r["offsets"]:
+                r["flags"].append("unresolved")
+            if r["windows"].get("manual"):
+                r["flags"].append("manual")
+            if k and r["offsets"] and runs[k - 1]["offsets"] and r["offsets"] != runs[k - 1]["offsets"]:
+                r["flags"].append("step_not_at_break")
+            r["label"] = "unresolved" if not r["offsets"] else f"{r['offsets'][0]:+d}"
+        out[c] = runs
+    return out
+
+
 def fake_worker(p, mode, out, **kw):
-    """What workers/align_worker.py writes: alignment.json, sync_table.npz, timeline.npz, settings, library, run."""
+    """What workers/align_worker.py writes: alignment.json, stretches.json, sync_table.npz, timeline.npz, settings,
+    library, run. A correction: with_offset over the stretch's windows, which check_correction marks manual with
+    vs_solver."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     if mode == "propose":
         doc = alignment_doc(PLAN)
-    else:  # correct: with_offset over the stretch's windows, then the check marks them solved
+    else:
         doc = json.loads(Path(kw["alignment"]).read_text(encoding="utf-8"))
+        assert Path(kw["solved"]).name == "alignment.json"
         offset = None if str(kw["offset"]) == "none" else int(kw["offset"])
         for w in doc["windows"]:
             if int(kw["first"]) <= w["index"] <= int(kw["last"]):
                 cw = w["cameras"][kw["camera"]]
-                cw.update(offset=offset, status="solved" if offset is not None else "unresolved",
-                          depth=3.0 if offset is not None else None, position=offset, note=kw.get("note", ""))
+                cw.update(offset=offset, status="manual" if offset is not None else "unresolved",
+                          vs_solver=0.42 if offset is not None else None, note=kw.get("note", ""))
     (out / "alignment.json").write_text(json.dumps(doc), encoding="utf-8")
+    (out / "stretches.json").write_text(json.dumps(fake_stretches(doc)), encoding="utf-8")
     for name, value in (("settings.json", doc["settings"]), ("library.json", {"data_management": {"git_commit": "abc"}}),
                         ("run.json", {"mode": mode, "seconds": {"solve": 1.0}})):
         (out / name).write_text(json.dumps(value), encoding="utf-8")
     t = np.arange(int(len(doc["windows"]) * STEP * RATE))
     cams = doc["cameras"]
-    native = np.stack([t + (doc["windows"][min(int(k // (STEP * RATE)), len(doc["windows"]) - 1)]["cameras"][c]["offset"]
-                            or 0) for c in cams for k in [0]], axis=1).astype(np.int32)
+    native = np.stack([t + (doc["windows"][0]["cameras"][c]["offset"] or 0) for c in cams], axis=1).astype(np.int32)
     np.savez(out / "sync_table.npz", cameras=np.array(cams), aligned_time=t / RATE, native=native)
     np.savez(out / "timeline.npz", cameras=np.array(cams), **{f"frames_{c}": t for c in cams},
              **{f"times_{c}": t / RATE for c in cams})
@@ -84,40 +115,24 @@ def p(tmp_path, monkeypatch):
     return pipe
 
 
-def test_stretches_group_runs_and_flag_a_step_that_is_not_at_a_break():
-    items = alignment.stretches(alignment_doc(PLAN))
-    keys = [(s["key"], s["kind"], s["offsets"], s["flags"]) for s in items]
-    assert keys == [("cam0:0-5", "constant", [0], []), ("cam1:0-3", "constant", [3], []),
-                    ("cam1:4-5", "constant", [4], ["step_not_at_break"])]
-    assert items[1]["counts"] == {"solved": 3, "carried": 1, "unresolved": 0} and items[2]["step"] == 1
-    # the same step at a file join is not flagged
-    at_join = alignment.stretches(alignment_doc(PLAN, {"cam0": [], "cam1": [[120.0 + 0.4, True, "join"]]}))
-    assert at_join[2]["step_at_break"] and at_join[2]["flags"] == []
-
-
-def test_a_camera_alternating_near_a_half_frame_is_one_stretch():
-    plan = {"cam0": [(0, "s")] * 8, "cam1": [(11, "s"), (12, "s"), (11, "s"), (12, "s"), (12, "s"), (11, "s"),
-                                            (12, "s"), (11, "s")]}
-    doc = alignment_doc(plan)
-    for w in doc["windows"]:
-        w["cameras"]["cam1"]["position"] = 11.5
-    items = [s for s in alignment.stretches(doc) if s["camera"] == "cam1"]
-    assert len(items) == 1 and items[0]["kind"] == "alternating" and items[0]["offsets"] == [11, 12]
-    assert items[0]["position"] == 11.5 and items[0]["flags"] == []
-
-
-def test_unresolved_long_carried_and_weak_stretches_are_flagged():
-    plan = {"cam0": [(0, "s")] * 8, "cam1": [(2, "s")] + [(2, "c")] * 5 + [(None, "u"), (2, "s")]}
-    flags = {s["key"]: s["flags"] for s in alignment.stretches(alignment_doc(plan))}
-    assert "long_carried" in flags["cam1:0-5"] and "weak" in flags["cam1:0-5"]
-    assert flags["cam1:6-6"] == ["unresolved"]
+def test_the_page_presents_the_library_stretches(p):
+    alignment.propose(p)
+    items = alignment.stretches(alignment.gen_dir(p, 1))
+    assert [(s["key"], s["kind"], s["offsets"], s["flags"]) for s in items] == [
+        ("cam0:0-5", "constant", [0], []), ("cam1:0-3", "constant", [3], []),
+        ("cam1:4-5", "constant", [4], ["step_not_at_break"])]
+    assert items[1]["windows"] == {"solved": 3, "carried": 1} and items[1]["vs_solver"] is None
+    v = alignment.view(p, 1)
+    assert v["attention"] == ["cam1:4-5"] and v["flagged"] == 1
+    cam1 = v["cameras"][1]
+    assert [w[3] for w in cam1["windows"]] == [0, 0, 0, 1, 0, 0] and cam1["stretches"][1]["step"] == 1.0
 
 
 def test_propose_gates_and_waits_for_the_admin(p):
     g = alignment.propose(p)
     assert g["gen"] == 1 and g["state"] == "proposed" and g["made_by"] == "propose"
     assert [k for k, v in g["gate"].items() if not v["passes"]] == ["cam1:4-5"]
-    assert g["summary"]["cam1"] == {"solved": 0.833, "carried": 0.167, "unresolved": 0.0}
+    assert g["summary"]["cam1"] == {"solved": 0.833, "carried": 0.167, "unresolved": 0.0, "manual": 0.0}
     assert alignment.confirmed(p) is None
 
 
@@ -153,13 +168,15 @@ def test_a_correction_is_checked_and_stored_as_a_new_generation(p):
     assert alignment.generation(p, 1)["state"] == "superseded"
     assert list(g2["stretches"]) == ["cam0:0-5", "cam1:0-5"]  # cam1 is one stretch at 3 now
     assert g2["stretches"]["cam0:0-5"]["state"] == "confirmed" and g2["stretches"]["cam0:0-5"]["carried_from"] == 1
-    assert g2["stretches"]["cam1:0-5"]["state"] == "proposed" and all(v["passes"] for v in g2["gate"].values())
+    assert g2["stretches"]["cam1:0-5"]["state"] == "proposed" and g2["gate"]["cam1:0-5"]["flags"] == ["manual"]
+    corrected = [s for s in alignment.stretches(alignment.gen_dir(p, 2)) if s["key"] == "cam1:0-5"][0]
+    assert corrected["vs_solver"] == 0.42 and corrected["windows"] == {"solved": 3, "carried": 1, "manual": 2}
     said = alignment.statements(p)[-1]
     assert said["action"] == "correct" and said["offset_frames"] == 3 and said["new_gen"] == 2 and said["was"] == [4]
     with pytest.raises(alignment.AlignmentError) as e:
         alignment.confirm(p, 1, None, "boss")
     assert e.value.code == "alignment.superseded"
-    assert alignment.confirm(p, 2, None, "boss")["state"] == "confirmed"
+    assert alignment.confirm(p, 2, ["cam1:0-5"], "boss")["state"] == "confirmed"
 
 
 def test_later_stages_refuse_an_unconfirmed_generation(p):
@@ -205,6 +222,7 @@ def test_grouping_self_check_against_a_windowed_generation(p):
     stages.run_align(p)
     # blocks of 300 s = the whole 180 s recording: cam0 constant & solved -> a flagged block disagrees; cam1 steps
     check = {"cam0": [{"t0": 0, "best_shift": 2, "flag": True}], "cam1": [{"t0": 0, "best_shift": 1, "flag": True}]}
+    # (a manual offset would be held like a solved one: stages.alignment_agreement)
     v = stages.alignment_agreement(p, check)
     assert v["disagree"] == [{"camera": "cam0", "t0_s": 0.0, "shift": 2}]
     assert v["per_camera"]["cam1"]["flags"][0]["explained"] is True

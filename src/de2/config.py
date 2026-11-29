@@ -532,7 +532,7 @@ PROPOSE_BUILD_BATCH = 200
 # align 2-3 min, tracklets 1-2 min, autofit 3-4 min, group 6-12 min, warm 2-5 min.
 PIPELINE_TIMEOUT_S = {"ingest": 3600, "detect": 600, "calibration": 2400, "align": 3600, "tracklets": 2400,
                       "autofit": 5400, "group": 7200, "reid": 3600, "warm": 3600}
-# The library's check of an admin's corrected offset (check_alignment over the recording), seconds.
+# The library's check of an admin's corrected offset (check_correction: the changed windows), seconds.
 PIPELINE_VERIFY_TIMEOUT_S = 1800
 # The owner wants a person to validate every machine-proposed alignment at ingestion. True: a generation in which no
 # stretch is flagged (the gate, ALIGN_* below) is confirmed by the gate (logged as such); False (default): it waits.
@@ -556,16 +556,6 @@ DETECT_GPU_MEM_GB = 12
 DETECT_FRAMES_PER_MINUTE = 1500
 REID_FINETUNE_GPU_MEM_GB = 8
 REID_FINETUNE_MINUTES = 60
-# Alignment stretches (the library's windows grouped for a person; de2.pipeline.alignment.stretches): flagged when
-# carried for more than ALIGN_CARRY_MAX_S in a row, when the median objective depth of its solved windows is below
-# ALIGN_WEAK_DEPTH_PX (px per matched person; the library's own solved threshold is 0.5) or fewer than
-# ALIGN_MIN_SOLVED_SHARE of its windows are solved, when it holds unresolved windows, or when it begins with a step
-# that is not within ALIGN_BREAK_TOLERANCE_S of a file join or dropout.
-ALIGN_CARRY_MAX_S = 120.0
-ALIGN_WEAK_DEPTH_PX = 1.0
-ALIGN_MIN_SOLVED_SHARE = 0.5
-ALIGN_BREAK_TOLERANCE_S = 1.0
-# Windows shorter than this (between the breaks of different cameras a fraction of a second apart) are left out of the
-# stretches; a stretch beginning with a step of at least ALIGN_LOOK_STEP frames is listed for a look even when not flagged.
-ALIGN_SLIVER_S = 3.0
+# The alignment page lists a stretch that begins with a step of at least ALIGN_LOOK_STEP frames for a look (the
+# visual check) even when the library does not flag it (e.g. after a file join).
 ALIGN_LOOK_STEP = 2

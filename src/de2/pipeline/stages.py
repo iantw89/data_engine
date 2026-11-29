@@ -188,8 +188,7 @@ def run_calibration(p: Pipeline) -> Result:
 def fingerprint_align(p: Pipeline) -> dict:
     g = alignment.confirmed(p)
     return {"worker": file_sha256(WORKERS / "align_worker.py"),
-            "gate": [config.ALIGN_CARRY_MAX_S, config.ALIGN_WEAK_DEPTH_PX, config.ALIGN_MIN_SOLVED_SHARE,
-                     config.ALIGN_BREAK_TOLERANCE_S], "auto": config.ALIGN_AUTO_CONFIRM,
+            "gate": "library stretches", "auto": config.ALIGN_AUTO_CONFIRM,
             "confirmed": None if g is None else [g["gen"], g["sync_table_sha256"]]}
 
 
@@ -350,7 +349,8 @@ def run_group(p: Pipeline) -> Result:
 def alignment_agreement(p: Pipeline, check: dict) -> dict:
     """The grouping's per-camera self-check against the confirmed (window-wise) generation, block by block: a block
     the self-check flags (shifting the camera by s instants agrees clearly better than 0) disagrees with the
-    generation when, over that block, the generation holds the camera at ONE offset in solved windows - unless
+    generation when, over that block, the generation holds the camera at ONE offset in solved (or manual: set by the
+    admin) windows - unless
     |s| = 1 and the camera alternates between two neighbouring offsets there (a half-frame camera). A block with a
     step, carried or unresolved windows is reported but not held against the generation (the admin saw it)."""
     g = alignment.confirmed(p)
@@ -367,7 +367,7 @@ def alignment_agreement(p: Pipeline, check: dict) -> dict:
             cws = [w["cameras"].get(c) or {} for w in a["windows"] if w["span"][0] < t1 and w["span"][1] > t0]
             offsets = {x.get("offset") for x in cws}
             statuses = {x.get("status") for x in cws}
-            constant = len(offsets) == 1 and None not in offsets and statuses == {"solved"}
+            constant = len(offsets) == 1 and None not in offsets and statuses <= {"solved", "manual"}
             alternating = len(offsets) == 2 and None not in offsets and max(offsets) - min(offsets) == 1
             explained = not constant and not (alternating and abs(b["best_shift"]) > 1)
             rows.append({"t0_s": round(t0, 1), "shift": b["best_shift"], "offsets": sorted(o for o in offsets if

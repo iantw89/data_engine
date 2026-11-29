@@ -937,9 +937,6 @@
   "alignment.stretch.constant": {"en": "offset {offset} frames", "es": "desfase {offset} fotogramas"},
   "alignment.stretch.alternating": {"en": "between {a} and {b} frames (sub-frame {position})", "es": "entre {a} y {b} fotogramas (subfotograma {position})"},
   "alignment.stretch.unresolved": {"en": "no offset (unresolved)", "es": "sin desfase (sin resolver)"},
-  "alignment.counts": {"en": "{windows} windows: {solved} solved, {carried} carried, {unresolved} unresolved; depth {depth} px", "es": "{windows} ventanas: {solved} resueltas, {carried} heredadas, {unresolved} sin resolver; profundidad {depth} px"},
-  "alignment.step_at_break": {"en": "steps {step} at a file change or dropout", "es": "cambia {step} en un cambio de archivo o corte"},
-  "alignment.step_free": {"en": "steps {step} with no file change there", "es": "cambia {step} sin cambio de archivo ahí"},
   "alignment.flag.unresolved": {"en": "windows without an offset", "es": "ventanas sin desfase"},
   "alignment.flag.long_carried": {"en": "carried for a long stretch without evidence", "es": "heredado mucho tiempo sin evidencia"},
   "alignment.flag.weak": {"en": "weak geometry (flat objective)", "es": "geometría débil (objetivo plano)"},
@@ -954,11 +951,16 @@
   "alignment.correcting": {"en": "Checking the corrected offset (a few minutes)…", "es": "Comprobando el desfase corregido (unos minutos)…"},
   "alignment.shares": {"en": "{solved}% solved, {carried}% carried, {unresolved}% unresolved", "es": "{solved}% resuelto, {carried}% heredado, {unresolved}% sin resolver"},
   "alignment.timeline_label": {"en": "Offset of {camera} over the recording", "es": "Desfase de {camera} a lo largo de la grabación"},
-  "alignment.timeline_legend": {"en": "Timeline: green solved, orange carried, red unresolved; dashed grey line a checked file change or dropout, red line an unchecked file change.", "es": "Línea de tiempo: verde resuelto, naranja heredado, rojo sin resolver; línea gris discontinua un cambio de archivo comprobado o un corte, línea roja un cambio de archivo sin comprobar."},
   "alignment.said.confirm": {"en": "{by} confirmed {stretch} of generation {gen} ({when})", "es": "{by} confirmó {stretch} de la generación {gen} ({when})"},
   "alignment.said.reject": {"en": "{by} rejected {stretch} of generation {gen} ({when})", "es": "{by} rechazó {stretch} de la generación {gen} ({when})"},
   "alignment.said.correct": {"en": "{by} set {stretch} to {offset} frames: generation {next} ({when})", "es": "{by} fijó {stretch} en {offset} fotogramas: generación {next} ({when})"},
   "alignment.said.auto_confirm": {"en": "Nothing was flagged: generation {gen} confirmed by itself ({when})", "es": "Nada señalado: la generación {gen} se confirmó sola ({when})"},
   "alignment.unknown_stretch": {"en": "There is no stretch {stretch}.", "es": "No existe el tramo {stretch}."},
-  "alignment.rejected_stretch": {"en": "{stretch} was rejected: enter the right offset first.", "es": "{stretch} fue rechazado: primero introduce el desfase correcto."}
+  "alignment.rejected_stretch": {"en": "{stretch} was rejected: enter the right offset first.", "es": "{stretch} fue rechazado: primero introduce el desfase correcto."},
+  "alignment.counts": {"en": "{windows} windows: {solved} solved, {carried} carried, {unresolved} unresolved, {manual} set by hand", "es": "{windows} ventanas: {solved} resueltas, {carried} heredadas, {unresolved} sin resolver, {manual} fijadas a mano"},
+  "alignment.step": {"en": "begins with a step of {step} frames", "es": "empieza con un cambio de {step} fotogramas"},
+  "alignment.vs_solver_worse": {"en": "Checked: worse than the machine's choice by {px} px per person matched across cameras", "es": "Comprobado: peor que la elección de la máquina por {px} px por persona emparejada entre cámaras"},
+  "alignment.vs_solver_better": {"en": "Checked: better than the machine's choice by {px} px per person matched across cameras", "es": "Comprobado: mejor que la elección de la máquina por {px} px por persona emparejada entre cámaras"},
+  "alignment.flag.manual": {"en": "set by hand", "es": "fijado a mano"},
+  "alignment.timeline_legend": {"en": "Timeline: green solved, orange carried, red unresolved, blue set by hand; dashed grey line a checked file change or dropout, red line an unchecked file change.", "es": "Línea de tiempo: verde resuelto, naranja heredado, rojo sin resolver, azul fijado a mano; línea gris discontinua un cambio de archivo comprobado o un corte, línea roja un cambio de archivo sin comprobar."}
 }

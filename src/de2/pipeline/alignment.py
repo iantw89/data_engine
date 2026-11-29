@@ -11,19 +11,18 @@ carried / unresolved and the objective's curve around it (``lags`` / ``profile``
 (``alignment.json`` = ``Alignment.to_dict()``, ``sync_table.npz`` in the engines' format, ``timeline.npz``,
 ``settings.json``, ``library.json``, ``run.json``) and ``status.json`` (this module).
 
-What a person looks at are STRETCHES (``stretches``): the library's runs of equal offset per camera, where a camera
-whose true offset sits near a half frame alternates between two neighbouring integers window by window - such runs
-are ONE stretch "between o and o+1" with its sub-frame position. A stretch is FLAGGED (the gate: the solver's own
-evidence, no second verifier) when it holds unresolved windows, carried windows over more than
-``config.ALIGN_CARRY_MAX_S`` in a row, a weak objective (median ``depth`` of its solved windows below
-``config.ALIGN_WEAK_DEPTH_PX``, or fewer than ``config.ALIGN_MIN_SOLVED_SHARE`` of its windows solved), or when it
-begins with a step that is not at a file join or dropout. Each stretch's state is ``proposed | confirmed | rejected``
+What a person looks at are the library's STRETCHES (``Alignment.stretches``, written by the worker as
+``stretches.json``): runs of equal offset per camera, a camera alternating between two neighbouring integers near a
+half frame being ONE stretch "between o and o+1" with its sub-frame position, each with the library's flags
+(``unresolved``, ``manual``, ``long_carried``, ``weak``, ``step_not_at_break``). A flagged stretch fails the GATE
+(the solver's own evidence; no second verifier). Each stretch's state is ``proposed | confirmed | rejected``
 with the statement that set it; the generation is confirmed when every stretch is. One "confirm the whole
 generation" confirms every unflagged stretch; a flagged one is confirmed (or corrected) on its own.
 
-A correction (``correct``) sets a stretch's windows to one offset (``Alignment.with_offset``), re-checked by the
-library's ``check_alignment`` (the same objective, no search), and is stored as a NEW generation; unchanged stretches
-carry their confirmations over. Statements (``statements.jsonl``, append-only): confirm, reject, correct,
+A correction (``correct``) sets a stretch's windows to one offset (``Alignment.with_offset``), checked by the
+library's ``check_correction`` against the solver's own alignment (only the changed entries are re-evaluated; they
+become ``manual`` with ``vs_solver``), and is stored as a NEW generation; unchanged stretches carry their
+confirmations over. Statements (``statements.jsonl``, append-only): confirm, reject, correct,
 auto_confirm (only with ``config.ALIGN_AUTO_CONFIRM``), each with who, when, the generation, the stretch and what was
 shown. Only a fully confirmed generation of the current inputs feeds later stages (``confirmed``); ``activate`` puts
 its sync table where the old workers read it and names it in source.json.
@@ -42,7 +41,7 @@ from .. import config
 from .core import WORKERS, Pipeline, child_env, digest, file_sha256, now, read_json, run_process, write_json
 
 ROOT = "alignment"
-SOLVED, CARRIED, UNRESOLVED = "solved", "carried", "unresolved"
+SOLVED, CARRIED, UNRESOLVED, MANUAL = "solved", "carried", "unresolved", "manual"
 
 
 class AlignmentError(ValueError):
@@ -147,111 +146,25 @@ def statements(p: Pipeline) -> list[dict]:
 
 
 # --------------------------------------------------------------------------- stretches (what a person looks at)
-def _breaks_at(d: dict, camera: str) -> list[float]:
-    """Common times at which the camera's clock breaks (camera time - the offset in force; approximately)."""
-    return [float(b[0]) for b in (d.get("breaks") or {}).get(camera, [])]
-
-
-def stretches(d: dict) -> list[dict]:
-    """Per camera the stretches of an ``Alignment.to_dict()`` (see the module docstring), in time order, each with
-    its key ``<camera>:<first window>-<last window>``, offsets, kind (constant / alternating / unresolved), window
-    counts per status, sub-frame position, depth, carried run, the step it begins with and whether that step is at a
-    break, and its flags."""
-    rate = float(d["settings"]["rate_hz"])
-    # slivers: the library starts a window at every camera's clock break, so breaks of several cameras a fraction of a
-    # second apart make windows too short to hold evidence; they are left out of the stretches (not of the alignment)
-    windows = [w for w in d["windows"] if w["span"][1] - w["span"][0] >= config.ALIGN_SLIVER_S]
+def stretches(d: Path) -> list[dict]:
+    """The library's stretches of generation folder ``d`` (``Alignment.stretches``, written by the worker as
+    ``stretches.json``), each with its key ``<camera>:<first window>-<last window>`` and, for a hand correction,
+    ``vs_solver`` (median over its manual windows of the library's objective there minus at the solver's offset;
+    negative = better than the machine). Presentation only: offsets, label and flags are the library's."""
+    d = Path(d)
+    raw = read_json(d / "stretches.json") or {}
+    a = read_json(d / "alignment.json") or {"windows": []}
     out = []
-    for c in d["cameras"]:
-        runs = []
-        for w in windows:
-            cw = w["cameras"].get(c) or {"offset": None, "status": UNRESOLVED}
-            if runs and runs[-1]["offset"] == cw["offset"]:
-                runs[-1]["windows"].append(w)
-            else:
-                runs.append({"offset": cw["offset"], "windows": [w]})
-        brk = _breaks_at(d, c)
-        # a kept window begins "at a break" when one of the camera's clock breaks falls between the end of the kept
-        # window before it and its own start (the slivers between them included), within ALIGN_BREAK_TOLERANCE_S
-        starts_at_break, prev_end = {}, None
-        for w in windows:
-            off = (w["cameras"].get(c) or {}).get("offset") or 0
-            lo = (prev_end if prev_end is not None else w["span"][0]) - config.ALIGN_BREAK_TOLERANCE_S
-            hi = w["span"][0] + config.ALIGN_BREAK_TOLERANCE_S
-            starts_at_break[w["index"]] = any(lo <= b - off / rate <= hi for b in brk)
-            prev_end = w["span"][1]
-
-        def at_break(index) -> bool:
-            return bool(starts_at_break.get(index))
-
-        groups: list[list[dict]] = []
-        for r in runs:  # alternating neighbours (two consecutive integers, no break between) form one group
-            g = groups[-1] if groups else None
-            if (g is not None and r["offset"] is not None and all(x["offset"] is not None for x in g)
-                    and max(x["offset"] for x in g + [r]) - min(x["offset"] for x in g + [r]) <= 1
-                    and not at_break(r["windows"][0]["index"])):
-                g.append(r)
-            else:
-                groups.append([r])
-        merged: list[list[dict]] = []
-        for g in groups:  # a single step (two runs) is a step, not an alternation
-            if len(g) >= 3:
-                merged.append(g)
-            else:
-                merged += [[r] for r in g]
-        previous = None
-        for g in merged:
-            ws = [w for r in g for w in r["windows"]]
-            cws = [w["cameras"].get(c) or {"offset": None, "status": UNRESOLVED} for w in ws]
-            counts = {s: sum(1 for x in cws if x["status"] == s) for s in (SOLVED, CARRIED, UNRESOLVED)}
-            offsets = sorted({x["offset"] for x in cws if x["offset"] is not None})
-            solved = [x for x in cws if x["status"] == SOLVED]
-            depths = [x["depth"] for x in solved if x.get("depth") is not None]
-            positions = [x["position"] if x.get("position") is not None else
-                         (x["offset"] + (x.get("subframe") or 0.)) for x in solved if x["offset"] is not None]
-            carried_s, run_s = 0., 0.
-            for w, x in zip(ws, cws):
-                if x["status"] == CARRIED:
-                    run_s += w["span"][1] - w["span"][0]
-                    carried_s = max(carried_s, run_s)
-                else:
-                    run_s = 0.
-            kind = "unresolved" if not offsets else ("alternating" if len(offsets) == 2 and len(g) >= 3 else "constant")
-            start, end = ws[0]["span"][0], ws[-1]["span"][1]
-            step = None
-            if previous is not None and previous["offsets"] and offsets:
-                step = (min(offsets) - min(previous["offsets"])) if kind == previous["kind"] == "constant" else \
-                    round((float(np.median(positions)) if positions else offsets[0]) -
-                          (previous["position"] if previous["position"] is not None else previous["offsets"][0]), 2)
-            step_at_break = at_break(ws[0]["index"])
-            flags = []
-            if counts[UNRESOLVED]:
-                flags.append("unresolved")
-            if carried_s > config.ALIGN_CARRY_MAX_S:
-                flags.append("long_carried")
-            if (depths and float(np.median(depths)) < config.ALIGN_WEAK_DEPTH_PX) or \
-                    (len(cws) and counts[SOLVED] / len(cws) < config.ALIGN_MIN_SOLVED_SHARE and counts[UNRESOLVED] == 0):
-                flags.append("weak")
-            if step is not None and abs(step) >= 1 and not step_at_break:
-                flags.append("step_not_at_break")
-            item = {"key": f"{c}:{ws[0]['index']}-{ws[-1]['index']}", "camera": c, "first_window": ws[0]["index"],
-                    "last_window": ws[-1]["index"], "start": round(start, 2), "end": round(end, 2),
-                    "windows": len(ws), "offsets": offsets, "kind": kind, "counts": counts,
-                    "position": round(float(np.median(positions)), 2) if positions else None,
-                    "depth": round(float(np.median(depths)), 2) if depths else None,
-                    "min_depth": round(float(min(depths)), 2) if depths else None,
-                    "mass": round(float(np.sum([x.get("mass") or 0. for x in cws])), 1),
-                    "carried_s": round(carried_s, 1), "step": step, "step_at_break": step_at_break,
-                    "flags": flags}
-            out.append(item)
-            previous = item
+    for c, items in raw.items():
+        for s in items:
+            manual = [w["cameras"][c].get("vs_solver") for w in a["windows"]
+                      if s["first_window"] <= w["index"] <= s["last_window"] and c in w["cameras"]
+                      and w["cameras"][c].get("status") == MANUAL and w["cameras"][c].get("vs_solver") is not None]
+            out.append({**s, "key": f"{c}:{s['first_window']}-{s['last_window']}", "camera": c,
+                        "kind": "unresolved" if not s["offsets"] else ("alternating" if len(s["offsets"]) == 2
+                                                                       else "constant"),
+                        "vs_solver": round(float(np.median(manual)), 3) if manual else None})
     return out
-
-
-def gate(d: dict) -> dict:
-    """{key: {passes, flags}} for every stretch: the solver's own evidence is the gate."""
-    return {s["key"]: {"passes": not s["flags"], "flags": s["flags"]} for s in stretches(d)}
-
 
 # --------------------------------------------------------------------------- the library (a worker process)
 def _worker(p: Pipeline, mode: str, out: Path, **kw) -> None:
@@ -297,7 +210,7 @@ def _make_status(p: Pipeline, n: int, made_by: str, parent: int | None, carried:
                  note: dict | None = None) -> dict:
     d = gen_dir(p, n)
     a = read_json(d / "alignment.json")
-    items = stretches(a)
+    items = stretches(d)
     st = {}
     for s in items:
         held = (carried or {}).get(_signature(s))
@@ -306,11 +219,10 @@ def _make_status(p: Pipeline, n: int, made_by: str, parent: int | None, carried:
     for c in a["cameras"]:
         statuses = [w["cameras"].get(c, {}).get("status", UNRESOLVED) for w in a["windows"]]
         k = max(len(statuses), 1)
-        summary[c] = {x: round(statuses.count(x) / k, 3) for x in (SOLVED, CARRIED, UNRESOLVED)}
+        summary[c] = {x: round(statuses.count(x) / k, 3) for x in (SOLVED, CARRIED, UNRESOLVED, MANUAL)}
     status = {"gen": n, "made_by": made_by, "parent": parent, "created": now(), "inputs_key": inputs_key(p),
               "inputs": inputs_of(p), "gate": {s["key"]: {"passes": not s["flags"], "flags": s["flags"]} for s in items},
-              "gate_settings": {"carry_max_s": config.ALIGN_CARRY_MAX_S, "weak_depth_px": config.ALIGN_WEAK_DEPTH_PX,
-                                "min_solved_share": config.ALIGN_MIN_SOLVED_SHARE},
+              "gate_settings": {"flags": "data_management.alignment.Alignment.stretches"},
               "stretches": st, "windows": len(a["windows"]), "summary": summary, "state": "proposed",
               "sync_table_sha256": file_sha256(d / "sync_table.npz"), "library": read_json(d / "library.json"),
               "note": note}
@@ -338,7 +250,7 @@ def _usable(p: Pipeline, n: int) -> dict:
 
 
 def _stretch(p: Pipeline, n: int, key: str) -> dict:
-    for s in stretches(alignment_dict(p, n)):
+    for s in stretches(gen_dir(p, n)):
         if s["key"] == key:
             return s
     raise AlignmentError("alignment.unknown_stretch", stretch=str(key)[:80])
@@ -383,7 +295,7 @@ def reject(p: Pipeline, n: int, key: str, by: str, reason: str = "", shown: dict
 
 
 def correct(p: Pipeline, n: int, key: str, offset: int | None, by: str, shown: dict | None = None) -> dict:
-    """One offset over a stretch's windows (``with_offset``), re-checked by ``check_alignment``, stored as a new
+    """One offset over a stretch's windows (``with_offset``), checked by ``check_correction``, stored as a new
     generation (the parent becomes ``superseded``). Takes about one check of the recording."""
     with _lock:
         status = _usable(p, n)
@@ -391,7 +303,11 @@ def correct(p: Pipeline, n: int, key: str, offset: int | None, by: str, shown: d
         m, tmp = _new_dir(p)
         tmp.mkdir(parents=True)
     note = f"set to {'unresolved' if offset is None else str(int(offset)) + ' frames'} by {by} in generation {n}"
-    _worker(p, "correct", tmp, alignment=gen_dir(p, n) / "alignment.json", camera=s["camera"],
+    root_gen = n
+    while (generation(p, root_gen).get("parent")) is not None:
+        root_gen = generation(p, root_gen)["parent"]
+    _worker(p, "correct", tmp, alignment=gen_dir(p, n) / "alignment.json",
+            solved=gen_dir(p, root_gen) / "alignment.json", camera=s["camera"],
             first=s["first_window"], last=s["last_window"], offset="none" if offset is None else int(offset),
             note=note)
     with _lock:
@@ -400,7 +316,7 @@ def correct(p: Pipeline, n: int, key: str, offset: int | None, by: str, shown: d
         row = _statement(p, by=by, action="correct", gen=int(n), stretch=key,
                          offset_frames=None if offset is None else int(offset), was=s["offsets"], new_gen=m,
                          shown=_shown(status, key, shown))
-        parent = {_signature(x): x["key"] for x in stretches(alignment_dict(p, n))}
+        parent = {_signature(x): x["key"] for x in stretches(gen_dir(p, n))}
         carried = {}
         for sig, k in parent.items():
             v = status["stretches"].get(k) or {}
@@ -491,14 +407,14 @@ def view(p: Pipeline, n: int | None = None) -> dict:
         return {"generations": [_brief(g) for g in gens], "generation": None}
     a = alignment_dict(p, status["gen"])
     rate = float(a["settings"]["rate_hz"])
-    items = stretches(a)
+    items = stretches(gen_dir(p, status["gen"]))
     cams = []
     for c in a["cameras"]:
         ws = []
         for w in a["windows"]:
             cw = w["cameras"].get(c) or {}
             ws.append([round(w["span"][0], 1), round(w["span"][1], 1), cw.get("offset"),
-                       {SOLVED: 0, CARRIED: 1}.get(cw.get("status"), 2),
+                       {SOLVED: 0, CARRIED: 1, UNRESOLVED: 2, MANUAL: 3}.get(cw.get("status"), 2),
                        cw.get("position"), cw.get("depth")])
         mine = []
         for s in items:
@@ -509,6 +425,12 @@ def view(p: Pipeline, n: int | None = None) -> dict:
         cams.append({"camera": c, "windows": ws, "breaks": [[round(b[0], 1), bool(b[1]), b[2]]
                                                             for b in (a.get("breaks") or {}).get(c, [])],
                      "summary": status["summary"].get(c), "stretches": mine})
+    for cam in cams:  # the step each stretch begins with (presentation: where to look first)
+        prev = None
+        for s in cam["stretches"]:
+            here = s["position"] if s["position"] is not None else (float(np.mean(s["offsets"])) if s["offsets"] else None)
+            s["step"] = None if prev is None or here is None else round(here - prev, 2)
+            prev = here if here is not None else prev
     attention = sorted([s for cam in cams for s in cam["stretches"] if s["flags"]],
                        key=lambda s: (-len(s["flags"]), "unresolved" not in s["flags"], -abs(s["step"] or 0)))
     # not flagged, but worth the visual check: the largest steps (e.g. after a file join)
