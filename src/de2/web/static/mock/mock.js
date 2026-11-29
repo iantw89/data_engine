@@ -12,6 +12,7 @@ import { IMAGE_SIZES, imageSize, setImageSize } from '../crop.js';
 import { clock, count, ctx, fill, get, h, kbd, loadCatalogue, nameOf, setContext, span, toast, typing } from '../tools/kit.js';
 import { imageCell } from '../tools/detection.js';
 import { host, viewerWithBar } from '../tools/someone.js';
+import { neighboursPage, noData } from './neighbours.js';
 
 const params = new URLSearchParams(location.search);
 const recording = params.get('r') || 'golden_20250505071549_20250505080000@refix';
@@ -41,6 +42,8 @@ async function boot() {
   const [people] = await Promise.all([get('/people?limit=1&min_clear=1000000000', { quiet: true }).catch(() => null), loadCatalogue()]);
   setContext({ hz: (people && people.timeline && people.timeline.hz) || 10, seconds: (people && people.timeline && people.timeline.seconds) || 600 });
   data = await (await fetch(`/static/mock/data/${recording.replace('@', '_at_')}.json`)).json();
+  // part C (neighbours check): computed for golden only (the owner's hand-marked runs are there)
+  data.c = await fetch(`/static/mock/data/${recording.replace('@', '_at_')}.c.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   draw();
 }
 
@@ -60,8 +63,10 @@ function draw() {
   header();
   const a = params.get('a');
   const b = params.get('b');
+  const cc = params.get('c');
   if (a) purityPage(data.purity.find((p) => String(p.identity) === a));
   else if (b) lookalikePage(data.lookalike.find((x) => x.case === b));
+  else if (cc) { const c = data.c && data.c.cases.find((x) => x.case === cc); if (c) neighboursPage(main, c, link, keys); else noData(main); }
   else indexPage();
 }
 const link = (q) => `/static/mock/index.html?r=${encodeURIComponent(recording)}&${q}`;
@@ -79,7 +84,12 @@ function indexPage() {
     h('h2', {}, t('mock.part_b')),
     h('div', { class: 'mock-cases' }, data.lookalike.map((x) => h('div', { class: 'mock-case' },
       h('a', { href: link(`b=${x.case}`) }, t(`mock.case.${x.case}`)), ' ',
-      h('span', { class: 'muted small-text' }, `${nameOf({ identity: x.identity })} · ${x.flagged.camera} · ${count('tracklets', x.pre.length)} + ${x.list_total}`))))));
+      h('span', { class: 'muted small-text' }, `${nameOf({ identity: x.identity })} · ${x.flagged.camera} · ${count('tracklets', x.pre.length)} + ${x.list_total}`)))),
+    h('h2', {}, t('mock.part_c')),
+    data.c ? h('div', { class: 'mock-cases' }, data.c.cases.map((x) => h('div', { class: 'mock-case' },
+      h('a', { href: link(`c=${x.case}`) }, t(`mock.c_case.${x.case}`)), ' ',
+      h('span', { class: 'muted small-text' }, `${t(`mock.c_verdict.${x.verdict}`)} · ${x.camera} · ${count('dets', x.dets.length)}`))))
+      : h('p', { class: 'muted' }, t('mock.c_nodata'))));
 }
 
 // a person's data as the server has it NOW, and which of the mock's tracklets are still in it

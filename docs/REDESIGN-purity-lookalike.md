@@ -1,4 +1,4 @@
-# 12.7 Purity prompts and look-alike suggestions (proposal for approval - not built)
+# 12.7 Purity prompts, look-alike suggestions and the neighbours check (proposal for approval - not built)
 
 Status: PROPOSAL, 2026-11-28. When the owner approves it, this becomes section 12.7 of docs/REDESIGN.md. Nothing below
 is built. A clickable mock-up on real data (nothing is saved) is at `/static/mock/index.html?r=<recording>`.
@@ -301,6 +301,189 @@ The look-alike scores are not stored.
 
 ---------------------------------------------------------------------------------------------------------------------
 
+## C. The neighbours check after an image verdict
+
+When a person gives ONE image a detection verdict - "Two people in one pose" (`mixed`), "Not a person"
+(`not_object`) or "Unusable" (`unusable`; the owner's "unclear") - the tool opens that image's tracklet as a strip
+around it and pre-selects the neighbours that look the same way, so they are not marked one by one. The person
+confirms, trims or extends; one confirm = one answer, one undo.
+
+### C.1 The rule, per verdict (golden @refix, read-only; `measure/neighbours.py`, `neigh_cases.py`)
+
+* **The owner's own case** (statements 613-635, 2026-11-29, Person 17, tracklet 391, camera golden-0): 23 images
+  marked "mixed" one at a time, in runs of 16 (t 3150-3165) and 6 (t 3373-3378), plus one single at t 3077.
+* **"Two people in one pose" - the earlier study's rule does not reproduce his runs.** That rule pre-selects
+  neighbours within ±3 s whose box overlaps the SAME tracked partner at IoU >= 0.4.
+  * In both runs the overlapping box is an UNTRACKED detection (tracklet -1). The tracked neighbours overlap at
+    only 0.13-0.25. The rule selects 0 images in either run.
+  * The overlap itself is no signal here: an untracked box overlaps at IoU 0.40-0.49 throughout 3088-3400. Over
+    t 3100-3400 it holds for 20 of the 22 marked images and 216 of the 234 unmarked ones.
+  * What does change is the box: from t 3139 the box is about 290 px tall (it covers both people), before that
+    about 155 px.
+* **Proposed rule for "mixed" (built into the mock):**
+  * The contiguous run around the seed image, within ±3 s.
+  * Each image in the run overlaps another detection at IoU >= 0.3, and keeps the seed's box height within 15 %.
+  * Measured against his runs:
+
+    | run | marked by hand | rule's range | his images inside | images the rule adds |
+    |---|---|---|---|---|
+    | 1 | 16 (t 3150-3165) | 45 (t 3139-3183) | 16 / 16 | 29 |
+    | 2 | 6 (t 3373-3378) | 14 (t 3365-3378) | 6 / 6 | 8 |
+
+  * By eye, the 29 extra images in run 1 look like his 16 (`measure/sheet_run1.png`): he may simply have stopped.
+    Precision is unknown, because nothing labels the unmarked neighbours.
+  * The rule's numbers are ASSUMED, not tuned: ±3 s, IoU 0.3, height ±15 %.
+* **"Not a person": a still object.** The signal is a box that barely moves and few confident joints, over the
+  whole tracklet:
+  * median step of the box centre <= 0.01 × box height;
+  * height variation <= 5 %;
+  * median confident joints <= 13.
+  * Measured on golden's 893 person tracklets (in a person of >= 2 tracklets, >= 20 images):
+    * "still" alone flags 8.3 %; with the joints condition, 3.1 % (2.5 % at <= 12 joints, 3.4 % at <= 14).
+    * These are real people sitting or standing still: the receptionist at a desk (tracklets 4061 and 4596, 2,288
+      and 1,381 images), a woman on a machine, a man seated with a ball.
+  * Recall cannot be measured on golden. People's "not a person" answers there are on 108 tracklets of 1-4
+    images, too short to score.
+  * Among the 25 longest tracklets the rule flags, by eye the true objects are an air bike (4791, 171 images,
+    inside Person 5), rings with a pole (3507) and a pole (2367). The longest flagged ones are people.
+  * **Unit: the WHOLE tracklet,** said as the existing tracklet-level "Not a person". A still object is still for
+    its whole tracklet. A stretch is offered only when the tracklet is NOT still overall.
+* **"Unusable": the image's own cause.** The signal is a contiguous run of images under half the tracklet's
+  median box height, or with <= 5 confident joints, inside an otherwise fine tracklet.
+  * The mock's case: tracklet 1332, a 48-image stretch of a man bent over a barbell (head and back visible).
+    That one is debatable by eye: an honest example of what the signal finds.
+  * **Unit: a stretch, never the whole tracklet by default.**
+* **No signal:** nothing is pre-selected, and the line says plainly "No neighbouring images look the same way -
+  only this image."
+* **Caps:**
+  * at most ±3 s for a mixed or unusable stretch;
+  * at most `EDIT_MAX_TARGETS` (500) images per answer;
+  * the whole tracklet goes through the tracklet-level action;
+  * a whole-tracklet "Not a person" over 300 images is OFFERED, not pre-selected (decision C3).
+
+### C.2 What the person sees (mock `&c=mixed1|mixed2|object|unusable|nosignal|long`)
+
+* **The strip:** the split view's strip at the detection level: 12 images spread over a window, "🔍 N between"
+  to look closer, Zoom out, the whole tracklet.
+* **The range** is highlighted, with a handle at each end:
+  * drag a handle onto an image;
+  * Shift+click an image to move the nearer end there;
+  * keys `[` `]` move the ends outward, `{` `}` inward.
+* **Single images:** untick one inside the range, or tick one outside to add it.
+* **Around the strip:**
+  * one reason line in plain words;
+  * the count and the time span;
+  * "Only this image" (1), "The suggested stretch" (2), "The whole tracklet (N images)" (3);
+  * the REAL preview line;
+  * one confirm (Enter);
+  * Esc returns to only this image.
+* **For the owner's runs,** his hand marks are shown on the strip, with the line "You marked 16 by hand …;
+  selected now 45; 16 of yours are inside, 29 more".
+
+### C.3 What the answer records
+
+* **A stretch or a set of images:** ONE answer with detection verdicts, the same action as today
+  (`level: detection`, `action: mixed|not_object|unusable`, targets = the selected images). Each is a verdict on
+  that detection. The latest verdict per detection wins (12.1).
+* **The whole tracklet for "Not a person":** the existing tracklet-level `not_person` (State action
+  `tracklet_not_object`), with `seen` = the strip's shown images. It is not 2,000 detection verdicts.
+* **The whole tracklet for "mixed" / "unusable":** detection verdicts on every image, capped at 500 per answer.
+  Above the cap, the person is told to split the tracklet first (cut + verdicts on the part); there is no
+  tracklet-level mixed or unusable.
+* **A stretch that is really a different object** (a person who becomes a poster when the tracker jumps) is a cut
+  and a part paint: the split view's existing "Not a person" paint. The neighbours check never cuts on its own.
+* **"Seen":** detection verdicts need no `seen` (the targets are the detections). The tracklet-level action keeps
+  its `seen` rule (12.1).
+
+### C.4 Interaction with existing rules
+
+* **Undo:** one answer, one undo; all its verdicts come back.
+* **Later answer wins:** a later "Fine" on one image of the stretch takes back only that image's verdict. A later
+  stretch over the same images re-states them; the preview says "already so" for those.
+* **Preview:** unchanged (a detection-level preview with the count). The tracklet-level preview names the person
+  the detections leave.
+* **Membership statements:** images with an OUT verdict (`not_object`, `mixed`, `unusable`) never count as `seen`
+  (the existing rule in edits.parse, `flagged`). A "same" answer after a stretch was marked cannot lean on those
+  images.
+* **People losing detections:** OUT verdicts take images out of their person. The preview states how many
+  ("2,288 detections leave their person").
+* **A tracklet that becomes entirely flagged:** it then belongs to no person. If it was the person's only link
+  between two tracks, that person may split. The preview of the answer shows the split, as any edit does (12.2).
+* **Machine never feedback:** the suggested range is not stored. Only the verdicts the person confirmed are
+  evidence.
+
+### C.5 Failure modes and limits
+
+* **A careless confirm of a long pre-selected range:**
+  * the ±3 s cap for stretches;
+  * the count and time span always shown;
+  * the range ends shown with their images;
+  * whole-tracklet "Not a person" above 300 images only offered;
+  * one undo.
+* **A real person standing still mistaken for an object** (the mock's long case, the receptionist): the joints
+  condition removes most (8.3 % to 3.1 %) but not all. That is why the whole tracklet is not pre-selected above
+  300 images, and why the reason line says what the signal is.
+* **A mixed stretch where the person's own pose is fine for half of it:** the height rule stops the range where
+  the box changes. Within the range, the person unticks or moves an end. The strip shows the images, not a score.
+* **Short tracklets:** under 5 images there is no tracklet signal; only the stretch rule applies.
+
+### C.6 Files and tests
+
+* `de2/looks.py`:
+  * `neighbours(st, det, verdict)` -> {suggest: lo/hi or whole, reason, values, window};
+  * box and joint reads through `DetStore`;
+  * overlap through `frame_boxes`.
+  * About 120 lines.
+* `web/api_edit.py`: `GET edit/neighbours?det=&verdict=` (labeler-visible, no scores). About 20 lines.
+* `web/static/tools/`:
+  * a range strip (`rangeStrip`) built from the split view's strip;
+  * `detection.js` opens it after a verdict when the server suggests more than the image.
+  * About 220 lines.
+* `config.py`: `NEIGH_WINDOW_S = 3`, `NEIGH_MIXED_IOU = 0.3`, `NEIGH_HEIGHT_TOL = 0.15`, `NEIGH_STILL_STEP = 0.01`,
+  `NEIGH_STILL_HVAR = 0.05`, `NEIGH_STILL_JOINTS = 13`, `NEIGH_SMALL_SHARE = 0.5`, `NEIGH_FEW_JOINTS = 5`,
+  `NEIGH_WHOLE_OFFER_ONLY = 300`.
+* **Tests:**
+  * synthetic tracklets for each verdict (overlap run, still box, small stretch, no signal);
+  * caps;
+  * one answer with N verdicts and one undo;
+  * tracklet-level for the whole tracklet;
+  * HTTP route and role scoping.
+  * About 180 lines.
+
+### C.7 How we will know it helps
+
+* Marks saved per answer: images per neighbours answer versus 1 today.
+* Over-suggestion rate: ranges the person shrinks, or images they untick, per answer.
+* Images "Fine"d again later inside a confirmed stretch.
+
+---------------------------------------------------------------------------------------------------------------------
+
+## A, B and C are one idea, and one component
+
+All three take ONE human flag and generalise it with a machine suggestion that the person confirms:
+
+* A: this person's pictures fall into two groups;
+* B: these other tracklets look like the flagged one;
+* C: these neighbouring images look like the flagged image.
+
+They share one tool component, a **suggested selection**:
+
+* a pre-ticked set;
+* a listed-unticked set;
+* a plain reason line;
+* caps (at most half of the person for B, ±3 s / 500 for C, the threshold and minority share for A);
+* a count;
+* "only this" / "all of it" alternatives;
+* the ordinary preview line;
+* one confirm = one answer with one undo.
+
+The component is given the objects (tracklets or detections), the server's suggestion and the action to take. The
+tracklet tool (B, and A's "No") and the detection strip (C) only lay it out. The server side shares one shape:
+`looks.purity` / `looks.lookalikes` / `looks.neighbours` each return `{pre, listed, reason, values, caps}`. One
+test suite covers the component: the caps, never more than allowed pre-ticked, one answer.
+
+---------------------------------------------------------------------------------------------------------------------
+
 ## What the measurements cannot tell
 
 * **Golden is small:** 17 people over ten minutes. Only 14 % of detections carry a reference label, and the
@@ -314,6 +497,13 @@ The look-alike scores are not stored.
   B.7).
 
 ## Size and order of work
+
+C adds about 540 lines (server ~140, page ~220, tests ~180). It reuses the split view's strip and the preview, and
+it changes `detection.js`, which another builder is editing now. For one builder that is about half a day plus
+verification; with the shared "suggested selection" component, A + B + C together come to about 1.5 working days.
+Order: C and B first (both save marks immediately), then A.
+
+### Earlier estimate for A and B alone
 
 * **The pieces:** two server helpers in `looks.py`, one prompt kind with a hold rule in `questions.py`, one route,
   two page parts, about 27 i18n keys, about 350 lines of tests, and browser verification in two languages and two

@@ -37,3 +37,14 @@
 .la-band summary { cursor: pointer; }
 .la-novec { border-left: 4px solid var(--warn); padding: .3rem .6rem; margin: .3rem 0; }
 .la-panel de-crop { --h: 84px; }  /* the suggestions are a list: small images */
+/* part C: the neighbours strip (the split view's strip, at the detection level) */
+.c-dock { border: 2px solid var(--accent); border-radius: var(--radius); padding: .5rem .7rem; background: var(--panel); }
+.c-strip .strip-cell.c-in { outline: 3px solid #c2410c; outline-offset: 1px; border-radius: var(--radius); background: rgba(194, 65, 12, .08); }
+.c-strip .strip-cell.c-seed { outline-color: var(--focus); }
+.c-strip .strip-cell.c-owner .img-cell { box-shadow: 0 -4px 0 0 #f59e0b inset; }
+.c-strip .c-handles { min-height: 1.5rem; display: flex; gap: .2rem; }
+.c-strip .c-handle { cursor: grab; }
+.c-strip .strip-gap.c-gap-in .zoom { border-color: #c2410c; }
+.c-strip .c-gap-count { color: #c2410c; font-weight: 600; }
+.c-strip de-crop { --h: 120px; }
+.c-acts { display: flex; gap: .4rem; flex-wrap: wrap; margin: .3rem 0; }
