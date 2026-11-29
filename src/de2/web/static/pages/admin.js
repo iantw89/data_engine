@@ -2,7 +2,7 @@
 // Reconcile (sections 1 and 11; de2/reconcile.py). One page; the section is ?section=pipeline|alignment|calibration|
 // reconcile. The pipeline sections work on a recording that is still being prepared (no State, invisible to labelers).
 // Pipeline API: GET /api/r/{dataset}/admin/pipeline, POST .../pipeline/continue, GET .../alignment[?gen=],
-//      GET .../alignment/check?gen=&camera=&segment=&center=, POST .../alignment/confirm|reject|correct,
+//      GET .../alignment/check?gen=&stretch=&center=, POST .../alignment/confirm|reject|correct,
 //      GET .../alignment/job, GET .../calibration, POST .../calibration/confirm, GET .../change, POST .../change/apply
 // Reconcile API:
 // API: GET  /api/r/{dataset}/admin/reconcile -> {locked, job: {status, progress, stale, plan, result, error}, last}
@@ -316,41 +316,55 @@ async function renderCalibration(root, context) {
 }
 
 // --------------------------------------------------------------------------- alignment
-function seconds(s) { return s === null || s === undefined ? '–' : `${(+s).toFixed(2)} s`; }
+// One calm page for a windowed alignment (data_management.alignment): per camera a small timeline of the offset (a
+// step plot; file joins and dropouts marked; coloured by status), then the STRETCHES a person acts on (runs of equal
+// offset; a camera alternating between two neighbouring integers near a half frame is one stretch). Flagged stretches
+// come first; one button confirms the whole generation when nothing is flagged.
 function minutes(s) { const v = Math.max(0, s); return `${Math.floor(v / 60)}:${String(Math.floor(v % 60)).padStart(2, '0')}`; }
+const STATUS_COLOR = ['#16a34a', '#d97706', '#dc2626']; // solved, carried, unresolved
 
-// The cost-versus-shift curve of one 5-minute block, as a small plot (lowest point = the best shift).
-function curvePlot(block) {
-  const width = 96;
-  const height = 40;
-  const canvas = h('canvas', { width: String(width), height: String(height), role: 'img',
-    'aria-label': t('alignment.curve_label', { from: minutes(block.t[0]), residual: block.subframe ?? '–' }) });
+// The offset of one camera over the recording: x = common time, y = offset (frames); joins / dropouts marked.
+function offsetTimeline(cam, span, label) {
+  const width = 880;
+  const height = 74;
+  const canvas = h('canvas', { width: String(width), height: String(height), role: 'img', 'aria-label': label });
   const g = canvas.getContext('2d');
-  const lags = block.lags || [];
-  const curve = block.curve || [];
-  if (curve.length >= 2) {
-    const lo = Math.min(...curve);
-    const hi = Math.max(...curve);
-    const x = (i) => 4 + ((lags[i] - lags[0]) / Math.max(1, lags[lags.length - 1] - lags[0])) * (width - 8);
-    const y = (v) => height - 4 - ((v - lo) / Math.max(1e-9, hi - lo)) * (height - 10);
-    g.strokeStyle = '#94a3b8';
-    g.beginPath();
-    g.moveTo(x(lags.indexOf(0)), 2);
-    g.lineTo(x(lags.indexOf(0)), height);
-    g.stroke();
-    g.strokeStyle = '#2563eb';
-    g.lineWidth = 1.5;
-    g.beginPath();
-    curve.forEach((v, i) => (i ? g.lineTo(x(i), y(v)) : g.moveTo(x(i), y(v))));
-    g.stroke();
-    const best = curve.indexOf(lo);
-    g.fillStyle = Math.abs(block.subframe ?? 0) > 0.5 ? '#dc2626' : '#16a34a';
-    g.beginPath();
-    g.arc(x(best), y(lo), 3, 0, 2 * Math.PI);
-    g.fill();
+  const values = cam.windows.map((w) => w[2]).filter((v) => v !== null && v !== undefined);
+  if (!values.length) return canvas;
+  const lo = Math.min(...values) - 1;
+  const hi = Math.max(...values) + 1;
+  const x = (t) => 36 + ((t - span[0]) / Math.max(1, span[1] - span[0])) * (width - 44);
+  const y = (v) => height - 10 - ((v - lo) / Math.max(1, hi - lo)) * (height - 20);
+  g.font = '11px sans-serif';
+  g.fillStyle = '#94a3b8';
+  for (let v = lo + 1; v <= hi - 1; v += 1) {
+    g.fillText(String(v), 2, y(v) + 4);
+    g.strokeStyle = 'rgba(148,163,184,0.25)';
+    g.beginPath(); g.moveTo(34, y(v)); g.lineTo(width, y(v)); g.stroke();
   }
-  return h('figure', { class: 'crop-cell' }, canvas, h('figcaption', { class: 'muted small-text' },
-    t('alignment.block', { from: minutes(block.t[0]), residual: block.subframe ?? '–', n: block.n })));
+  for (const b of cam.breaks) { // b: [camera time, continuous, note]; drawn near its common time
+    g.strokeStyle = b[1] ? '#64748b' : '#dc2626';
+    g.setLineDash(b[1] ? [3, 3] : []);
+    g.beginPath(); g.moveTo(x(b[0]), 0); g.lineTo(x(b[0]), height); g.stroke();
+    g.setLineDash([]);
+  }
+  g.lineWidth = 3;
+  for (const w of cam.windows) {
+    if (w[2] === null || w[2] === undefined) {
+      g.fillStyle = 'rgba(220,38,38,0.25)';
+      g.fillRect(x(w[0]), 0, Math.max(1, x(w[1]) - x(w[0])), height);
+      continue;
+    }
+    g.strokeStyle = STATUS_COLOR[w[3]];
+    g.beginPath(); g.moveTo(x(w[0]), y(w[2])); g.lineTo(x(w[1]), y(w[2])); g.stroke();
+  }
+  return canvas;
+}
+
+function stretchText(s) {
+  if (s.kind === 'unresolved') return t('alignment.stretch.unresolved');
+  if (s.kind === 'alternating') return t('alignment.stretch.alternating', { a: s.offsets[0], b: s.offsets[1], position: s.position ?? '–' });
+  return t('alignment.stretch.constant', { offset: s.offsets[0] });
 }
 
 function drawPose(g, kp, color, scale, x0, y0, width = 2) {
@@ -391,46 +405,40 @@ function frameCanvas(context, camera, frame, size, win, draw, label, widthPx = 3
   return canvas;
 }
 
-function windowAround(box, size, curves) {
+function windowAround(box, size) {
   const w = box[2] - box[0];
   const hgt = box[3] - box[1];
   const side = Math.max(0.35 * w, 0.5 * (0.9 * hgt - w)); // the person large, a little room for the moving limbs
-  let x0 = box[0] - side;
-  let x1 = box[2] + side;
-  let y0 = box[1] - 0.12 * hgt;
-  let y1 = box[3] + 0.12 * hgt;
-  x0 = Math.max(0, x0); y0 = Math.max(0, y0); x1 = Math.min(size[0], x1); y1 = Math.min(size[1], y1);
-  return [x0, y0, x1, y1];
+  return [Math.max(0, box[0] - side), Math.max(0, box[1] - 0.12 * hgt), Math.min(size[0], box[2] + side), Math.min(size[1], box[3] + 0.12 * hgt)];
 }
 
 async function renderAlignment(root, context) {
   const path = (rest) => recordingPath(context.recording, `/admin/alignment${rest}`);
-  const view = { gen: null, open: null, center: {}, moment: {}, timer: null };
+  const view = { gen: null, open: undefined, center: {}, moment: {}, timer: null, note: '', shown: null };
   const stop = () => { if (view.timer) { clearTimeout(view.timer); view.timer = null; } };
   window.addEventListener('popstate', stop, { once: true });
+  const withNote = (shown) => ({ ...(shown || {}), ...(view.note ? { note: view.note } : {}) });
 
   async function act(rest, body) {
     await api(path(rest), { method: 'POST', body });
     await paint();
   }
 
-  async function checkPanel(data, cam, seg) {
-    const key = `${cam.camera}/${seg.segment}`;
+  async function checkPanel(data, s) {
+    const key = s.key;
     const center = view.center[key] ?? 0;
     const box = h('div', { class: 'statement' }, h('p', { class: 'muted' }, t('alignment.check_loading')));
-    const query = new URLSearchParams({ gen: String(data.generation.gen), camera: cam.camera, segment: String(seg.segment), center: String(center) });
+    const query = new URLSearchParams({ gen: String(data.generation.gen), stretch: key, center: String(center) });
     api(`${path('/check')}?${query}`).then((check) => {
       const parts = [h('h3', {}, t('alignment.check_title')), h('p', {}, t('alignment.check_how'))];
       const centers = [[0, t('alignment.center.proposed')]];
-      if (check.stored_shift !== null && check.stored_shift !== undefined && check.stored_shift !== 0) centers.push([check.stored_shift, t('alignment.center.stored', { shift: check.stored_shift })]);
+      if (check.stored_shift) centers.push([check.stored_shift, t('alignment.center.stored', { shift: check.stored_shift })]);
       const input = h('input', { type: 'number', class: 'narrow', step: '1', value: String(center), 'aria-label': t('alignment.center.label') });
       parts.push(h('div', { class: 'controls' },
         centers.map(([value, label]) => h('button', { type: 'button', class: value === center ? 'button small primary' : 'button small', onclick: () => { view.center[key] = value; paint(); } }, label)),
         h('label', { class: 'field inline' }, h('span', {}, t('alignment.center.label')), input),
         h('button', { type: 'button', class: 'button small', onclick: () => { view.center[key] = Math.round(Number(input.value) || 0); paint(); } }, t('alignment.center.show'))));
-      if (!check.moments.length) {
-        parts.push(h('p', { class: 'badge warn' }, t(`alignment.check_none.${check.reason || 'no_moment'}`)));
-      }
+      if (!check.moments.length) parts.push(h('p', { class: 'badge warn' }, t(`alignment.check_none.${check.reason || 'no_moment'}`)));
       const m = check.moments[view.moment[key] ?? 0];
       if (check.moments.length > 1) {
         parts.push(h('div', { class: 'actions' }, check.moments.map((mm, i) => h('button', {
@@ -439,33 +447,31 @@ async function renderAlignment(root, context) {
         }, t('alignment.moment', { n: i + 1, time: clock(mm.instant), camera: mm.reference.camera })))));
       }
       if (m) {
-        const size = check.sizes[cam.camera];
-        const win = windowAround(m.box, size, m.curves);
+        const size = check.sizes[check.camera];
+        const win = windowAround(m.box, size);
         const ref = m.reference;
         const rsize = check.sizes[ref.camera];
-        const rwin = windowAround(ref.box, rsize, {});
-        parts.push(h('p', {}, t('alignment.moment_text', { time: clock(m.instant), camera: cam.camera, reference: ref.camera, speed: m.speed })));
-        const tiles = [h('figure', { class: 'crop-cell' }, frameCanvas(context, ref.camera, ref.frame, rsize, rwin,
-          (g, s, x0, y0) => drawPose(g, ref.kp, '#ffffff', s, x0, y0, 3), t('alignment.reference', { camera: ref.camera }), 220),
+        parts.push(h('p', {}, t('alignment.moment_text', { time: clock(m.instant), camera: check.camera, reference: ref.camera, speed: m.speed })));
+        const tiles = [h('figure', { class: 'crop-cell' }, frameCanvas(context, ref.camera, ref.frame, rsize, windowAround(ref.box, rsize),
+          (g, sc, x0, y0) => drawPose(g, ref.kp, '#ffffff', sc, x0, y0, 3), t('alignment.reference', { camera: ref.camera }), 220),
         h('figcaption', { class: 'muted small-text' }, t('alignment.reference', { camera: ref.camera })))];
         for (const f of m.frames) {
-          tiles.push(h('figure', { class: 'crop-cell' }, frameCanvas(context, cam.camera, f.frame, size, win, (g, s, x0, y0) => {
+          tiles.push(h('figure', { class: 'crop-cell' }, frameCanvas(context, check.camera, f.frame, size, win, (g, sc, x0, y0) => {
             for (const [j, curve] of Object.entries(m.curves)) {
               g.strokeStyle = JOINT_COLOR[j];
               g.lineWidth = 2;
               g.setLineDash([6, 4]);
               g.beginPath();
-              curve.forEach((p, i) => (i ? g.lineTo((p[0] - x0) * s, (p[1] - y0) * s) : g.moveTo((p[0] - x0) * s, (p[1] - y0) * s)));
+              curve.forEach((q, i) => (i ? g.lineTo((q[0] - x0) * sc, (q[1] - y0) * sc) : g.moveTo((q[0] - x0) * sc, (q[1] - y0) * sc)));
               g.stroke();
               g.setLineDash([]);
             }
-            f.detections.forEach((d, i) => { if (i !== f.person) drawPose(g, d.kp, 'rgba(255,255,255,0.35)', s, x0, y0, 1); });
-            if (f.person !== null && f.person !== undefined) drawPose(g, f.detections[f.person].kp, '#ffffff', s, x0, y0, 2);
+            f.detections.forEach((d, i) => { if (i !== f.person) drawPose(g, d.kp, 'rgba(255,255,255,0.35)', sc, x0, y0, 1); });
+            if (f.person !== null && f.person !== undefined) drawPose(g, f.detections[f.person].kp, '#ffffff', sc, x0, y0, 2);
           }, t('alignment.shift_label', { shift: f.shift }), 340),
           h('figcaption', { class: f.shift === 0 ? 'small-text' : 'muted small-text' }, f.shift === 0 ? t('alignment.shift_zero') : t('alignment.shift_label', { shift: f.shift > 0 ? `+${f.shift}` : f.shift }))));
         }
-        parts.push(h('div', { class: 'crops' }, tiles));
-        parts.push(h('p', { class: 'muted small-text' }, t('alignment.legend')));
+        parts.push(h('div', { class: 'crops' }, tiles), h('p', { class: 'muted small-text' }, t('alignment.legend')));
         view.shown = { moment: m.instant, reference: ref.camera, shifts: check.shifts, center, page: 'alignment-check' };
       }
       box.replaceChildren(...parts);
@@ -473,21 +479,35 @@ async function renderAlignment(root, context) {
     return box;
   }
 
-  function segmentActions(data, cam, seg) {
+  async function stretchCard(data, s, open) {
     const gen = data.generation.gen;
-    const confirmed = seg.state.state === 'confirmed';
-    const offset = h('input', { type: 'number', class: 'narrow', step: '1', value: String(seg.offset_frames ?? 0), 'aria-label': t('alignment.correct_label') });
+    const st = s.state || {};
+    const confirmed = st.state === 'confirmed';
+    const editable = data.generation.state !== 'superseded';
+    const offset = h('input', { type: 'number', class: 'narrow', step: '1', value: String(s.offsets[0] ?? 0), 'aria-label': t('alignment.correct_label') });
     const reason = h('input', { type: 'text', 'aria-label': t('alignment.reject_reason'), placeholder: t('alignment.reject_reason') });
-    const shown = () => ({ ...(view.shown || { page: 'alignment-table' }), ...(view.note ? { note: view.note } : {}) });
-    return h('div', { class: 'actions' },
-      confirmed ? null : h('button', { type: 'button', class: 'button small primary', onclick: () => act('/confirm', { gen, items: [{ camera: cam.camera, segment: seg.segment }], shown: shown() }) }, t('alignment.confirm')),
-      h('label', { class: 'field inline' }, h('span', { class: 'small-text' }, t('alignment.correct_label')), offset),
-      h('button', { type: 'button', class: 'button small', onclick: async () => {
-        await api(path('/correct'), { method: 'POST', body: { gen, camera: cam.camera, segment: seg.segment, offset_frames: Math.round(Number(offset.value)), shown: shown() } });
-        await paint();
-      } }, t('alignment.correct')),
-      confirmed ? null : reason,
-      confirmed ? null : h('button', { type: 'button', class: 'button small', onclick: () => act('/reject', { gen, camera: cam.camera, segment: seg.segment, reason: reason.value, shown: shown() }) }, t('alignment.reject')));
+    const shown = () => withNote(view.open === s.key && view.shown ? view.shown : { page: 'alignment-list' });
+    const counts = s.counts;
+    const card = h('div', { class: 'statement' },
+      h('p', {}, h('strong', {}, `${s.camera} · ${minutes(s.start)}–${minutes(s.end)}`), ' · ', stretchText(s),
+        s.stored_shift ? h('span', { class: 'badge warn' }, t('alignment.stored_differs', { shift: s.stored_shift > 0 ? `+${s.stored_shift}` : s.stored_shift })) : null),
+      h('p', { class: 'muted small-text' }, t('alignment.counts', { windows: s.windows, solved: counts.solved, carried: counts.carried, unresolved: counts.unresolved, depth: s.depth ?? '–' }),
+        s.step ? ` · ${t(s.step_at_break ? 'alignment.step_at_break' : 'alignment.step_free', { step: s.step > 0 ? `+${s.step}` : s.step })}` : ''),
+      s.flags.length ? h('p', {}, h('span', { class: 'badge warn' }, s.flags.map((f) => t(`alignment.flag.${f}`)).join(' · '))) : null,
+      h('p', {}, confirmed ? h('span', { class: 'badge' }, t('alignment.confirmed_by', { by: st.by, when: when(st.at) }))
+        : h('span', { class: st.state === 'rejected' ? 'badge warn' : 'badge' }, t(`alignment.seg_state.${st.state || 'proposed'}`))),
+      h('div', { class: 'actions' },
+        h('button', { type: 'button', class: 'button small', onclick: () => { view.open = view.open === s.key ? null : s.key; view.shown = null; paint(); } },
+          open ? t('alignment.hide_check') : t('alignment.show_check')),
+        editable && !confirmed && st.state !== 'rejected' ? h('button', { type: 'button', class: 'button small primary', onclick: () => act('/confirm', { gen, stretches: [s.key], shown: shown() }) }, t('alignment.confirm')) : null,
+        editable ? h('label', { class: 'field inline' }, h('span', { class: 'small-text' }, t('alignment.correct_label')), offset) : null,
+        editable ? h('button', { type: 'button', class: 'button small', onclick: async () => {
+          await api(path('/correct'), { method: 'POST', body: { gen, stretch: s.key, offset_frames: Math.round(Number(offset.value)), shown: shown() } });
+          await paint();
+        } }, t('alignment.correct')) : null,
+        editable && !confirmed ? reason : null,
+        editable && !confirmed ? h('button', { type: 'button', class: 'button small', onclick: () => act('/reject', { gen, stretch: s.key, reason: reason.value, shown: shown() }) }, t('alignment.reject')) : null));
+    return open ? [card, await checkPanel(data, s)] : [card];
   }
 
   async function paint() {
@@ -508,47 +528,44 @@ async function renderAlignment(root, context) {
     const g = data.generation;
     const select = h('select', { 'aria-label': t('alignment.generation_label') }, data.generations.map((x) => h('option', { value: String(x.gen), selected: x.gen === g.gen },
       t('alignment.generation_option', { gen: x.gen, state: t(`alignment.gen_state.${x.state}`), by: t(`alignment.made_by.${x.made_by}`) }))));
-    select.addEventListener('change', () => { view.gen = Number(select.value); paint(); });
+    select.addEventListener('change', () => { view.gen = Number(select.value); view.open = undefined; paint(); });
     parts.push(h('div', { class: 'controls' }, h('label', { class: 'field inline' }, h('span', {}, t('alignment.generation_label')), select),
       h('span', { class: g.state === 'confirmed' ? 'badge' : 'badge warn' }, t(`alignment.gen_state.${g.state}`))));
-    parts.push(h('p', { class: 'muted' }, t(data.auto_confirm ? 'alignment.auto_on' : 'alignment.auto_off', { frames: data.gate_settings.frames })));
-    const note = h('input', { type: 'text', value: view.note || '', 'aria-label': t('alignment.note'), placeholder: t('alignment.note') });
+    if (g.state === 'superseded') parts.push(h('p', { class: 'badge warn' }, t('alignment.superseded_by', { gen: g.superseded_by })));
+    parts.push(h('p', { class: 'muted' }, t(data.auto_confirm ? 'alignment.auto_on' : 'alignment.auto_off')));
+    const note = h('input', { type: 'text', value: view.note, 'aria-label': t('alignment.note'), placeholder: t('alignment.note') });
     note.addEventListener('input', () => { view.note = note.value.slice(0, 500); });
     parts.push(h('label', { class: 'field' }, h('span', {}, t('alignment.note')), note));
-    if (g.state === 'superseded') parts.push(h('p', { class: 'badge warn' }, t('alignment.superseded_by', { gen: g.superseded_by })));
+    const byKey = {};
+    for (const cam of data.cameras) for (const s of cam.stretches) byKey[s.key] = s;
+    if (view.open === undefined) view.open = data.attention[0] || null; // the first flagged stretch, already open
+    const waiting = Object.values(byKey).filter((s) => (s.state || {}).state !== 'confirmed');
+    if (g.state !== 'superseded' && waiting.length) {
+      parts.push(h('div', { class: 'actions' },
+        h('button', { type: 'button', class: 'button primary', disabled: !waiting.some((s) => !s.flags.length), onclick: () => act('/confirm', { gen: g.gen, stretches: null, shown: withNote({ page: 'alignment-all' }) }) },
+          data.flagged ? t('alignment.confirm_unflagged') : t('alignment.confirm_all')),
+        h('span', { class: 'muted' }, data.flagged ? t('alignment.flagged', { count: data.flagged }) : t('alignment.nothing_flagged'))));
+    }
+    const span = [Math.min(...data.cameras.flatMap((c) => c.windows.map((w) => w[0])).filter(Number.isFinite)),
+      Math.max(...data.cameras.flatMap((c) => c.windows.map((w) => w[1])).filter(Number.isFinite))];
+    if (data.attention.length) {
+      parts.push(h('h2', {}, t('alignment.attention')));
+      for (const key of data.attention) parts.push(...await stretchCard(data, byKey[key], view.open === key));
+    }
     for (const cam of data.cameras) {
-      const drift = cam.drift || {};
-      parts.push(h('h2', {}, cam.camera, drift.drift ? h('span', { class: 'badge warn' }, t('alignment.drift', { rate: drift.drift_frames_per_hour })) : null));
-      for (const seg of cam.segments) {
-        const key = `${cam.camera}/${seg.segment}`;
-        const gate = seg.gate || {};
-        const st = seg.state || {};
-        const stored = seg.stored_shift;
-        const head = h('div', { class: 'statement' },
-          h('p', {}, h('strong', {}, t('alignment.segment', { n: seg.segment + 1, begins: t(`alignment.begins.${seg.begins}`), from: minutes(seg.start_time), to: minutes(seg.end_time) }))),
-          h('p', {}, t('alignment.offset', { frames: seg.offset_frames ?? '–', seconds: seconds(seg.offset_seconds) }), ' · ',
-            t(`alignment.status.${seg.status}`), ' · ', t('alignment.confidence', { value: t(`alignment.conf.${seg.confidence}`) }),
-            stored !== null && stored !== undefined ? h('span', { class: stored ? 'badge warn' : 'badge' }, stored ? t('alignment.stored_differs', { shift: stored > 0 ? `+${stored}` : stored }) : t('alignment.stored_same')) : null),
-          h('p', {}, gate.passes ? h('span', { class: 'badge' }, t('alignment.gate_pass', { worst: gate.worst_block ?? '–' }))
-            : h('span', { class: 'badge warn' }, t('alignment.gate_fail', { reasons: (gate.reasons || []).map((r) => t(`alignment.gate_reason.${r}`)).join(', '), worst: gate.worst_block ?? '–' })),
-          ' ', st.state === 'confirmed' ? h('span', { class: 'badge' }, t('alignment.confirmed_by', { by: st.by, when: when(st.at) }))
-            : h('span', { class: 'badge warn' }, t(`alignment.seg_state.${st.state}`))),
-          seg.notes.length ? h('p', { class: 'muted small-text' }, seg.notes.join(' · ')) : null,
-          h('div', { class: 'crops' }, seg.blocks.map(curvePlot)),
-          h('div', { class: 'actions' }, h('button', { type: 'button', class: 'button small', onclick: () => { view.open = view.open === key ? null : key; view.shown = null; paint(); } },
-            view.open === key ? t('alignment.hide_check') : t('alignment.show_check'))),
-          g.state !== 'superseded' ? segmentActions(data, cam, seg) : null);
-        parts.push(head);
-        if (view.open === key) parts.push(await checkPanel(data, cam, seg));
-      }
+      const sm = cam.summary || {};
+      parts.push(h('h2', {}, cam.camera, h('span', { class: 'muted small-text' }, ` ${t('alignment.shares', {
+        solved: Math.round((sm.solved || 0) * 100), carried: Math.round((sm.carried || 0) * 100), unresolved: Math.round((sm.unresolved || 0) * 100) })}`)));
+      parts.push(offsetTimeline(cam, span, t('alignment.timeline_label', { camera: cam.camera })));
+      const rows = cam.stretches.filter((s) => !data.attention.includes(s.key));
+      for (const s of rows) parts.push(...await stretchCard(data, s, view.open === s.key));
     }
-    if (g.state === 'proposed') {
-      parts.push(h('div', { class: 'actions' }, h('button', { type: 'button', class: 'button primary', onclick: () => act('/confirm', { gen: g.gen, items: null, shown: { page: 'alignment-all', ...(view.note ? { note: view.note } : {}) } }) }, t('alignment.confirm_all'))));
-    }
+    parts.push(h('p', { class: 'muted small-text' }, t('alignment.timeline_legend')));
     if (g.state === 'confirmed') parts.push(h('p', {}, t('alignment.go_on')), h('a', { class: 'button', href: `/r/${encodeURIComponent(context.recording)}/admin?section=pipeline` }, t('admin.section.pipeline')));
     if (data.statements.length) {
       parts.push(h('h2', {}, t('alignment.statements')), h('ul', { class: 'plain' }, data.statements.slice().reverse().map((s) => h('li', {},
-        t(`alignment.said.${s.action}`, { by: s.by, when: when(s.ts), camera: s.camera ?? '', segment: (s.segment ?? 0) + 1, gen: s.gen, offset: s.offset_frames ?? '', next: s.new_gen ?? '' })))));
+        t(`alignment.said.${s.action}`, { by: s.by, when: when(s.ts), stretch: s.stretch ?? '', gen: s.gen, offset: s.offset_frames ?? '–', next: s.new_gen ?? '' }),
+        (s.shown || {}).note ? h('span', { class: 'muted' }, ` — ${s.shown.note}`) : null))));
     }
     root.replaceChildren(...parts);
   }

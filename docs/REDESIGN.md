@@ -70,7 +70,7 @@ makes a workspace from the recording's videos with no dependency on the old engi
 | `inputs/dataset.json`, `inputs/frame_index/` | ingest: data_management's catalog, verified chunk layout, exact frame times |
 | `inputs/detect.json` (+ `inputs/detections/pose_model.json`) | detect: the store used, its fingerprint, coverage, the pose model |
 | `inputs/calibration/` | `mount_check.json`, `base.json`, `decision.json` (per camera: check numbers, choice, state, who / when), `statements.jsonl`, `calibration_<check>_<choices>.json` (one per decision; source.json names it) and `calibration.json` (the copy the old workers read) |
-| `inputs/alignment/gen_NNN/` | an alignment generation: `proposal.json`, `verification.json`, `sync_table.npz`, `segments.json`, `settings.json`, `library.json` (data_management's commit), `status.json` (gate, per-segment state, parent), `check/` (the visual check's moments); `statements.jsonl` beside them; `sync_table.npz`, `alignment.json`, `provenance.json` of the generation in use (the old workers' and the drafts' format) |
+| `inputs/alignment/gen_NNN/` | an alignment generation: `alignment.json` (data_management's `Alignment.to_dict()`: per camera and 30 s window the offset, status solved / carried / unresolved, the objective's curve), `sync_table.npz`, `timeline.npz` (frame indices and clock times: what `alignment_record.save_confirmed` needs), `settings.json`, `library.json` (data_management's commit), `run.json`, `status.json` (gate and state per STRETCH - runs of equal offset, an alternation near a half frame being one stretch - parent), `check/` (the visual check's moments); `statements.jsonl` beside them; `sync_table.npz`, `alignment.json`, `provenance.json` of the generation in use (the old workers' and the drafts' format) |
 | `inputs/tracklets/` | the old tracklets stage's output (post-filter + BoT-SORT, cvat_labeling's policy) |
 | `inputs/autofit/forward/`, `reverse/` | Autofit's two passes, no reviewer hints |
 | `pipeline/manifests/<stage>.json` | written atomically when a stage completes: its inputs' fingerprint (upstream output digests, settings, decisions, code version), outputs and their digest, metrics, code identity, timings |
@@ -80,7 +80,7 @@ Stages (`pipeline/core.py`), each in a child process with a wall-clock limit (`c
 while its manifest matches its current inputs, safe to kill and rerun: `ingest` (old ingest worker) -> `detect` (GPU
 queue job, or adopt `--detections-from` after checking file layout and coverage) -> `calibration` (old mount check; a
 DECISION, unchanged cameras confirmed automatically, the others by the admin) -> `align` (an ALIGNMENT GENERATION by
-data_management's `propose_alignment` + `verify_alignment`; gated; confirmed by the admin per camera and segment, or
+data_management's `solve_recording` (2026-11-29: one solver, windows); gated on the solver's own evidence (flagged stretches: unresolved, long carried, weak, a step not at a file join); confirmed by the admin stretch by stretch or as a whole when nothing is flagged, or
 corrected - a new generation; `config.ALIGN_AUTO_CONFIRM` False) -> `tracklets` -> `autofit` (on the confirmed
 generation) -> `group` (`de2.grouping` from `inputs/`; creates the State; its alignment self-check must agree with the
 generation) -> `reid` (optional; CPU prepare, then fine-tune and embed as queue jobs) -> `warm` (positions, proposers,

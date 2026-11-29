@@ -1,16 +1,15 @@
-"""Publication's write-back: the recording's CONFIRMED alignment generation and calibration decision go back to
+﻿"""Publication's write-back: the recording's CONFIRMED alignment generation and calibration decision go back to
 data_management when the label set is published (owner, 2026-11-28: "... then written back to data_management when we
 publish the label set").
 
 Publication itself stays refused in code (``de2.publish.publish`` raises ``Refused('publish.drafts_only')`` while
 ``publish.PUBLISH_ENABLED`` is False); it calls ``write_back`` after publishing, so this is wired but unreachable until
 then. ``write_back`` refuses data_management's real stores unless ``real=True`` (publication's own call) and runs
-``workers/writeback_dm.py`` in data_management's interpreter, which calls:
-
-* ``data_management.alignment_store.save_alignment(StoredAlignment(status="human_confirmed", checkpoints=...),
-  store_dir=<label store>)`` - the range's app-review ``frame_alignment`` label set;
-* ``data_management.calibration_store.register_calibration(dataset, <decided calibration>, produced_by, reasons,
-  provenance, replace=True, root=<calibration store>)`` - only when the decision changed a camera.
+``workers/writeback_dm.py`` in data_management's interpreter, which makes data_management's one call for it:
+``label_sets.alignment_record.save_confirmed(dataset, Alignment.from_dict(<generation's alignment.json>),
+clocks=, frame_indices= (the generation's timeline.npz), confirmed_by=, confirmed_at=, evidence={generation,
+statements, sync table digest, library commit}, calibration={path, produced_by, reasons, provenance, excluded} - only
+when the decision changed a camera - store_dir=, calibration_root=)``.
 """
 from __future__ import annotations
 
@@ -30,49 +29,38 @@ class Refused(RuntimeError):
 def plan(p: Pipeline) -> dict:
     """What would be written: built only from the confirmed generation and the confirmed calibration decision that
     the State uses (source.json), never from a pending or proposed one."""
-    from data_engine.dataset import parse_dataset_id
     src = p.source()
     gen = src.get("alignment_generation")
     if not gen:
         raise Refused("writeback.no_alignment")
     if (src.get("pending") or {}):
         raise Refused("writeback.pending_generation")
-    status = read_json(Path(gen["dir"]) / "status.json") or {}
-    if status.get("state") not in ("confirmed", "superseded") or not all(
-            v.get("state") == "confirmed" for cam in status.get("segments", {}).values() for v in cam.values()):
+    d = Path(gen["dir"])
+    status = read_json(d / "status.json") or {}
+    if not status.get("stretches") or not all(v.get("state") == "confirmed" for v in status["stretches"].values()):
         raise Refused("writeback.not_confirmed")
-    payload = read_json(Path(gen["alignment_json"]))
-    cameras = list(payload["cameras"])
-    mn = min(payload["offsets"].values())
-    offsets = {c: int(v) - mn for c, v in payload["offsets"].items()}
-    running, checkpoints = dict(payload["offsets"]), []
-    for cp in sorted(payload["checkpoints"], key=lambda c: c["aligned_index"]):
-        running.update({c: int(v) for c, v in cp["offsets"].items()})
-        common = int(cp["aligned_index"]) + mn
-        checkpoints.append({"common_t": common, "time_model": "frames",
-                            "native_offsets": {c: int(v) - mn for c, v in running.items()},
-                            "cameras": {c: int(cp["aligned_index"]) + int(v) for c, v in running.items()},
-                            "notes": f"de2 alignment generation {gen['generation']}: segment boundary"})
-    scene, start, end = parse_dataset_id(p.source_dataset)
-    statements = [s for s in _statements(p) if s.get("gen") == gen["generation"]]
-    alignment = {"scene": scene, "start": start, "end": end, "camera_ids": cameras, "native_offsets": offsets,
-                 "sample_fps": payload["nominal_fps"], "checkpoints": checkpoints,
-                 "method": f"de2 alignment generation {gen['generation']} (data_management alignment_propose + "
-                           "alignment_verify; confirmed per camera and segment in the Data Engine)",
-                 "notes": "confirmed by " + ", ".join(sorted({s["by"] for s in statements})) if statements else ""}
+    said = [s for s in _statements(p) if s.get("gen") == gen["generation"]]
+    confirmed_by = sorted({v["by"] for v in status["stretches"].values() if v.get("by")})
+    confirmed_at = max(v["at"] for v in status["stretches"].values() if v.get("at"))
+    notes = sorted({str((s.get("shown") or {}).get("note")) for s in said if (s.get("shown") or {}).get("note")})
     cal = None
     decision = src.get("calibration_decision") or {}
     if src.get("calibration"):
         note = (read_json(Path(src["calibration"]["path"])) or {}).get("data_engine") or {}
         changed = {c: v for c, v in (note.get("cameras") or {}).items() if v.get("applied") in ("corrected", "excluded")}
-        cal = {"path": src["calibration"]["path"], "store": bool(changed), "excluded": note.get("excluded_cameras"),
-               "produced_by": "de2 calibration decision",
-               "reasons": {str(v["calibration_id"]): {"camera": c, **{k: v.get(k) for k in (
-                   "status", "median_shift_px", "rotation_deg", "residual_px", "applied", "decided_by", "statement")}}
-                   for c, v in changed.items()},
-               "provenance": {"workspace": p.dataset, "decision": decision}}
-    return {"dataset": p.source_dataset, "alignment": alignment, "calibration": cal, "generation": gen["generation"]}
-
+        if changed:
+            cal = {"path": src["calibration"]["path"], "excluded": bool(note.get("excluded_cameras")),
+                   "produced_by": "de2 calibration decision",
+                   "reasons": {str(v["calibration_id"]): {"camera": c, **{k: v.get(k) for k in (
+                       "status", "median_shift_px", "rotation_deg", "residual_px", "applied", "decided_by",
+                       "statement")}} for c, v in changed.items()},
+                   "provenance": {"workspace": p.dataset, "decision": decision}}
+    return {"dataset": p.source_dataset, "alignment": str(d / "alignment.json"), "timeline": str(d / "timeline.npz"),
+            "confirmed_by": ", ".join(confirmed_by), "confirmed_at": confirmed_at, "notes": " | ".join(notes),
+            "evidence": {"de2_generation": gen["generation"], "made_by": status.get("made_by"),
+                         "statements": [s["id"] for s in said], "sync_table_sha256": status.get("sync_table_sha256"),
+                         "library": status.get("library")},
+            "calibration": cal, "generation": gen["generation"]}
 
 def _statements(p: Pipeline) -> list:
     from .alignment import statements

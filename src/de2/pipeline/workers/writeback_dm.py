@@ -1,16 +1,11 @@
-"""Write a recording's confirmed alignment and calibration back to data_management. Runs in data_management's
+"""Write a recording's confirmed alignment and calibration decision back to data_management. Runs in data_management's
 interpreter; started only by ``de2.pipeline.writeback.write_back`` (publication).
 
     writeback_dm.py --plan PLAN.json --labels-store DIR [--calibration-store DIR]
 
-* alignment: ``data_management.alignment_store.save_alignment(StoredAlignment(..., status="human_confirmed"),
-  store_dir=DIR)`` - the range's app-review ``frame_alignment`` label set; per-segment offsets as checkpoints at each
-  segment's first aligned index (StoredAlignment holds one offset per camera plus checkpoints);
-* calibration: when the decision changed any camera (a correction applied, a camera left out),
-  ``data_management.calibration_store.register_calibration(dataset, file, ..., root=DIR, replace=True)``; a decision
-  that keeps the standard calibration everywhere stores nothing (the dataset resolves to the default).
-
-Prints one JSON line: what was written.
+One call: ``data_management.label_sets.alignment_record.save_confirmed(dataset, Alignment.from_dict(...),
+clocks=..., frame_indices=..., confirmed_by=..., confirmed_at=..., evidence=..., calibration=... or None,
+store_dir=DIR, calibration_root=DIR)``. Prints one JSON line: what was written.
 """
 from __future__ import annotations
 
@@ -19,6 +14,8 @@ import json
 import sys
 from pathlib import Path
 
+import numpy as np
+
 
 def main() -> int:
     parser = argparse.ArgumentParser()
@@ -26,28 +23,22 @@ def main() -> int:
     parser.add_argument("--labels-store", type=Path, required=True)
     parser.add_argument("--calibration-store", type=Path, default=None)
     args = parser.parse_args()
-    from data_management.alignment_store import StoredAlignment, save_alignment
+    from data_management.alignment import Alignment
+    from data_management.label_sets.alignment_record import save_confirmed
 
     plan = json.loads(args.plan.read_text(encoding="utf-8"))
-    a = plan["alignment"]
-    aln = StoredAlignment(scene=a["scene"], start=a["start"], end=a["end"], camera_ids=a["camera_ids"],
-                          native_offsets={k: int(v) for k, v in a["native_offsets"].items()},
-                          sample_fps=float(a["sample_fps"]), notes=a["notes"], status="human_confirmed",
-                          method=a["method"], checkpoints=a["checkpoints"], time_model="frames",
-                          clock_fps=float(a["sample_fps"]))
-    path = save_alignment(aln, store_dir=args.labels_store)
-    out = {"alignment_set": str(path)}
-    c = plan.get("calibration")
-    if c and c.get("store"):
-        if args.calibration_store is None:
-            raise SystemExit("the decision changed the calibration but no --calibration-store was given")
-        from data_management.calibration_store import register_calibration
-        record = register_calibration(plan["dataset"], Path(c["path"]), produced_by=c["produced_by"],
-                                      reasons=c.get("reasons"), provenance=c.get("provenance"), replace=True,
-                                      allow_removed=bool(c.get("excluded")), root=args.calibration_store)
-        out["calibration"] = {"sha256": record.get("sha256"), "cameras_overridden": record.get("cameras_overridden")}
-    else:
-        out["calibration"] = None
+    alignment = Alignment.from_dict(json.loads(Path(plan["alignment"]).read_text(encoding="utf-8")))
+    with np.load(plan["timeline"]) as z:
+        cameras = [str(c) for c in z["cameras"]]
+        clocks = {c: z[f"times_{c}"] for c in cameras}
+        frames = {c: z[f"frames_{c}"] for c in cameras}
+    calibration = plan.get("calibration")
+    if calibration and args.calibration_store is None:
+        raise SystemExit("the decision changed the calibration but no --calibration-store was given")
+    out = save_confirmed(plan["dataset"], alignment, clocks=clocks, frame_indices=frames,
+                         confirmed_by=plan["confirmed_by"], confirmed_at=plan["confirmed_at"],
+                         evidence=plan["evidence"], notes=plan.get("notes", ""), calibration=calibration,
+                         store_dir=args.labels_store, calibration_root=args.calibration_store)
     print(json.dumps(out))
     return 0
 

@@ -1,4 +1,4 @@
-"""The stages of a new recording (docs/REDESIGN.md section 2). Each has ``fingerprint_<name>(p)`` (what its result
+﻿"""The stages of a new recording (docs/REDESIGN.md section 2). Each has ``fingerprint_<name>(p)`` (what its result
 depends on, besides the upstream stages' output digests that ``core`` adds) and ``run_<name>(p) -> Result``.
 
 What is reused from the old engine (``src/data_engine``, frozen; imported, never forked): the ingest worker and
@@ -188,33 +188,31 @@ def run_calibration(p: Pipeline) -> Result:
 def fingerprint_align(p: Pipeline) -> dict:
     g = alignment.confirmed(p)
     return {"worker": file_sha256(WORKERS / "align_worker.py"),
-            "gate": [config.ALIGN_GATE_FRAMES, config.ALIGN_GATE_MIN_INSTANTS], "auto": config.ALIGN_AUTO_CONFIRM,
+            "gate": [config.ALIGN_CARRY_MAX_S, config.ALIGN_WEAK_DEPTH_PX, config.ALIGN_MIN_SOLVED_SHARE,
+                     config.ALIGN_BREAK_TOLERANCE_S], "auto": config.ALIGN_AUTO_CONFIRM,
             "confirmed": None if g is None else [g["gen"], g["sync_table_sha256"]]}
 
 
 def run_align(p: Pipeline) -> Result:
-    """An alignment generation from the current inputs (proposed by the shared library, gated); only a confirmed one
-    is activated and lets the pipeline go on."""
+    """An alignment generation from the current inputs (data_management's solve_recording, gated on its own
+    evidence); only a confirmed one is activated and lets the pipeline go on."""
     g = alignment.current(p)
     if g is None:
-        p.progress("align", "running", "data_management's propose_alignment + verify_alignment")
+        p.progress("align", "running", "data_management.alignment.solve_recording")
         g = alignment.propose(p)
-    gates = g["gate"]
-    passing = sum(1 for cam in gates.values() for s in cam.values() if s["passes"])
-    total = sum(len(cam) for cam in gates.values())
+    flagged = [k for k, v in g["gate"].items() if not v["passes"]]
     if g["state"] != "confirmed":
-        waiting = [(c, k) for c, cam in g["segments"].items() for k, v in cam.items() if v["state"] != "confirmed"]
+        waiting = [k for k, v in g["stretches"].items() if v["state"] != "confirmed"]
         return Result("needs_admin", f"pipeline.alignment_needs_admin: generation {g['gen']} is {g['state']}: "
-                                     f"{len(waiting)} segment(s) wait for the admin (gate: {passing} of {total} pass): "
+                                     f"{len(waiting)} stretch(es) wait for the admin, {len(flagged)} flagged: "
                                      "Admin -> Alignment",
-                      evidence={"generation": g["gen"], "state": g["state"], "gate": gates,
-                                "waiting": [{"camera": c, "segment": int(k)} for c, k in waiting]})
+                      evidence={"generation": g["gen"], "state": g["state"], "flagged": flagged,
+                                "summary": g["summary"], "waiting": len(waiting)})
     entry = alignment.activate(p, g)
     return Result(outputs={"generation": g["gen"], "sync_table": entry["sha256"]},
-                  metrics={"generation": g["gen"], "made_by": g["made_by"], "gate_passing": passing,
-                           "segments": total},
+                  metrics={"generation": g["gen"], "made_by": g["made_by"], "stretches": len(g["stretches"]),
+                           "flagged": len(flagged), "windows": g["windows"], "summary": g["summary"]},
                   message=f"generation {g['gen']} confirmed and in use")
-
 
 # --------------------------------------------------------------------------- e. tracklets
 def fingerprint_tracklets(p: Pipeline) -> dict:
@@ -350,28 +348,35 @@ def run_group(p: Pipeline) -> Result:
 
 
 def alignment_agreement(p: Pipeline, check: dict) -> dict:
-    """The grouping's per-camera self-check against the confirmed generation's verification: a block the self-check
-    flags (another shift agrees clearly better than 0) disagrees unless the generation's verifier saw a residual of
-    at least one frame in that camera's blocks of the same time (the admin confirmed it knowingly)."""
+    """The grouping's per-camera self-check against the confirmed (window-wise) generation, block by block: a block
+    the self-check flags (shifting the camera by s instants agrees clearly better than 0) disagrees with the
+    generation when, over that block, the generation holds the camera at ONE offset in solved windows - unless
+    |s| = 1 and the camera alternates between two neighbouring offsets there (a half-frame camera). A block with a
+    step, carried or unresolved windows is reported but not held against the generation (the admin saw it)."""
     g = alignment.confirmed(p)
-    ver = read_json(alignment.gen_dir(p, g["gen"]) / "verification.json") if g else {}
+    a = alignment.alignment_dict(p, g["gen"]) if g else {"windows": []}
     with np.load(alignment.gen_dir(p, g["gen"]) / "sync_table.npz") as z:
         aligned = z["aligned_time"].astype(float)
     per_camera, disagree = {}, []
     for c, blocks in check.items():
         flagged = [b for b in blocks if b.get("flag")]
-        mine = ((ver or {}).get("cameras") or {}).get(c, {}).get("blocks", [])
         rows = []
         for b in flagged:
-            t0 = aligned[min(int(b["t0"]), len(aligned) - 1)]
+            t0 = float(aligned[min(int(b["t0"]), len(aligned) - 1)])
             t1 = t0 + config.GROUP_ALIGN_BLOCK_S
-            seen = [v for v in mine if v.get("best_shift") not in (None, 0) and v["t"][0] < t1 and v["t"][1] > t0]
-            rows.append({"t0_s": round(float(t0), 1), "shift": b["best_shift"], "explained": bool(seen)})
-            if not seen:
-                disagree.append({"camera": c, "t0_s": round(float(t0), 1), "shift": b["best_shift"]})
+            cws = [w["cameras"].get(c) or {} for w in a["windows"] if w["span"][0] < t1 and w["span"][1] > t0]
+            offsets = {x.get("offset") for x in cws}
+            statuses = {x.get("status") for x in cws}
+            constant = len(offsets) == 1 and None not in offsets and statuses == {"solved"}
+            alternating = len(offsets) == 2 and None not in offsets and max(offsets) - min(offsets) == 1
+            explained = not constant and not (alternating and abs(b["best_shift"]) > 1)
+            rows.append({"t0_s": round(t0, 1), "shift": b["best_shift"], "offsets": sorted(o for o in offsets if
+                                                                                          o is not None),
+                         "statuses": sorted(s for s in statuses if s), "explained": explained})
+            if not explained:
+                disagree.append({"camera": c, "t0_s": round(t0, 1), "shift": b["best_shift"]})
         per_camera[c] = {"blocks": len(blocks), "flagged": len(flagged), "flags": rows}
     return {"per_camera": per_camera, "disagree": disagree, "generation": (g or {}).get("gen")}
-
 
 # --------------------------------------------------------------------------- h. reid (optional, GPU)
 def fingerprint_reid(p: Pipeline) -> dict:

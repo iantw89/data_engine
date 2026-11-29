@@ -532,19 +532,14 @@ PROPOSE_BUILD_BATCH = 200
 # align 2-3 min, tracklets 1-2 min, autofit 3-4 min, group 6-12 min, warm 2-5 min.
 PIPELINE_TIMEOUT_S = {"ingest": 3600, "detect": 600, "calibration": 2400, "align": 3600, "tracklets": 2400,
                       "autofit": 5400, "group": 7200, "reid": 3600, "warm": 3600}
-# A re-verification after an admin's corrected offset (data_management's verifier on one generation), seconds.
+# The library's check of an admin's corrected offset (check_alignment over the recording), seconds.
 PIPELINE_VERIFY_TIMEOUT_S = 1800
-# The alignment gate: a segment passes when its status is `resolved`, its pooled best shift is 0 and every 5-minute
-# block with >= ALIGN_GATE_MIN_INSTANTS person-instants has |sub-frame residual| <= ALIGN_GATE_FRAMES (frames at the
-# sample rate). The drift the verifier reports is shown, not gated (offsets are constant per segment in this version).
-ALIGN_GATE_FRAMES = 0.5
-ALIGN_GATE_MIN_INSTANTS = 100
-# The owner wants a person to validate every machine-proposed alignment at ingestion. True: a generation whose every
-# segment passes the gate is confirmed by the gate (logged as such); False (default): it waits for the admin.
+# The owner wants a person to validate every machine-proposed alignment at ingestion. True: a generation in which no
+# stretch is flagged (the gate, ALIGN_* below) is confirmed by the gate (logged as such); False (default): it waits.
 ALIGN_AUTO_CONFIRM = False
-# The visual check of a segment: moments with sharp motion (a wrist or ankle moving >= ALIGN_CHECK_MIN_SPEED box
+# The visual check of a stretch: moments with sharp motion (a wrist or ankle moving >= ALIGN_CHECK_MIN_SPEED box
 # heights per frame, seen by two cameras whose torsos agree within ALIGN_CHECK_MATCH_PX of the epipolar lines), the
-# best ALIGN_CHECK_MOMENTS per segment, shown at shifts -ALIGN_CHECK_SHIFT..+ALIGN_CHECK_SHIFT frames; epipolar curves
+# best ALIGN_CHECK_MOMENTS per stretch, shown at shifts -ALIGN_CHECK_SHIFT..+ALIGN_CHECK_SHIFT frames; epipolar curves
 # sampled at ALIGN_CHECK_DEPTHS depths between ALIGN_CHECK_DEPTH_IN (inches).
 ALIGN_CHECK_MIN_SPEED = 0.04
 ALIGN_CHECK_MATCH_PX = 25.0
@@ -561,3 +556,16 @@ DETECT_GPU_MEM_GB = 12
 DETECT_FRAMES_PER_MINUTE = 1500
 REID_FINETUNE_GPU_MEM_GB = 8
 REID_FINETUNE_MINUTES = 60
+# Alignment stretches (the library's windows grouped for a person; de2.pipeline.alignment.stretches): flagged when
+# carried for more than ALIGN_CARRY_MAX_S in a row, when the median objective depth of its solved windows is below
+# ALIGN_WEAK_DEPTH_PX (px per matched person; the library's own solved threshold is 0.5) or fewer than
+# ALIGN_MIN_SOLVED_SHARE of its windows are solved, when it holds unresolved windows, or when it begins with a step
+# that is not within ALIGN_BREAK_TOLERANCE_S of a file join or dropout.
+ALIGN_CARRY_MAX_S = 120.0
+ALIGN_WEAK_DEPTH_PX = 1.0
+ALIGN_MIN_SOLVED_SHARE = 0.5
+ALIGN_BREAK_TOLERANCE_S = 1.0
+# Windows shorter than this (between the breaks of different cameras a fraction of a second apart) are left out of the
+# stretches; a stretch beginning with a step of at least ALIGN_LOOK_STEP frames is listed for a look even when not flagged.
+ALIGN_SLIVER_S = 3.0
+ALIGN_LOOK_STEP = 2

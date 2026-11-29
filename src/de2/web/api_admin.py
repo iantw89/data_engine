@@ -1,4 +1,4 @@
-"""Admin: reconcile a recording (docs/REDESIGN.md sections 1 and 11; ``de2.reconcile``). Admin only: no route here is
+﻿"""Admin: reconcile a recording (docs/REDESIGN.md sections 1 and 11; ``de2.reconcile``). Admin only: no route here is
 in ``auth.LABELER_API``. Everything under ``/api/r/{dataset}/admin/``.
 
 * ``GET reconcile`` -> ``{locked, job, last}``: the lock marker (who, since, what) while a locked operation runs; the
@@ -180,12 +180,12 @@ def undo(request: Request, dataset: str, body: UndoBody) -> dict:
 #   GET  pipeline                     status per stage (state, progress, timings, queue lines), the first prompts
 #   POST pipeline/continue            run `python -m de2 new DATASET` in the background (refused while one runs)
 #   GET  pipeline/frame?cam=&frame=&w=  a camera frame (JPEG) for the alignment check
-#   GET  alignment[?gen=]             the generation: per camera / segment offset, status, confidence, gate, state;
-#                                     per 5-minute block the residual and the cost-versus-shift curve; drift; statements
-#   GET  alignment/check?gen=&camera=&segment=&center=   the visual check (moments, frames at shifts, epipolar curves)
-#   POST alignment/confirm {gen, items: [{camera, segment}] | null, shown}
-#   POST alignment/reject {gen, camera, segment, reason, shown}
-#   POST alignment/correct {gen, camera, segment, offset_frames, shown}   re-verified in the background -> a new generation
+#   GET  alignment[?gen=]             the generation: per camera the windows (offset, status, sub-frame, depth) and
+#                                     breaks for the timeline, the stretches with gate and state; attention first
+#   GET  alignment/check?gen=&stretch=&center=   the visual check of a stretch (moments, frames at shifts, curves)
+#   POST alignment/confirm {gen, stretches: [key] | null, shown}   null: every unflagged proposed stretch
+#   POST alignment/reject {gen, stretch, reason, shown}
+#   POST alignment/correct {gen, stretch, offset_frames | null, shown}   checked in the background -> a new generation
 #   GET  alignment/job                the correction's background job
 #   GET  calibration; POST calibration/confirm {camera, choice}
 #   GET  change; POST change/apply    a new generation on a workspace that has a State (de2.pipeline.change)
@@ -292,40 +292,34 @@ def alignment_view(request: Request, dataset: str, gen: int | None = Query(None,
 
 @router.get("/alignment/check")
 def alignment_check(request: Request, dataset: str, gen: int = Query(..., ge=1),
-                    camera: str = Query(..., min_length=1, max_length=64), segment: int = Query(..., ge=0),
-                    center: int = Query(0, ge=-200, le=200)) -> dict:
+                    stretch: str = Query(..., min_length=3, max_length=120), center: int = Query(0, ge=-200, le=200)
+                    ) -> dict:
     p, _ = _pipeline(request, dataset)
     try:
         _alignment.generation(p, gen)
-        return _alignment.check(p, gen, camera, segment, center)
+        return _alignment.check(p, gen, stretch, center)
     except _alignment.AlignmentError as exc:
         raise _alignment_error(exc) from None
-    except (KeyError, IndexError, ValueError):
-        raise AppError(404, "alignment.unknown_segment", camera=camera[:60], segment=str(segment)) from None
 
 
-class SegmentRef(BaseModel):
-    camera: str = Field(..., min_length=1, max_length=64)
-    segment: int = Field(..., ge=0, le=10000)
+class StretchRef(BaseModel):
+    gen: int = Field(..., ge=1)
+    stretch: str = Field(..., min_length=3, max_length=120)
+    shown: dict | None = None
 
 
 class ConfirmBody(BaseModel):
     gen: int = Field(..., ge=1)
-    items: list[SegmentRef] | None = Field(None, max_length=1000)
+    stretches: list[str] | None = Field(None, max_length=5000)
     shown: dict | None = None
 
 
-class RejectBody(SegmentRef):
-    gen: int = Field(..., ge=1)
+class RejectBody(StretchRef):
     reason: str = Field("", max_length=500)
-    shown: dict | None = None
 
 
-class CorrectBody(SegmentRef):
-    gen: int = Field(..., ge=1)
-    offset_frames: int = Field(..., ge=-100000, le=100000)
-    shown: dict | None = None
-
+class CorrectBody(StretchRef):
+    offset_frames: int | None = Field(..., ge=-100000, le=100000)
 
 def _small(shown: dict | None) -> dict | None:
     import json as _json
@@ -341,8 +335,7 @@ def _small(shown: dict | None) -> dict | None:
 def alignment_confirm(request: Request, dataset: str, body: ConfirmBody) -> dict:
     p, user = _pipeline(request, dataset)
     try:
-        items = None if body.items is None else [i.model_dump() for i in body.items]
-        status = _alignment.confirm(p, body.gen, items, user["name"], _small(body.shown))
+        status = _alignment.confirm(p, body.gen, body.stretches, user["name"], _small(body.shown))
     except _alignment.AlignmentError as exc:
         raise _alignment_error(exc) from None
     return {"generation": _alignment._brief(status)}
@@ -352,7 +345,7 @@ def alignment_confirm(request: Request, dataset: str, body: ConfirmBody) -> dict
 def alignment_reject(request: Request, dataset: str, body: RejectBody) -> dict:
     p, user = _pipeline(request, dataset)
     try:
-        status = _alignment.reject(p, body.gen, body.camera, body.segment, user["name"], body.reason, _small(body.shown))
+        status = _alignment.reject(p, body.gen, body.stretch, user["name"], body.reason, _small(body.shown))
     except _alignment.AlignmentError as exc:
         raise _alignment_error(exc) from None
     return {"generation": _alignment._brief(status)}
@@ -391,11 +384,11 @@ def alignment_correct(request: Request, dataset: str, body: CorrectBody) -> dict
     p, user = _pipeline(request, dataset)
     try:
         _alignment._usable(p, body.gen)
-        _alignment._segment(_alignment.generation(p, body.gen), body.camera, body.segment)
+        _alignment._stretch(p, body.gen, body.stretch)
     except _alignment.AlignmentError as exc:
         raise _alignment_error(exc) from None
     job = _start(p, "correct", lambda: _alignment._brief(_alignment.correct(
-        p, body.gen, body.camera, body.segment, body.offset_frames, user["name"], _small(body.shown))))
+        p, body.gen, body.stretch, body.offset_frames, user["name"], _small(body.shown))))
     return {"job": job}
 
 

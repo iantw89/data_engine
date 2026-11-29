@@ -104,7 +104,8 @@ def _confirmed_generation(p, monkeypatch):
                        ("calibration", {"calibration": "c1"})):
         p.write_manifest(stage, {}, Result(outputs=out), 0.0, {})
     alignment.propose(p)
-    g = alignment.confirm(p, 1, None, "boss")
+    alignment.confirm(p, 1, None, "boss", {"note": "checked on the page"})
+    g = alignment.confirm(p, 1, ["cam1:4-5"], "boss")
     alignment.activate(p, g)
 
 
@@ -121,14 +122,15 @@ def test_writeback_refuses_without_a_confirmed_generation_and_the_real_store(ws,
 
 
 def test_writeback_into_a_temporary_label_store(tmp_path, monkeypatch):
-    """The real data_management call (save_alignment) in data_management's interpreter, into a temporary store."""
+    """data_management's one call (alignment_record.save_confirmed) in its interpreter, into a temporary store."""
     p = Pipeline(NAME, tmp_path)
     p.dir.mkdir(parents=True)
     p.set_options()
     _confirmed_generation(p, monkeypatch)
     plan = writeback.plan(p)
-    assert plan["alignment"]["native_offsets"] == {"cam0": 0, "cam1": 3} and plan["generation"] == 1
-    assert "boss" in plan["alignment"]["notes"]
+    assert plan["generation"] == 1 and plan["confirmed_by"] == "boss" and plan["calibration"] is None
+    assert plan["alignment"].endswith("alignment.json") and plan["notes"] == "checked on the page"
+    assert plan["evidence"]["de2_generation"] == 1 and len(plan["evidence"]["statements"]) == 3
     from data_engine.config import load_site
     if not Path(load_site().interpreter("data_management")).is_file():
         pytest.skip("data_management's interpreter is not here")
@@ -138,6 +140,8 @@ def test_writeback_into_a_temporary_label_store(tmp_path, monkeypatch):
     assert store.resolve() in written.resolve().parents and out["written"]["calibration"] is None
     data = json.loads(next((store / "data").rglob("alignment.json")).read_text(encoding="utf-8"))
     assert data["offsets"] == {"cam0": 0, "cam1": 3} and data["review"]["status"] == "human_confirmed"
+    assert data["review"]["confirmed_by"] == "boss" and data["review"]["evidence"]["de2_generation"] == 1
+    assert len(data["review"]["windows"]) == 6 and data["checkpoints"]
 
 
 def test_publication_is_still_refused():

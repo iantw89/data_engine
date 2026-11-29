@@ -1,4 +1,4 @@
-﻿"""The pipeline's admin routes (de2/web/api_admin.py): admins only; a recording being prepared is invisible to
+"""The pipeline's admin routes (de2/web/api_admin.py): admins only; a recording being prepared is invisible to
 labelers (also the one assigned to it) and listed for admins as preparing; the alignment confirmation through the
 page's route. Throwaway accounts in a temporary data root."""
 from __future__ import annotations
@@ -78,22 +78,26 @@ def test_admin_confirms_the_alignment_through_the_page_routes(data):
     alignment.propose(p)
     boss = client(data, "boss")
     view = boss.get(f"/api/r/{NAME}/admin/alignment").json()
-    assert view["generation"]["state"] == "proposed" and len(view["cameras"]) == 2
-    seg = view["cameras"][1]["segments"][1]
-    assert seg["gate"]["passes"] is False and seg["blocks"][0]["curve"]
+    assert view["generation"]["state"] == "proposed" and [c["camera"] for c in view["cameras"]] == ["cam0", "cam1"]
+    assert view["attention"] == ["cam1:4-5"] and view["flagged"] == 1
+    cam1 = view["cameras"][1]
+    assert len(cam1["windows"]) == 6 and cam1["windows"][3][3] == 1  # carried
+    assert [s["key"] for s in cam1["stretches"]] == ["cam1:0-3", "cam1:4-5"]
     r = boss.post(f"/api/r/{NAME}/admin/alignment/confirm",
-                  json={"gen": 1, "items": [{"camera": "cam0", "segment": 0}], "shown": {"moment": 5}}, headers=POST)
-    assert r.status_code == 200 and r.json()["generation"]["state"] == "proposed"
-    r = boss.post(f"/api/r/{NAME}/admin/alignment/reject",
-                  json={"gen": 1, "camera": "cam1", "segment": 1, "reason": "off"}, headers=POST)
-    assert r.json()["generation"]["state"] == "needs_correction"
-    r = boss.post(f"/api/r/{NAME}/admin/alignment/confirm", json={"gen": 1, "items": [{"camera": "cam1", "segment": 1}]},
+                  json={"gen": 1, "stretches": None, "shown": {"page": "alignment-all", "note": "orchestrator"}},
                   headers=POST)
-    assert r.status_code == 409 and r.json()["code"] == "alignment.rejected_segment"
-    r = boss.post(f"/api/r/{NAME}/admin/alignment/confirm", json={"gen": 9, "items": None}, headers=POST)
+    assert r.status_code == 200 and r.json()["generation"]["state"] == "proposed"  # the flagged one waits
+    r = boss.post(f"/api/r/{NAME}/admin/alignment/reject",
+                  json={"gen": 1, "stretch": "cam1:4-5", "reason": "off"}, headers=POST)
+    assert r.json()["generation"]["state"] == "needs_correction"
+    r = boss.post(f"/api/r/{NAME}/admin/alignment/confirm", json={"gen": 1, "stretches": ["cam1:4-5"]}, headers=POST)
+    assert r.status_code == 409 and r.json()["code"] == "alignment.rejected_stretch"
+    r = boss.post(f"/api/r/{NAME}/admin/alignment/confirm", json={"gen": 9, "stretches": None}, headers=POST)
     assert r.status_code == 409 and r.json()["code"] == "alignment.unknown_generation"
+    r = boss.get(f"/api/r/{NAME}/admin/alignment/check", params={"gen": 1, "stretch": "cam7:0-1"})
+    assert r.status_code == 409 and r.json()["code"] == "alignment.unknown_stretch"
     said = alignment.statements(p)
-    assert said[0]["by"] == "boss" and said[0]["shown"]["moment"] == 5
+    assert said[0]["by"] == "boss" and said[0]["shown"]["note"] == "orchestrator"
 
 
 def test_every_error_code_of_the_pipeline_routes_has_text(data):
@@ -101,8 +105,8 @@ def test_every_error_code_of_the_pipeline_routes_has_text(data):
     from de2.web.app import STATIC
     catalog = json.loads((STATIC / "i18n.json").read_text(encoding="utf-8"))
     for code in ("pipeline.unknown", "pipeline.busy", "pipeline.job_running", "pipeline.job_failed",
-                 "alignment.unknown_generation", "alignment.unknown_segment", "alignment.superseded",
-                 "alignment.stale_generation", "alignment.rejected_segment", "alignment.not_confirmed",
+                 "alignment.unknown_generation", "alignment.unknown_stretch", "alignment.superseded",
+                 "alignment.stale_generation", "alignment.rejected_stretch", "alignment.not_confirmed",
                  "calibration.bad_choice", "calibration.unknown_camera", "calibration.no_correction",
                  "calibration.not_confirmed"):
         assert set(catalog[code]) == {"en", "es"}, code
