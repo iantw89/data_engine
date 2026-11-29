@@ -30,6 +30,7 @@ Seams for the parts other modules provide:
 from __future__ import annotations
 
 import mimetypes
+import re
 import sqlite3
 import threading
 from contextlib import asynccontextmanager
@@ -100,6 +101,92 @@ def warm_all(data_root, state_of_) -> None:
             logging.getLogger("de2.web").exception("warm-up of %s not started", dataset)
 
 
+# --------------------------------------------------------------------------- recordings the pipeline rebuilds
+# The pipeline's group stage replaces a recording's state.sqlite3 and arrays (de2.pipeline.stages.remove_state). It
+# marks the recording (pipeline/rebuild.json); this server, on every request to that recording and every
+# PIPELINE_RELEASE_CHECK_S, closes everything it holds open on the recording's own files (the State's sqlite
+# connection - which takes the geometry, its memo and the proposers' index with it -, the detection store's
+# memory-mapped arrays, the image source and det-table caches; the video readers are on the shared store), writes
+# pipeline/released.json, and answers 409 ``recording.preparing`` until the pipeline marks the recording READY again.
+# Then the next request opens it afresh. No call between the two processes.
+_REBUILD_ROUTES = re.compile(r"^/api/r/([^/]+)/(?!admin/(pipeline|alignment|calibration|change))")
+
+
+def release_recording(data_root: Path, dataset: str, images: Images) -> bool:
+    """Close what this process holds open on ``dataset``'s files; True when something was open."""
+    import json
+    import os
+    import time
+
+    from ..detstore import DetStore
+    from ..pipeline.core import RELEASED
+    from ..state import State
+    ws = Workspace.of(dataset, data_root)
+    key = str(Path(ws.root).resolve())
+    held = False
+    with State._instances_lock:
+        st = State._instances.get(key)
+    if st is not None:
+        st.close()  # notifies its listeners: the geometry flushes its memo and closes, the proposers' index goes
+        held = True
+    with DetStore._lock_of:
+        ds = DetStore._by_root.pop(key, None)
+    if ds is not None:
+        ds.close()
+        held = True
+    with images._lock:
+        images._tables.pop(dataset, None)
+        source = images._sources.pop(dataset, None)
+    if source is not None:
+        source.close()
+        held = True
+    _INSTANTS.pop(str(ws.root), None)
+    marker = ws.root / "pipeline" / RELEASED
+    try:
+        since = json.loads((ws.root / "pipeline" / "rebuild.json").read_text(encoding="utf-8")).get("since", "")
+        done = json.loads(marker.read_text(encoding="utf-8")).get("at", "") if marker.is_file() else ""
+    except (OSError, ValueError):
+        since, done = "", ""
+    if held or not done or done < since:
+        tmp = marker.with_name(marker.name + f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"pid": os.getpid(), "at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())}),
+                       encoding="utf-8")
+        os.replace(tmp, marker)
+    return held
+
+
+def release_rebuilding(data_root: Path, images: Images) -> list[str]:
+    """The periodic check: release every recording this process has open that the pipeline is rebuilding."""
+    from ..detstore import DetStore
+    from ..pipeline.core import rebuilding
+    from ..state import State
+    root = Path(data_root).resolve()
+    with State._instances_lock:
+        open_ = {Path(k) for k in State._instances}
+    with DetStore._lock_of:
+        open_ |= {Path(k) for k in DetStore._by_root}
+    with images._lock:
+        open_ |= {root / d for d in images._sources}
+    out = []
+    for path in open_:
+        if path.parent == root and rebuilding(path):
+            release_recording(data_root, path.name, images)
+            out.append(path.name)
+    return out
+
+
+def _watch_rebuilds(data_root: Path, images: Images, stop: threading.Event) -> None:
+    import logging
+
+    from ..config import PIPELINE_RELEASE_CHECK_S
+    while not stop.wait(PIPELINE_RELEASE_CHECK_S):
+        try:
+            for name in release_rebuilding(data_root, images):
+                logging.getLogger("de2.web").info("released %s: the pipeline is rebuilding it", name)
+        except Exception:  # never let the watcher die
+            logging.getLogger("de2.web").exception("release check failed")
+
+
 def recording_summary(workspace: Workspace, images: Images) -> dict:
     """What the recordings list and the header show about a recording. ``progress`` (``api_state.progress``) is None
     while the recording has no usable state."""
@@ -127,12 +214,30 @@ def create_app(data_root: Path | str | None = None, dev: bool = False, warm: boo
         # recording is opened at start-up (a server that must not touch the other recordings of the data root)
         if warm:
             threading.Thread(target=warm_all, args=(data_root, state_of), name="de2-warm-all", daemon=True).start()
+        stop = threading.Event()
+        threading.Thread(target=_watch_rebuilds, args=(data_root, images, stop), name="de2-rebuilds",
+                         daemon=True).start()
         yield
+        stop.set()
         images.close()
 
     app = FastAPI(title="de2", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     errors.install(app)
     auth = Auth(data_root, dev, STATIC)
+    @app.middleware("http")
+    async def rebuilding(request: Request, call_next):
+        """A recording the pipeline is rebuilding: release it and answer "being prepared" (runs after the sign-in
+        gate, which is installed later and so runs first)."""
+        m = _REBUILD_ROUTES.match(request.url.path)
+        if m:
+            from ..pipeline.core import rebuilding as marked
+            ws = Workspace.of(m.group(1), data_root)
+            if marked(ws.root):
+                from starlette.concurrency import run_in_threadpool
+                await run_in_threadpool(release_recording, data_root, m.group(1), images)
+                return errors.response(409, "recording.preparing", recording=m.group(1)[:120])
+        return await call_next(request)
+
     api_admin.install(app)  # refuses changes while a recording is locked; runs after the sign-in gate
     auth.install(app)
     app.state.images, app.state.auth, app.state.data_root = images, auth, data_root

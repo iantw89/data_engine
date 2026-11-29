@@ -162,6 +162,14 @@ class Pipeline:
         return self.dir / "ready.json"
 
     @property
+    def rebuild_path(self) -> Path:
+        return self.dir / REBUILD
+
+    @property
+    def released_path(self) -> Path:
+        return self.dir / RELEASED
+
+    @property
     def lock_path(self) -> Path:
         return self.dir / "run.lock"
 
@@ -259,12 +267,22 @@ class Pipeline:
         print(f"[{stage}] {message}", flush=True)
 
 
+# Rebuilding a recording that a server may have open (the group stage replaces state.sqlite3 and arrays): the pipeline
+# writes REBUILD; a server that sees it closes everything it holds open on the recording's files, writes RELEASED and
+# answers "being prepared" until the recording is READY again (de2.web.app). No call between the two processes.
+REBUILD, RELEASED = "rebuild.json", "released.json"
+
+
+def rebuilding(root: Path) -> bool:
+    return (Path(root) / "pipeline" / REBUILD).is_file()
+
+
 def is_ready(root: Path) -> bool:
     """A workspace labelers may see: not made by the pipeline, or the pipeline's warm stage has finished."""
     root = Path(root)
     if not (root / "pipeline" / "options.json").is_file():
         return True
-    return (root / "pipeline" / "ready.json").is_file()
+    return (root / "pipeline" / "ready.json").is_file() and not rebuilding(root)
 
 
 # --------------------------------------------------------------------------- staleness

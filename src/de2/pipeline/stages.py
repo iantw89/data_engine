@@ -11,6 +11,7 @@ through ``workers/autofit_shim.py``. Never the old solve.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import time
 from pathlib import Path
@@ -195,6 +196,7 @@ def fingerprint_align(p: Pipeline) -> dict:
 def run_align(p: Pipeline) -> Result:
     """An alignment generation from the current inputs (data_management's solve_recording, gated on its own
     evidence); only a confirmed one is activated and lets the pipeline go on."""
+    alignment.set_aside(p)  # generations of an earlier aligner: moved aside wholesale, start at 1
     g = alignment.current(p)
     if g is None:
         p.progress("align", "running", "data_management.alignment.solve_recording")
@@ -305,9 +307,13 @@ def human_statements(p: Pipeline) -> int:
 
 def remove_state(p: Pipeline) -> None:
     """A regroup from scratch: the state and what is derived from it move aside (only when no human statement
-    exists)."""
+    exists). A server that has the recording open is asked to let go first (``core.REBUILD``; it closes the State,
+    geometry and detection store of the recording and writes ``core.RELEASED``); this waits for the files with a
+    limit (``config.PIPELINE_RELEASE_TIMEOUT_S``) instead of failing on a sharing violation."""
     from ..state import State
     p.ready_path.unlink(missing_ok=True)
+    asked = now()
+    write_json(p.rebuild_path, {"since": asked, "pid": os.getpid(), "stage": "group"})
     if p.ws.db.is_file():
         st = State.open(p.ws)
         if st.statements():
@@ -316,13 +322,25 @@ def remove_state(p: Pipeline) -> None:
     # kept, not deleted: the replaced state goes to pipeline/replaced/<time>/ (cache/appearance and cache/reid stay:
     # they are keyed by detection ids, which a regroup from the same detection store keeps)
     kept = p.dir / "replaced" / time.strftime("%Y%m%d_%H%M%S")
-    for name in ("state.sqlite3", "state.sqlite3-wal", "state.sqlite3-shm", "arrays", "grouping", "import"):
-        if (p.root / name).exists():
-            kept.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(p.root / name), str(kept / name))
-    if (p.ws.cache / "positions").exists():
-        kept.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(p.ws.cache / "positions"), str(kept / "cache_positions"))
+    moves = [(p.root / n, kept / n) for n in ("state.sqlite3", "state.sqlite3-wal", "state.sqlite3-shm", "arrays",
+                                              "grouping", "import")]
+    moves.append((p.ws.cache / "positions", kept / "cache_positions"))
+    deadline = time.time() + float(config.PIPELINE_RELEASE_TIMEOUT_S)
+    for src, dst in moves:
+        while src.exists():
+            try:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(src, dst)
+            except PermissionError:
+                if time.time() > deadline:
+                    released = read_json(p.released_path) or {}
+                    who = (f"a de2 server (pid {released.get('pid')}) released it at {released.get('at')} but the file "
+                           "is still open" if released.get("at", "") >= asked else
+                           "a process keeps it open and no de2 server released the recording: a server started "
+                           "before this release mechanism existed must be restarted once, or another program holds it")
+                    raise RuntimeError(f"pipeline.files_held: {src.name} stayed open for "
+                                       f"{int(config.PIPELINE_RELEASE_TIMEOUT_S)} s: {who}") from None
+                time.sleep(0.5)
 
 
 def run_group(p: Pipeline) -> Result:
@@ -360,7 +378,7 @@ def alignment_agreement(p: Pipeline, check: dict) -> dict:
     |s| = 1 and the camera alternates between two neighbouring offsets there (a half-frame camera). A block with a
     step, carried or unresolved windows is reported but not held against the generation (the admin saw it)."""
     g = alignment.confirmed(p)
-    if g is None:  # nothing of this format confirmed: nothing to compare against
+    if g is None:  # nothing confirmed: nothing to compare against
         return {"per_camera": {}, "disagree": [], "generation": None}
     a = alignment.alignment_dict(p, g["gen"])
     with np.load(alignment.gen_dir(p, g["gen"]) / "sync_table.npz") as z:
@@ -438,6 +456,8 @@ def run_warm(p: Pipeline) -> Result:
     st.verify()
     verify_s = round(time.perf_counter() - t2, 1)
     write_json(p.ready_path, {"ready": now(), "state_version": st.version()})
+    p.rebuild_path.unlink(missing_ok=True)  # a server reopens the recording from here on
+    p.released_path.unlink(missing_ok=True)
     return Result(outputs={"ready": True}, message=f"ready: {len(first)} first prompts",
                   metrics={"warm_s": warm_s, "prompts_s": prompts_s, "verify_s": verify_s, "timings": eng.timings,
                            "first_prompts": len(first)})

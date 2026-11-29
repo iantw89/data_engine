@@ -229,9 +229,8 @@ def test_grouping_self_check_against_a_windowed_generation(p):
 
 
 def _old_format_generation(p, n=3):
-    """A generation as the per-segment aligner of 2026-11-28 wrote it (the real felix gen_003's shape): status.json
-    with a per-segment gate (``passes``) and per-segment states, proposal / verification / segments files, and its
-    confirmation statements; in use by the recording (source.json)."""
+    """A generation this code cannot read (an earlier aligner's, as felix's gen_003 was): a per-segment status, no
+    stretches; in use by the recording (source.json)."""
     d = alignment.gen_dir(p, n)
     d.mkdir(parents=True)
     segs = {"cam0": {"0": {"state": "confirmed", "by": "local", "at": "2026-11-29T05:40:00+00:00", "statement": 3}},
@@ -257,29 +256,15 @@ def _old_format_generation(p, n=3):
                     alignment_generation={"generation": n, "dir": str(d)})
 
 
-def test_a_generation_of_an_earlier_aligner_is_history_and_never_breaks_the_stage(p):
-    from de2.pipeline import writeback
+def test_generations_it_cannot_read_are_set_aside_and_it_starts_at_one(p):
     _old_format_generation(p)
-    assert alignment.current(p) is None and alignment.confirmed(p) is None  # never read as a current one
-    r = stages.run_align(p)  # stale align stage: proposes the next generation with the current library
-    assert r.status == "needs_admin" and r.evidence["generation"] == 4
-    assert p.source()["sync_table"]["generation"] == 3  # still in use until the new one is confirmed
-    with pytest.raises(alignment.AlignmentError) as e:
-        alignment.confirm(p, 3, None, "boss")
-    assert e.value.code == "alignment.legacy_generation"
-    with pytest.raises(writeback.Refused) as e:
-        writeback.plan(p)
-    assert e.value.code == "writeback.legacy_generation"
-    old = alignment.view(p, 3)
-    assert old["legacy"] and [s["id"] for s in old["statements"]] == [3, 4] and old["in_use"] == 3
-    v = alignment.view(p)
-    assert v["generation"]["gen"] == 4 and not v["generation"]["legacy"] and v["in_use"] == 3
-    assert [g["legacy"] for g in v["generations"]] == [True, False]
-    alignment.confirm(p, 4, None, "boss")
-    alignment.confirm(p, 4, ["cam1:4-5"], "boss")
     r = stages.run_align(p)
-    assert r.status == "done" and p.source()["sync_table"]["generation"] == 4
-    assert [s["id"] for s in alignment.statements(p)][:2] == [3, 4]  # the old statements stay in the log
+    assert r.status == "needs_admin" and r.evidence["generation"] == 1
+    aside = list((p.dir / "replaced").glob("*/alignment"))
+    assert len(aside) == 1 and (aside[0] / "gen_003" / "status.json").is_file()
+    assert (aside[0] / "statements.jsonl").is_file() and [g["gen"] for g in alignment.generations(p)] == [1]
+    assert alignment.statements(p) == []  # a fresh log for the new generations; the old one moved with them
+    assert "replaced" in p.source()["sync_table"]["path"]  # what the State was made with: still found
 
 
 # --------------------------------------------------------------------------- calibration decision

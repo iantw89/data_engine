@@ -33,6 +33,7 @@ import json
 import os
 import shutil
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -41,11 +42,6 @@ from .. import config
 from .core import WORKERS, Pipeline, child_env, digest, file_sha256, now, read_json, run_process, write_json
 
 ROOT = "alignment"
-# The format of a generation this code reads and writes (data_management.alignment's windowed Alignment + the library's
-# stretches). A generation written by an earlier version of the aligner (no or another ``format`` in its status.json:
-# the per-segment generations of 2026-11-28) is HISTORY: listed with its statements, never read as a current one; the
-# one in use stays in use (source.json) until a generation of this format is confirmed.
-FORMAT = "de2.alignment.windowed/1"
 SOLVED, CARRIED, UNRESOLVED, MANUAL = "solved", "carried", "unresolved", "manual"
 
 
@@ -99,16 +95,39 @@ def inputs_key(p: Pipeline) -> str:
     return digest(inputs_of(p))
 
 
-def is_legacy(g: dict) -> bool:
-    """Made by an earlier version of the aligner (another format): history only."""
-    return g.get("format") != FORMAT
-
-
 def current(p: Pipeline) -> dict | None:
-    """The newest generation of this format made from the current inputs (an earlier version's never counts)."""
     key = inputs_key(p)
-    mine = [g for g in generations(p) if not is_legacy(g) and g.get("inputs_key") == key and g["state"] != "superseded"]
+    mine = [g for g in generations(p) if "stretches" in g and g["inputs_key"] == key and g["state"] != "superseded"]
     return mine[-1] if mine else None
+
+
+def readable(p: Pipeline) -> bool:
+    """Every generation folder is one this code reads (the current library's: a status with stretches and the
+    library's stretches file)."""
+    for d in sorted(root(p).glob("gen_[0-9][0-9][0-9]")) if root(p).is_dir() else []:
+        s = read_json(d / "status.json")
+        if s is None or "stretches" not in s or not (d / "stretches.json").is_file():
+            return False
+    return True
+
+
+def set_aside(p: Pipeline) -> Path | None:
+    """Generations this code cannot read (an earlier aligner's) are moved aside wholesale - the whole
+    ``inputs/alignment`` folder, statements included - into ``pipeline/replaced/<time>/alignment``; the next one is
+    generation 1. Returns where they went (None: nothing to set aside)."""
+    if readable(p):
+        return None
+    target = p.dir / "replaced" / time.strftime("%Y%m%d_%H%M%S") / "alignment"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(root(p)), str(target))
+    src = p.source()  # what the State was made with now lives there
+    for key in ("sync_table", "alignment_generation"):
+        if src.get(key):
+            src[key] = json.loads(json.dumps(src[key]).replace(json.dumps(str(root(p)))[1:-1],
+                                                               json.dumps(str(target))[1:-1]))
+    p.update_source(**{k: src[k] for k in ("sync_table", "alignment_generation") if src.get(k)})
+    p.log("align", f"set aside the generations this aligner cannot read: {target}")
+    return target
 
 
 def confirmed(p: Pipeline) -> dict | None:
@@ -232,8 +251,7 @@ def _make_status(p: Pipeline, n: int, made_by: str, parent: int | None, carried:
         statuses = [w["cameras"].get(c, {}).get("status", UNRESOLVED) for w in a["windows"]]
         k = max(len(statuses), 1)
         summary[c] = {x: round(statuses.count(x) / k, 3) for x in (SOLVED, CARRIED, UNRESOLVED, MANUAL)}
-    status = {"gen": n, "format": FORMAT, "library_format": a.get("format"), "made_by": made_by, "parent": parent,
-              "created": now(), "inputs_key": inputs_key(p),
+    status = {"gen": n, "made_by": made_by, "parent": parent, "created": now(), "inputs_key": inputs_key(p),
               "inputs": inputs_of(p), "gate": {s["key"]: {"passes": not s["flags"], "flags": s["flags"]} for s in items},
               "gate_settings": {"flags": "data_management.alignment.Alignment.stretches"},
               "stretches": st, "windows": len(a["windows"]), "summary": summary, "state": "proposed",
@@ -255,8 +273,6 @@ def _maybe_auto_confirm(p: Pipeline, status: dict) -> dict:
 # --------------------------------------------------------------------------- the admin's statements
 def _usable(p: Pipeline, n: int) -> dict:
     status = generation(p, n)
-    if is_legacy(status):
-        raise AlignmentError("alignment.legacy_generation", gen=int(n))
     if status["state"] == "superseded":
         raise AlignmentError("alignment.superseded", gen=int(n))
     if status["inputs_key"] != inputs_key(p):
@@ -421,11 +437,6 @@ def view(p: Pipeline, n: int | None = None) -> dict:
     in_use = (p.source().get("alignment_generation") or {}).get("generation")
     if status is None:
         return {"generations": [_brief(g) for g in gens], "generation": None, "in_use": in_use}
-    if is_legacy(status):  # history: what it was and who confirmed it; nothing of its old format is read
-        return {"generations": [_brief(g) for g in gens], "generation": _brief(status), "legacy": True,
-                "in_use": in_use, "cameras": [], "attention": [], "flagged": 0,
-                "statements": [s for s in statements(p) if s.get("gen") == status["gen"]][-200:],
-                "current": (current(p) or {}).get("gen")}
     a = alignment_dict(p, status["gen"])
     rate = float(a["settings"]["rate_hz"])
     items = stretches(gen_dir(p, status["gen"]))
@@ -467,8 +478,7 @@ def view(p: Pipeline, n: int | None = None) -> dict:
 
 
 def _brief(g: dict) -> dict:
-    return {**{k: g.get(k) for k in ("gen", "state", "made_by", "parent", "created", "updated", "note",
-                                     "superseded_by")}, "legacy": is_legacy(g)}
+    return {k: g.get(k) for k in ("gen", "state", "made_by", "parent", "created", "updated", "note", "superseded_by")}
 
 
 # --------------------------------------------------------------------------- another alignment, compared

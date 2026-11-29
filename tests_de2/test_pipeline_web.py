@@ -110,3 +110,72 @@ def test_every_error_code_of_the_pipeline_routes_has_text(data):
                  "calibration.bad_choice", "calibration.unknown_camera", "calibration.no_correction",
                  "calibration.not_confirmed"):
         assert set(catalog[code]) == {"en", "es"}, code
+
+def _ready(root: Path):
+    p = Pipeline(NAME, root)
+    core.write_json(p.ready_path, {"ready": core.now()})
+    return p
+
+
+def test_the_server_releases_a_recording_the_pipeline_rebuilds_and_reopens_it_when_ready(data):
+    import os
+    from de2.pipeline import stages
+    from de2.state import State
+    p = _ready(data)
+    ana = client(data, "ana")
+    assert ana.get(f"/api/r/{NAME}/people").status_code == 200  # the server has the State open now
+    key = str(p.root.resolve())
+    assert key in State._instances
+    core.write_json(p.rebuild_path, {"since": core.now(), "pid": os.getpid(), "stage": "group"})
+    r = ana.get(f"/api/r/{NAME}/people")
+    assert r.status_code == 409 and r.json()["code"] == "recording.preparing"
+    assert key not in State._instances and p.released_path.is_file()  # let go of the files, said so
+    stages.remove_state(p)  # the pipeline can move them now (no sharing violation)
+    assert not p.ws.db.exists() and list((p.dir / "replaced").glob("*/state.sqlite3"))
+    st, _ = make_tiny(data, [(0, 0, 30), (1, 0, 30)], name=NAME)  # the regroup's new state
+    st.close()
+    p.rebuild_path.unlink()
+    p.released_path.unlink()
+    core.write_json(p.ready_path, {"ready": core.now()})
+    assert ana.get(f"/api/r/{NAME}/people").status_code == 200  # reopened by itself, no restart
+
+
+def test_the_periodic_check_releases_a_recording_nobody_asks_for(data):
+    import os
+    from de2.state import State
+    from de2.web import app as web
+    p = _ready(data)
+    State.open(p.ws)
+    images = web.Images(data)
+    core.write_json(p.rebuild_path, {"since": core.now(), "pid": os.getpid(), "stage": "group"})
+    assert web.release_rebuilding(data, images) == [NAME]
+    assert str(p.root.resolve()) not in State._instances
+
+
+@pytest.mark.skipif(__import__("os").name != "nt", reason="a file held open blocks a move only on Windows")
+def test_the_group_stage_names_who_holds_the_files_instead_of_failing_on_a_sharing_violation(data, monkeypatch):
+    from de2 import config
+    from de2.pipeline import stages
+    p = _ready(data)
+    monkeypatch.setitem(config.__dict__, "PIPELINE_RELEASE_TIMEOUT_S", 1)
+    with open(p.ws.db, "rb"):  # another process holding the state (a server of older code)
+        with pytest.raises(RuntimeError) as e:
+            stages.remove_state(p)
+    assert str(e.value).startswith("pipeline.files_held: state.sqlite3") and "restarted once" in str(e.value)
+
+
+def test_align_confirm_from_the_command_line_logs_the_same_statement(data):
+    from de2 import cli
+    p = Pipeline(NAME, data)
+    alignment.propose(p)
+    assert cli.main(["align-confirm", NAME, "--data-root", str(data), "--by", "orchestrator",
+                     "--note", "the owner asked to use the generated alignment"]) == 0
+    assert alignment.generation(p, 1)["state"] == "proposed"  # as the page: the flagged stretch waits
+    assert cli.main(["align-confirm", NAME, "--data-root", str(data), "--by", "orchestrator", "--note", "same",
+                     "--all"]) == 0
+    g = alignment.generation(p, 1)
+    assert g["state"] == "confirmed"
+    said = alignment.statements(p)
+    assert all(s["action"] == "confirm" and s["by"] == "orchestrator" and s["shown"]["page"] == "command line"
+               for s in said)
+    assert said[0]["shown"]["note"] == "the owner asked to use the generated alignment"

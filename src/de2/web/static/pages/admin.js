@@ -248,7 +248,7 @@ async function renderPipeline(root, context) {
     const st = await api(path(''));
     const parts = [h('h1', {}, t('pipeline.title')),
       h('p', {}, st.ready ? t('pipeline.ready') : t('pipeline.preparing')),
-      st.ready && st.pending && st.pending.length ? h('p', { class: 'badge warn' }, t('pipeline.ready_pending', { gen: st.in_use_generation ?? '–', stage: t(`pipeline.stage.${st.pending[0]}`) })) : null,
+      ...(st.ready && st.pending && st.pending.length ? [h('p', { class: 'badge warn' }, t('pipeline.ready_pending', { gen: st.in_use_generation ?? '–', stage: t(`pipeline.stage.${st.pending[0]}`) }))] : []),
       h('p', { class: 'muted' }, t('pipeline.how'))];
     const rows = st.stages.map((row) => {
       const prog = row.progress || {};
@@ -525,13 +525,9 @@ async function renderAlignment(root, context) {
       parts.push(h('p', { class: 'error' }, t(job.job.error.code, job.job.error.values)));
     }
     if (data.in_use) parts.push(h('p', { class: 'muted' }, t('alignment.in_use', { gen: data.in_use })));
-    const option = (x) => (x.legacy ? t('alignment.legacy_option', { gen: x.gen })
-      : t('alignment.generation_option', { gen: x.gen, state: t(`alignment.gen_state.${x.state}`), by: t(`alignment.made_by.${x.made_by}`) }));
+    const option = (x) => t('alignment.generation_option', { gen: x.gen, state: t(`alignment.gen_state.${x.state}`), by: t(`alignment.made_by.${x.made_by}`) });
     if (!data.generation) {
-      const older = data.generations.length ? h('select', { 'aria-label': t('alignment.generation_label') },
-        h('option', { value: '' }, t('alignment.none')), data.generations.map((x) => h('option', { value: String(x.gen) }, option(x)))) : null;
-      if (older) older.addEventListener('change', () => { if (older.value) { view.gen = Number(older.value); paint(); } });
-      root.replaceChildren(...parts, h('p', {}, t('alignment.none')), older);
+      root.replaceChildren(...parts, h('p', {}, t('alignment.none')));
       return;
     }
     const g = data.generation;
@@ -539,13 +535,6 @@ async function renderAlignment(root, context) {
     select.addEventListener('change', () => { view.gen = Number(select.value); view.open = undefined; paint(); });
     parts.push(h('div', { class: 'controls' }, h('label', { class: 'field inline' }, h('span', {}, t('alignment.generation_label')), select),
       h('span', { class: g.state === 'confirmed' ? 'badge' : 'badge warn' }, t(`alignment.gen_state.${g.state}`))));
-    if (data.legacy) { // an earlier aligner's generation: its record and who confirmed it, nothing to act on
-      parts.push(h('p', {}, t('alignment.legacy')), h('ul', { class: 'plain' }, data.statements.slice().reverse().map((s) => h('li', {},
-        `${when(s.ts)} · ${s.by} · ${s.action}${s.camera ? ` ${s.camera} ${(s.segment ?? 0) + 1}` : ''}${s.offset_frames !== undefined ? ` → ${s.offset_frames}` : ''}`,
-        (s.shown || {}).note ? h('span', { class: 'muted' }, ` — ${s.shown.note}`) : null))));
-      root.replaceChildren(...parts);
-      return;
-    }
     if (g.state === 'superseded') parts.push(h('p', { class: 'badge warn' }, t('alignment.superseded_by', { gen: g.superseded_by })));
     parts.push(h('p', { class: 'muted' }, t(data.auto_confirm ? 'alignment.auto_on' : 'alignment.auto_off')));
     const note = h('input', { type: 'text', value: view.note, 'aria-label': t('alignment.note'), placeholder: t('alignment.note') });

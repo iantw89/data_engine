@@ -484,6 +484,8 @@ GROUP = {"group": _group}
 #   pipeline DATASET [--change [--apply] [--author A]] [--json]
 #       status per stage; --change: a new alignment / calibration generation on a workspace that already has a state
 #   gpu-stage DATASET detect|reid-finetune|embed    the GPU side of a pipeline stage (only under gpuq run)
+#   align-confirm DATASET [--generation N] --by NAME --note TEXT [--stretch KEY ...] [--all]
+#       confirm an alignment generation as the Alignment page does (every unflagged stretch; --all: flagged ones too)
 def _pipeline_parsers(commands, common) -> None:
     from .pipeline.core import ORDER
     command = commands.add_parser("new", parents=[common], help="the pipeline of a new recording (resumable)")
@@ -502,6 +504,15 @@ def _pipeline_parsers(commands, common) -> None:
     command.add_argument("--apply", action="store_true", help="with --change: apply it")
     command.add_argument("--author", default="cli")
     command.add_argument("--json", action="store_true")
+    command = commands.add_parser("align-confirm", parents=[common],
+                                  help="confirm an alignment generation, as the Alignment page's confirm button does")
+    command.add_argument("dataset")
+    command.add_argument("--generation", type=int, default=None, help="default: the current one")
+    command.add_argument("--by", required=True, help="who confirms (recorded in the statement)")
+    command.add_argument("--note", required=True, help="why / on whose behalf (recorded in the statement)")
+    command.add_argument("--stretch", action="append", default=None, help="a stretch key (camera:first-last); repeat")
+    command.add_argument("--all", action="store_true",
+                         help="also the flagged stretches (without it: every stretch that is not flagged, as the page)")
     command = commands.add_parser("gpu-stage", parents=[common], help="the GPU side of a stage (only under gpuq run)")
     command.add_argument("dataset")
     command.add_argument("job", choices=("detect", "reid-finetune", "embed"))
@@ -567,4 +578,29 @@ def _gpu_stage(args) -> int:
     return 0
 
 
-PIPELINE = {"new": _new, "pipeline": _pipeline, "gpu-stage": _gpu_stage}
+def _align_confirm(args) -> int:
+    """The Alignment page's confirmation from the command line: the same statements (who, when, generation, stretch,
+    what was shown: here the note and that it came from the command line)."""
+    import json
+
+    from .pipeline import alignment, core
+    p = core.Pipeline(args.dataset, args.data_root)
+    g = alignment.generation(p, args.generation) if args.generation else alignment.current(p)
+    if g is None:
+        print(f"{args.dataset}: no alignment generation to confirm (run: python -m de2 new {args.dataset} --until align)",
+              file=sys.stderr)
+        return 1
+    keys = args.stretch
+    if keys is None and args.all:
+        keys = [k for k, v in g["stretches"].items() if v["state"] == "proposed"]
+    try:
+        out = alignment.confirm(p, g["gen"], keys, args.by, {"page": "command line", "note": args.note})
+    except alignment.AlignmentError as exc:
+        print(f"{exc.code}: {exc.values}", file=sys.stderr)
+        return 1
+    waiting = [k for k, v in out["stretches"].items() if v["state"] != "confirmed"]
+    print(json.dumps({"generation": out["gen"], "state": out["state"], "waiting": waiting}, indent=1))
+    return 0
+
+
+PIPELINE = {"new": _new, "pipeline": _pipeline, "gpu-stage": _gpu_stage, "align-confirm": _align_confirm}
