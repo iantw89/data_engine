@@ -2,7 +2,7 @@
 // (the catalogue's keys: 1 Not this person, 2 Not a person, 3 Split…, in a prompt 4 Not sure), then the pending edit:
 // "Where does it go?" (the person chooser), the split view, the track split, the preview line and what stands
 // against it (preview.js), accept / give way, and after the commit the result with Undo (kit.results).
-// createEditBar(V, {identity, prompt, onCommitted}) -> bar; bar.render() after a selection change (the viewer calls
+// createEditBar(V, {identity, prompt, onCommitted, resultNote}) -> bar; bar.render() after a selection change (the viewer calls
 // it through its onSelection), bar.choose(action), bar.cancel(), bar.pending.
 import { action, commit, count, get, h, kbd, preview, results, say, sum, t, toast } from './kit.js';
 import { chooser, choiceName } from './chooser.js';
@@ -159,8 +159,9 @@ export function createEditBar(V, o = {}) {
     bar.pending = null;
     V.clear();
     const firstSeen = Object.values(body.seen || {})[0];
-    const extra = p.choice && p.choice.kind === 'new' ? nameField(firstSeen && firstSeen[0]) : null;
-    results.show(reply, extra);
+    const named = p.choice && p.choice.kind === 'new' ? nameField(firstSeen && firstSeen[0]) : null;
+    const note = o.resultNote ? o.resultNote(p.choice, reply) : null; // what the host adds (a prompt: "that is the reference")
+    results.show(reply, named || note ? h('span', { class: 'rb-extra' }, note ? h('span', { class: 'rb-note' }, ` ${note}`) : null, named) : null);
     o.onCommitted && o.onCommitted(reply);
   }
   // "A new person": the person may name the new identity right away (a rename: its own small answer)

@@ -8,7 +8,8 @@
 // * the badge is drawn ONLY from the server's verdicts in force (GET edit/verdicts), asked again after every commit
 //   and undo (kit.onChanged): the badge's x (= Fine), choosing Fine and Undo all end in the same server state, and
 //   the page shows exactly that state;
-// * "Someone else" (O) is not a verdict: the page decides what it opens (setSomeoneElse).
+// * "Someone else" (O) is not a verdict: it opens the tracklet tool on the image's tracklet wherever the image is
+//   (someone.js, one mechanism for every page).
 import { commit, ctx, get, h, onChanged, t, typing } from './kit.js';
 import { hideMenu, menu } from '../popup.js';
 
@@ -18,9 +19,6 @@ const tracklets = new Map(); // det -> its tracklet now (null = none), from the 
 const waiting = new Map(); // det -> [resolve]
 let queue = new Set();
 let timer = null;
-let someoneElse = null;
-
-export function setSomeoneElse(fn) { someoneElse = fn; }
 export function verdictOf(det) { return verdicts.get(Number(det)) ?? null; }
 export function trackletOf(det) { return tracklets.has(Number(det)) ? tracklets.get(Number(det)) : undefined; }
 
@@ -90,11 +88,14 @@ export function imageCell(det, size = 'thumb', opts = {}) {
 }
 
 // ------------------------------------------------------------------ applying a verdict
-export async function setVerdict(det, verdict) {
-  if (verdict === 'someone_else') { if (someoneElse) someoneElse(Number(det)); return null; }
+const TAKES_OUT = new Set(['not_object', 'mixed', 'unusable']); // verdicts that put the image outside every person
+export async function setVerdict(det, verdict, cell = null) {
+  if (verdict === 'someone_else') { const m = await import('./someone.js'); return m.someoneElse(Number(det), cell); }
   const current = verdicts.get(Number(det)) ?? null;
   if ((current ?? 'fine') === verdict) return null; // nothing to change (the x on no badge, Fine on a fine image)
-  return commit({ level: 'detection', action: verdict, targets: [Number(det)] });
+  const reply = await commit({ level: 'detection', action: verdict, targets: [Number(det)] });
+  if (reply && TAKES_OUT.has(verdict)) (await import('./someone.js')).noteFlag(Number(det));
+  return reply;
 }
 
 let open = null;
@@ -107,7 +108,7 @@ function openMenu(cell, opener) {
   for (const a of items) {
     if (a.id === 'someone_else') panel.append(h('hr'));
     panel.append(h('button', { type: 'button', role: 'menuitem', class: a.id === current ? 'current' : null, 'data-key': a.key,
-      onclick: () => { close(); setVerdict(det, a.id); } },
+      onclick: () => { close(); setVerdict(det, a.id, cell); } },
     h('span', { class: 'n' }, a.key), h('span', {}, t(a.label)), a.hint ? h('small', {}, t(a.hint)) : null));
   }
   function close() { hideMenu(panel); panel.remove(); if (open === panel) open = null; }
@@ -188,7 +189,7 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     e.stopImmediatePropagation();
     if (a.id === 'someone_else' && target.dialog) document.querySelector('dialog.crop-dialog[open]')?.close();
-    setVerdict(target.det, a.id);
+    setVerdict(target.det, a.id, target.cell);
     return;
   }
   if (k === 'V') {

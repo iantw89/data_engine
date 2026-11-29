@@ -18,6 +18,7 @@ import { imageCell } from '../tools/detection.js';
 import { chooser, choiceName } from '../tools/chooser.js';
 import { againstView, previewButtons } from '../tools/preview.js';
 import { fragmentCard } from '../tools/identity.js';
+import { host, viewerWithBar } from '../tools/someone.js';
 
 const PAGE = 50;
 const FRAG_PAGE = 60;
@@ -85,11 +86,32 @@ export async function render(main, context) {
     }
     const check = h('input', { type: 'checkbox', checked: view.selected.has(p.id), 'aria-label': t('people.select', { name: nameOf(p) }),
       onchange: (e) => { if (e.target.checked) view.selected.set(p.id, p); else view.selected.delete(p.id); view.pending = null; drawBar(); } });
-    return h('li', { class: `lane${view.selected.has(p.id) ? ' on' : ''}` }, check,
+    // the lane unfolds in place into the person's viewer (its edit bar too): by its button, or by "Someone else" on
+    // one of its thumbnails (someone.js)
+    let V = null;
+    const slot = () => li.querySelector(':scope > .lane-open');
+    const toggle = h('button', { type: 'button', class: 'linkish', 'aria-expanded': 'false', onclick: async () => {
+      if (slot()) { slot().remove(); V = null; toggle.textContent = t('tools.work.closer'); toggle.setAttribute('aria-expanded', 'false'); return; }
+      await unfold();
+    } }, t('tools.work.closer'));
+    async function unfold() {
+      if (slot() && V) return V;
+      toggle.textContent = t('tools.work.closer_hide');
+      toggle.setAttribute('aria-expanded', 'true');
+      const box = slot() || li.appendChild(h('div', { class: 'lane-open frag-open' }, h('p', { class: 'muted' }, t('app.loading'))));
+      let got;
+      try { got = await get(`/edit/person/${p.id}?per=6`, { quiet: true }); } catch (_) { fill(box, h('p', { class: 'error' }, t('person.gone'))); return null; }
+      V = viewerWithBar(got);
+      fill(box, V.el);
+      return V;
+    }
+    const li = h('li', { class: `lane${view.selected.has(p.id) ? ' on' : ''}` }, check,
       p.reps.length ? h('div', { class: 'lane-thumbs' }, p.reps.map((d) => imageCell(d, 'small'))) : h('span', { class: 'crop-missing' }, '–'),
       h('div', { class: 'lane-name' }, h('a', { href: `/r/${encodeURIComponent(context.recording)}/people/${p.id}` }, nameOf(p)),
-        h('span', { class: 'muted small-text' }, t('people.lane_facts', { count: p.n, cameras: p.cameras.length })), statusOf(p)),
+        h('span', { class: 'muted small-text' }, t('people.lane_facts', { count: p.n, cameras: p.cameras.length })), statusOf(p), toggle),
       bars);
+    host(li, { identity: p.id, viewer: () => (slot() ? V : null), unfold });
+    return li;
   }
   function axisRow(spanAll) {
     const seconds = spanAll / ctx.hz;

@@ -21,6 +21,7 @@ Reads the tools fold away or open on demand
 * ``GET edit/about?tracklets=1,2|identity=|det=`` -> ``{statements: [{evidence, answer, kind, author, ts, status,
   imported, mine, said, seen}]}``: earlier statements by people about this object.
 * ``GET edit/reasons?tracklet=`` -> ``edits.machine_reasons``: why the machine put it there, in words.
+* ``GET prompt/show?id=&again=``: a prompt by id; ``again`` forms the same prompt anew after an edit inside it.
 * ``GET edit/someone-else?det=`` -> ``{det, tracklet, identity, camera, t0, t1, n, split_first, at, reasons}``.
 * ``GET edit/split-suggest?tracklets=`` -> ``{items: [{tracklet, camera, t0, t1, n, identity, thumbs, at, at_t,
   reasons, suggested}]}`` (the likeliest to change person first).
@@ -426,11 +427,14 @@ def prompt_next(request: Request, dataset: str) -> dict:
 
 
 @router.get("/prompt/show")
-def prompt_show(request: Request, dataset: str, id: str = Query(..., min_length=3, max_length=4000)) -> dict:  # noqa: A002
+def prompt_show(request: Request, dataset: str, id: str = Query(..., min_length=3, max_length=4000),  # noqa: A002
+                again: bool = Query(False), people: str | None = Query(None, max_length=400)) -> dict:
     """One prompt by its id, as the state describes it now (a link, a test): {prompt}; 409 edit.stale when it no
-    longer fits."""
+    longer fits. ``again``: the same prompt formed again after an edit made inside it (questions.refresh_prompt: the
+    same people, their thumbnails picked again; ``people``: the identities the page showed, reference first)."""
     st = api_state._state(request, dataset)
-    p = _guard(st, lambda: questions.resolve_prompt(st, id))
+    shown = _id_list(people, "people") if again and people else None
+    p = _guard(st, lambda: questions.refresh_prompt(st, id, shown) if again else questions.resolve_prompt(st, id))
     return {"prompt": present_prompt(st, p, _admin(request), _lang(request), _user(request))}
 
 

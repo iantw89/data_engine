@@ -408,3 +408,87 @@ def test_every_action_a_page_sends_is_in_the_catalogue():
     assert len(found) >= 8
     assert found <= set(edits.HANDLERS), sorted(found - set(edits.HANDLERS))
     assert set(edits.HANDLERS) == set(edits.STATE_ACTIONS)
+
+
+# --------------------------------------------------------------------------- "Someone else" (someone.js) and a compare
+def test_a_flagged_image_never_counts_as_seen_and_is_named_while_still_inside(rec):
+    """A compare card's image flagged "someone else": the "same" answer never counts it among what the person saw,
+    and while it is still inside the person the answer joins (the move was not finished) the preview says so."""
+    data, st, d = rec
+    c = client(data)
+    cand, ref = st.identity_of(1), st.identity_of(0)
+    assert st.identity_of(2) == cand                                            # tracklet 2 is the odd one in the card
+    odd = d[2][0]
+    body = {"level": "identity", "action": "same_as", "targets": [cand], "seen": [d[1][0], odd],
+            "other": {"identity": ref, "seen": [d[0][0]]}, "flagged": [odd]}
+    assert edits.parse(body)[0][0]["seen"] == [d[1][0]]                       # never among what it saw
+    p = call(c, "edit/preview", body)
+    assert p["flagged"] == [{"det": odd, "tracklet": 2, "identity": cand}]
+    assert any(n["code"] == "edit.note.flagged_inside" for n in p["notes"]) and known("edit.note.flagged_inside")
+    # the move finished (tracklet 2 is someone else): nothing flagged is inside any more
+    call(c, "edit/commit", {**not_this(st, d, 2, 1), "accept": True})
+    assert st.identity_of(2) != cand
+    p = call(c, "edit/preview", body)
+    assert p["flagged"] == [] and not any(n["code"] == "edit.note.flagged_inside" for n in p["notes"])
+    out = call(c, "edit/commit", {**body, "accept": True})
+    seen = {x for s in out["statements"] for x in edits.seen_of(st.evidence(s))}
+    assert odd not in seen and d[1][0] in seen
+    # a verdict that takes the image out counts as finished too
+    body2 = {"level": "identity", "action": "same_as", "targets": [st.identity_of(3)], "seen": [d[3][0], d[3][1]],
+             "other": {"identity": st.identity_of(5), "seen": [d[5][0]]}, "flagged": [d[3][1]]}
+    assert call(c, "edit/preview", body2)["flagged"] == [{"det": d[3][1], "tracklet": 3, "identity": st.identity_of(3)}]
+    call(c, "edit/commit", {"level": "detection", "action": "not_object", "targets": [d[3][1]]})
+    assert call(c, "edit/preview", body2)["flagged"] == []
+    st.verify()
+
+
+def test_a_compare_prompt_is_formed_again_after_a_move_inside_it(rec):
+    """The owner's case: a candidate card whose thumbnails include another person's tracklet. After that tracklet is
+    moved away (prompt/show?again=1): the SAME reference and candidate, the thumbnails picked again from what the
+    candidate contains now - never the moved images; the plain read of the old id is stale."""
+    data, st, d = rec
+    c = client(data, "ana")
+    cand, ref = st.identity_of(1), st.identity_of(0)                         # tracklets 1 + 2 (2: someone else)
+    pid = f"compare:{d[0][0]},{d[0][5]};{d[1][0]},{d[1][5]},{d[2][4]}"
+    p = c.get(f"/api/r/tiny/prompt/show?id={pid}").json()["prompt"]
+    assert [x["identity"] for x in p["targets"]["candidates"]] == [cand]
+    call(c, "edit/commit", {**not_this(st, d, 2, 1), "accept": True})
+    assert c.get(f"/api/r/tiny/prompt/show?id={pid}").status_code == 409    # its images no longer agree
+    q = c.get(f"/api/r/tiny/prompt/show?id={pid}&again=1").json()["prompt"]
+    assert q["kind"] == "compare" and q["targets"]["identity"] == ref
+    [new] = q["targets"]["candidates"]
+    assert new["identity"] == cand and new["seen"] and new["was"] == 1
+    assert {int(st.tracklet_of[x["det"]]) for x in new["seen"]} == {1}        # tracklet 2's images are gone
+    # the page names the people it showed: a card stays that person while the identity exists
+    q2 = c.get(f"/api/r/tiny/prompt/show?id={pid}&again=1&people={ref},{cand}").json()["prompt"]
+    assert [x["identity"] for x in q2["targets"]["candidates"]] == [cand] and q2["targets"]["identity"] == ref
+    # a candidate that became the reference is dropped; with none left the prompt is stale
+    call(c, "edit/commit", {**same_as(st, d, 1, 0), "accept": True})
+    assert c.get(f"/api/r/tiny/prompt/show?id={pid}&again=1").status_code == 409
+    st.verify()
+
+
+def test_someone_else_route_and_the_untracked_case(rec):
+    """GET edit/someone-else resolves any image to its tracklet and person (the one mechanism the pages use); an
+    untracked image is said plainly (edit.no_tracklet), never a silent nothing."""
+    data, st, d = rec
+    c = client(data, "ana")
+    info = c.get(f"/api/r/tiny/edit/someone-else?det={d[2][3]}").json()
+    assert (info["tracklet"], info["identity"]) == (2, st.identity_of(2))
+    r = c.get(f"/api/r/tiny/edit/someone-else?det={st.n_det + 5}")
+    assert r.status_code in (404, 422) and known(r.json()["code"])
+
+
+def test_one_someone_else_mechanism_for_every_page():
+    """No page keeps its own "Someone else" handler or a dead-end toast: the tools' someone.js resolves the image and
+    finds, unfolds or opens the tracklet tool; every page that shows images declares its hosts."""
+    js = {p.name: p.read_text(encoding="utf-8") for p in list((STATIC / "pages").glob("*.js")) + list((STATIC / "tools").glob("*.js"))}
+    assert not any("setSomeoneElse" in s for s in js.values())
+    assert "tools.not_here" not in CATALOG and not any("tools.not_here" in s for s in js.values())
+    assert "someoneElse" in js["someone.js"] and "import('./someone.js')" in js["detection.js"]
+    for name in ("work.js", "person.js", "people.js", "identity.js"):
+        assert re.search(r"\bhost\(", js[name]), name
+    assert "imageCell" in js["log.js"]
+    for key in ("tools.se.title_of", "tools.se.untracked", "tools.se.no_person", "tools.work.moved_to_ref",
+                "tools.work.flagged_inside", "tools.work.finish_move"):
+        assert key in CATALOG, key

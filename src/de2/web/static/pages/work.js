@@ -10,9 +10,9 @@ import {
   clock, commit, count, ctx, fill, get, h, helpSheet, kbd, loadCatalogue, nameOf, onChanged, post, preview, results, say,
   setContext, span, t, timings, toast, typing, undo,
 } from '../tools/kit.js';
-import { imageCell, setSomeoneElse, setVerdict } from '../tools/detection.js';
-import { createViewer, trackClass } from '../tools/viewer.js';
-import { createEditBar } from '../tools/editbar.js';
+import { imageCell, setVerdict } from '../tools/detection.js';
+import { trackClass } from '../tools/viewer.js';
+import { host, onFlag, someoneElse, viewerWithBar } from '../tools/someone.js';
 import { againstView, previewButtons } from '../tools/preview.js';
 import { splitView } from '../tools/split.js';
 import { modal } from '../popup.js';
@@ -26,7 +26,7 @@ export async function render(main, context) {
   const root = h('div', { class: 'tools work-page' }, h('p', { class: 'muted' }, t('app.loading')));
   main.append(root);
   const params = new URLSearchParams(location.search);
-  const W = { prompt: null, upcoming: null, progress: null, status: null, state: null, keys: null, persons: new Map(), timer: null, wanted: params.get('prompt'), det: params.get('det') };
+  const W = { prompt: null, upcoming: null, progress: null, status: null, state: null, keys: null, persons: new Map(), timer: null, flagged: new Set(), busy: false, wanted: params.get('prompt'), det: params.get('det') };
   const head = h('div', { class: 'work-top' });
   const body = h('div', { class: 'prompt' });
   let started = performance.now();
@@ -43,7 +43,6 @@ export async function render(main, context) {
     p.catch(() => W.persons.delete(id));
     return p;
   }
-  onChanged(() => { W.persons.clear(); });
 
   // ---------------------------------------------------------------- loading prompts
   async function load(reply = null, { keep = false } = {}) {
@@ -53,7 +52,12 @@ export async function render(main, context) {
     W.keys = null;
     let data = reply;
     try {
-      if (!data && W.det) data = { ready: true, prompt: { kind: 'detection', id: `detection:${W.det}`, det: Number(W.det) }, progress: null };
+      if (!data && was && W.prompt.kind === 'compare') {
+        // an edit made inside a compare prompt (a thumbnail moved away): the SAME prompt, its thumbnails picked again
+        const shown = [W.prompt.targets.identity, ...W.prompt.targets.candidates.map((c) => c.identity)].join(',');
+        const got = await get(`/prompt/show?id=${encodeURIComponent(W.prompt.id)}&again=1&people=${shown}`, { quiet: true }).catch(() => null);
+        data = got && got.prompt ? { ready: true, prompt: got.prompt, progress: null, reformed: true } : await get('/prompt/next', { quiet: true });
+      } else if (!data && W.det) data = { ready: true, prompt: { kind: 'detection', id: `detection:${W.det}`, det: Number(W.det) }, progress: null };
       else if (!data && W.wanted) {
         const got = await get(`/prompt/show?id=${encodeURIComponent(W.wanted)}`, { quiet: true });
         data = { ready: true, prompt: got.prompt, progress: null };
@@ -72,12 +76,11 @@ export async function render(main, context) {
       W.timer = setTimeout(() => load(), 2000);
       return;
     }
+    const before = W.prompt;
     W.prompt = data.prompt;
-    if (was && was.state && W.prompt && W.prompt.id === was.id) {  // the same prompt after an edit made in it: keep the marks
-      W.state = was.state;
-      W.state.pv = null;
-      for (const k of W.state.open.keys()) W.state.open.set(k, null);  // its viewers are drawn again from the new state
-    }
+    if (was && was.state && (data.reformed || samePeople(before, W.prompt))) {  // the same prompt after an edit made in it
+      W.state = keepMarks(was.state, before, W.prompt);
+    } else W.flagged = new Set();
     W.upcoming = data.upcoming || null;
     if (data.progress) W.progress = data.progress;
     drawHead(W.prompt, null);
@@ -85,6 +88,27 @@ export async function render(main, context) {
     await draw();
     timings.push({ what: `prompt ${W.prompt ? W.prompt.kind : 'none'}`, ms: Math.round(performance.now() - started) });
     preload(W.upcoming);
+  }
+  // the marks and unfolded cards of a prompt re-formed after an edit made in it: a person may have come back under
+  // another number (the server says which card each candidate was: `was`), the viewers are drawn again
+  function keepMarks(state, a, b) {
+    const map = new Map();
+    if (a && b && a.kind === 'compare' && b.kind === 'compare') {
+      map.set(a.targets.identity, b.targets.identity);
+      for (const c of b.targets.candidates) {
+        const old = c.was ? a.targets.candidates[c.was - 1] : a.targets.candidates.find((x) => x.identity === c.identity);
+        if (old) map.set(old.identity, c.identity);
+      }
+    }
+    const moved = (m) => new Map([...m].filter(([k]) => map.has(k)).map(([k, v]) => [map.get(k), v]));
+    return { ...state, answers: moved(state.answers), open: new Map([...moved(state.open)].map(([k]) => [k, null])), pv: null };
+  }
+  // the same people asked about (a compare re-formed after an edit inside it keeps its reference and candidates)
+  function samePeople(a, b) {
+    if (!a || !b || a.kind !== b.kind) return false;
+    if (a.id === b.id) return true;
+    if (a.kind !== 'compare') return false;
+    return a.targets.identity === b.targets.identity && b.targets.candidates.every((c) => a.targets.candidates.some((x) => x.identity === c.identity));
   }
   // the next prompt's images, so that it appears at once
   function preload(p) {
@@ -123,6 +147,7 @@ export async function render(main, context) {
   // ---------------------------------------------------------------- shared parts
   async function answered(reply) {
     if (!reply || reply.refused) return;
+    W.busy = false;
     await load();
   }
   async function notSure(candidates = null) {
@@ -156,73 +181,60 @@ export async function render(main, context) {
     if (mark !== null && mark !== undefined) { const m = h('span', { class: 'mini-mark', title: clock(mark) }); m.style.left = `${(100 * mark) / total}%`; bar.append(m); }
     return bar;
   }
-  // the same viewer as the Person page, with its edit bar (Select its tracklet / Someone else work here too)
-  function personViewer(data, opts = {}) {
-    let bar = null;
-    const V = createViewer(data, {
-      compact: true, lookFirst: false, reserved: 0, openTracks: opts.openTracks,
-      onSelection: () => { if (!bar) return; if (bar.pending) { if (!V.sel.size || bar.pending.action === 'split') bar.pending = null; else bar.pending.server = undefined; } bar.render(); },
-      onRender: () => { if (bar) bar.render(); },
-      lookFor: (r, close) => { const el = splitView({ rows: [r], mode: 'look', identity: V.person }); el.append(h('button', { type: 'button', class: 'button small', onclick: close }, t('crop.close'))); return el; },
-    });
-    // an edit made in a prompt's viewer changes what the prompt shows: ask again (the same prompt keeps its marks)
-    bar = createEditBar(V, { prompt: opts.prompt, onCommitted: opts.onCommitted || ((reply) => { if (reply && !reply.refused) load(null, { keep: true }); }) });
-    V.bar = bar;
-    return V;
-  }
-  let viewers = [];
-  setSomeoneElse(async (det) => {
-    let info;
-    try { info = await get(`/edit/someone-else?det=${det}`, { quiet: true }); } catch (_) { return; }
-    const V = viewers.find((x) => x.el.isConnected && x.byId(info.tracklet));
-    if (!V) { toast(t('tools.not_here')); return; }
-    V.reveal(info.tracklet, true);
-    if (info.split_first) {
-      V.bar.pending = { action: 'split', memo: {}, zoomAt: info.at ?? det, why: (info.reasons || []).map((r) => t(r.code, r.values)).join(' ') || null };
-      V.bar.render();
-    } else V.bar.choose('not_this');
-  });
+  // the same viewer as the Person page, with its edit bar (someone.js: "Someone else" on any image opens it)
+  function personViewer(data, opts = {}) { return viewerWithBar(data, opts); }
+  // an image flagged on what a prompt shows ("someone else", a verdict that takes it out) never counts as seen
+  const offFlag = onFlag((det) => { W.flagged.add(det); if (W.state) W.state.pv = null; });  // the answer's preview is asked again
 
   // ---------------------------------------------------------------- (a) compare
   async function comparePrompt(p) {
     const refId = p.targets.identity;
     const cands = p.targets.candidates;
+    // marks and unfolded cards are kept per PERSON: a prompt re-formed after an edit inside it keeps them
     const st = W.state || (W.state = { answers: new Map(), open: new Map(), focus: 0, memo: {}, pv: null });
-    const [ref, briefs] = await Promise.all([personData(refId), get(`/edit/thumbs?identities=${[refId, ...cands.map((c) => c.identity)].join(',')}&k=5`, { quiet: true })]);
-    const refBrief = briefs.people[String(refId)] || { thumbs: [] };
+    const ids = [refId, ...cands.map((c) => c.identity)];
+    const [ref, briefs] = await Promise.all([personData(refId), get(`/edit/thumbs?identities=${ids.join(',')}&k=5`, { quiet: true })]);
     const refName = nameOf(ref.person);
-    const refCard = h('div', { class: 'ref-card' },
-      h('div', {}, h('strong', {}, refName), h('div', { class: 'muted small-text' }, `${span(ref.person.t0, ref.person.t1)} · ${count('cameras', ref.person.cameras.length)} · ${count('dets', ref.person.n)}`)),
-      h('div', { class: 'ch-thumbs' }, (refBrief.thumbs || []).slice(0, 5).map((d) => imageCell(d, 'small'))),
-      mini(ref));
+    const note = (choice) => (choice && choice.identity === refId ? t('tools.work.moved_to_ref', { name: refName }) : null);
+    // the unfolded cards' viewers, made before drawing (a "Someone else" waits for the one it unfolds)
+    for (const id of ids) {
+      if (!st.open.has(id) || st.open.get(id)) continue;
+      try { st.open.set(id, personViewer(await personData(id), { resultNote: note })); } catch (_) { st.open.delete(id); }
+    }
+    if (W.prompt !== p) return;
+    const refBrief = briefs.people[String(refId)] || { thumbs: [] };
+    const shown = (list) => list.filter((d) => !W.flagged.has(d)); // a flagged image is never shown as the card's again
+    // a card that unfolds in place into its person's viewer: by its button, or by "Someone else" on one of its images
+    const foldable = (card, id, slotClass) => {
+      if (st.open.get(id)) card.append(h('div', { class: slotClass }, st.open.get(id).el));
+      host(card, { identity: id, viewer: () => st.open.get(id) || null,
+        unfold: async () => { if (!st.open.has(id)) st.open.set(id, null); await draw(); return st.open.get(id) || null; } });
+      return card;
+    };
+    const closer = (id) => h('button', { type: 'button', class: 'linkish', 'aria-expanded': String(st.open.has(id)),
+      onclick: () => { if (st.open.has(id)) st.open.delete(id); else st.open.set(id, null); draw(); } }, st.open.has(id) ? t('tools.work.closer_hide') : t('tools.work.closer'));
+    const refCard = foldable(h('div', { class: 'ref-card' },
+      h('div', {}, h('strong', {}, refName), h('div', { class: 'muted small-text' }, `${span(ref.person.t0, ref.person.t1)} · ${count('cameras', ref.person.cameras.length)} · ${count('dets', ref.person.n)}`), closer(refId)),
+      h('div', { class: 'ch-thumbs' }, shown(refBrief.thumbs || []).slice(0, 5).map((d) => imageCell(d, 'small'))),
+      mini(ref)), refId, 'cand-view ref-view');
     const list = h('div', { class: 'cand-list' });
     const pvSlot = h('div', { class: 'pv-slot' });
     const doneBtn = h('button', { type: 'button', class: 'button big primary', onclick: () => doCompare() }, t('tools.work.done'), kbd('Enter'));
     cands.forEach((c, k) => {
-      const a = st.answers.get(c.n);
+      const a = st.answers.get(c.identity);
       const b = briefs.people[String(c.identity)] || {};
       const btn = (v, label, key) => h('button', { type: 'button', class: `button${a === v ? ' primary' : ''}`, 'aria-pressed': String(a === v),
-        onclick: () => { st.answers.set(c.n, a === v ? undefined : v); st.focus = k; st.pv = null; draw(); } }, label, kbd(key));
-      const card = h('div', { class: `cand${a === 'yes' ? ' state-in' : a === 'no' ? ' state-out' : ''}${st.focus === k ? ' focus' : ''}`, 'data-k': String(k) },
+        onclick: () => { st.answers.set(c.identity, a === v ? undefined : v); st.focus = k; st.pv = null; draw(); } }, label, kbd(key));
+      const card = h('div', { class: `cand${a === 'yes' ? ' state-in' : a === 'no' ? ' state-out' : ''}${st.focus === k ? ' focus' : ''}`, 'data-k': String(k), 'data-identity': String(c.identity) },
         h('div', { class: 'cand-head' },
           h('span', { class: 'candidate-n' }, String(k + 1)),
-          h('span', { class: 'ch-thumbs' }, c.seen.slice(0, 4).map((d) => imageCell(d.det, 'small'))),
+          h('span', { class: 'ch-thumbs' }, shown(c.seen.map((d) => d.det)).slice(0, 4).map((d) => imageCell(d, 'small'))),
           h('span', { class: 'ch-who' }, h('strong', {}, nameOf({ identity: c.identity, label: b.label })),
             h('small', {}, b.t0 !== undefined ? `${span(b.t0, b.t1)} · ${count('dets', b.n)}` : ''),
             c.kind === 'tracklet' ? h('small', { class: 'muted' }, t('tools.work.one_tracklet')) : null),
           h('span', { class: 'cand-acts' }, btn('yes', t('tools.work.same'), 'Y'), btn('no', t('tools.work.not_same'), 'X'), btn('unsure', t('edit.tracklet.not_sure'), 'Q'),
-            h('button', { type: 'button', class: 'linkish', 'aria-expanded': String(st.open.has(c.n)), onclick: () => { if (st.open.has(c.n)) st.open.delete(c.n); else st.open.set(c.n, null); draw(); } },
-              st.open.has(c.n) ? t('tools.work.closer_hide') : t('tools.work.closer')))));
-      if (st.open.has(c.n)) {
-        const slot = h('div', { class: 'cand-view' }, h('p', { class: 'muted' }, t('app.loading')));
-        card.append(slot);
-        personData(c.identity).then((data) => {
-          let V = st.open.get(c.n);
-          if (!V) { V = personViewer(data); st.open.set(c.n, V); viewers.push(V); }  // an edit here does not answer the prompt
-          fill(slot, V.el);
-        }).catch(() => fill(slot, h('p', { class: 'error' }, t('person.gone'))));
-      }
-      list.append(card);
+            closer(c.identity))));
+      list.append(foldable(card, c.identity, 'cand-view'));
     });
     fill(body, sentence(p), refCard, list, pvSlot, bottom([doneBtn]));
     drawComparePreview(pvSlot, doneBtn);
@@ -230,18 +242,20 @@ export async function render(main, context) {
       const k = Number(e.key);
       if (k >= 1 && k <= cands.length && !(e.target.closest && e.target.closest('.cand-view'))) { st.focus = k - 1; draw(); return true; }
       const v = { y: 'yes', x: 'no', q: 'unsure' }[(e.key || '').toLowerCase()];
-      if (v) { const c = cands[st.focus]; st.answers.set(c.n, st.answers.get(c.n) === v ? undefined : v); if (st.focus < cands.length - 1) st.focus += 1; st.pv = null; draw(); return true; }
+      if (v) { const c = cands[st.focus]; st.answers.set(c.identity, st.answers.get(c.identity) === v ? undefined : v); if (st.focus < cands.length - 1) st.focus += 1; st.pv = null; draw(); return true; }
       if (e.key === 'Enter' && !doneBtn.disabled) { doneBtn.click(); return true; }
       return false;
     };
     function requests() {
       const out = [];
+      const flagged = [...W.flagged];
       for (const c of cands) {
-        const a = st.answers.get(c.n);
+        const a = st.answers.get(c.identity);
         if (!a) continue;
         const action = a === 'yes' ? 'same_as' : a === 'no' ? 'apart' : 'not_sure';
-        out.push({ level: 'identity', action, targets: [c.identity], seen: c.seen.map((d) => d.det),
-          other: { identity: refId, tracklets: null, seen: p.targets.seen.map((d) => d.det) } });
+        // what the person SAW of each card: never an image they flagged (the server checks it is no longer inside)
+        out.push({ level: 'identity', action, targets: [c.identity], seen: shown(c.seen.map((d) => d.det)),
+          other: { identity: refId, tracklets: null, seen: shown(p.targets.seen.map((d) => d.det)) }, ...(flagged.length ? { flagged } : {}) });
       }
       return out;
     }
@@ -255,15 +269,21 @@ export async function render(main, context) {
       const got = st.pv;
       if (got.error) { fill(slot, h('p', { class: 'error' }, t(got.error.code, got.error.values))); return; }
       const v = againstView(got.preview, st.memo, { onChange: () => { st.pv = null; drawComparePreview(slot, btn); } });
-      fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el));
+      // a flagged image still inside a person this answer joins: finish moving it first
+      const inside = (got.preview.flagged || []).map((f) => h('div', { class: 'pv-flagged' },
+        h('p', { class: 'warn' }, '⚠ ', t('tools.work.flagged_inside', { name: nameOf({ identity: f.identity }) })),
+        h('div', { class: 'crops' }, imageCell(f.det, 'small')),
+        h('button', { type: 'button', class: 'button small primary', onclick: () => someoneElse(f.det) }, t('tools.work.finish_move'))));
+      fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), ...inside, v.el));
       btn.disabled = !v.ready;
       st.commitBody = { ...body2, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay };
       if (v.commitText) btn.firstChild.textContent = v.commitText;
     }
     async function doCompare() {
       if (!st.commitBody) return;
+      W.busy = true;
       const reply = await commit(st.commitBody);
-      if (reply && reply.refused) { st.pv = { preview: reply.refused }; draw(); return; }
+      if (!reply || reply.refused) { W.busy = false; if (reply) { st.pv = { preview: reply.refused }; draw(); } return; }
       await answered(reply);
     }
   }
@@ -272,8 +292,7 @@ export async function render(main, context) {
   async function changePrompt(p) {
     const tl = p.targets.tracklets[0];
     const data = await personData(p.targets.identity);
-    const V = personViewer(data, { prompt: p, openTracks: [] });
-    viewers.push(V);
+    const V = personViewer(data, { prompt: p, openTracks: [], onCommitted: () => load() });
     const row = V.byId(tl);
     if (!row) throw Object.assign(new Error('stale'), { code: 'edit.stale' });
     const at = p.focus && p.focus.at ? p.focus.at : null;
@@ -290,8 +309,7 @@ export async function render(main, context) {
   async function personPrompt(p) {
     const tl = p.targets.tracklets[0];
     const data = await personData(p.targets.identity);
-    const V = personViewer(data, { prompt: p, openTracks: data.tracks.map((x) => x.k) });
-    viewers.push(V);
+    const V = personViewer(data, { prompt: p, openTracks: data.tracks.map((x) => x.k), onCommitted: () => load() });
     const seen = p.targets.seen.map((d) => d.det);
     const strip = h('div', { class: 'crops person-crops' }, seen.map((d) => imageCell(d, 'thumb', { row: tl })));
     const yes = async () => {
@@ -304,10 +322,13 @@ export async function render(main, context) {
       const reply = await commit({ level: 'tracklet', action: 'not_person', targets: [tl], seen: { [tl]: shown }, prompt: p.id });
       await answered(reply);
     };
+    // the whole tracklet among the rest of its person, folded; "Someone else" on an image unfolds it (someone.js)
+    const more = h('details', { class: 'work-more' }, h('summary', {}, t('tools.work.whole_tracklet')), V.el);
+    const wrap = h('div', { class: 'person-prompt' }, strip, more);
+    host(wrap, { identity: data.person.id, viewer: () => (more.open ? V : null), unfold: async () => { more.open = true; return V; } });
     fill(body, sentence(p),
       h('p', { class: 'muted small-text' }, t('tools.work.person_how')),
-      strip,
-      h('details', { class: 'work-more' }, h('summary', {}, t('tools.work.whole_tracklet')), V.el),
+      wrap,
       bottom([h('button', { type: 'button', class: 'button big primary', onclick: yes }, kbd('Y'), t('tools.work.is_person')),
         h('button', { type: 'button', class: 'button big', onclick: no }, kbd('2'), t('edit.tracklet.not_person'))]));
     W.keys = (e) => {
@@ -370,8 +391,18 @@ export async function render(main, context) {
   }
   document.addEventListener('keydown', onKey);
   // after an undo the prompt it answered may come back: ask the server what is next
-  const off = onChanged((info) => { if (info && info.undo) load(); });
-  detach = () => { document.removeEventListener('keydown', onKey); off(); clearTimeout(W.timer); setSomeoneElse(null); results.hide(); viewers = []; detach = null; };
+  // after any commit or undo the people are read again. An undo may bring back the prompt it answered (ask what is
+  // next); an edit made INSIDE a compare prompt (a thumbnail moved away, its "Where do these go?", a verdict) asks the
+  // SAME prompt again, its thumbnails picked again and the marks kept - the fix happens before the answer
+  let again = null;
+  const off = onChanged((info) => {
+    W.persons.clear();
+    if (info && info.undo) { load(); return; }
+    if (info && info.reply && !W.busy && W.prompt && W.prompt.kind === 'compare' && !again) {
+      again = setTimeout(() => { again = null; if (!W.busy) load(null, { keep: true }); }, 0);
+    }
+  });
+  detach = () => { document.removeEventListener('keydown', onKey); off(); offFlag(); clearTimeout(W.timer); results.hide(); detach = null; };
   window.__de2 = { W, timings };
   await load();
 }

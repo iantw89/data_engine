@@ -244,6 +244,13 @@ def _parse_one(body: dict) -> dict:
         flat = list(dict.fromkeys(d for t in targets for d in per.get(t, [])))
     else:
         flat = _ints(seen, "seen", config.EDIT_MAX_DETS)
+    # images the person flagged on this card ("someone else", a verdict that takes them out): never among what an
+    # answer saw, and named by the preview when they are still inside the people it joins (_flagged_inside)
+    flagged = _ints(body.get("flagged"), "flagged", config.EDIT_MAX_DETS)
+    if flagged:
+        out_ = set(flagged)
+        flat = [d for d in flat if d not in out_]
+        per = {t: [d for d in v if d not in out_] for t, v in per.items()}
     other = body.get("other")
     if other is not None:
         if not isinstance(other, dict):
@@ -261,7 +268,7 @@ def _parse_one(body: dict) -> dict:
             "identity": _opt_int(body.get("identity"), "identity"),
             "rest": _ints(body.get("rest"), "rest", config.EDIT_MAX_DETS), "other": other,
             "at": _ints(body.get("at"), "at", config.EDIT_MAX_DETS), "label": label,
-            "at_t": _opt_int(body.get("at_t"), "at_t"), "parts": parts, "paints": paints}
+            "at_t": _opt_int(body.get("at_t"), "at_t"), "parts": parts, "paints": paints, "flagged": flagged}
 
 
 PAINT_KINDS = ("stays", "person", "new", "unknown", "not_object", "mixed", "unusable")
@@ -952,6 +959,27 @@ def _labels(st, reqs) -> dict:
     return labels
 
 
+def _flagged_inside(st, reqs) -> list[dict]:
+    """The flagged images (a request's ``flagged``) still inside one of the people a "same" answer joins: the person
+    flagged an image of the card as someone else but did not finish moving it (the page offers to finish first)."""
+    out, done = [], set()
+    for r in reqs:
+        if r["level"] != "identity" or r["action"] != "same_as" or not r.get("flagged"):
+            continue
+        ids = {r["targets"][0], (r["other"] or {}).get("identity")} - {None}
+        for d in r["flagged"]:
+            if d in done or not 0 <= d < st.n_det:
+                continue
+            tl = int(st.tracklet_of[d])
+            if tl < 0 or st.flags[d] & OUT:
+                continue  # in no tracklet now, or taken out by a verdict: it no longer counts for anyone
+            i = st.identity_of(tl)
+            if i in ids:
+                done.add(d)
+                out.append({"det": d, "tracklet": tl, "identity": int(i)})
+    return out
+
+
 def present(st, plan: dict | None, reqs: list[dict], user: str, admin: bool = False, done: bool = False,
             split: dict | None = None, unsure=(), lang: str = "en", labels: dict | None = None) -> dict:
     """What a page shows of a plan (see the module docstring)."""
@@ -978,6 +1006,9 @@ def present(st, plan: dict | None, reqs: list[dict], user: str, admin: bool = Fa
         notes.append({"code": "edit.note.no_change", "values": {}})
     if unsure:
         notes.append({"code": "edit.note.not_sure", "values": {"count": len(unsure)}})
+    flagged = _flagged_inside(st, reqs)
+    if flagged:
+        notes.append({"code": "edit.note.flagged_inside", "values": {"count": len(flagged)}})
     out = {"version": _version(st), "sentence": sentence, "parts": parts if len(parts) > 1 else [],
            "effect": {"dets": int(eff.get("dets") or 0), "merged": len(eff.get("merged") or []),
                       "split": len(eff.get("split") or []), "cut": len(eff.get("cut") or []),
@@ -987,7 +1018,7 @@ def present(st, plan: dict | None, reqs: list[dict], user: str, admin: bool = Fa
            "needs_accept": bool(plan.get("needs_accept")), "needs_choice": bool(plan.get("needs_choice")),
            "blocked": bool(plan.get("blocked")), "flipped": int(plan.get("flipped") or 0),
            "accept": list(dict.fromkeys(accept)), "split": _split_report(st, split, plan) if split else None,
-           "notes": notes}
+           "notes": notes, "flagged": flagged}
     if admin:
         out["details"] = {"actions": plan.get("actions"), "superseded": plan.get("superseded"),
                           "against": plan.get("against")}

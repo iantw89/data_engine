@@ -68,8 +68,9 @@ async function undo(context, item, after) {
   return answer;
 }
 
-// One evidence row (Log page), with Undo after a confirmation.
-export function logRow(context, item, after) {
+// One evidence row (Log page), with Undo after a confirmation. `image(det)`: how its images are drawn (the Log page
+// passes the tools' image cell: verdicts and "Someone else" work there too).
+export function logRow(context, item, after, image = null) {
   const status = h('span', { class: `badge status-${item.status}` }, t(`status.${item.status}`));
   const who = item.imported ? t('log.by_imported', { name: item.author, when: when(item.ts) })
     : t('log.by', { name: item.author, when: when(item.ts) });
@@ -80,7 +81,7 @@ export function logRow(context, item, after) {
       h('span', { class: 'muted' }, `#${item.id}`)),
     h('p', { class: 'log-summary' }, summaryText(item.summary)),
     h('p', { class: 'muted' }, who),
-    item.dets.length ? h('div', { class: 'crops small' }, item.dets.map((d) => crop(context.recording, d, 'small'))) : null);
+    item.dets.length ? h('div', { class: 'crops small' }, item.dets.map((d) => (image ? image(d) : crop(context.recording, d, 'small')))) : null);
   if (item.undo_answer) {
     row.append(h('div', { class: 'actions' }, h('button', { type: 'button', class: 'button', onclick: () => {
       let box = null;

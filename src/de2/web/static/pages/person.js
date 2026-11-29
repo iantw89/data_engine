@@ -4,9 +4,9 @@
 // loaded after the page. Keys: the one scheme of the tools (the "?" sheet).
 import { api, recordingPath } from '../api.js';
 import {
-  ctx, fill, get, h, helpSheet, loadCatalogue, nameOf, onChanged, results, setContext, t, timings, toast, typing, undo,
+  ctx, fill, get, h, helpSheet, loadCatalogue, nameOf, onChanged, results, setContext, t, timings, typing, undo,
 } from '../tools/kit.js';
-import { setSomeoneElse } from '../tools/detection.js';
+import { host } from '../tools/someone.js';
 import { chooser } from '../tools/chooser.js';
 import { createViewer } from '../tools/viewer.js';
 import { createEditBar } from '../tools/editbar.js';
@@ -127,17 +127,9 @@ export async function render(main, context) {
     loadLeft();
   });
 
-  // "Someone else" on an image: its tracklet with "Not this person" chosen, Split first on a long tracklet
-  setSomeoneElse(async (det) => {
-    let info;
-    try { info = await get(`/edit/someone-else?det=${det}`, { quiet: true }); } catch (_) { return; }
-    if (!V.byId(info.tracklet)) { toast(t('tools.not_here')); return; }
-    V.reveal(info.tracklet, true);
-    if (info.split_first) {
-      bar.pending = { action: 'split', memo: {}, zoomAt: info.at ?? det, why: info.reasons && info.reasons.length ? info.reasons.map((r) => t(r.code, r.values)).join(' ') : null };
-      bar.render();
-    } else bar.choose('not_this');
-  });
+  // "Someone else" on any image of this person opens the tracklet tool here (someone.js: one mechanism for every page)
+  V.bar = bar;
+  host(root, { identity: () => V.person.id, viewer: () => V });
 
   // ---------------------------------------------------------------- keys
   function items() { return [...V.el.querySelectorAll('.track-head, .lane-row, .trk-row')]; }
@@ -219,7 +211,7 @@ export async function render(main, context) {
     }
   }
   document.addEventListener('keydown', onKey);
-  detach = () => { document.removeEventListener('keydown', onKey); off(); setSomeoneElse(null); results.hide(); detach = null; };
+  detach = () => { document.removeEventListener('keydown', onKey); off(); results.hide(); detach = null; };
   loadLeft();
   window.__de2 = { V, T, bar, timings, firstPaintMs: Math.round(performance.now() - started) };
   requestAnimationFrame(() => { window.__de2.paintedMs = Math.round(performance.now() - started); window.__de2.crops = document.querySelectorAll('de-crop').length + document.querySelectorAll('img.thumb-img').length; });

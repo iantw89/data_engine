@@ -714,7 +714,8 @@ def _prompt_key(prompt_id: str) -> str:
 def _compare_prompt(q: dict) -> dict:
     ref = q["reference"]
     cands = [{"n": c["n"], "kind": c.get("kind", "identity"), "identity": c["identity"],
-              "tracklet": c.get("tracklet"), "seen": list(c["crops"])} for c in q["candidates"]]
+              "tracklet": c.get("tracklet"), "seen": list(c["crops"]),
+              **({"was": c["was"]} if "was" in c else {})} for c in q["candidates"]]
     return {"id": "compare:" + q["id"].partition(":")[2], "kind": "compare", "tool": "identity",
             "sentence": {"code": "prompt.compare", "values": {"identity": ref["identity"], "count": len(cands)}},
             "targets": {"identity": ref["identity"], "seen": list(ref["crops"]), "candidates": cands},
@@ -870,6 +871,62 @@ def resolve_prompt(state: State, prompt_id: str) -> dict:
     if tl < 0 or int(d[0]) != first or int(d[-1]) != last or int(st.tracklet_of[at]) != tl or at == first:
         raise Stale(prompt_id)
     return _change_prompt(eng, tl, at, {"reasons": [], "score": 0.0})
+
+
+def refresh_prompt(state: State, prompt_id: str, people: list | None = None) -> dict:
+    """The SAME prompt formed again from the state now, after an edit made inside it (a thumbnail flagged as someone
+    else and moved away): for a compare, the reference and the candidates are found again as the person most of each
+    card's images are in now (images in no person, or taken out by a verdict, do not count) and their thumbnails are
+    picked again from what they contain now; a candidate that became the reference is dropped. A person may come back
+    under another number (an edit gives the larger side the old one): each candidate's ``was`` is its card's place in
+    the old prompt (1 = first), so that a page keeps its marks. ``people``: the identities the page showed (reference
+    first): a card stays the person it showed while that identity exists - the side of a cut that kept its number -
+    even when the images it was formed from left with the moved part (a machine chain can carry them along). Other
+    kinds: as
+    resolve_prompt. Stale when the reference or every candidate is gone."""
+    kind, rest = _prompt_kind(prompt_id)
+    if kind != "compare":
+        return resolve_prompt(state, prompt_id)
+    eng = Engine.of(state)
+    try:
+        shape, parts = parse("same:" + rest)
+    except ValueError:
+        raise BadAnswer("prompt") from None
+    st = state
+    with st.lock:
+        if any(d < 0 or d >= st.n_det for g in parts for d in g):
+            raise BadAnswer("prompt")
+
+        def who(group):
+            counts: dict = {}
+            for d in group:
+                i = eng._ident(int(d))
+                if i is not None:
+                    counts[i] = counts.get(i, 0) + 1
+            return max(counts, key=lambda i: (counts[i], -i)) if counts else None
+
+        shown = [int(x) for x in (people or [])]
+
+        def keeps(k, group):
+            i = shown[k] if k < len(shown) else None
+            return i if i is not None and _exists(st, i) else who(group)
+
+        ref = keeps(0, parts[0])
+        if ref is None:
+            raise Stale(prompt_id)
+        cands, seen = [], {ref}
+        for k, g in enumerate(parts[1:], start=1):
+            i = keeps(k, g)
+            if i is None or i in seen:
+                continue
+            seen.add(i)
+            tls = st.tracklets_of(i)
+            one = len(tls) == 1
+            cands.append({"kind": "tracklet" if one else "identity", "identity": i, "tracklet": tls[0] if one else None,
+                          "p": 0.5, "n_clear": st.identity_summary(i)["n_clear"], "was": k})
+        if not cands:
+            raise Stale(prompt_id)
+        return _compare_prompt(eng._same(ref, cands))
 
 
 def prompt_cause(state: State, prompt_id: str) -> int | None:

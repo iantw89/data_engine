@@ -375,3 +375,10 @@ body:has(.result-bar:not([hidden])) main { padding-bottom: calc(var(--result-h, 
 .chain-link.machine .line { border-top-style: dotted; border-color: var(--muted); }
 .chain-link.auto { color: var(--accent); }
 .chain-link.auto span:first-child { text-decoration: line-through; }
+/* "Someone else" (someone.js): a host unfolded in place, the person's viewer in a dialog, a flagged image still inside */
+.lane-name .linkish { align-self: flex-start; }
+.ref-card .ref-view { grid-column: 1 / -1; flex-basis: 100%; }
+.se-dialog { width: min(72rem, calc(100vw - 2rem)); }
+.pv-flagged { border-left: 4px solid var(--warn); padding: .3rem .6rem; margin: .4rem 0; display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.pv-flagged p { margin: 0; flex-basis: 100%; }
+.ref-card:has(.ref-view) { position: static; } /* unfolded: no longer pinned over the candidates */

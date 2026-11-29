@@ -9,7 +9,8 @@ import { clock, commit, count, ctx, fill, get, h, kbd, nameOf, preview, say, spa
 import { imageCell } from './detection.js';
 import { chooser } from './chooser.js';
 import { againstView, previewButtons } from './preview.js';
-import { createViewer, trackClass } from './viewer.js';
+import { trackClass } from './viewer.js';
+import { host, viewerWithBar } from './someone.js';
 
 export function identityTool(V, o = {}) {
   const T = { reps: [], pending: null, renaming: false, gap: null, el: h('section', { class: 'id-tool', 'aria-label': nameOf(V.person) }) };
@@ -222,18 +223,25 @@ export function identityTool(V, o = {}) {
 // reasons}.
 export function fragmentCard(f, opts = {}) {
   const card = h('div', { class: `frag-card${opts.selected ? ' on' : ''}`, 'data-identity': String(f.identity) });
+  let V = null;
+  const slot = () => card.querySelector('.frag-open');
+  // unfolded in place into the viewer with its edit bar; also how "Someone else" on one of its images opens it
+  async function unfold() {
+    if (slot() && V) return V;
+    open.textContent = t('tools.frag.close');
+    const box = slot() || card.appendChild(h('div', { class: 'frag-open', onclick: (e) => e.stopPropagation() }, h('p', { class: 'muted' }, t('app.loading'))));
+    let data;
+    try { data = await get(`/edit/person/${f.identity}?per=6`, { quiet: true }); } catch (_) { fill(box, h('p', { class: 'error' }, t('person.gone'))); return null; }
+    V = viewerWithBar(data, { onCommitted: opts.onCommitted });
+    fill(box, V.el);
+    return V;
+  }
   const open = h('button', { type: 'button', class: 'linkish', onclick: async (e) => {
     e.stopPropagation();
-    const slot = card.querySelector('.frag-open');
-    if (slot) { slot.remove(); open.textContent = t('tools.frag.open'); return; }
-    open.textContent = t('tools.frag.close');
-    const box = h('div', { class: 'frag-open' }, h('p', { class: 'muted' }, t('app.loading')));
-    card.append(box);
-    let data;
-    try { data = await get(`/edit/person/${f.identity}?per=6`, { quiet: true }); } catch (_) { fill(box, h('p', { class: 'error' }, t('person.gone'))); return; }
-    const V = createViewer(data, { compact: true, lookFirst: false, reserved: 0 });
-    fill(box, V.el);
+    if (slot()) { slot().remove(); V = null; open.textContent = t('tools.frag.open'); return; }
+    await unfold();
   } }, t('tools.frag.open'));
+  host(card, { identity: f.identity, viewer: () => (slot() ? V : null), unfold });
   const check = opts.selectable ? h('input', { type: 'checkbox', checked: Boolean(opts.selected), 'aria-label': t('tools.frag.select', { name: nameOf(f) }),
     onclick: (e) => e.stopPropagation(), onchange: (e) => opts.onToggle && opts.onToggle(f, e.target.checked) }) : null;
   card.append(...[
