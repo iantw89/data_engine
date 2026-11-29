@@ -497,6 +497,11 @@ def _pipeline_parsers(commands, common) -> None:
     command.add_argument("--no-reid", action="store_true", help="leave the optional re-id stage out")
     command.add_argument("--limit-frames", type=int, default=None, help="a pilot slice: the first N frames per camera")
     command.add_argument("--in-process", action="store_true", help="run the stages in this process (debugging)")
+    command.add_argument("--discard-statements", action="store_true",
+                         help="with --from group: rebuild from scratch, discarding the human statements (the old state "
+                              "is kept in pipeline/replaced/); needs --by and --note")
+    command.add_argument("--by", default=None, help="with --discard-statements: on whose instruction")
+    command.add_argument("--note", default=None, help="with --discard-statements: why")
     command = commands.add_parser("pipeline", parents=[common], help="a pipeline workspace's status per stage")
     command.add_argument("dataset")
     command.add_argument("--change", action="store_true",
@@ -524,6 +529,12 @@ def _new(args) -> int:
     from .pipeline import core
     options = {"detections_from": str(args.detections_from.resolve()) if args.detections_from else None,
                "no_reid": True if args.no_reid else None, "limit_frames": args.limit_frames}
+    if args.discard_statements:
+        if args.from_ not in ("group",) or not args.by or not args.note:
+            print("--discard-statements needs --from group, --by NAME and --note TEXT", file=sys.stderr)
+            return 2
+        p = core.Pipeline(args.dataset, args.data_root)
+        core.write_json(p.discard_path, {"by": args.by, "note": args.note, "at": core.now()})
     try:
         out = core.run(args.dataset, args.data_root, until=args.until, from_=args.from_, in_process=args.in_process,
                        **options)

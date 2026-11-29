@@ -148,3 +148,42 @@ def test_publication_is_still_refused():
     from de2 import publish
     with pytest.raises(publish.Refused):
         publish.publish(None)
+
+
+def test_a_regroup_over_human_statements_needs_the_explicit_discard(ws, monkeypatch, tmp_path):
+    import sqlite3
+    from de2 import grouping
+    from de2.grouping import inputs as ginputs
+    p, st, dets = ws
+    st.say_same([dets[0][3]], [dets[1][3]], "ana")
+    st.close()
+    r = stages.run_group(p)
+    assert r.status == "failed" and r.message.startswith("pipeline.regroup_refused") and "--discard-statements" in r.message
+
+    def fake_group(inputs, workspace, log=print):  # the native grouping, made small: a fresh state, no statements
+        made, _ = make_tiny(workspace.root.parent, [(0, 0, 30), (1, 0, 30)], name=workspace.dataset)
+        made.close()
+        return {"result": {"identities": 2, "identities_2plus_tracklets": 0, "tracklets": 2}, "partition": {},
+                "rules": {}, "timings": {"total_s": 0.1}, "alignment": {}}
+    monkeypatch.setattr(ginputs, "from_pipeline", lambda pp: None)
+    monkeypatch.setattr(grouping, "group", fake_group)
+    monkeypatch.setattr(stages, "alignment_agreement", lambda pp, check: {"per_camera": {}, "disagree": []})
+    core.write_json(p.discard_path, {"by": "owner via orchestrator", "note": "just playing around", "at": core.now()})
+    r = stages.run_group(p)
+    assert r.status == "done"
+    from de2.state import State
+    assert State.open(p.ws).statements() == []  # gone from the new state
+    old = next((p.dir / "replaced").glob("*/state.sqlite3"))
+    conn = sqlite3.connect(f"file:{old.as_posix()}?mode=ro", uri=True)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM evidence WHERE source='human'").fetchone()[0] == 1  # recoverable
+    finally:
+        conn.close()
+    log = p.log_path("group").read_text(encoding="utf-8")
+    assert "discarding 1 human statement(s) on the instruction of owner via orchestrator" in log
+    assert "just playing around" in log and not p.discard_path.exists()
+
+
+def test_discard_statements_needs_by_and_note(tmp_path):
+    from de2 import cli
+    assert cli.main(["new", "x_1_2", "--data-root", str(tmp_path), "--from", "group", "--discard-statements"]) == 2

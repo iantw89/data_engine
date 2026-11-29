@@ -305,7 +305,7 @@ def human_statements(p: Pipeline) -> int:
     return p.human_statements()
 
 
-def remove_state(p: Pipeline) -> None:
+def remove_state(p: Pipeline, discard: bool = False) -> None:
     """A regroup from scratch: the state and what is derived from it move aside (only when no human statement
     exists). A server that has the recording open is asked to let go first (``core.REBUILD``; it closes the State,
     geometry and detection store of the recording and writes ``core.RELEASED``); this waits for the files with a
@@ -316,7 +316,7 @@ def remove_state(p: Pipeline) -> None:
     write_json(p.rebuild_path, {"since": asked, "pid": os.getpid(), "stage": "group"})
     if p.ws.db.is_file():
         st = State.open(p.ws)
-        if st.statements():
+        if st.statements() and not discard:
             raise RuntimeError("pipeline.regroup_refused: the workspace holds human statements")
         st.close()
     # kept, not deleted: the replaced state goes to pipeline/replaced/<time>/ (cache/appearance and cache/reid stay:
@@ -349,11 +349,18 @@ def run_group(p: Pipeline) -> Result:
     from .. import grouping
     from ..grouping.inputs import from_pipeline
     n = human_statements(p)
-    if n:
+    discard = read_json(p.discard_path)
+    if n and not discard:
         return Result("failed", f"pipeline.regroup_refused: the workspace holds {n} human statement(s); its inputs "
                                 f"changed: `python -m de2 pipeline {p.dataset} --change` recomputes positions and "
-                                "machine links with the statements fixed")
-    remove_state(p)
+                                "machine links with the statements fixed, or `python -m de2 new "
+                                f"{p.dataset} --from group --discard-statements --by NAME --note TEXT` rebuilds "
+                                "from scratch without them")
+    if n:
+        p.log("group", f"discarding {n} human statement(s) on the instruction of {discard['by']} "
+                       f"({discard['at']}): {discard['note']}; the old state is kept in pipeline/replaced/")
+    remove_state(p, discard=bool(n))
+    p.discard_path.unlink(missing_ok=True)  # one rebuild only
     inputs = from_pipeline(p)
     report = grouping.group(inputs, p.ws, log=lambda m: p.log("group", m))
     verdict = alignment_agreement(p, report.get("alignment") or {})

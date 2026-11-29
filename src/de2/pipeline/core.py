@@ -162,6 +162,11 @@ class Pipeline:
         return self.dir / "ready.json"
 
     @property
+    def discard_path(self) -> Path:
+        """``new --discard-statements``: who said so and why; read once by the group stage."""
+        return self.dir / "discard_statements.json"
+
+    @property
     def rebuild_path(self) -> Path:
         return self.dir / REBUILD
 
