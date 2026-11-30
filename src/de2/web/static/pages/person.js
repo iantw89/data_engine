@@ -64,17 +64,30 @@ export async function render(main, context) {
     },
   });
 
-  // What is left for this person (de2.done): loaded after the page, never blocking it.
+  // What is left for this person (de2.done): loaded after the page, never blocking it. Both reads answer at once; while
+  // the server still ranks what the candidates depend on (its warm-up, the refill after an edit: `pending`, or prompts
+  // not `ready`) the block shows what is known and asks again.
   const leftBox = h('section', { class: 'left-box' }, h('h2', {}, t('done.left.title')), h('p', { class: 'muted' }, t('done.checking')));
-  async function loadLeft() {
-    let left;
-    try { left = (await api(recordingPath(context.recording, `/done?identity=${V.person.id}`), { quiet: true })).identity; } catch (_) {
+  let leftCall = 0; // the latest load: an older answer (or its retry) never paints over a newer one
+  let leftRetry = null;
+  async function loadLeft(tries = 0) {
+    const call = ++leftCall;
+    clearTimeout(leftRetry);
+    const person = V.person.id;
+    const [doneReply, openReply] = await Promise.all([
+      api(recordingPath(context.recording, `/done?identity=${person}`), { quiet: true }).catch(() => null),
+      // the open questions about this person: the same prompts Work serves (GET prompt/open), each opened there
+      api(recordingPath(context.recording, `/prompt/open?identity=${person}`), { quiet: true }).catch(() => null),
+    ]);
+    if (call !== leftCall || !root.isConnected) return;
+    const left = doneReply && doneReply.identity;
+    if (!left) {
       fill(leftBox, h('h2', {}, t('done.left.title')), h('p', { class: 'muted' }, t('done.unavailable')));
       return;
     }
-    // the open questions about this person: the same prompts Work serves (GET prompt/open), each opened there
-    let asks = [];
-    try { asks = (await api(recordingPath(context.recording, `/prompt/open?identity=${V.person.id}`), { quiet: true })).prompts || []; } catch (_) { asks = []; }
+    const asks = (openReply && openReply.prompts) || [];
+    const later = left.pending || (openReply && openReply.ready === false);
+    if (later && tries < 60) leftRetry = setTimeout(() => { if (call === leftCall && root.isConnected) loadLeft(tries + 1); }, tries < 5 ? 2000 : 5000);
     const askItem = (q) => h('li', {}, h('a', { href: `/r/${encodeURIComponent(context.recording)}/work?prompt=${encodeURIComponent(q.id)}` }, say(q.sentence)),
       q.reason ? h('span', { class: 'muted small-text' }, ' ', t(`tools.work.suspect.${q.reason}`), ' ', t('tools.work.suspect_stake', { dets: count('dets', q.at_stake) })) : null);
     const c = left.checks;
@@ -88,6 +101,7 @@ export async function render(main, context) {
     } }, t('done.question.cut')));
     fill(leftBox,
       h('h2', {}, t('done.left.title'), ' ', h('span', { class: `badge status-${left.status}` }, t(`done.status.${left.status}`))),
+      later ? h('p', { class: 'muted small-text left-pending' }, t('done.pending')) : null,
       h('ul', { class: 'plain checks' },
         asks.length ? item(false, t('done.check.asked', { count: asks.length }), asks.slice(0, 8).map(askItem)) : null,
         item(c.complete.ok, t('done.check.complete'), [
@@ -206,7 +220,7 @@ export async function render(main, context) {
     }
   }
   document.addEventListener('keydown', onKey);
-  detach = () => { document.removeEventListener('keydown', onKey); off(); results.hide(); detach = null; };
+  detach = () => { document.removeEventListener('keydown', onKey); off(); clearTimeout(leftRetry); results.hide(); detach = null; };
   loadLeft();
   window.__de2 = { V, T, bar, timings, firstPaintMs: Math.round(performance.now() - started) };
   requestAnimationFrame(() => { window.__de2.paintedMs = Math.round(performance.now() - started); window.__de2.crops = document.querySelectorAll('de-crop').length + document.querySelectorAll('img.thumb-img').length; });

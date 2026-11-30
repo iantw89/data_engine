@@ -263,6 +263,7 @@
   "publish.not_published.single_camera": {"en": "Not published as 3D tracks: {count} people seen by one camera at a time only (their detections are in the 2D files without a person).", "es": "No publicadas como pistas 3D: {count} personas vistas solo por una cámara a la vez (sus detecciones están en los archivos 2D sin persona)."},
   "done.checking": {"en": "checking what is left…", "es": "revisando qué falta…"},
   "done.unavailable": {"en": "What is left cannot be shown right now.", "es": "Ahora no se puede mostrar qué falta."},
+  "done.pending": {"en": "Still looking for possible matches and open questions - this updates by itself.", "es": "Todavía buscando posibles coincidencias y preguntas abiertas: se actualiza solo."},
   "done.open.undecided.one": {"en": "{count} possible match", "es": "{count} posible coincidencia"},
   "done.open.undecided.other": {"en": "{count} possible matches", "es": "{count} posibles coincidencias"},
   "done.open.who.one": {"en": "{count} open question", "es": "{count} pregunta abierta"},

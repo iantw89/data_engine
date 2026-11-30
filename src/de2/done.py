@@ -23,10 +23,18 @@ its timeline which stretches are settled, open (with the reasons) or a gap. Over
 (with >= ``config.DONE_MIN_CLEAR`` clear detections) are done / settled within their time, the share of clear
 detections in them and the clear-weighted mean estimate. Nothing here decides a label, asks anything or writes.
 
-API: ``of_identity(state, identity) -> dict`` (any identity), ``assess(state, min_clear=DONE_MIN_CLEAR) -> {summary,
-identities: {id: dict}}``, ``lanes(state)`` (compact per identity, for the People page). The per-identity geometry
+API: ``of_identity(state, identity, wait=True) -> dict`` (any identity), ``assess(state, min_clear=DONE_MIN_CLEAR) ->
+{summary, identities: {id: dict}}``, ``lanes(state)`` (compact per identity, for the People page). The per-identity geometry
 (the suspicion test) is cached and invalidated through ``State.subscribe``; candidates come from the questions'
 engine, whose own caches follow the state; the ``asked`` memory is read fresh on every call.
+
+Candidates are the one recording-wide input: ranking them from nothing is the questions' warm-up (the attach of every
+lone tracklet, the proposers' index: minutes on a natively grouped recording of 25,000 tracklets). The blocking calls
+(the CLI, publish) rank whatever is missing; a page calls ``of_identity(wait=False)``, which never does: it takes the
+engine's candidates as known and says ``pending`` until they are settled (see ``questions.Engine.candidates_known``).
+Invalidation: every per-identity entry here is dropped for each identity an operation names (its changes, and the
+identities its statements' detections are in now), everything on a reset; a page's candidates are not cached here at
+all - the engine marks what an edit made stale and its refill ranks it again, and ``pending`` says so meanwhile.
 """
 from __future__ import annotations
 
@@ -43,10 +51,19 @@ CHECKS = ("complete", "pure", "covered", "whole")
 
 # --------------------------------------------------------------------------- seams (tests replace these)
 def _candidates(st: State, identity: int) -> list[dict]:
-    """Undecided candidates of `identity` as the questions would offer them (best first)."""
+    """Undecided candidates of `identity` as the questions would offer them (best first), computed now: whatever the
+    questions' engine has not ranked yet is ranked here (on a fresh process: the attach of every lone tracklet and the
+    proposers' index - minutes on a large recording)."""
     from .questions import Engine
     with st.lock:
         return Engine.of(st).candidates(identity, None)
+
+
+def _known_candidates(st: State, identity: int) -> tuple[list[dict], bool]:
+    """The same candidates as far as the questions' engine knows them now, never waiting for its warm-up or refill:
+    (candidates, settled) - see ``questions.Engine.candidates_known``. Called without the State's lock."""
+    from .questions import Engine
+    return Engine.of(st).candidates_known(identity, None)
 
 
 def _geometry(st: State):
@@ -292,7 +309,10 @@ def _cached_candidates(st: State, identity: int) -> list[dict]:
     return out
 
 
-def _entry(st: State, identity: int, who: dict, inside: dict, issues: dict, unsure: set, ranges: bool = True) -> dict:
+def _entry(st: State, identity: int, who: dict, inside: dict, issues: dict, unsure: set, ranges: bool = True,
+           candidates: list | None = None) -> dict:
+    """``candidates``: the identity's undecided candidates when the caller has them (of_identity without waiting);
+    None = computed now (cached per identity)."""
     summary = st.identity_summary(identity)
     head = int(summary["n_clear"])
     gap = config.DONE_GAP_S * config.SYNC_HZ
@@ -302,7 +322,7 @@ def _entry(st: State, identity: int, who: dict, inside: dict, issues: dict, unsu
 
     # complete
     undecided, missing = [], 0.0
-    for c in _cached_candidates(st, identity):
+    for c in (_cached_candidates(st, identity) if candidates is None else candidates):
         p = float(c.get("p") or 0.0)
         if p < config.DONE_MIN_P or int(c["identity"]) == identity:
             continue
@@ -373,11 +393,28 @@ def _context(st: State) -> tuple:
     return who, inside, issues, _reasons_unsure(st)
 
 
-def of_identity(state: State, identity: int) -> dict:
-    """The checks of one identity (KeyError when it does not exist)."""
+def of_identity(state: State, identity: int, wait: bool = True) -> dict:
+    """The checks of one identity (KeyError when it does not exist).
+
+    ``wait=False`` (a page: it must answer at once): the candidates are taken as the questions' engine knows them now
+    (``_known_candidates``), never ranked here - before this, a Person page on a large recording ran the engine's
+    whole warm-up inside the request, under the State's lock. The entry then carries ``pending: True`` while the
+    engine still has something to rank that the candidates depend on (its warm-up, or the refill after an edit); ask
+    again. Every other check is computed from the state as it is now. A settled entry is exactly the ``wait=True``
+    one."""
+    identity = int(identity)
+    if wait:
+        with state.lock:
+            state.identity_summary(identity)
+            return _entry(state, identity, *_context(state))
     with state.lock:
-        state.identity_summary(int(identity))
-        return _entry(state, int(identity), *_context(state))
+        state.identity_summary(identity)
+    cands, settled = _known_candidates(state, identity)  # without the State's lock (it ranks one identity at most)
+    with state.lock:
+        state.identity_summary(identity)
+        entry = _entry(state, identity, *_context(state), candidates=[dict(c) for c in cands])
+    entry["pending"] = not settled
+    return entry
 
 
 def assess(state: State, min_clear: int | None = None, ranges: bool = True) -> dict:

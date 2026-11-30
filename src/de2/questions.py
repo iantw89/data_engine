@@ -178,6 +178,7 @@ class Engine:
         self._memo: dict = {}
         self._dirty_links: set = set()
         self._dirty_attach: set = set()
+        self._attach_gen = 0                 # bumped whenever an attach entry is (re)computed (_attach_best)
         self._same_memo: dict = {}           # (reference, candidates) -> same question: kept until one is touched
         self._load_asked()
         self._unsubscribe = st.subscribe(self._on_outcome)
@@ -204,7 +205,10 @@ class Engine:
         return self
 
     def warm(self) -> None:
-        """Warm up in this thread (tests, CLI)."""
+        """Warm up in this thread (tests, CLI). A later ``start`` does not warm up again."""
+        with self._lock:
+            if self._thread is None:
+                self._thread = threading.current_thread()
         self._warm()
 
     def _warm(self) -> None:
@@ -359,6 +363,9 @@ class Engine:
         with self._lock:
             self._attach[tl] = v
             self._dirty_attach.discard(tl)
+            # _attach_best is built from these entries: one built while this one was unknown or stale (a prompt during
+            # a refill) is not used once it is known
+            self._attach_gen += 1
         return v
 
     def _links_of(self, identity: int, stale_ok: bool | None = None) -> list:
@@ -467,6 +474,34 @@ class Engine:
             out.append({"kind": "identity", "identity": i, "p": float(x["p"]), "n_clear": n, "why": x.get("why")})
         return out[:config.QUESTION_MAX_CANDIDATES]
 
+    def candidates_known(self, ref: int, user: str | None = None) -> tuple[list[dict], bool]:
+        """``candidates`` as far as the caches know them now, for a page that must answer at once: ``(candidates,
+        settled)``. Nothing recording-wide is computed here: the warm-up (the attach of every lone tracklet and the
+        proposers' index, minutes on a large recording) is started in the background, and what an edit made stale is
+        recomputed by the refill. Only the reference's own links are computed when missing or stale once the warm-up
+        is over (one identity, outside the State's lock). ``settled``: the list is exactly what ``candidates`` returns
+        (the warm-up is over, nothing the list depends on is stale or unknown); otherwise the stale entries were used
+        and a later call will know more."""
+        self.start()
+        with self._lock:
+            dirty = bool(self._dirty_links or self._dirty_attach)
+            warm = self.status["stage"] in ("done", "failed")
+        if dirty:
+            self._refill()
+        if warm:
+            self._links_of(ref, stale_ok=False)  # cached unless missing or stale: the reference's own, at once
+        prior = getattr(_STALE, "ok", False)
+        _STALE.ok = True
+        try:
+            out = self.candidates(ref, user)
+        finally:
+            _STALE.ok = prior
+        with self._lock:
+            settled = warm and ref in self._links and ref not in self._dirty_links and not self._dirty_attach
+            known = set(self._attach)
+        settled = settled and all(tl in known for tl, _i, _n in self._lone())
+        return out, settled
+
     def _attach_best(self) -> dict:
         """identity -> [(tracklet, its identity, n_clear, best attach candidate)] of lone tracklets whose best attach
         candidate it is."""
@@ -477,7 +512,13 @@ class Engine:
                 if cands and _exists(self.st, cands[0]["identity"]):
                     out.setdefault(cands[0]["identity"], []).append((tl, i, n, cands[0]))
             return out
-        return self._memoised("attach_best", build)
+        with self._lock:
+            gen = self._attach_gen
+        held = self._memoised(("attach_best", gen), build)
+        with self._lock:
+            if self._attach_gen != gen:  # entries computed meanwhile: built again on the next call, not kept
+                self._memo.pop(("attach_best", gen), None)
+        return held
 
     # ------------------------------------------------------------------ question builders
     def _identity_dets(self, identity: int) -> np.ndarray:
@@ -845,8 +886,10 @@ def _purity_options(eng: Engine, user, aside: set) -> list[dict]:
     return out
 
 
-def _change_options(eng: Engine, user, aside: set) -> list[dict]:
-    """Tracklets that may change person (see above), best first by leverage."""
+def _change_options(eng: Engine, user, aside: set, scan: bool = True) -> list[dict]:
+    """Tracklets that may change person (see above), best first by leverage. ``scan``: rank up to
+    PROMPT_CHANGE_SCAN tracklets not ranked yet (Work); False: only those ranked already (the pages that list the open
+    prompts: the change prompts found so far, without the ranking work of a Work call)."""
     from . import edits, suspects
     st = eng.st
     cache = eng.__dict__.setdefault("_change_rank", {})
@@ -873,7 +916,7 @@ def _change_options(eng: Engine, user, aside: set) -> list[dict]:
                 pools[r["id"]] = mine
             pool += [x for x in mine if x[1] not in one and x[1] not in seen]
         pool.sort(key=lambda x: (-x[0], x[1]))
-        budget = config.PROMPT_CHANGE_SCAN
+        budget = config.PROMPT_CHANGE_SCAN if scan else 0
         made = eng.__dict__.setdefault("_change_made", {})  # (tracklet key, at) -> the prompt
         for _n, tl, key in pool:
             rank = cache.get(key)
@@ -898,8 +941,9 @@ def _change_options(eng: Engine, user, aside: set) -> list[dict]:
     return out
 
 
-def prompt_options(state: State, user: str | None) -> list[dict]:
-    """Every prompt considered now, the one to put first first (leverage; the sticky reference kept first)."""
+def prompt_options(state: State, user: str | None, scan: bool = True) -> list[dict]:
+    """Every prompt considered now, the one to put first first (leverage; the sticky reference kept first). ``scan``:
+    see _change_options."""
     eng = Engine.of(state)
     t0 = time.perf_counter()
     with eng._lock:
@@ -908,12 +952,12 @@ def prompt_options(state: State, user: str | None) -> list[dict]:
         eng._refill()
     _STALE.ok = True
     try:
-        return _prompt_options(eng, user, t0)
+        return _prompt_options(eng, user, t0, scan)
     finally:
         _STALE.ok = False
 
 
-def _prompt_options(eng: Engine, user, t0) -> list[dict]:
+def _prompt_options(eng: Engine, user, t0, scan: bool = True) -> list[dict]:
     aside = eng._set_aside_keys(user)
     sticky_det = eng._sticky.get(user) if user is not None else None
     sticky_ref = eng._ident(sticky_det) if sticky_det is not None else None
@@ -921,7 +965,7 @@ def _prompt_options(eng: Engine, user, t0) -> list[dict]:
     compares = [_compare_prompt(q) for q in same if q["id"] not in aside]
     busy = {i for q in same for i in [q["reference"]["identity"]] + [c["identity"] for c in q["candidates"]]}
     persons = [_person_prompt(q) for q in eng._object_options(user, aside) if q["identity"] not in busy]
-    changes = _change_options(eng, user, aside)
+    changes = _change_options(eng, user, aside, scan)
     falloffs = _falloff_options(eng, aside)
     purities = _purity_options(eng, user, aside)
     held = {p["targets"]["identity"] for p in purities}  # a compare waits for the person's purity hint
@@ -1009,14 +1053,16 @@ def _resolve_purity(eng: Engine, prompt_id: str, rest: str) -> dict:
 
 def open_prompts(state: State, user: str | None, identity: int | None = None) -> dict:
     """The open prompts (the one source Work serves by leverage): of one person ``{prompts: [...]}``, else
-    ``{by_identity: {identity: count}}`` for the People page's markers."""
+    ``{by_identity: {identity: count}}`` for the People page's markers. Work's prompts as known now, without Work's
+    own ranking of not yet ranked change candidates (``scan=False``: that budget is a Work call's, and paid on every
+    Person page it made the block wait for eight appearance rankings each time)."""
     def people(p):
         tg = p["targets"]
         out = {tg.get("identity")}
         for c in tg.get("candidates") or []:
             out.add(c["identity"])
         return {i for i in out if i is not None}
-    opts = prompt_options(state, user)
+    opts = prompt_options(state, user, scan=False)
     if identity is not None:
         return {"prompts": [{"id": p["id"], "kind": p["kind"], "sentence": p["sentence"], "identities": sorted(people(p))}
                             for p in opts if int(identity) in people(p)]}

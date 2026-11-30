@@ -1,7 +1,9 @@
 """Done and publish routes (``de2.done``, ``de2.publish``). Under ``/api/r/{dataset}/``.
 
 * ``GET done`` -> ``{summary, lanes: {identity: {status, estimate, open: {undecided, who, inside, gaps}, whole}}}``;
-  ``GET done?identity=N`` -> ``{identity: <of_identity>}`` (a labeler gets no candidate probabilities). Labelers need
+  ``GET done?identity=N`` -> ``{identity: <of_identity>}`` (a labeler gets no candidate probabilities), answered at
+  once (``of_identity(wait=False)``): ``pending: true`` while the questions' engine still ranks what its candidates
+  depend on (its warm-up, the refill after an edit) - the page asks again. Labelers need
   ``("GET", _R + r"/done")`` in ``auth.LABELER_API``; until then it is the admin's.
 * admin: ``GET publish`` -> ``{blocked_by: [{code, values}], notes, drafts: [...], job: {running, stage, done,
   total, seconds, tag, check_ok}}``; ``POST publish/draft`` -> starts the build + validation in its own process (202;
@@ -55,7 +57,7 @@ def done(request: Request, dataset: str, identity: int | None = Query(None, ge=0
     st = _state(request, dataset)
     if identity is not None:
         try:
-            entry = done_mod.of_identity(st, identity)
+            entry = done_mod.of_identity(st, identity, wait=False)  # at once; ``pending`` while candidates are ranked
         except KeyError:
             raise AppError(404, "person.unknown", id=int(identity)) from None
         return {"identity": _safe(entry, _admin(request))}
