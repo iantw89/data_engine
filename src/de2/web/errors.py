@@ -7,6 +7,8 @@ each one has both languages); raising an unknown code is a programming error.
 from __future__ import annotations
 
 import logging
+import traceback
+from datetime import datetime, timezone
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -64,7 +66,9 @@ def response(status: int, code: str, headers: dict | None = None, **values) -> J
     return JSONResponse({"code": code, "values": values}, status_code=status, headers=headers)
 
 
-def install(app: FastAPI) -> None:
+def install(app: FastAPI, log_dir=None) -> None:
+    """``log_dir``: where an unhandled error is also written (``errors.log``: time, request, body, traceback), so a
+    crash a person reports can be read afterwards; the console alone is lost when nobody is looking at it."""
     @app.exception_handler(AppError)
     async def _app_error(_request: Request, exc: AppError) -> JSONResponse:
         return response(exc.status, exc.code, **exc.values)
@@ -84,4 +88,18 @@ def install(app: FastAPI) -> None:
     @app.exception_handler(Exception)
     async def _crash(request: Request, exc: Exception) -> JSONResponse:
         log.exception("unhandled error on %s %s", request.method, request.url.path)
+        if log_dir is not None:
+            try:
+                try:
+                    body = (await request.body())[:20000].decode("utf-8", "replace")
+                except Exception:  # the stream was already consumed
+                    body = "(not available)"
+                from pathlib import Path
+                Path(log_dir).mkdir(parents=True, exist_ok=True)
+                with open(Path(log_dir) / "errors.log", "a", encoding="utf-8") as f:
+                    f.write(f"\n=== {datetime.now(timezone.utc).isoformat(timespec='seconds')} {request.method} "
+                            f"{request.url.path}?{request.url.query}\nbody: {body}\n"
+                            +"".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
+            except Exception:
+                log.exception("could not write errors.log")
         return response(500, "error.internal")

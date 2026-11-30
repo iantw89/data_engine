@@ -222,7 +222,7 @@ def create_app(data_root: Path | str | None = None, dev: bool = False, warm: boo
         images.close()
 
     app = FastAPI(title="de2", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
-    errors.install(app)
+    errors.install(app, log_dir=Path(data_root) / "_logs")
     auth = Auth(data_root, dev, STATIC)
     @app.middleware("http")
     async def rebuilding(request: Request, call_next):
