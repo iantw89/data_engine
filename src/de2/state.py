@@ -144,14 +144,17 @@ traced back to the FEWEST human statements whose ``same`` links hold its two end
 * ``{'kind': 'chain', 'tracklets': [t0..tk], 'links': [{evidence (None = this edit), relation 'same'|'different',
   new, author, ts, statement}], 'gives_way': [ids]}`` - several earlier statements that only together contradict it:
   links[i] joins tracklets[i] and tracklets[(i+1) % len]; the last link is the closing ``different``. Blocks until
-  ``give_way`` names a link (all named links are superseded). Chains are of human statements only.
+  ``give_way`` names a link (all named links are superseded). Chains are of human statements only. Every chain item
+  also carries ``nodes``: per tracklet {tracklet, camera, t0, t1, n, dets, cut_from} as it is INSIDE the answer
+  (``_chain_node``; a part the answer cuts off exists only there).
   Blocking chains carry ``'machine': False`` (and every link ``'machine': None``).
 * ``{'kind': 'chain', 'machine': True, 'tracklets', 'links', 'cut': [edge ids of the minimum cut], 'gives_way':
   'machine' | [ids]}`` - for a belong / not_belong whose `different` is held inside only through MACHINE links, when
   an earlier human statement is on the way (or is that `different`; else plan['machine'] alone tells): the shortest
   path, each link either a human statement (as above,
   ``machine: None``) or a machine link ``{evidence: None, relation: 'same', new: False, machine: rule, edge, score,
-  cut: bool}`` (``cut``: in the minimum cut, the default), closed by the `different`. It never blocks: by default the
+  cut: bool, also: [{machine, edge, score, cut}]}`` (``cut``: in the minimum cut, the default; ``also``: the other
+  machine links between the same two tracklets), closed by the `different`. It never blocks: by default the
   ``cut`` machine links go (``gives_way: 'machine'``); ``give_way`` naming a human statement of the chain (not this
   edit's) supersedes that statement instead and the machine links stay (``gives_way: [ids]``).
 * ``{'kind': 'other_author', 'evidence', 'author'}``: a statement that gives way is another person's (listed, no
@@ -3329,15 +3332,22 @@ class State:
             tls.append(x)
             links.append(link)
         tls, links = tls[::-1], links[::-1]
+        parallel = defaultdict(list)  # several machine rules often link one pair of tracklets (felix: 26,778 pairs)
+        for u, v, e in edges:
+            if e.source != "human":
+                parallel[(min(u, v), max(u, v))].append(e)
         out, humans = [], []
-        for kind, v in links:
+        for k, (kind, v) in enumerate(links):
             if kind == "h":
                 out.append(self._link(ctx, v, "same") | {"machine": None})
                 if v not in ctx["own"]:
                     humans.append(int(v))
             else:
+                pair = (min(tls[k], tls[k + 1]), max(tls[k], tls[k + 1]))
+                also = [{"machine": x.source, "edge": x.id, "score": x.score, "cut": x.id in cut_ids}
+                        for x in sorted(parallel[pair], key=lambda x: x.id) if x.id != v.id]
                 out.append({"evidence": None, "relation": "same", "new": False, "machine": v.source, "edge": v.id,
-                            "score": v.score, "cut": v.id in cut_ids})
+                            "score": v.score, "cut": v.id in cut_ids, "also": also})
         out.append(self._link(ctx, closing.evidence, "different") | {"machine": None})
         if closing.evidence not in ctx["own"]:
             humans.append(int(closing.evidence))
@@ -3730,6 +3740,9 @@ class State:
             info = {"id": e.id, "kind": e.kind, "rule": e.source, "ta": e.ta, "tb": e.tb, "score": e.score}
             (cut if was else back).append(info)
         against = [{k: v for k, v in i.items() if k != "_others"} for i in ctx["against"]]
+        for i in against:
+            if i["kind"] == "chain":
+                i["nodes"] = [self._chain_node(ctx, t) for t in i["tracklets"]]
         cause = ctx["cause"]
         needs_accept = any(i["kind"] == "geometry" or (i["kind"] == "statement" and i["evidence"] != cause)
                            for i in against)
@@ -3740,6 +3753,22 @@ class State:
                 "effect": eff, "machine": {"cut": cut, "reactivated": back}, "against": against,
                 "superseded": [s for s, _, _ in ctx["superseded"]], "keeps": ctx["keeps"], "flipped": ctx["flipped"],
                 "needs_accept": needs_accept, "needs_choice": needs_choice, "blocked": bool(ctx["blocked"])}
+
+    def _chain_node(self, ctx, t: int) -> dict:
+        """A chain's tracklet as it is INSIDE the answer (a preview is rolled back before a page reads it, and a part
+        the answer cuts off exists only inside it): camera, time, size, a few usable detections evenly over its time,
+        and ``cut_from`` (the tracklet it was cut from) for a part this answer creates."""
+        r = self._tracklets.get(int(t))
+        if r is None:
+            return {"tracklet": int(t), "camera": None, "t0": None, "t1": None, "n": 0, "dets": [], "cut_from": None}
+        d = np.asarray(self._dets_of(int(t)), np.int64)
+        ok = d[(self._flags[d] & OUT) == 0] if len(d) else d
+        pool = ok if len(ok) else d
+        k = min(config.EDIT_CHAIN_DETS, len(pool))
+        dets = [int(pool[j]) for j in np.unique(np.linspace(0, len(pool) - 1, k).round().astype(int))] if k else []
+        start = self._start_tracklet(ctx, int(t))
+        return {"tracklet": int(t), "camera": r.camera, "t0": r.t0, "t1": r.t1, "n": r.n, "dets": dets,
+                "cut_from": start if start != int(t) else None}
 
     def _finish_edit(self, ctx, plan, undo_extra=None) -> "Answer":
         """Write the rows' statuses and results, commit (one SQLite transaction + staged arrays), notify."""

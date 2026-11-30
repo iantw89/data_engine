@@ -173,10 +173,95 @@ def test_chain_needs_give_way(rec):
     assert chain["links"][-1]["relation"] == "different" and all(x["from"] == k for k, x in enumerate(chain["links"]))
     assert call(c, "edit/commit", {**body, "accept": True}, 409)["code"] == "edit.needs_choice"
     assert state_hash(st) == h
+    chain_ends_resolve(st, p)
     out = call(c, "edit/commit", {**body, "give_way": [bc["answer"]]})
     assert [s["evidence"] for s in out["superseded"]] == [bc["answer"]]
     assert st.identity_of(0) == st.identity_of(3) == st.identity_of(5)
     st.verify()
+    # a withdrawn statement (bc, superseded just now) is never a link of a later chain: only statements in force
+    p = call(c, "edit/preview", not_this(st, d, 4, 3))
+    [chain] = chain_ends_resolve(st, p)
+    ids = [x["evidence"] for x in chain["links"] if x["evidence"] is not None]
+    assert bc["answer"] not in ids and ids and all(st.evidence(i)["status"] == "applied" for i in ids)
+
+
+# ------------------------------------------------------------------- the chain panel: every link has two ends to show
+def chain_ends_resolve(st, p) -> list:
+    """Every chain the preview returns is a cycle the page can draw with both ends of every link visible: link k joins
+    tracklets[k] and tracklets[(k+1) % n] (the last one back to the first), and every tracklet is something the page
+    can show - its camera, time and images - as it is inside the answer: a tracklet that exists now, or a part the
+    answer itself cuts off (cut_from: its images are in that tracklet now)."""
+    chains = [i for i in p["against"] if i["kind"] == "chain"]
+    for ch in chains:
+        n = len(ch["tracklets"])
+        assert n >= 2 and len(ch["links"]) == n
+        assert [(x["from"], x["to"]) for x in ch["links"]] == [(k, (k + 1) % n) for k in range(n)]
+        assert ch["links"][-1]["to"] == 0 and ch["links"][-1]["relation"] == "different"
+        for tl in ch["tracklets"]:
+            assert tl["camera"] and tl["t0"] is not None and tl["dets"], tl
+            assert all(0 <= x["det"] < st.n_det and x["camera"] == tl["camera"] for x in tl["dets"]), tl
+            now = {st.tracklet_of_det(x["det"]) for x in tl["dets"]}
+            if tl.get("cut_from") is None:
+                assert st.has_tracklet(tl["tracklet"]) and now == {tl["tracklet"]}, tl
+            else:
+                assert not st.has_tracklet(tl["tracklet"]) and now == {tl["cut_from"]}, tl
+        for x in ch["links"]:
+            if x["machine"]:
+                assert x["rule"] and all(y["rule"] for y in x["also"])
+            else:
+                assert x["also"] == [] and (x["new"] or x["evidence"] is not None)
+    return chains
+
+
+def test_chain_through_a_part_the_answer_cuts_off(rec):
+    """One answer: split tracklet 5 and say its later part (seen by an earlier 'same' with 3) is not this person, seen
+    with 0 (0 = 3 by another answer). The chain runs through that later part, which exists only inside the answer: the
+    preview is rolled back before the page's description is made, so it came back with no camera, time or image."""
+    data, st, d = rec
+    c = client(data)
+    call(c, "edit/commit", same_as(st, d, 0, 3))
+    call(c, "edit/commit", same_as(st, d, 3, 5, ky=8))
+    body = {"requests": [
+        {"level": "tracklet", "action": "split", "targets": [5], "at": [d[5][5]], "seen": {"5": [d[5][8]]}},
+        not_this(st, d, 5, 0, kt=8)]}
+    p = call(c, "edit/preview", body)
+    [chain] = chain_ends_resolve(st, p)
+    cut = [x for x in chain["tracklets"] if x.get("cut_from") is not None]
+    assert len(cut) == 1 and cut[0]["cut_from"] == 5 and cut[0]["t0"] == 25
+    assert {x["det"] for x in cut[0]["dets"]} <= set(d[5][5:])
+    refused = call(c, "edit/commit", body, 409)  # the refused commit carries the same, fresh preview
+    chain_ends_resolve(st, refused["values"]["preview"])
+
+
+@pytest.fixture()
+def two_rules(tmp_path: Path, monkeypatch):
+    """Tracklets 0..3 at one time on four cameras; 0 and 1 linked by TWO machine rules (link and geometry)."""
+    data = tmp_path / "data"
+    data.mkdir()
+    with Book(data) as book:
+        book.add_user("boss", PASSWORD, "admin")
+    create = State.create
+
+    def with_second_rule(ws, det, tl, x, medges, **kw):
+        return create(ws, det, tl, x, list(medges) + [("geometry", m[1], m[2], 0.7) for m in medges], **kw)
+
+    monkeypatch.setattr(State, "create", with_second_rule)
+    st, d = make_tiny(data, [(0, 0, 9), (1, 0, 9), (2, 0, 9), (3, 0, 9)], edges=[(0, 1, 0.9)], name="tiny")
+    monkeypatch.setattr(State, "create", create)
+    return data, st, d
+
+
+def test_machine_chain_says_the_other_rules_between_one_pair(two_rules):
+    data, st, d = two_rules
+    c = client(data)
+    call(c, "edit/commit", same_as(st, d, 1, 2))
+    p = call(c, "edit/preview", not_this(st, d, 2, 0))
+    [chain] = chain_ends_resolve(st, p)
+    assert chain["machine"]
+    [m] = [x for x in chain["links"] if x["machine"]]
+    assert {m["rule"]} | {y["rule"] for y in m["also"]} == {"link", "geometry"} and len(m["also"]) == 1
+    assert m["cut"] and all(y["cut"] for y in m["also"])  # both give way: the person sees two links go, not one
+    assert p["machine"]["cut"] == 2 and "score" not in json.dumps(chain)
 
 
 def test_geometry_needs_accept(rec):

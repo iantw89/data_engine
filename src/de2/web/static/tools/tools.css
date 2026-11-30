@@ -186,13 +186,31 @@ main:has(> .tools) { max-width: 92rem; }
 .chain-box h4 { margin: 0; font-size: .95rem; color: var(--error); }
 .chain-box.open h4 { color: var(--accent); }
 .chain-box > p { margin: .1rem 0 .3rem; font-size: .85rem; }
-.chain { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem; }
+/* one row that never wraps: a wrapped row put a link at the right end of a line and the tracklet it joins at the start
+   of the next, a link "to nothing". When the row does not fit its box (preview.js measures it) the chain is drawn as a
+   column instead (.stacked), each link between the two tracklets it joins, its line vertical */
+.chain { display: flex; flex-wrap: nowrap; align-items: center; gap: .2rem; }
+.chain > * { flex: 0 0 auto; }
+.chain-box .chain.stacked { flex-direction: column; align-items: flex-start; gap: 0; }
+.chain-box .chain.stacked .chain-node { flex-direction: row; max-width: none; text-align: left; gap: .4rem; }
+.chain-box .chain.stacked .chain-link, .chain-box .chain.stacked .chain-elided { flex-direction: row; min-width: 0; max-width: none; margin-left: 1.2rem; gap: .4rem; }
+.chain-box .chain.stacked .chain-link .line { width: 0; height: 1.6rem; margin: 0 .3rem; border-top: 0; border-left: 3px solid var(--ink); }
+.chain-box .chain.stacked .chain-link.different .line { border-left-style: double; border-left-width: 5px; border-color: var(--error); }
+.chain-box .chain.stacked .chain-link.new .line { border-left-style: dashed; border-color: var(--accent); }
+.chain-box .chain.stacked .chain-link.machine .line { border-left-style: dotted; border-color: var(--muted); }
+.chain-box .chain.stacked .chain-link span:not(.line) { text-align: left; }
+.chain-box .chain.stacked .chain-link .line { order: -1; }
 .chain-node { display: flex; flex-direction: column; align-items: center; gap: .1rem; padding: .15rem; border: 2px solid transparent; border-radius: var(--radius); background: var(--panel); cursor: pointer; font: inherit; color: inherit; }
 .chain-node:hover, .chain-node:focus-visible { border-color: var(--focus); }
 .chain-node .muted { font-size: .7rem; line-height: 1.2; }
 .chain-node.mine { border-color: var(--accent); }
+.chain-node { max-width: 6rem; text-align: center; }
+.chain-node .thumb-img { max-width: 5.5rem; object-fit: contain; }
+.chain-box .chain.stacked .chain-node .thumb-img { height: 3rem; }
+.chain-link .chain-also { color: var(--muted); font-style: italic; }
+.chain-node .chain-again { font-size: .7rem; line-height: 1.2; color: var(--accent); font-weight: 600; }
 .chain-node .thumb-img { height: calc(var(--img-small, 100px) * .6); }
-.chain-link { display: flex; flex-direction: column; align-items: center; min-width: 6.5rem; padding: .15rem .3rem; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
+.chain-link { display: flex; flex-direction: column; align-items: center; min-width: 4.5rem; max-width: 6rem; padding: .15rem .3rem; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
 .chain-link span { font-size: .72rem; line-height: 1.2; text-align: center; }
 .chain-link .line { width: 100%; border-top: 3px solid var(--ink); margin: .2rem 0; }
 .chain-link.different .line { border-top-style: double; border-top-width: 5px; border-color: var(--error); }

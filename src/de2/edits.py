@@ -60,9 +60,11 @@ label, side}], needs_accept, needs_choice, blocked, flipped, accept: [what to se
 values}]}``. An item is one of
 ``{kind: 'statement', evidence, author, ts, statement, said, seen: [{det, camera, t}], other_author, differing_views,
 offer_split: null | {tracklet, camera, between: [det, det], t: [t, t]}, gives_way}``,
-``{kind: 'chain', tracklets: [{tracklet, camera, t0, t1, dets: [{det, camera, t}]}], links: [{from, to, evidence,
-relation, author, ts, said, new, machine, may_give_way}], gives_way: [ids]}`` (link i joins tracklets[i] and
-tracklets[(i+1) % n]; the last one is the closing ``different``),
+``{kind: 'chain', tracklets: [{tracklet, camera, t0, t1, dets: [{det, camera, t}], cut_from}], links: [{from, to,
+evidence, relation, author, ts, said, new, machine, cut, rule, also: [{rule, cut}], may_give_way}], gives_way: [ids]}``
+(``also``: the other machine links between the same two tracklets, one per rule; link i joins tracklets[i] and
+tracklets[(i+1) % n]; the last one is the closing ``different``, back to tracklets[0]; every tracklet is described as
+it is inside the answer - ``cut_from``: a part the answer itself cuts off that tracklet),
 ``{kind: 'geometry', check, sentence, t, camera, dets: [{det, camera, t}], gives_way}``, ``{kind: 'looks_different',
 check, sentence, similar, seen_a: [{det, camera, t}], seen_b, gives_way}`` (the grouping's appearance check on a join:
 a warning that ``accept`` passes like the geometry ones),
@@ -847,13 +849,25 @@ def _machine(st, plan, admin) -> dict:
     return out
 
 
-def _chain_tracklet(st, t) -> dict:
+def _chain_tracklet(st, t, node: dict | None = None) -> dict:
+    """A chain's tracklet for the page. `node` is how the State saw it INSIDE the answer (State._chain_node): a preview
+    is rolled back before this runs, so a part the answer itself cuts off no longer exists here and a tracklet the
+    answer shortens is back to its old extent - read now, such a node came back blank (no image, camera or time) and
+    the link to it was drawn to nothing."""
+    if node is not None:
+        return {"tracklet": int(t), "camera": node["camera"], "t0": node["t0"], "t1": node["t1"],
+                "dets": dets_info(st, node["dets"]), "cut_from": node.get("cut_from")}
     try:
         s = st.tracklet_summary(int(t))
     except KeyError:
-        return {"tracklet": int(t), "camera": None, "t0": None, "t1": None, "dets": []}
+        return {"tracklet": int(t), "camera": None, "t0": None, "t1": None, "dets": [], "cut_from": None}
     return {"tracklet": int(t), "camera": s["camera"], "t0": s["t0"], "t1": s["t1"],
-            "dets": dets_info(st, _samples(st, t, config.EDIT_CHAIN_DETS))}
+            "dets": dets_info(st, _samples(st, t, config.EDIT_CHAIN_DETS)), "cut_from": None}
+
+
+def _rule(source) -> str:
+    """'machine:geometry' -> 'geometry' (the rule's name as the summary shows it)."""
+    return str(source or "").split(":", 1)[-1]
 
 
 def _against(st, item, user, plan) -> dict | None:
@@ -875,7 +889,8 @@ def _against(st, item, user, plan) -> dict | None:
                                   "between": [int(x) for x in look], "t": [x["t"] for x in info]}
         return out
     if kind == "chain":
-        tls = [_chain_tracklet(st, t) for t in item["tracklets"]]
+        nodes = item.get("nodes") or [None] * len(item["tracklets"])
+        tls = [_chain_tracklet(st, t, x) for t, x in zip(item["tracklets"], nodes)]
         links = []
         n = len(tls)
         for i, link in enumerate(item["links"]):
@@ -885,6 +900,10 @@ def _against(st, item, user, plan) -> dict | None:
                           "relation": link.get("relation"), "author": link.get("author"), "ts": link.get("ts"),
                           "said": describe_statement(row) if row else None, "new": bool(link.get("new")),
                           "machine": machine, "cut": bool(link.get("cut")) if machine else False,
+                          "rule": _rule(link.get("machine")) if machine else None,
+                          # the other machine links between the same two tracklets (one rule each): said, not hidden
+                          "also": [{"rule": _rule(x["machine"]), "cut": bool(x["cut"])} for x in link.get("also") or []]
+                          if machine else [],
                           "may_give_way": not link.get("new") and not machine})
         gives = item.get("gives_way")
         return {"kind": "chain", "machine": bool(item.get("machine")), "tracklets": tls, "links": links,
