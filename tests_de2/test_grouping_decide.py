@@ -272,9 +272,13 @@ def test_two_looks_is_raised_once_between_the_people_as_they_are(tmp_path):
     r = D.appearance_pass(st)
     rows = r["comparisons"]
     assert len(rows) == 1 and set(rows[0]) == {"dets", "score", "links", "cause"}
-    for s in questions.open_suspicions(st):
-        questions.prompt_answered(st, s["prompt"], "person", 1)  # a person answered the pass's own prompt
-    assert D.raise_two_looks(st, rows, "machine") == 0  # answered: never raised again by the machine
+    from de2 import edits
+    for s in questions.open_suspicions(st):  # a person answered the pass's own prompt ("not the same": settled)
+        p = questions.resolve_prompt(st, s["prompt"])
+        c = p["targets"]["candidates"][0]
+        edits.commit(st, {"level": "identity", "action": "apart", "targets": [c["identity"]], "seen": c["seen"],
+                          "other": {"identity": p["targets"]["identity"], "seen": p["targets"]["seen"]}}, "person")
+    assert D.raise_two_looks(st, rows, "machine") == 0  # raised once: never raised again by the machine
     a, b = int(np.flatnonzero(person == 0)[0]), int(np.flatnonzero(person == 1)[0])
     same = int(np.flatnonzero(person == 0)[1])
     assert D.raise_two_looks(st, [{"dets": [a, same], "score": 0.5, "links": 1}], "machine") == 0  # one person
@@ -338,6 +342,11 @@ def test_answering_the_suspicion_ends_it(tmp_path):
     st, person, _ = grouped(tmp_path, name="ans", looks={0: 0, 1: 1, 2: 2})
     D.appearance_pass(st)
     pid = questions.open_suspicions(st)[0]["prompt"]
-    questions.prompt_answered(st, pid, "person", 1)
+    # a person's answer that settles its question ("not the same"): the prompt ends because the state says so
+    from de2 import edits
+    p = questions.resolve_prompt(st, pid)
+    c = p["targets"]["candidates"][0]
+    edits.commit(st, {"level": "identity", "action": "apart", "targets": [c["identity"]], "seen": c["seen"],
+                      "other": {"identity": p["targets"]["identity"], "seen": p["targets"]["seen"]}, "prompt": pid}, "person")
     assert questions.open_suspicions(st) == []
     assert all(p["id"] != pid or p.get("reason") is None for p in questions.prompt_options(st, None))

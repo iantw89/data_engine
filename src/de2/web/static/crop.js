@@ -438,17 +438,4 @@ class Crop extends HTMLElement {
 }
 
 if (!customElements.get('de-crop')) customElements.define('de-crop', Crop);
-
-document.addEventListener('keydown', (event) => {
-  if (event.ctrlKey || event.metaKey || event.altKey) return;
-  const target = event.target;
-  if (target.closest && target.closest('input, textarea, select')) return;
-  const key = (event.key || '').toLowerCase();
-  if (key === 'c') { event.preventDefault(); setRoomAll(!state.room); }
-  else if (key === 'l') { event.preventDefault(); setLens(!state.lens); }
-  else if (key === 'k') {
-    event.preventDefault();
-    setSkeleton(!state.skeleton);
-    if (dialog && dialog.open) dialog.querySelector('.skeleton-toggle input').checked = state.skeleton;
-  }
-});
+// K, C and L are in the tools' one key map (tools/keys.js), which calls setSkeleton / setRoomAll / setLens.

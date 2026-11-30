@@ -11,6 +11,7 @@
 // is open and selected where those tracklets still exist. No page knowledge: opts.onSelection(V) is told.
 import { clock, count, ctx, fill, get, h, kbd, nameOf, notePlace, restorePlace, say, span, sum, t, thumbImg, when } from './kit.js';
 import { imageCell, trackletOf } from './detection.js';
+import { layer } from './keys.js';
 
 const LANE_K = 6;   // images in a folded lane's filmstrip
 const BUDGET = 60;  // images on first paint
@@ -42,6 +43,8 @@ export function createViewer(data, opts = {}) {
     data, person: data.person, rows: rowsOf(data), sel: new Set(), anchor: null, focus: null,
     open: new Set(), openCam: new Set(), shown: new Map(), shortOpen: new Set(), more: new Set(), look: null,
     flagged: [], flaggedAll: false, el: h('section', { class: 'tl-tool', 'aria-label': t('tools.tl.title') }),
+    topSlot: h('div', { class: 'tl-top' }), // the follow-up of this viewer's last answers (editbar.js puts it here)
+    expanded: new Set(), // rows a person unfolded while a pre-selection folds the others to one line
   };
   const byId = (id) => V.rows.find((r) => r.id === id);
   V.byId = byId;
@@ -113,6 +116,7 @@ export function createViewer(data, opts = {}) {
   function render() {
     const fl = flaggedSet();
     const list = h('div', { class: 'tl-list' });
+    V.focusMode = Boolean(V.marks && [...V.marks.values()].some((m) => m === 'pre'));
     for (const tr of tracks()) list.append(trackSection(tr, fl));
     const head = opts.compact ? null : h('div', { class: 'tl-toolbar' },
       h('h2', {}, t('tools.tl.title'), ' ', h('span', { class: 'muted' }, `(${V.rows.length})`)),
@@ -121,7 +125,7 @@ export function createViewer(data, opts = {}) {
         h('button', { type: 'button', class: 'linkish', onclick: () => { for (const tr of tracks()) V.open.add(tr.k); render(); } }, t('tools.tl.open_all')), ' · ',
         h('button', { type: 'button', class: 'linkish', onclick: () => { V.open.clear(); V.openCam.clear(); render(); } }, t('tools.tl.fold_all'))));
     const place = V.el.isConnected ? notePlace() : null; // a redraw keeps the reader's place (kit.keepPlace)
-    fill(V.el, head, V.flagged.length ? lookFirst() : null, list);
+    fill(V.el, head, V.topSlot, V.flagged.length ? lookFirst() : null, list);
     paintSelection();
     opts.onRender && opts.onRender(V);
     if (place) restorePlace(place);
@@ -154,10 +158,10 @@ export function createViewer(data, opts = {}) {
   }
   // unfold the rows of many tracklets with ONE redraw (a suggested selection: dozens of rows on a 3,000-tracklet
   // person; one reveal each redrew the whole viewer every time); no focus, no scroll, no selection change
-  V.revealMany = (ids) => {
+  V.revealMany = (ids, redraw = true) => {
     let any = false;
     for (const id of ids) { const r = byId(id); if (r) { open1(r); any = true; } }
-    if (any) render();
+    if (any && redraw) render();
   };
   function reveal(id, select = false) {
     const r = byId(id);
@@ -169,6 +173,7 @@ export function createViewer(data, opts = {}) {
     const at = lane.indexOf(r);
     if (at >= (V.shown.get(key) || CHUNK)) V.shown.set(key, at + 1);
     if (r.n < SHORT) V.shortOpen.add(key);
+    V.expanded.add(id);
     if (select) { V.sel = new Set([id]); V.anchor = id; }
     V.focus = id;
     render();
@@ -193,7 +198,8 @@ export function createViewer(data, opts = {}) {
     const ids = tr.rows.map((r) => r.id);
     const open = V.open.has(tr.k);
     const sec = h('div', { class: `track-sec${open ? ' open' : ''}`, 'data-track': String(tr.k) });
-    const head = h('div', { class: 'track-head', tabindex: '-1', 'data-track': String(tr.k), 'data-ids': ids.join(','),
+    const line = V.focusMode && !open; // a pre-selection is shown elsewhere: this track is one line
+    const head = h('div', { class: `track-head${line ? ' oneline' : ''}`, tabindex: '-1', 'data-track': String(tr.k), 'data-ids': ids.join(','),
       onclick: (e) => selectMany(ids, e.shiftKey || e.ctrlKey || e.metaKey) },
     h('button', { type: 'button', class: 'fold-btn', 'aria-expanded': String(open), title: open ? t('tools.tl.fold') : t('tools.tl.unfold'),
       onclick: (e) => { e.stopPropagation(); if (open) V.open.delete(tr.k); else V.open.add(tr.k); render(); } }, open ? '▾' : '▸'),
@@ -201,7 +207,7 @@ export function createViewer(data, opts = {}) {
     h('span', { class: `sw ${trackClass(tr.k)}` }),
     h('strong', {}, tr.k ? t('tools.tl.track', { k: tr.k }) : t('tools.tl.no_time')),
     h('span', { class: 'muted' }, `${tr.k ? `${span(tr.t0, tr.t1)} · ` : ''}${count('cameras', tr.cams.size)} · ${count('tracklets', tr.rows.length)} · ${count('dets', sum(tr.rows, (r) => r.n))}`),
-    open ? null : h('span', { class: 'head-thumbs' }, pick(tr.rows, 2).map((d) => thumbImg(d.det, 'tiny'))),
+    open || line ? null : h('span', { class: 'head-thumbs' }, pick(tr.rows, 2).map((d) => thumbImg(d.det, 'tiny'))),
     selBadge(ids));
     sec.append(head);
     if (open) for (const [camera, list] of [...tr.cams.entries()].sort()) sec.append(...laneBlock(tr, camera, list, fl));
@@ -220,6 +226,17 @@ export function createViewer(data, opts = {}) {
     const open = V.openCam.has(key);
     const ids = list.map((r) => r.id);
     const flags = list.filter((r) => fl.has(r.id)).length;
+    // while a pre-selection is shown, a lane without a pre-selected row is one line until it is unfolded
+    const line = !open && V.focusMode && !list.some((r) => V.marks.get(r.id));
+    if (line) {
+      return [h('div', { class: 'lane-row oneline', 'data-lane': key, 'data-ids': ids.join(','), tabindex: '-1',
+        onclick: (e) => selectMany(ids, e.shiftKey || e.ctrlKey || e.metaKey) },
+      h('button', { type: 'button', class: 'fold-btn', 'aria-expanded': 'false', title: t('tools.tl.unfold_lane'),
+        onclick: (e) => { e.stopPropagation(); V.openCam.add(key); render(); } }, '▸'),
+      h('input', { type: 'checkbox', tabindex: '-1', 'aria-label': t('tools.tl.select_lane', { camera }) }),
+      h('span', { class: 'cam' }, camera), h('span', {}, span(list[0].t0, list[list.length - 1].t1)),
+      h('span', { class: 'muted' }, `${count('tracklets', list.length)} · ${count('dets', sum(list, (r) => r.n))}`), selBadge(ids))];
+    }
     const lane = h('div', { class: `lane-row${open ? ' open' : ''}`, 'data-lane': key, 'data-ids': ids.join(','), tabindex: '-1',
       onclick: (e) => selectMany(ids, e.shiftKey || e.ctrlKey || e.metaKey) },
     h('button', { type: 'button', class: 'fold-btn', 'aria-expanded': String(open), title: open ? t('tools.tl.fold') : t('tools.tl.unfold_lane'),
@@ -311,6 +328,16 @@ export function createViewer(data, opts = {}) {
   }
   function trackletRow(r, fl, small = false) {
     const mark = V.marks && V.marks.get(r.id); // a suggested selection's row (suggest.js): pre-ticked / listed
+    if (V.focusMode && !mark && !V.expanded.has(r.id) && !V.sel.has(r.id)) { // one line beside a pre-selection
+      const node = h('div', { class: 'trk-row oneline', role: 'checkbox', tabindex: V.focus === r.id ? '0' : '-1', 'data-row': String(r.id),
+        'aria-checked': 'false', 'aria-label': `${r.camera} ${span(r.t0, r.t1)}, ${count('dets', r.n)}` },
+      h('input', { type: 'checkbox', tabindex: '-1', 'aria-hidden': 'true' }),
+      h('button', { type: 'button', class: 'fold-btn', 'aria-expanded': 'false', title: t('tools.tl.unfold'),
+        onclick: (e) => { e.stopPropagation(); V.expanded.add(r.id); render(); } }, '▸'),
+      h('span', {}, span(r.t0, r.t1)), h('span', { class: 'muted' }, `${r.camera} · ${count('dets', r.n)}`));
+      node.addEventListener('click', (e) => clickRow(r.id, e));
+      return node;
+    }
     const node = h('div', { class: `trk-row${small ? ' small' : ''}${mark ? ` sug-${mark}` : ''}`, role: 'checkbox', tabindex: V.focus === r.id ? '0' : '-1', 'data-row': String(r.id),
       'aria-checked': 'false', 'aria-label': `${r.camera} ${span(r.t0, r.t1)}, ${count('dets', r.n)}` },
     h('input', { type: 'checkbox', tabindex: '-1', 'aria-hidden': 'true' }),
@@ -343,7 +370,7 @@ export function createViewer(data, opts = {}) {
     });
     return box;
   }
-  function toggleMore(id) { if (V.more.has(id)) V.more.delete(id); else V.more.add(id); render(); focusRow(id); }
+  function toggleMore(id) { if (V.more.has(id)) V.more.delete(id); else V.more.add(id); V.expanded.add(id); render(); focusRow(id); }
   V.toggleMore = toggleMore;
   function toggleLook(id) {
     if (V.look && V.look.row === id) { V.look = null; render(); focusRow(id); return; }
@@ -478,6 +505,64 @@ export function createViewer(data, opts = {}) {
   function onScroll() { if (!ticking) { ticking = true; requestAnimationFrame(windowRows); } }
   window.addEventListener('scroll', onScroll, { passive: true });
   V.windowRows = windowRows;
+
+  // ---------------------------------------------------------------- keys (keys.js, scope viewer): the same on every
+  // page. The item they act on: the track, lane or tracklet under the pointer, else the cursor (moved by ↑ ↓).
+  const ITEMS = '.track-head, .lane-row, .trk-row';
+  const items = () => [...V.el.querySelectorAll(ITEMS)];
+  function current() {
+    const under = document.querySelector(`${ITEMS}:hover`);
+    if (under && V.el.contains(under)) return under;
+    return V.cursor ? V.el.querySelector(V.cursor) : null;
+  }
+  function cursorTo(node) {
+    if (!node) return;
+    for (const n of items()) n.tabIndex = -1;
+    node.tabIndex = 0;
+    node.focus({ preventScroll: true });
+    node.scrollIntoView({ block: 'nearest' });
+    V.cursor = node.dataset.row ? `.trk-row[data-row="${node.dataset.row}"]` : node.dataset.lane ? `.lane-row[data-lane="${CSS.escape(node.dataset.lane)}"]` : `.track-head[data-track="${node.dataset.track}"]`;
+    if (node.dataset.row) V.focus = Number(node.dataset.row);
+  }
+  const rowAt = () => { const c = current(); return c && c.dataset.row ? byId(Number(c.dataset.row)) : (V.focus !== null ? byId(V.focus) : null); };
+  function move(by, e) {
+    const list = items();
+    if (!list.length) return true;
+    const at = list.indexOf(V.cursor ? V.el.querySelector(V.cursor) : null);
+    const next = list[Math.max(0, Math.min(list.length - 1, at < 0 ? 0 : at + by))];
+    cursorTo(next);
+    if (e.shiftKey && next.dataset.row) { V.sel.add(Number(next.dataset.row)); changed(); cursorTo(V.el.querySelector(V.cursor)); }
+    return true;
+  }
+  function fold(open) {
+    const c = current();
+    if (!c) return false;
+    if (c.classList.contains('track-head')) { const k = Number(c.dataset.track); if (open) V.open.add(k); else V.open.delete(k); }
+    else if (c.classList.contains('lane-row')) { const k = c.dataset.lane; if (open) V.openCam.add(k); else V.openCam.delete(k); }
+    else { const id = Number(c.dataset.row); if (open) V.expanded.add(id); else V.expanded.delete(id); }
+    const sel = V.cursor;
+    render();
+    if (sel) cursorTo(V.el.querySelector(sel));
+    return true;
+  }
+  layer({ scope: 'viewer', el: V.el, keys: [
+    { keys: ['ArrowDown'], label: 'help.keys.updown', run: (e) => (e.target.closest && e.target.closest('.ts-controls') ? false : move(1, e)) },
+    { keys: ['ArrowUp'], label: 'help.keys.updown', run: (e) => (e.target.closest && e.target.closest('.ts-controls') ? false : move(-1, e)) },
+    { keys: ['ArrowRight'], label: 'help.keys.fold', run: () => fold(true) },
+    { keys: ['ArrowLeft'], label: 'help.keys.fold', run: () => fold(false) },
+    { keys: [' '], label: 'help.keys.space', run: () => {
+      const c = current();
+      if (!c) return false;
+      if (c.classList.contains('trk-row')) clickRow(Number(c.dataset.row), { shiftKey: false });
+      else selectMany(c.dataset.ids.split(',').map(Number), true);
+      return true;
+    } },
+    { keys: ['A'], label: 'help.keys.all', run: () => { V.selectAll(); return true; } },
+    { keys: ['W'], label: 'help.keys.track', run: () => { const r = rowAt(); if (!r) return false; selectMany(V.rows.filter((x) => x.track === r.track).map((x) => x.id), false); return true; } },
+    { keys: ['E'], label: 'help.keys.camera', run: () => { const r = rowAt(); if (!r) return false; selectMany(V.rows.filter((x) => x.track === r.track && x.camera === r.camera).map((x) => x.id), false); return true; } },
+    { keys: ['T'], label: 'help.keys.t', run: () => { const r = rowAt(); if (!r) return false; toggleLook(r.id); return true; } },
+    { keys: ['I'], label: 'help.keys.i', run: () => { const r = rowAt(); if (!r) return false; toggleMore(r.id); return true; } },
+  ] });
 
   render();
   loadAgreement();

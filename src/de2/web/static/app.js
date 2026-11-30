@@ -22,7 +22,11 @@ const ROUTES = [
 ];
 const TABS = ['work', 'people', 'log', 'help'];
 
+// a tool holding an unsaved edit asks before the page changes (tools/kit.js guardLeave)
+const mayLeave = () => !window.__de2Leave || window.__de2Leave();
+
 export function navigate(path, { replace = false } = {}) {
+  if (!replace && !mayLeave()) return;
   if (replace) history.replaceState(null, '', path);
   else history.pushState(null, '', path);
   route().then(() => document.getElementById('main').focus({ preventScroll: true }));
@@ -97,6 +101,7 @@ export async function route() {
   const path = location.pathname;
   const main = document.getElementById('main');
   closeAll(); // menus and dialogs belong to the page they were opened on
+  window.dispatchEvent(new Event('de2-routed'));
   for (const entry of ROUTES) {
     const match = path.match(entry.pattern);
     if (!match) continue;
@@ -125,7 +130,12 @@ document.addEventListener('click', (event) => {
   event.preventDefault();
   if (url.pathname + url.search !== location.pathname + location.search) navigate(url.pathname + url.search);
 });
-window.addEventListener('popstate', () => route());
+let shown = location.pathname + location.search;
+window.addEventListener('popstate', () => {
+  if (!mayLeave()) { history.pushState(null, '', shown); return; } // stay: the unsaved edit is kept
+  route();
+});
+window.addEventListener('de2-routed', () => { shown = location.pathname + location.search; });
 
 async function start() {
   await loadCatalog();

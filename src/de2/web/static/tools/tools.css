@@ -292,22 +292,70 @@ ul.goes { margin: .1rem 0 .2rem 1.1rem; padding: 0; font-size: .9rem; }
 .ts-now-cells figure { margin: 0; display: flex; flex-direction: column; gap: .1rem; }
 .suggestion { color: var(--accent); font-size: .88rem; margin: .1rem 0; }
 
-/* the result bar: the result of the last answer with Undo, and where the groups that left go */
-.result-bar { position: fixed; left: 50%; transform: translateX(-50%); bottom: .6rem; z-index: 40; width: min(64rem, calc(100vw - 1.5rem)); max-height: 46vh; overflow: auto;
-  background: var(--panel); border: 1px solid var(--ok); border-radius: var(--radius); box-shadow: 0 4px 16px rgb(0 0 0 / .25); font-size: .9rem; padding: .3rem .6rem; }
-.result-bar[hidden] { display: none; }
-.rb-line { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
-.rb-line.error-line { color: var(--error); }
-.rb-text { flex: 1; min-width: 14rem; }
-.rb-groups { border-top: 1px solid var(--line); margin-top: .3rem; padding-top: .3rem; }
-.rb-groups h3 { margin: 0 0 .2rem; font-size: .95rem; }
-.rb-group { display: flex; flex-wrap: wrap; gap: .4rem .8rem; align-items: center; padding: .2rem 0; border-bottom: 1px dashed var(--line); }
-.rb-group.done { color: var(--muted); }
-.rb-group .chooser { flex-basis: 100%; }
-.rb-group-head, .rb-group-choice { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap; }
-.rb-thumbs .thumb-img { height: calc(var(--img-small, 100px) * .5); }
-.rb-name-box { display: inline-flex; gap: .3rem; align-items: center; }
+/* Recent answers (answers.js): a narrow column on the right; the page makes room for it (nothing is covered) */
+:root { --recent-w: 15rem; }
+body.has-recent { padding-right: var(--recent-w); }
+body.has-recent.recent-folded { padding-right: 2.6rem; }
+.recent { position: fixed; top: 0; right: 0; bottom: 0; width: var(--recent-w); z-index: 30; overflow-y: auto; box-sizing: border-box;
+  background: var(--panel); border-left: 1px solid var(--line); padding: .5rem .6rem 1rem; font-size: .86rem; }
+.recent-folded .recent { width: 2.6rem; padding: .4rem .2rem; display: flex; flex-direction: column; align-items: center; gap: .5rem; }
+.rc-head { display: flex; align-items: baseline; justify-content: space-between; gap: .4rem; }
+.rc-head h2 { margin: 0; font-size: 1rem; }
+.rc-list { list-style: none; margin: .4rem 0 0; padding: 0; display: flex; flex-direction: column; gap: .45rem; }
+.rc-row { border-bottom: 1px dashed var(--line); padding-bottom: .35rem; }
+.rc-row.undone .rc-text { color: var(--muted); text-decoration: line-through; }
+.rc-text { margin: 0; line-height: 1.35; }
+.rc-meta { margin: .1rem 0; }
+.rc-acts { display: flex; flex-wrap: wrap; gap: .3rem .5rem; align-items: center; }
+.rc-why { display: block; margin: .1rem 0; }
+.rc-falloff { color: var(--warn); }
+.rc-strip { writing-mode: vertical-rl; transform: rotate(180deg); border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--ink); font: inherit; font-size: .82rem; padding: .6rem .15rem; cursor: pointer; }
+.rc-strip-undo { border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--ink); cursor: pointer; padding: .2rem .25rem; font-size: 1rem; display: flex; flex-direction: column; align-items: center; }
+.rc-strip-undo .kbd { margin: 0; }
+@media (max-width: 1100px) { body.has-recent:not(.recent-folded) { padding-right: 0; } body.has-recent:not(.recent-folded) .recent { box-shadow: -6px 0 18px rgb(0 0 0 / .2); } }
+
+/* "Where do these go?" (followup.js): in the flow of the page, under the edit it belongs to */
+.follow-up { margin: .4rem 0; padding: .35rem .6rem; border: 1px solid var(--ok); border-radius: var(--radius); background: var(--panel); font-size: .9rem; }
+.follow-up.closed { border-style: dashed; opacity: .8; }
+.follow-up h3 { margin: 0 0 .2rem; font-size: .95rem; }
+.fu-group { display: flex; flex-wrap: wrap; gap: .4rem .8rem; align-items: center; padding: .2rem 0; border-bottom: 1px dashed var(--line); }
+.fu-group.done { color: var(--muted); }
+.fu-group .chooser { flex-basis: 100%; }
+.fu-group-head, .fu-group-choice { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap; }
+.fu-thumbs { display: inline-flex; gap: .15rem; vertical-align: middle; }
+.fu-thumbs .thumb-img { height: calc(var(--img-small, 100px) * .5); }
+.rb-name-box { display: inline-flex; gap: .3rem; align-items: center; margin: .3rem 0; }
 .rb-name { width: 12rem; padding: .1rem .4rem; font-size: .85rem; }
+.tl-top:empty { display: none; }
+
+/* the edit bar's question: keep or discard the unsaved edit */
+.bar-question { margin: 0 0 .35rem; }
+.bar-question p { margin: .1rem 0; }
+
+/* the split session: fixed slots in one row (zooming never changes its height) */
+.ss-strip { display: flex; flex-wrap: nowrap; gap: .3rem; overflow-x: auto; list-style: none; margin: .3rem 0 0; padding: 0 0 .2rem; align-items: flex-start; }
+.ss-slot { flex: 0 0 auto; display: flex; flex-direction: column; gap: .15rem; min-width: calc(var(--img-thumb, 140px) * .45); padding: .1rem; border-radius: 6px; }
+.ss-slot.empty { min-height: calc(var(--img-thumb, 140px) + 2.2rem); width: calc(var(--img-thumb, 140px) * .5); background: repeating-linear-gradient(90deg, transparent 0 6px, color-mix(in srgb, var(--line) 30%, transparent) 6px 7px); }
+.ss-slot.marked { box-shadow: inset 4px 0 0 var(--warn); }
+.ss-slot.painted-out { outline: 2px dashed var(--warn); outline-offset: -2px; }
+.ss-slot.painted-out de-crop { opacity: .5; }
+.ss-slot.painted { outline: 2px dotted var(--muted); outline-offset: -2px; }
+.ss-foot { display: flex; flex-direction: column; gap: .1rem; height: 2.9rem; overflow: hidden; font-size: .72rem; }
+.ss-foot .button.small { font-size: .7rem; padding: .05rem .3rem; white-space: nowrap; }
+.ss-start { font-size: .7rem; color: var(--muted); border: 1px dashed var(--line); border-radius: 4px; padding: .05rem .3rem; white-space: nowrap; width: max-content; }
+.session .nav .button[disabled] { opacity: .45; }
+.ss-offer:empty { display: none; }
+.after-seg.after-marked { background: repeating-linear-gradient(45deg, transparent 0 4px, color-mix(in srgb, var(--muted) 40%, transparent) 4px 8px); }
+
+/* one line per tracklet, lane or track beside a pre-selection (purity, look-alikes) */
+.track-head.oneline, .lane-row.oneline, .trk-row.oneline { display: flex; gap: .5rem; align-items: center; min-height: 0; height: 28px; margin-top: 2px; margin-bottom: 0; padding: 0 .4rem; box-sizing: border-box; font-size: .82rem; white-space: nowrap; overflow: hidden; }
+.lane-row.oneline, .trk-row.oneline { border-width: 1px; }
+.trk-row.oneline .fold-btn, .lane-row.oneline .fold-btn, .track-head.oneline .fold-btn { width: 1.3rem; height: 1.3rem; }
+.lane-row.oneline .cam { font-weight: 700; }
+
+/* Work: a prompt settled while the follow-up of its last answer is still open */
+.work-banner:empty { display: none; }
+.settled-line { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; padding: .4rem .7rem; border: 2px solid var(--ok); border-radius: var(--radius); background: var(--panel); margin: .2rem 0 .5rem; }
 
 /* help sheet */
 .help-sheet { width: min(46rem, 95vw); }
@@ -336,9 +384,6 @@ ul.goes { margin: .1rem 0 .2rem 1.1rem; padding: 0; font-size: .9rem; }
 .prompt .question-text:focus { outline: none; }
 .answer-bar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; position: sticky; bottom: 0; z-index: 5; background: var(--bg);
   padding: .5rem 0; margin-top: .6rem; border-top: 1px solid var(--line); }
-/* the result line is fixed at the bottom: keep the answer bar above it */
-body:has(.result-bar:not([hidden])) .answer-bar { bottom: var(--result-h, 4.4rem); }
-body:has(.result-bar:not([hidden])) main { padding-bottom: calc(var(--result-h, 4.4rem) + 1rem); }
 .answer-bar .button { display: inline-flex; align-items: center; gap: .3rem; }
 .answer-bar .button .kbd { margin: 0; }
 .button.big { padding: .5rem 1rem; font-size: 1.02rem; }
@@ -379,8 +424,6 @@ body:has(.result-bar:not([hidden])) main { padding-bottom: calc(var(--result-h, 
 .lane-name .linkish { align-self: flex-start; }
 .ref-card .ref-view { grid-column: 1 / -1; flex-basis: 100%; }
 .se-dialog { width: min(72rem, calc(100vw - 2rem)); }
-.pv-flagged { border-left: 4px solid var(--warn); padding: .3rem .6rem; margin: .4rem 0; display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
-.pv-flagged p { margin: 0; flex-basis: 100%; }
 .ref-card:has(.ref-view) { position: static; } /* unfolded: no longer pinned over the candidates */
 
 /* suggested selections (docs/REDESIGN.md 13): pre-ticked / listed rows, the edit bar's line, painted verdict stretches */
@@ -392,6 +435,5 @@ body:has(.result-bar:not([hidden])) main { padding-bottom: calc(var(--result-h, 
 .sug-line p { margin: .1rem 0; }
 .sug-acts { display: flex; flex-wrap: wrap; gap: .4rem; margin: .2rem 0; }
 .sug-lanes { list-style: none; margin: .1rem 0; padding: 0; display: flex; flex-wrap: wrap; gap: .2rem 1rem; font-size: .85rem; }
-.strip-cell.painted-out { opacity: .55; outline: 2px dashed var(--warn); outline-offset: -2px; }
 .after-seg.after-gap { background: repeating-linear-gradient(45deg, transparent 0 4px, color-mix(in srgb, var(--warn) 45%, transparent) 4px 8px); border: 1px dashed var(--warn); }
 .lane-open-q .open-q { color: var(--warn); font-weight: 600; font-size: .85rem; }

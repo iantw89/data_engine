@@ -10,6 +10,7 @@
 // choices. Keys: 1-8 the visible cards (while the search box is empty), 9 a new person, 0 I don't know yet, + more,
 // Esc cancel.
 import { clock, count, fill, get, h, kbd, nameOf, say, span, t, thumbImg } from './kit.js';
+import { layer } from './keys.js';
 
 const FIRST = 3;
 const MORE = 6;
@@ -123,22 +124,18 @@ export function chooser(o) {
       h('span', { class: 'chips' }, about.t0 !== undefined && about.t0 >= 0 ? chip('time', t('tools.ch.f_time')) : null,
         about.camera ? chip('camera', t('tools.ch.f_camera', { camera: about.camera })) : null)),
     cards, moreRow, fixed);
-  root.addEventListener('keydown', (e) => {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    const inSearch = e.target === input;
-    if (/^[0-9]$/.test(e.key) && (!inSearch || !input.value)) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.key === '9') { if (!o.noNew) o.onPick({ kind: 'new' }); return; }
-      if (e.key === '0') { if (!o.noUnknown) o.onPick({ kind: 'unknown' }); return; }
-      const p = visible[Number(e.key) - 1];
-      if (p) o.onPick({ kind: 'person', ...p });
-      return;
-    }
-    if ((e.key === '+' || e.key === '=') && !input.value) { e.preventDefault(); e.stopPropagation(); showMore(); return; }
-    if (e.key === 'Escape' && o.onCancel) { e.preventDefault(); e.stopPropagation(); o.onCancel(); return; }
-    if (e.key === 'ArrowDown' && inSearch) { e.preventDefault(); cards.querySelector('button')?.focus(); }
-  });
+  // its keys (keys.js, scope chooser: while it is on the page they win over every tool's): 1-8 the visible cards and
+  // + more while the search box is empty, 9 a new person, 0 I don't know yet, Esc cancel, ↓ from the search box
+  const empty = () => !input.value;
+  layer({ scope: 'chooser', el: root, keys: [
+    { keys: ['1', '2', '3', '4', '5', '6', '7', '8'], label: 'help.keys.chooser', inInput: true,
+      run: (e) => { if (!empty()) return false; const p = visible[Number(e.key) - 1]; if (p) o.onPick({ kind: 'person', ...p }); return true; } },
+    { keys: ['9'], label: 'help.keys.chooser_new', inInput: true, run: () => { if (!empty() || o.noNew) return false; o.onPick({ kind: 'new' }); return true; } },
+    { keys: ['0'], label: 'help.keys.chooser_unknown', inInput: true, run: () => { if (!empty() || o.noUnknown) return false; o.onPick({ kind: 'unknown' }); return true; } },
+    { keys: ['+', '='], label: 'help.keys.chooser_more', inInput: true, run: () => { if (!empty()) return false; showMore(); return true; } },
+    { keys: ['Escape'], label: 'help.keys.esc', inInput: true, run: () => { if (!o.onCancel) return false; o.onCancel(); return true; } },
+    { keys: ['ArrowDown'], label: null, inInput: true, run: (e) => { if (e.target !== input) return false; cards.querySelector('button')?.focus(); return true; } },
+  ] });
   root.focusFirst = () => input.focus({ preventScroll: true });
   draw();
   loadPool(true);

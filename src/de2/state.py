@@ -170,6 +170,8 @@ Outcome.changes shape plus ``groups``; ``detached`` = their tracklets), ``detach
 still hold links among themselves: identities this answer created), ``superseded``, ``plan``. Subscribers get one
 ``Outcome(answer, 'applied', changes)`` per answer. Nothing made through commit is ever in ``conflict``.
 
+``undo_preview(answer_id, author) -> Plan`` runs undo's steps and rolls them back (nothing changes; ``restored``,
+``followups`` added) and raises exactly what undo would - the pages' "Recent answers" ask it before an Undo.
 ``undo(answer_id, author, ts=None, context=None) -> Answer`` (one row of kind ``undo``): the answer's statements become
 ``retracted`` and their links go; what it superseded is in force again (status back, ``superseded_by`` cleared,
 edges back); machine links it cut come back where no active ``different`` forbids; its cuts re-join; flags are
@@ -3865,6 +3867,33 @@ class State:
                 raise
             answer = self._finish_edit(ctx, plan)
         return self._notify(answer)
+
+    def undo_preview(self, answer_id: int, author, source="human") -> dict:
+        """What undo(answer_id) would do, computed without changing anything (the same steps, rolled back): the plan
+        (``effect``: detections that change back, ...) plus ``restored`` (statements in force again) and
+        ``followups`` (machine follow-up rows it withdraws). Raises exactly what undo would (``edit.undo_blocked``,
+        ``edit.already_undone``, KeyError); an undo row itself is not previewed (``edit.unknown_answer``)."""
+        with self._lock:
+            rows = [self._row_to_evidence(r) for r in self._conn.execute(
+                "SELECT * FROM evidence WHERE answer=? ORDER BY id", (int(answer_id),))]
+            if not rows:
+                raise KeyError(answer_id)
+            if rows[0]["kind"] == "undo":
+                raise EditError("edit.unknown_answer", answer=int(answer_id))
+            if any(r["status"] == "retracted" for r in rows):
+                raise EditError("edit.already_undone", answer=int(answer_id))
+            ctx = self._ctx("undo", author, False, None, None, None, source)
+            self._begin(ctx)
+            try:
+                eid = self._new_row(ctx, "undo", {"target": int(answer_id), "context": None})
+                extra = self._undo_apply(ctx, eid, rows)
+                plan = self._plan_from(ctx)
+                plan["answer"] = None
+                plan["restored"] = [int(x) for x in extra.get("restored") or []]
+                plan["followups"] = [int(x) for x in extra.get("followups") or []]
+                return plan
+            finally:
+                self._abort()
 
     def _caused_by(self, ids) -> list:
         """Answers in force given in reply to one of these statements (context cause), oldest first."""

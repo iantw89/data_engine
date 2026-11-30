@@ -381,12 +381,14 @@ def test_what_hangs_on_a_moved_tracklet_alone_never_goes_with_it(tmp_path):
 
 
 def test_the_card_has_one_implementation():
-    """Every page gets the card's "Change" and "Do it" from kit.js; no page installs its own."""
-    kit = (STATIC / "tools" / "kit.js").read_text(encoding="utf-8")
-    assert re.search(r"chooserFor: \(g, onPick, onCancel\) =>", kit) and re.search(r"groupRequest: \(g, choice, answer\) =>", kit)
-    for path in (STATIC / "pages").glob("*.js"):
-        text = path.read_text(encoding="utf-8")
-        assert "results.groupRequest" not in text and "results.chooserFor" not in text, path.name
+    """Every tool and page gets the "Where do these go?" card from followup.js (in the flow of the page, under the
+    edit it belongs to); no floating result bar covers the work (docs/REDESIGN.md 12.7, rule 5)."""
+    fu = (STATIC / "tools" / "followup.js").read_text(encoding="utf-8")
+    assert "export function followUp(reply)" in fu and "cause: F.answer" in fu
+    js = {p.name: p.read_text(encoding="utf-8") for p in list((STATIC / "pages").glob("*.js")) + list((STATIC / "tools").glob("*.js"))}
+    assert not any("result-bar" in s or "results.show" in s for s in js.values())
+    assert sum("action: 'belongs'" in s and "cause" in s for s in js.values()) >= 1
+    assert "result-bar" not in (STATIC / "tools" / "tools.css").read_text(encoding="utf-8")
 
 
 def test_the_readers_place_is_kept_by_one_mechanism():
@@ -489,22 +491,21 @@ def test_prompt_answer_unsure_and_skip_write_new_rows_per_answer(syn):
     other = [q for q in questions.prompt_options(st, "ana") if q["kind"] == "compare"
              and q["targets"]["identity"] == p["targets"]["identity"]]
     assert all(c["identity"] != c1["identity"] for q in other for c in q["targets"]["candidates"])
-    # answering a candidate through the edit path records the answer for the prompt and keeps the reference
+    # answering a candidate through the edit path: the prompt is the answer's CONTEXT only (no asked row; it ends
+    # when its question is settled) and the reference stays sticky
     q = questions.next_prompt(st, "ana")
     c = q["targets"]["candidates"][0]
     same = truth.person_of_det[c["seen"][0]] == truth.person_of_det[q["targets"]["seen"][0]]
+    n1 = len(st.asked_get())
     out = edits.commit(st, {"level": "identity", "action": "same_as" if same else "apart",
                             "targets": [q["targets"]["identity"]], "seen": q["targets"]["seen"],
                             "other": {"identity": c["identity"], "seen": c["seen"]}, "prompt": q["id"]}, "ana")
     anchors = {"key": "same:" + q["id"].partition(":")[2], "prompt": q["id"]}
-    rows = st.asked_said(anchors, by="ana")
-    assert [(r["state"], r["answer"]) for r in rows] == [("answered", out["answer"])]
-    assert questions.prompt_said(st, q["id"], "ana")[0]["state"] == "answered"
+    assert len(st.asked_get()) == n1 and not st.asked_said(anchors, by="ana")
     assert (st.evidence(out["answer"])["payload"]["context"] or {}).get("prompt") == q["id"]
+    assert Engine.of(st)._sticky["ana"] == q["targets"]["seen"][0]
     edits.undo(st, out["answer"], "ana")
-    after = st.asked_said(anchors, by="ana")  # append only: the answer's row stays, an 'undone' row follows it
-    assert [(r["state"], r["answer"]) for r in after] == [("undone", out["answer"]), ("answered", out["answer"])]
-    assert st.asked_get(asked_id=rows[0]["id"])[0]["state"] == "answered"
+    assert len(st.asked_get()) == n1
     s1 = questions.prompt_skip(st, q["id"], "ana")
     assert questions.next_prompt(st, "ana") is None or questions.next_prompt(st, "ana")["id"] != q["id"]
     assert s1 and len(st.asked_get()) > n0 + 2

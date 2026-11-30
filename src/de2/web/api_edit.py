@@ -66,7 +66,12 @@ Prompts (12.4)
   strip)}``, ``focus = {tracklet, at: det, index, reasons}``; person: ``targets = {tracklets: [id], identity, seen}``.
   An admin also gets ``details`` (leverage, scores). While the recording warms up ``ready`` is false.
 * ``POST prompt/skip {prompt}`` and ``POST prompt/unsure {prompt, candidates?: [n]}`` -> ``{asked: [ids], next...}``
-  (the same as ``GET prompt/next``). Answering a prompt is an ordinary ``edit/commit`` with ``prompt`` = its id.
+  (the same as ``GET prompt/next``). Answering a prompt is an ordinary ``edit/commit``; ``prompt`` = its id is only
+  the answer's context. ``GET prompt/status?id=&people=`` -> ``{settled, why, prompt}``: a prompt ends when its
+  question is settled in the state (questions.prompt_status), never because an answer was committed; a page asks this
+  after every commit and undo made while the prompt is open.
+* ``GET edit/recent?limit=`` -> ``{answers: [{answer, ts, in_force, said, prompt}]}`` (the Recent answers panel);
+  ``GET edit/undo-preview?answers=1,2`` -> ``{previews: [{answer, possible, sentence, why, ...}]}`` (State.undo_preview).
 
 Every handler is a plain ``def`` (FastAPI's thread pool) and never waits for the warm-up.
 """
@@ -167,6 +172,28 @@ def edit_commit(request: Request, dataset: str, body: dict = Body(...)) -> dict:
 def edit_undo(request: Request, dataset: str, body: dict = Body(...)) -> dict:
     st = api_state._state(request, dataset)
     return _guard(st, lambda: edits.undo(st, body.get("answer"), _user(request), _admin(request), _lang(request)))
+
+
+@router.get("/edit/undo-preview")
+def edit_undo_preview(request: Request, dataset: str, answers: str = Query(..., min_length=1, max_length=400)) -> dict:
+    """Whether Undo of each answer is possible and what it would change (State.undo_preview; nothing changes):
+    {previews: [{answer, possible, sentence, why, restored, machine_undone}]}."""
+    st = api_state._state(request, dataset)
+    out = []
+    for a in _id_list(answers, "answers", 30):
+        try:
+            out.append(edits.undo_preview(st, a, _user(request), _admin(request)))
+        except EditError:
+            out.append({"answer": a, "possible": False, "sentence": None, "why": {"code": "edit.unknown_answer",
+                                                                                   "values": {}}})
+    return {"previews": out}
+
+
+@router.get("/edit/recent")
+def edit_recent(request: Request, dataset: str, limit: int = Query(8, ge=1, le=30)) -> dict:
+    """This person's latest answers on this recording, newest first (the Recent answers panel)."""
+    st = api_state._state(request, dataset)
+    return edits.recent(st, _user(request), limit)
 
 
 @router.get("/edit/follow-up")
@@ -516,6 +543,18 @@ def prompt_show(request: Request, dataset: str, id: str = Query(..., min_length=
     shown = _id_list(people, "people") if again and people else None
     p = _guard(st, lambda: questions.refresh_prompt(st, id, shown) if again else questions.resolve_prompt(st, id))
     return {"prompt": present_prompt(st, p, _admin(request), _lang(request), _user(request))}
+
+
+@router.get("/prompt/status")
+def prompt_status(request: Request, dataset: str, id: str = Query(..., min_length=3, max_length=4000),  # noqa: A002
+                  people: str | None = Query(None, max_length=400)) -> dict:
+    """Is this prompt settled (questions.prompt_status)? Asked by a page after every commit and undo made while the
+    prompt is open: {settled, why, prompt: the same prompt as the state describes it now (its open part) | null}."""
+    st = api_state._state(request, dataset)
+    shown = _id_list(people, "people") if people else None
+    got = _guard(st, lambda: questions.prompt_status(st, id, _user(request), shown))
+    return {"settled": got["settled"], "why": got["why"],
+            "prompt": present_prompt(st, got["prompt"], _admin(request), _lang(request), _user(request))}
 
 
 def _prompt_id(body: dict) -> str:

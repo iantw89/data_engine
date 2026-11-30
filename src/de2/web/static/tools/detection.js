@@ -1,22 +1,21 @@
 // The detection tool (docs/REDESIGN.md 12.1 / 12.5): every image of the tools, with the same verdicts everywhere.
 // * imageCell(det, size, {row}) -> an image (crop.js's <de-crop>: caption, skeleton that fades under the pointer, room
 //   view, magnifier, enlarge) with a corner menu (⚑) and the verdict badge;
-// * verdict letters act at once on the image under the pointer, the enlarged one, or the one with focus - also inside
-//   dialogs and the split view; only a text field keeps the keys. V opens the corner menu; , and . step along the
-//   image's tracklet (Shift: 10);
-// * a verdict is ONE edit (POST edit/commit, detection level) and shows its result with Undo;
+// * the verdict letters act on the image under the pointer, the enlarged one, or the one with focus (keys.js routes
+//   them here: actOnImage); V opens the corner menu; , and . step along the image's tracklet (Shift: 10);
+// * where an image verdict goes - ONE path (docs/REDESIGN.md 12.7):
+//   1. a split session is open on the image's tracklet: INTO the session (session.imageAction: a stretch painted or
+//      "someone else" marked; nothing saved until the session's one confirm);
+//   2. "Someone else" (O): someone.js (a pending edit on the image's tracklet in the viewer that holds it);
+//   3. "Two people in one pose" / "Not a person" / "Unusable": the neighbours check (GET edit/neighbours, at most
+//      NEIGH_WAIT_MS); when neighbouring images look the same, a split session opens on the tracklet in the viewer
+//      that holds it, with that stretch painted (or, over the pre-selection cap, the one image and the stretch
+//      offered); none, or a late answer: step 4;
+//   4. the verdict is committed at once (one answer, the open prompt as its context).
 // * the badge is drawn ONLY from the server's verdicts in force (GET edit/verdicts), asked again after every commit
-//   and undo (kit.onChanged): the badge's x (= Fine), choosing Fine and Undo all end in the same server state, and
-//   the page shows exactly that state;
-// * "Someone else" (O) is not a verdict: it opens the tracklet tool on the image's tracklet wherever the image is
-//   (someone.js, one mechanism for every page).
-// * the neighbours check (docs/REDESIGN.md 13): "Two people in one pose", "Not a person" and "Unusable" first ask
-//   whether the neighbouring images of the tracklet look the same (GET edit/neighbours, at most NEIGH_WAIT_MS); when
-//   they do, the split view opens on the tracklet with that stretch marked and painted (one answer when confirmed);
-//   when none does, or the answer is late, the verdict applies to the one image at once. A stretch longer than the
-//   pre-selection cap is offered on the result line, never pre-selected.
-// * inside a split view a verdict key paints the part the image lies in, and "Someone else" is a mark there.
-import { commit, ctx, get, h, onChanged, results, t, timings, typing } from './kit.js';
+//   and undo (kit.onChanged): the badge's x (= Fine), choosing Fine and Undo all end in the same server state.
+import { commit, ctx, get, h, onChanged, t, timings } from './kit.js';
+import { sessionFor } from './registry.js';
 import { hideMenu, menu } from '../popup.js';
 
 const ORDER = ['fine', 'not_object', 'mixed', 'bad_pose', 'unusable'];
@@ -43,7 +42,7 @@ function flush() {
         waiting.delete(d);
       }
       paintAll(part);
-    }).catch(() => { for (const d of part) waiting.delete(d); });
+    }).catch(() => { for (const d of part) { for (const fn of waiting.get(d) || []) fn(); waiting.delete(d); } });
   }
 }
 function ask(dets) {
@@ -61,6 +60,12 @@ export function refreshVerdicts(dets = null) {
   return list.length ? ask(list) : Promise.resolve();
 }
 onChanged(() => refreshVerdicts());
+// the tracklet a detection is in now (from the verdict reads; asked when not known)
+export async function trackletFor(det) {
+  det = Number(det);
+  if (!tracklets.has(det)) await ask([det]);
+  return tracklets.has(det) ? tracklets.get(det) : null;
+}
 
 function paintAll(dets) {
   const want = new Set(dets.map(Number));
@@ -77,7 +82,7 @@ function paint(cell) {
   cell.classList.add(`v-${v}`);
   cell.append(h('span', { class: `v-badge ${v}` }, t(`tools.badge.${v}`),
     h('button', { type: 'button', title: t('tools.take_back'), 'aria-label': t('tools.take_back'),
-      onclick: (e) => { e.stopPropagation(); setVerdict(det, 'fine'); } }, '✕')));
+      onclick: (e) => { e.stopPropagation(); actOnImage(det, 'fine', cell); } }, '✕')));
 }
 
 // ------------------------------------------------------------------ the image cell
@@ -93,43 +98,33 @@ export function imageCell(det, size = 'thumb', opts = {}) {
   return cell;
 }
 
-// ------------------------------------------------------------------ applying a verdict
+// ------------------------------------------------------------------ the one path of an image verdict
 const TAKES_OUT = new Set(['not_object', 'mixed', 'unusable']); // verdicts that put the image outside every person
 const NEIGH_WAIT_MS = 600;
-export async function setVerdict(det, verdict, cell = null) {
-  // inside a split view: the verdict paints the part, "someone else" is a mark (no other editor opens)
-  const panel = cell && cell.closest ? cell.closest('.strip-panel') : null;
-  if (panel && panel._paintAt && panel._paintAt(Number(det), verdict)) return null;
-  if (verdict === 'someone_else') { const m = await import('./someone.js'); return m.someoneElse(Number(det), cell); }
-  const current = verdicts.get(Number(det)) ?? null;
+export async function actOnImage(det, verdict, cell = null, fromDialog = false) {
+  det = Number(det);
+  if (fromDialog) document.querySelector('dialog.crop-dialog[open]')?.close(); // the answer goes where the tools are
+  const tl = await trackletFor(det);
+  const session = sessionFor(tl);
+  if (session) { session.imageAction(det, verdict); return null; }
+  if (verdict === 'someone_else') return (await import('./someone.js')).someoneElse(det, cell);
+  const current = verdicts.get(det) ?? null;
   if ((current ?? 'fine') === verdict) return null; // nothing to change (the x on no badge, Fine on a fine image)
-  let nb = null;
-  if (TAKES_OUT.has(verdict) && !(cell && cell.closest && cell.closest('dialog'))) {
+  if (TAKES_OUT.has(verdict) && tl !== null) {
     const started = performance.now();
-    nb = await Promise.race([get(`/edit/neighbours?det=${det}&verdict=${verdict}`, { quiet: true }).catch(() => null),
+    const nb = await Promise.race([get(`/edit/neighbours?det=${det}&verdict=${verdict}`, { quiet: true }).catch(() => null),
       new Promise((resolve) => setTimeout(() => resolve(null), NEIGH_WAIT_MS))]);
     timings.push({ what: 'neighbours', ms: Math.round(performance.now() - started) });
-    if (nb && nb.n > 1 && nb.preselect) {
+    if (nb && nb.n > 1 && nb.identity !== null && nb.identity !== undefined) {
       const m = await import('./someone.js');
-      if (await m.openStretch(Number(det), verdict, nb, cell)) return null;
+      if (await m.openSessionFor(det, { verdict: { det, verdict, nb } }, cell)) return null;
     }
   }
-  const reply = await commit({ level: 'detection', action: verdict, targets: [Number(det)] }, { quietResult: Boolean(nb && nb.n > 1) });
-  if (reply && nb && nb.n > 1 && !nb.preselect) offerStretch(reply, det, verdict, nb, cell);
-  else if (reply && nb && nb.n > 1) results.show(reply);
-  if (reply && TAKES_OUT.has(verdict)) (await import('./someone.js')).noteFlag(Number(det));
-  return reply;
-}
-// a stretch longer than the pre-selection cap: the one image is marked; the result line offers the whole stretch
-function offerStretch(reply, det, verdict, nb, cell) {
-  const take = h('button', { type: 'button', class: 'button small', onclick: async () => {
-    const m = await import('./someone.js');
-    await m.openStretch(Number(det), verdict, { ...nb, preselect: true }, cell);
-  } }, t('tools.sp.offer_stretch', { count: nb.n }));
-  results.show(reply, h('span', { class: 'rb-extra' }, h('span', { class: 'rb-note' }, ` ${t('tools.sp.offer_why', { count: nb.n })} `), take));
+  return commit({ level: 'detection', action: verdict, targets: [det] }, { toastErrors: true });
 }
 
 let open = null;
+export function openMenuAt(cell) { openMenu(cell, cell.querySelector('.v-btn')); }
 function openMenu(cell, opener) {
   if (open) { hideMenu(open); open.remove(); open = null; }
   const det = Number(cell.dataset.det);
@@ -139,11 +134,11 @@ function openMenu(cell, opener) {
   for (const a of items) {
     if (a.id === 'someone_else') panel.append(h('hr'));
     panel.append(h('button', { type: 'button', role: 'menuitem', class: a.id === current ? 'current' : null, 'data-key': a.key,
-      onclick: () => { close(); setVerdict(det, a.id, cell); } },
+      onclick: () => { close(); actOnImage(det, a.id, cell); } },
     h('span', { class: 'n' }, a.key), h('span', {}, t(a.label)), a.hint ? h('small', {}, t(a.hint)) : null));
   }
   function close() { hideMenu(panel); panel.remove(); if (open === panel) open = null; }
-  panel.addEventListener('keydown', (e) => {
+  panel.addEventListener('keydown', (e) => { // inside the open menu (a popup): its own letters and arrows
     const b = panel.querySelector(`button[data-key="${(e.key || '').toUpperCase()}"]`);
     if (b && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); e.stopPropagation(); b.click(); return; }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -196,7 +191,10 @@ new MutationObserver(() => paintDialog()).observe(document.documentElement, { su
 // the one with focus, else the image a prompt is about (.img-cell.asked)
 export function targetImage() {
   const det = dialogDet();
-  if (det !== null) return { det, cell: null, dialog: true };
+  if (det !== null) {
+    const cell = document.querySelector(`.img-cell[data-det="${det}"]`);
+    return { det, cell, dialog: true };
+  }
   if (pointer.x >= 0) {
     const under = document.elementFromPoint(pointer.x, pointer.y);
     const cell = under && under.closest && under.closest('.img-cell');
@@ -209,37 +207,8 @@ export function targetImage() {
   return null;
 }
 
-document.addEventListener('keydown', (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || typing(e.target)) return;
-  if (document.querySelector('dialog.help-sheet[open]') || !ctx.catalogue) return;
-  const k = (e.key || '').toUpperCase();
-  const a = ctx.catalogue.actions.detection.find((x) => x.key === k);
-  if (a) {
-    const target = targetImage();
-    if (!target) return;
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    if (a.id === 'someone_else' && target.dialog) document.querySelector('dialog.crop-dialog[open]')?.close();
-    setVerdict(target.det, a.id, target.cell);
-    return;
-  }
-  if (k === 'V') {
-    const target = targetImage();
-    if (target && target.cell) { e.preventDefault(); e.stopImmediatePropagation(); openMenu(target.cell, target.cell.querySelector('.v-btn')); }
-    return;
-  }
-  if (k === ',' || k === '.' || k === '<' || k === '>') {
-    const target = targetImage();
-    if (target && target.cell) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      step(target.cell, (k === ',' || k === '<' ? -1 : 1) * (e.shiftKey || k === '<' || k === '>' ? 10 : 1));
-    }
-  }
-}, true);
-
 // , and . : the image steps along its own tracklet (GET edit/step)
-async function step(cell, by) {
+export async function stepImage(cell, by) {
   const det = Number(cell.dataset.det);
   let info;
   try { info = await get(`/edit/step?det=${det}&by=${by}`, { quiet: true }); } catch (_) { return; }
@@ -255,4 +224,3 @@ async function step(cell, by) {
   }
   if (verdicts.has(info.det)) paint(cell); else ask([info.det]);
 }
-

@@ -83,14 +83,15 @@ def test_compare_prompt_answered_through_the_edit_path(loose):
     p = kinds(st, kind="compare")[0]
     assert p["sentence"]["values"]["count"] == len(p["targets"]["candidates"])  # the N said = the cards shown
     out = edits.commit(st, compare_answer(st, truth, p), USER)
-    assert out["answer"] and out["asked"]
-    assert p["id"] not in {q["id"] for q in kinds(st)}                          # answered: not offered again
+    assert out["answer"] and not out["asked"]                                  # an answer marks nothing answered
+    assert questions.prompt_status(st, p["id"], USER)["settled"]               # every candidate decided: settled
+    assert p["id"] not in {q["id"] for q in kinds(st)}
     ref = ident(st, p["targets"]["seen"][0])
     for c in p["targets"]["candidates"]:
         same = truth.person_of_det[c["seen"][0]] == truth.person_of_det[p["targets"]["seen"][0]]
         assert (ident(st, c["seen"][0]) == ref) == same
-    edits.undo(st, out["answer"], USER)                                         # undone: the prompt may come back
-    assert questions.prompt_said(st, p["id"], USER)[0]["state"] == "undone"
+    edits.undo(st, out["answer"], USER)                                         # undone: the question is open again
+    assert not questions.prompt_status(st, p["id"], USER)["settled"]
     st.verify()
 
 

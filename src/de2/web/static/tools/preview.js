@@ -61,7 +61,7 @@ export function againstView(pv, memo, { onChange, onSplitFirst, onNode } = {}) {
       out.commitText = out.commitText || t('tools.pv.same_anyway');
       box.append(h('div', { class: 'warn-box', role: 'note' },
         h('h4', {}, '⚠ ', say(item.sentence)),
-        item.t !== null && item.t !== undefined ? h('p', {}, t('tools.pv.geometry_where', { camera: item.camera || '–', time: clock(item.t) })) : null,
+        item.t !== null && item.t !== undefined && item.camera ? h('p', {}, t('tools.pv.geometry_where', { camera: item.camera, time: clock(item.t) })) : null,
         h('div', { class: 'crops' }, (item.dets || []).slice(0, 4).map((d) => imageCell(d.det, 'small')))));
     } else if (item.kind === 'looks_different') {
       // joining two groups that look unlike (the grouping's appearance check): a warning like the geometry one,
@@ -155,7 +155,7 @@ export function previewButtons({ ready, commitText, splitFirst, onCommit, onCanc
   const commit = h('button', { type: 'button', class: `button pv-commit${splitFirst ? '' : ' primary'}`, disabled: !ready || Boolean(chooseFirst),
     onclick: onCommit }, chooseFirst || (!ready ? t('tools.pv.pick_first') : commitText || t('tools.do_it')), ready && !chooseFirst ? kbd('Enter') : null);
   return h('div', { class: 'pv-buttons' },
-    splitFirst ? h('button', { type: 'button', class: 'button primary', onclick: () => onSplitFirst(splitFirst) }, t('tools.pv.split_first'), kbd('3')) : null,
+    splitFirst ? h('button', { type: 'button', class: 'button primary', onclick: () => onSplitFirst(splitFirst) }, t('tools.pv.split_first')) : null,
     commit,
     onCancel ? h('button', { type: 'button', class: 'button', onclick: onCancel }, t('tools.cancel'), kbd('Esc')) : null);
 }

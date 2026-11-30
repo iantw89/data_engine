@@ -411,34 +411,28 @@ def test_every_action_a_page_sends_is_in_the_catalogue():
 
 
 # --------------------------------------------------------------------------- "Someone else" (someone.js) and a compare
-def test_a_flagged_image_never_counts_as_seen_and_is_named_while_still_inside(rec):
-    """A compare card's image flagged "someone else": the "same" answer never counts it among what the person saw,
-    and while it is still inside the person the answer joins (the move was not finished) the preview says so."""
+def test_a_compare_card_shows_what_the_person_is_now_after_a_move_inside_it(rec):
+    """Rule 2 (docs/REDESIGN.md 12.7): nothing about an image flagged "someone else" outlives its edit. A card's
+    odd tracklet moved away inside a compare prompt: the prompt, asked again (prompt/status), shows the candidate as
+    it is now - never the moved images - and a later "same" sees only what the card shows; there is no flagged list."""
     data, st, d = rec
     c = client(data)
     cand, ref = st.identity_of(1), st.identity_of(0)
     assert st.identity_of(2) == cand                                            # tracklet 2 is the odd one in the card
-    odd = d[2][0]
-    body = {"level": "identity", "action": "same_as", "targets": [cand], "seen": [d[1][0], odd],
-            "other": {"identity": ref, "seen": [d[0][0]]}, "flagged": [odd]}
-    assert edits.parse(body)[0][0]["seen"] == [d[1][0]]                       # never among what it saw
+    pid = f"compare:{d[0][0]},{d[0][5]};{d[1][0]},{d[1][5]},{d[2][4]}"
+    call(c, "edit/commit", {**not_this(st, d, 2, 1), "accept": True, "prompt": pid})
+    got = c.get(f"/api/r/tiny/prompt/status?id={pid}&people={ref},{cand}").json()
+    assert not got["settled"] and got["prompt"]["id"] == pid
+    [card] = got["prompt"]["targets"]["candidates"]
+    assert card["identity"] == cand and {int(st.tracklet_of[x["det"]]) for x in card["seen"]} == {1}
+    body = {"level": "identity", "action": "same_as", "targets": [cand], "seen": [x["det"] for x in card["seen"]],
+            "other": {"identity": ref, "seen": [d[0][0]]}, "flagged": [d[2][0]]}
     p = call(c, "edit/preview", body)
-    assert p["flagged"] == [{"det": odd, "tracklet": 2, "identity": cand}]
-    assert any(n["code"] == "edit.note.flagged_inside" for n in p["notes"]) and known("edit.note.flagged_inside")
-    # the move finished (tracklet 2 is someone else): nothing flagged is inside any more
-    call(c, "edit/commit", {**not_this(st, d, 2, 1), "accept": True})
-    assert st.identity_of(2) != cand
-    p = call(c, "edit/preview", body)
-    assert p["flagged"] == [] and not any(n["code"] == "edit.note.flagged_inside" for n in p["notes"])
-    out = call(c, "edit/commit", {**body, "accept": True})
+    assert "flagged" not in p and not any("flagged" in n["code"] for n in p["notes"])
+    out = call(c, "edit/commit", {**body, "accept": True, "prompt": pid})
     seen = {x for s in out["statements"] for x in edits.seen_of(st.evidence(s))}
-    assert odd not in seen and d[1][0] in seen
-    # a verdict that takes the image out counts as finished too
-    body2 = {"level": "identity", "action": "same_as", "targets": [st.identity_of(3)], "seen": [d[3][0], d[3][1]],
-             "other": {"identity": st.identity_of(5), "seen": [d[5][0]]}, "flagged": [d[3][1]]}
-    assert call(c, "edit/preview", body2)["flagged"] == [{"det": d[3][1], "tracklet": 3, "identity": st.identity_of(3)}]
-    call(c, "edit/commit", {"level": "detection", "action": "not_object", "targets": [d[3][1]]})
-    assert call(c, "edit/preview", body2)["flagged"] == []
+    assert d[2][0] not in seen
+    assert c.get(f"/api/r/tiny/prompt/status?id={pid}&people={ref},{cand}").json()["settled"]
     st.verify()
 
 
@@ -489,6 +483,25 @@ def test_one_someone_else_mechanism_for_every_page():
     for name in ("work.js", "person.js", "people.js", "identity.js"):
         assert re.search(r"\bhost\(", js[name]), name
     assert "imageCell" in js["log.js"]
-    for key in ("tools.se.title_of", "tools.se.untracked", "tools.se.no_person", "tools.work.moved_to_ref",
-                "tools.work.flagged_inside", "tools.work.finish_move"):
+    for key in ("tools.se.title_of", "tools.se.untracked", "tools.se.no_person"):
         assert key in CATALOG, key
+    # rule 2: nothing about a flagged image outlives its edit (no page-wide flagged list, no flag listeners)
+    assert not any("W.flagged" in s or "onFlag" in s or "noteFlag" in s for s in js.values())
+    assert "tools.work.flagged_inside" not in CATALOG
+
+
+def test_one_key_map_and_one_split_session():
+    """Rule 4: one module owns keydown (keys.js); the tools register layers, no page or tool listens for keys itself
+    (an open image menu excepted). Rule 3: one split session implementation (session.js), opened through the edit
+    bar from every entry path; no split view in a dialog."""
+    js = {p.name: p.read_text(encoding="utf-8") for p in list((STATIC / "pages").glob("*.js")) + list((STATIC / "tools").glob("*.js"))}
+    listeners = {n for n, s in js.items() if re.search(r"addEventListener\('keydown'", s)}
+    assert listeners <= {"keys.js", "detection.js", "identity.js", "editbar.js", "people.js"}, listeners  # menu / text fields
+    for name in listeners - {"keys.js"}:
+        assert "document.addEventListener('keydown'" not in js[name], name  # only on their own menu or text field
+    assert "document.addEventListener('keydown'" in js["keys.js"]
+    assert "keydown" not in js["work.js"] + js["person.js"]
+    assert "keydown" not in (STATIC / "crop.js").read_text(encoding="utf-8")
+    assert not (STATIC / "tools" / "split.js").exists() and "export function openSession" in js["session.js"]
+    assert sum("openSession(" in s for s in js.values()) >= 3
+    assert "openSession" not in js["someone.js"].split("async function inDialog")[1]

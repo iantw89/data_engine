@@ -1,0 +1,135 @@
+// A whole track cut at one moment in every camera at once (docs/REDESIGN.md 12.1): pick an instant by scrubbing the
+// track's cameras side by side (GET edit/track-instant); from there on it is someone else (split_track, ONE answer).
+// trackSplitView({track, identity, rest, onDone, onCancel}) -> element. (A single tracklet's split is session.js.)
+import { clock, commit, count, ctx, fill, get, h, preview, say, t, thumbImg } from './kit.js';
+import { imageCell } from './detection.js';
+import { chooser, choiceName } from './chooser.js';
+import { againstView, previewButtons } from './preview.js';
+// ------------------------------------------------------------------ a whole track cut at one moment
+export function trackSplitView(o) {
+  const tr = o.track;
+  const rows = tr.rows.filter((r) => r.t0 >= 0);
+  const cams = [...new Set(rows.map((r) => r.camera))].sort();
+  const st = { t: Math.round((tr.t0 + tr.t1) / 2), lanes: [], cuts: [], choice: { kind: 'unknown' }, choosing: false, memo: {}, timer: null };
+  const root = h('div', { class: 'strip-panel track-split' });
+  const lanesBox = h('div', { class: 'ts-lanes' });
+  const nowBox = h('div', { class: 'ts-now' });
+  const whoBox = h('div', { class: 'ts-who' });
+  const pvBox = h('div', { class: 'pv-slot' });
+  const width = Math.max(1, tr.t1 - tr.t0);
+  const slider = h('input', { type: 'range', min: String(tr.t0 + 1), max: String(tr.t1), step: '1', value: String(st.t), class: 'ts-slider', 'aria-label': t('tools.ts.slider') });
+  const label = h('strong', { class: 'ts-time' }, clock(st.t));
+  // one thumbnail per tracklet, in time order: the person sees every tracklet the answer names
+  const firstSample = (r) => r.samples[Math.floor(r.samples.length / 2)] ?? r.samples[0];
+  function drawLanes() {
+    fill(lanesBox, cams.map((c) => {
+      const list = rows.filter((r) => r.camera === c).sort((a, b) => a.t0 - b.t0);
+      const bar = h('div', { class: 'ts-bar' });
+      for (const r of list) {
+        const seg = h('span', { class: `ts-seg${r.t0 >= st.t ? ' after' : r.t1 < st.t ? ' before' : ' spans'}` });
+        seg.style.left = `${(100 * (r.t0 - tr.t0)) / width}%`;
+        seg.style.width = `${Math.max(0.4, (100 * (r.t1 - r.t0 + 1)) / width)}%`;
+        bar.append(seg);
+      }
+      const cursor = h('span', { class: 'ts-cursor' });
+      cursor.style.left = `${(100 * (st.t - tr.t0)) / width}%`;
+      bar.append(cursor);
+      const before = list.filter((r) => r.t0 < st.t);
+      const after = list.filter((r) => r.t0 >= st.t || r.t1 >= st.t);
+      return h('div', { class: 'ts-lane' },
+        h('span', { class: 'cam' }, c, h('small', { class: 'muted' }, ` ${count('tracklets', list.length)}`)),
+        bar,
+        h('div', { class: 'ts-thumbs' },
+          h('span', { class: 'ts-side before' }, before.map((r) => thumbImg(firstSample(r), 'tiny'))),
+          h('span', { class: 'ts-mark', 'aria-hidden': 'true' }, '|'),
+          h('span', { class: 'ts-side after' }, after.filter((r) => r.t0 >= st.t).map((r) => thumbImg(firstSample(r), 'tiny')))));
+    }));
+  }
+  async function loadNow() {
+    const q = new URLSearchParams({ tracklets: rows.map((r) => r.id).join(','), t: String(st.t) });
+    let data;
+    try { data = await get(`/edit/track-instant?${q}`, { quiet: true }); } catch (_) { return; }
+    if (data.t !== st.t) return;
+    st.lanes = data.lanes;
+    st.cuts = data.cuts;
+    fill(nowBox, h('p', { class: 'muted small-text' }, t('tools.ts.now', { time: clock(st.t) })),
+      h('div', { class: 'ts-now-cells' }, data.lanes.map((l) => h('figure', {},
+        h('div', { class: 'ts-pair' }, l.before !== null && !l.starts ? imageCell(l.before, 'small', { row: l.tracklet }) : null,
+          h('span', { class: 'ts-cut', 'aria-hidden': 'true' }, '✂'), imageCell(l.det, 'thumb', { row: l.tracklet })),
+        h('figcaption', { class: 'muted small-text' }, `${l.camera} ${clock(l.t)}${l.starts ? ` · ${t('tools.ts.starts')}` : ''}`)))));
+    schedulePreview();
+  }
+  function moved() {
+    st.t = Number(slider.value);
+    label.textContent = clock(st.t);
+    drawLanes();
+    clearTimeout(st.timer);
+    st.timer = setTimeout(loadNow, 180);
+  }
+  slider.addEventListener('input', moved);
+  const nudge = (by) => { slider.value = String(Math.min(tr.t1, Math.max(tr.t0 + 1, st.t + by))); moved(); };
+  function drawWho() {
+    if (st.choosing) {
+      const ch = chooser({ title: t('tools.ts.who'), compact: true, about: { tracklets: rows.filter((r) => r.t1 >= st.t).map((r) => r.id), t0: st.t, t1: tr.t1, exclude: [o.identity.id] },
+        picked: st.choice, onPick: (c) => { st.choice = c; st.choosing = false; drawWho(); schedulePreview(); }, onCancel: () => { st.choosing = false; drawWho(); } });
+      fill(whoBox, ch);
+      ch.focusFirst();
+      return;
+    }
+    fill(whoBox, h('p', {}, t('tools.ts.from_here'), ' ', h('strong', {}, choiceName(st.choice)), ' ',
+      h('button', { type: 'button', class: 'linkish', onclick: () => { st.choosing = true; drawWho(); } }, t('tools.change'))));
+  }
+  function request() {
+    const seen = {};
+    for (const r of rows) seen[r.id] = [firstSample(r)].filter((x) => x !== undefined);
+    for (const l of st.lanes) {
+      if (!seen[l.tracklet]) continue;
+      seen[l.tracklet].push(l.det); // the images on both sides of the cut were on the screen
+      if (l.before !== null && !l.starts) seen[l.tracklet].push(l.before);
+    }
+    const body = { level: 'tracklet', action: 'split_track', targets: rows.map((r) => r.id), seen, identity: o.identity.id,
+      at_t: st.t, at: st.cuts, rest: o.rest ? o.rest(rows.map((r) => r.id)) : [] };
+    if (st.choice.kind === 'new') body.other = { identity: null, seen: [], new: true };
+    else if (st.choice.kind === 'person') body.other = { identity: st.choice.identity, seen: (st.choice.thumbs || []).slice(0, 3) };
+    return body;
+  }
+  function schedulePreview() { clearTimeout(st.pvTimer); st.pvTimer = setTimeout(drawPreview, 120); }
+  async function drawPreview() {
+    const body = request();
+    fill(pvBox, h('div', { class: 'pv' }, h('p', { class: 'muted' }, t('tools.thinking'))));
+    const got = await preview(body);
+    if (JSON.stringify(body) !== JSON.stringify(request())) return;
+    const box = h('div', { class: 'pv', 'aria-live': 'polite' });
+    if (got.error) {
+      box.append(h('p', { class: 'error' }, t(got.error.code, got.error.values)), previewButtons({ ready: false, onCommit: () => {}, onCancel: o.onCancel }));
+      fill(pvBox, box);
+      return;
+    }
+    box.append(h('p', { class: 'pv-will' }, say(got.preview.sentence)));
+    const v = againstView(got.preview, st.memo, { onChange: drawPreview });
+    box.append(v.el, previewButtons({ ready: v.ready, commitText: v.commitText, onCancel: o.onCancel,
+      onCommit: async () => {
+        const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay });
+        if (reply && reply.refused) { drawPreview(); return; }
+        if (reply && reply.error) { fill(pvBox, h('div', { class: 'pv' }, h('p', { class: 'error' }, t(reply.error.code, reply.error.values)))); return; }
+        if (reply) o.onDone && o.onDone(reply);
+      } }));
+    fill(pvBox, box);
+  }
+  root.append(
+    h('h4', {}, t('tools.ts.title', { k: tr.k, from: clock(tr.t0), to: clock(tr.t1), cameras: count('cameras', cams.length) })),
+    h('p', { class: 'how' }, t('tools.ts.how')),
+    h('div', { class: 'ts-controls' },
+      h('button', { type: 'button', class: 'button small', onclick: () => nudge(-ctx.hz) }, '◀◀ 1 s'),
+      h('button', { type: 'button', class: 'button small', onclick: () => nudge(-1) }, '◀'),
+      slider,
+      h('button', { type: 'button', class: 'button small', onclick: () => nudge(1) }, '▶'),
+      h('button', { type: 'button', class: 'button small', onclick: () => nudge(ctx.hz) }, '1 s ▶▶'),
+      label),
+    lanesBox, nowBox, whoBox, pvBox);
+  drawLanes();
+  drawWho();
+  loadNow();
+  root.focusFirst = () => slider.focus({ preventScroll: true });
+  return root;
+}

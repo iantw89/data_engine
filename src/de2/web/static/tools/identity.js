@@ -11,6 +11,7 @@ import { chooser } from './chooser.js';
 import { againstView, previewButtons } from './preview.js';
 import { trackClass } from './viewer.js';
 import { host, viewerWithBar } from './someone.js';
+import { layer } from './keys.js';
 
 export function identityTool(V, o = {}) {
   const T = { reps: [], pending: null, renaming: false, gap: null, el: h('section', { class: 'id-tool', 'aria-label': nameOf(V.person) }) };
@@ -142,8 +143,8 @@ export function identityTool(V, o = {}) {
       out.append(h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText,
         onCommit: async () => {
           const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay });
-          if (!reply) return;
           if (reply.refused) { p.server = { preview: reply.refused }; paint(); return; }
+          if (reply.error) { p.server = { error: reply.error }; paint(); return; }
           T.pending = null;
           o.onMerged && o.onMerged(reply, p.target);
         },
@@ -200,7 +201,7 @@ export function identityTool(V, o = {}) {
       fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText,
         onCommit: async () => {
           const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay });
-          if (reply && !reply.refused && T.gap && T.gap.data) { T.gap.data.candidates = T.gap.data.candidates.filter((x) => x.identity !== f.identity); o.onMerged && o.onMerged(reply, null); }
+          if (reply.answer && T.gap && T.gap.data) { T.gap.data.candidates = T.gap.data.candidates.filter((x) => x.identity !== f.identity); o.onMerged && o.onMerged(reply, null); }
         },
         onCancel: () => fill(slot) })));
     }
@@ -210,9 +211,21 @@ export function identityTool(V, o = {}) {
     const body = { level: 'identity', action: 'apart', targets: [f.identity], seen: fragSeen(card).slice(0, 8),
       other: { identity: person().id, tracklets: null, seen: T.reps.slice(0, 3) } };
     const reply = await commit({ ...body, accept: false });
-    if (reply && !reply.refused && T.gap) { T.gap.data.candidates = T.gap.data.candidates.filter((x) => x.identity !== f.identity); drawGap(T.gap); }
+    if (reply.answer && T.gap) { T.gap.data.candidates = T.gap.data.candidates.filter((x) => x.identity !== f.identity); drawGap(T.gap); }
   }
 
+  layer({ scope: 'page', el: T.el, keys: [
+    { keys: ['J'], label: 'edit.identity.same_as', run: () => { startSame(); return true; } },
+    { keys: ['R'], label: 'edit.identity.rename', run: () => { startRename(); return true; } },
+    { keys: ['Escape'], label: 'help.keys.esc', run: () => T.cancel() },
+    { keys: ['Enter'], label: 'help.keys.enter', run: (e) => {
+      if (e.target.closest && e.target.closest('button, a')) return false;
+      const go = T.el.querySelector('.id-panel .pv-commit:not([disabled])');
+      if (!go) return false;
+      go.click();
+      return true;
+    } },
+  ] });
   paint();
   loadReps();
   return T;

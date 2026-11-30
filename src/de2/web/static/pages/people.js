@@ -13,9 +13,11 @@
 // The edit bar of both lists is one bar at the bottom; after a commit both lists are read again (kit.onChanged).
 import { api, recordingPath } from '../api.js';
 import {
-  clock, commit, count, ctx, fill, get, h, kbd, loadCatalogue, nameOf, onChanged, preview, results, say, setContext, sum, t,
-  timings, typing, undo,
+  clock, commit, count, ctx, fill, get, h, kbd, loadCatalogue, nameOf, onChanged, preview, say, setContext, sum, t, timings,
 } from '../tools/kit.js';
+import { layer } from '../tools/keys.js';
+import { showRecent } from '../tools/answers.js';
+import { followUp } from '../tools/followup.js';
 import { imageCell } from '../tools/detection.js';
 import { chooser, choiceName } from '../tools/chooser.js';
 import { againstView, previewButtons } from '../tools/preview.js';
@@ -33,7 +35,7 @@ export function progressText(progress) {
 
 export async function render(main, context) {
   if (detach) detach();
-  setContext({ recording: context.recording, admin: context.dev || (context.user && context.user.role === 'admin'), user: context.user });
+  setContext({ recording: context.recording, admin: context.dev || (context.user && context.user.role === 'admin'), user: context.user, prompt: null });
   await loadCatalogue();
   const params = new URLSearchParams(location.search);
   const view = { tab: params.get('view') === 'unassigned' ? 'unassigned' : 'people', sort: 'size', shown: PAGE, selected: new Map(),
@@ -368,9 +370,11 @@ export async function render(main, context) {
       box.append(h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText,
         onCommit: async () => {
           const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay });
-          if (!reply) return;
           if (reply.refused) { p.server = { preview: reply.refused }; drawBar(); return; }
+          if (reply.error) { p.server = { error: reply.error }; drawBar(); return; }
           clearSel();
+          const card = followUp(reply); // "Where do these go?" in the flow of the page, above the list
+          if (card) listBox.before(card.el);
         },
         onCancel: () => { view.pending = null; drawBar(); } }));
       slot.replaceChildren(box);
@@ -410,21 +414,19 @@ export async function render(main, context) {
     open = null;
     markOpen();
   });
-  function onKey(e) {
-    if (!root.isConnected) { detach && detach(); return; }
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key || '').toLowerCase() === 'z') { if (!typing(e.target)) { e.preventDefault(); undo(); } return; }
-    if (e.ctrlKey || e.metaKey || e.altKey || typing(e.target) || document.querySelector('dialog[open]')) return;
-    if (e.target.closest && e.target.closest('.chooser')) return;
-    if (e.key === 'Escape' && (view.pending || view.selected.size || view.fragSel.size)) { e.preventDefault(); if (view.pending) { view.pending = null; drawBar(); } else clearSel(); return; }
-    if (e.key === 'z' || e.key === 'Z') { e.preventDefault(); undo(); return; }
-    if (e.key === 'Enter' && !(e.target.closest && e.target.closest('button, a'))) {
+  // the lists' bar keys (keys.js, scope bar: one key map for every page)
+  layer({ scope: 'bar', el: root, when: () => Boolean(view.pending || view.selected.size || view.fragSel.size), keys: [
+    { keys: ['Escape'], label: 'help.keys.esc', run: () => { if (view.pending) { view.pending = null; drawBar(); } else clearSel(); return true; } },
+    { keys: ['Enter'], label: 'help.keys.enter', run: (e) => {
+      if (e.target.closest && e.target.closest('button, a')) return false;
       const go = bar.querySelector('.pv-commit:not([disabled])');
-      if (go) { e.preventDefault(); go.click(); }
-      return;
-    }
-    if (/^[12]$/.test(e.key)) { const b = bar.querySelectorAll('.acts .button')[Number(e.key) - 1]; if (b && !b.disabled) { e.preventDefault(); b.click(); } }
-  }
-  document.addEventListener('keydown', onKey);
+      if (!go) return false;
+      go.click();
+      return true;
+    } },
+    { keys: ['1', '2'], label: 'help.keys.list_acts', run: (e) => { const b = bar.querySelectorAll('.acts .button')[Number(e.key) - 1]; if (!b || b.disabled) return false; b.click(); return true; } },
+  ] });
   window.addEventListener('scroll', onScroll, { passive: true });
-  detach = () => { document.removeEventListener('keydown', onKey); window.removeEventListener('scroll', onScroll); off(); results.hide(); detach = null; };
+  showRecent();
+  detach = () => { window.removeEventListener('scroll', onScroll); off(); detach = null; };
 }

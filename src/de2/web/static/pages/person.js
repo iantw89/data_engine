@@ -1,16 +1,13 @@
 // Person: the identity tool + the tracklet viewer + the edit bar (docs/REDESIGN.md 12.5), composed of the shared tools
 // in ../tools/ (no page keeps its own idea of state: after every commit or undo the person is read again from the
 // server - GET edit/person/{id} - and every part re-renders from it). "What is left for this person" (GET done) is
-// loaded after the page. Keys: the one scheme of the tools (the "?" sheet).
+// loaded after the page. Keys: the one key map of the tools (keys.js; the "?" sheet is drawn from it) - this page adds
+// none of its own.
 import { api, recordingPath } from '../api.js';
-import {
-  count, ctx, fill, get, h, helpSheet, loadCatalogue, nameOf, onChanged, results, say, setContext, t, timings, typing, undo,
-} from '../tools/kit.js';
-import { host } from '../tools/someone.js';
-import { createViewer } from '../tools/viewer.js';
-import { createEditBar } from '../tools/editbar.js';
+import { count, ctx, fill, get, h, loadCatalogue, nameOf, onChanged, say, setContext, t, timings } from '../tools/kit.js';
+import { host, viewerWithBar } from '../tools/someone.js';
 import { identityTool } from '../tools/identity.js';
-import { splitView } from '../tools/split.js';
+import { showRecent } from '../tools/answers.js';
 
 let detach = null; // the previous Person page's listeners
 
@@ -18,7 +15,7 @@ export async function render(main, context) {
   if (detach) detach();
   const id = Number(context.params[1]);
   const started = performance.now();
-  setContext({ recording: context.recording, admin: context.dev || (context.user && context.user.role === 'admin'), user: context.user });
+  setContext({ recording: context.recording, admin: context.dev || (context.user && context.user.role === 'admin'), user: context.user, prompt: null });
   const root = h('div', { class: 'tools person-page' }, h('p', { class: 'muted' }, t('app.loading')));
   main.append(root);
   let data;
@@ -35,25 +32,12 @@ export async function render(main, context) {
     return;
   }
   setContext({ hz: data.hz || 10, seconds: (people && people.timeline && people.timeline.seconds) || Math.ceil((data.person.t1 + 10) / (data.hz || 10)) });
+  showRecent();
   document.title = `${nameOf(data.person)} - ${context.recording}`;
 
-  let bar = null;
-  const V = createViewer(data, {
-    onSelection: () => {
-      if (!bar) return;
-      // a new selection: a split view belongs to what it was opened on; other pending edits are previewed again
-      if (bar.pending) { if (!V.sel.size || bar.pending.action === 'split') bar.pending = null; else bar.pending.server = undefined; }
-      bar.render();
-    },
-    onRender: () => { if (bar) bar.render(); },
-    lookFor: (r, close) => {
-      const el = splitView({ rows: [r], mode: 'look', identity: V.person });
-      el.append(h('button', { type: 'button', class: 'button small', onclick: close }, t('crop.close'), h('kbd', { class: 'kbd' }, 'T')));
-      return el;
-    },
-    extraRest: () => T.reps,
-  });
-  bar = createEditBar(V, { onCommitted: () => {} });
+  // the same viewer + edit bar as every host (someone.js); this page re-reads the person itself after any change
+  const V = viewerWithBar(data, { compact: false, lookFirst: true, reserved: 12, onCommitted: () => {}, extraRest: () => T.reps });
+  const bar = V.bar;
   const T = identityTool(V, {
     onMerged: async (reply, target) => {
       // the person may now live on under the other number (the larger keeps its number)
@@ -64,11 +48,9 @@ export async function render(main, context) {
     },
   });
 
-  // What is left for this person (de2.done): loaded after the page, never blocking it. Both reads answer at once; while
-  // the server still ranks what the candidates depend on (its warm-up, the refill after an edit: `pending`, or prompts
-  // not `ready`) the block shows what is known and asks again.
+  // What is left for this person (de2.done): loaded after the page, never blocking it.
   const leftBox = h('section', { class: 'left-box' }, h('h2', {}, t('done.left.title')), h('p', { class: 'muted' }, t('done.checking')));
-  let leftCall = 0; // the latest load: an older answer (or its retry) never paints over a newer one
+  let leftCall = 0;
   let leftRetry = null;
   async function loadLeft(tries = 0) {
     const call = ++leftCall;
@@ -76,7 +58,6 @@ export async function render(main, context) {
     const person = V.person.id;
     const [doneReply, openReply] = await Promise.all([
       api(recordingPath(context.recording, `/done?identity=${person}`), { quiet: true }).catch(() => null),
-      // the open questions about this person: the same prompts Work serves (GET prompt/open), each opened there
       api(recordingPath(context.recording, `/prompt/open?identity=${person}`), { quiet: true }).catch(() => null),
     ]);
     if (call !== leftCall || !root.isConnected) return;
@@ -92,13 +73,8 @@ export async function render(main, context) {
       q.reason ? h('span', { class: 'muted small-text' }, ' ', t(`tools.work.suspect.${q.reason}`), ' ', t('tools.work.suspect_stake', { dets: count('dets', q.at_stake) })) : null);
     const c = left.checks;
     const item = (ok, title, kids) => h('li', { class: `check ${ok ? 'ok' : 'open'}` }, h('strong', {}, ok ? '✓ ' : '• ', title), kids && kids.length ? h('ul', { class: 'plain' }, kids) : null);
-    // a tracklet that may change person: opened here, in the split view
-    const qlink = (q) => h('li', {}, h('button', { type: 'button', class: 'linkish', onclick: () => {
-      if (!V.byId(q.tracklet)) return;
-      V.reveal(q.tracklet, true);
-      bar.pending = { action: 'split', memo: {} };
-      bar.render();
-    } }, t('done.question.cut')));
+    // a tracklet that may change person: its split session here (the one entry path of the edit bar)
+    const qlink = (q) => h('li', {}, h('button', { type: 'button', class: 'linkish', onclick: () => bar.openSession(q.tracklet, {}) }, t('done.question.cut')));
     fill(leftBox,
       h('h2', {}, t('done.left.title'), ' ', h('span', { class: `badge status-${left.status}` }, t(`done.status.${left.status}`))),
       later ? h('p', { class: 'muted small-text left-pending' }, t('done.pending')) : null,
@@ -137,90 +113,8 @@ export async function render(main, context) {
   });
 
   // "Someone else" on any image of this person opens the tracklet tool here (someone.js: one mechanism for every page)
-  V.bar = bar;
   host(root, { identity: () => V.person.id, viewer: () => V });
-
-  // ---------------------------------------------------------------- keys
-  function items() { return [...V.el.querySelectorAll('.track-head, .lane-row, .trk-row')]; }
-  function focusItem(node) {
-    if (!node) return;
-    for (const n of items()) n.tabIndex = -1;
-    node.tabIndex = 0;
-    node.focus();
-    node.scrollIntoView({ block: 'nearest' });
-    if (node.dataset.row) V.focus = Number(node.dataset.row);
-  }
-  function onKey(e) {
-    if (!root.isConnected) { detach && detach(); return; }
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key || '').toLowerCase() === 'z') { if (!typing(e.target)) { e.preventDefault(); undo(); } return; }
-    if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || typing(e.target)) return;
-    if (document.querySelector('dialog[open]')) return;
-    if (e.target.closest && e.target.closest('.chooser')) return; // the chooser has its own keys
-    const key = e.key;
-    const lower = key.length === 1 ? key.toLowerCase() : key;
-    const current = e.target.closest && e.target.closest('.track-head, .lane-row, .trk-row');
-    if (key === '?') { e.preventDefault(); helpSheet(); return; }
-    if (key === 'Escape') {
-      if (T.cancel()) { e.preventDefault(); return; }
-      if (bar.pending) { e.preventDefault(); bar.cancel(); return; }
-      if (V.look) { e.preventDefault(); V.look = null; V.render(); return; }
-      if (V.sel.size) { e.preventDefault(); V.clear(); }
-      return;
-    }
-    if (/^[1-4]$/.test(key)) {
-      if (e.target.closest && e.target.closest('.strip-panel')) return; // the split view's digits choose the brush
-      if (document.querySelector('.dock .strip-panel')) return;
-      const a = ['not_this', 'not_person', 'split'][Number(key) - 1];
-      if (V.sel.size && a) { e.preventDefault(); bar.choose(a); }
-      return;
-    }
-    if (key === 'Enter') {
-      if (e.target.closest && e.target.closest('button, a')) return;
-      const go = document.querySelector('.id-panel .pv-commit:not([disabled])') || document.querySelector('.dock .pv-commit:not([disabled])');
-      if (go) { e.preventDefault(); go.click(); }
-      return;
-    }
-    if (key === 'ArrowDown' || key === 'ArrowUp') {
-      if (e.target.closest && e.target.closest('.ts-controls')) return;
-      const list = items();
-      if (!list.length) return;
-      e.preventDefault();
-      const at = list.indexOf(current);
-      const next = list[Math.max(0, Math.min(list.length - 1, at < 0 ? 0 : at + (key === 'ArrowDown' ? 1 : -1)))];
-      focusItem(next);
-      if (e.shiftKey && next.dataset.row) { V.sel.add(Number(next.dataset.row)); V.paintSelection(); bar.render(); focusItem(next); }
-      return;
-    }
-    if ((key === 'ArrowRight' || key === 'ArrowLeft') && current && !current.classList.contains('trk-row')) {
-      e.preventDefault();
-      const open = key === 'ArrowRight';
-      if (current.classList.contains('track-head')) { const k = Number(current.dataset.track); if (open) V.open.add(k); else V.open.delete(k); }
-      else { const k = current.dataset.lane; if (open) V.openCam.add(k); else V.openCam.delete(k); }
-      V.render();
-      focusItem(V.el.querySelector(current.classList.contains('track-head') ? `.track-head[data-track="${current.dataset.track}"]` : `.lane-row[data-lane="${current.dataset.lane}"]`));
-      return;
-    }
-    if (key === ' ' && current) {
-      e.preventDefault();
-      if (current.classList.contains('trk-row')) V.clickRow(Number(current.dataset.row), { shiftKey: false });
-      else V.selectMany(current.dataset.ids.split(',').map(Number), true);
-      return;
-    }
-    const row = V.focus !== null ? V.byId(V.focus) : null;
-    switch (lower) {
-      case 'a': e.preventDefault(); V.selectAll(); break;
-      case 'w': if (row) { e.preventDefault(); V.selectMany(V.rows.filter((x) => x.track === row.track).map((x) => x.id), e.shiftKey); } break;
-      case 'e': if (row) { e.preventDefault(); V.selectMany(V.rows.filter((x) => x.track === row.track && x.camera === row.camera).map((x) => x.id), e.shiftKey); } break;
-      case 'z': e.preventDefault(); undo(); break;
-      case 't': if (row) { e.preventDefault(); V.toggleLook(row.id); } break;
-      case 'i': if (row) { e.preventDefault(); V.toggleMore(row.id); } break;
-      case 'j': e.preventDefault(); T.startSame(); break;
-      case 'r': e.preventDefault(); T.startRename(); break;
-      default: break;
-    }
-  }
-  document.addEventListener('keydown', onKey);
-  detach = () => { document.removeEventListener('keydown', onKey); off(); clearTimeout(leftRetry); results.hide(); detach = null; };
+  detach = () => { off(); clearTimeout(leftRetry); detach = null; };
   loadLeft();
   window.__de2 = { V, T, bar, timings, firstPaintMs: Math.round(performance.now() - started) };
   requestAnimationFrame(() => { window.__de2.paintedMs = Math.round(performance.now() - started); window.__de2.crops = document.querySelectorAll('de-crop').length + document.querySelectorAll('img.thumb-img').length; });

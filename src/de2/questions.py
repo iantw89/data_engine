@@ -16,9 +16,11 @@ Kinds (the prompt id spells its anchor detections, so it survives state changes)
 * ``person:<first>,<last>`` - is this a person? A lone tracklet with no attach candidate.
 
 Order: leverage = (clear detections expected to be settled) / (expected seconds) (``config.QUESTION_*``). ``asked``
-rows are per answer (append only); not sure and skip are per user. API: ``next_prompt``, ``prompt_options``,
-``resolve_prompt``, ``prompt_skip``, ``prompt_unsure``, ``prompt_answered``, ``record_unsure``, ``answer_undone``,
-``Engine.progress()``.
+rows are per answer (append only); not sure and skip are per user. A prompt ends when its question is SETTLED in the
+state (``prompt_status``; the condition per kind is written above ``_fine_dets``), never because an answer carried its
+id (the answer's context only; ``prompt_touched`` keeps a compare's reference sticky). API: ``next_prompt``,
+``prompt_options``, ``resolve_prompt``, ``prompt_status``, ``prompt_skip``, ``prompt_unsure``, ``prompt_touched``,
+``record_unsure``, ``answer_undone``, ``Engine.progress()``.
 """
 from __future__ import annotations
 
@@ -413,10 +415,8 @@ class Engine:
             if k not in latest or (r["ts"] or "", r["id"]) >= (latest[k]["ts"] or "", latest[k]["id"]):
                 latest[k] = r
         keys = set()
-        for (key, by), r in latest.items():
+        for (key, by), r in latest.items():  # rows 'answered' (written before 2026-11-29) set nothing aside
             if r["state"] in ("unsure", "skipped") and (user is None or by == user):
-                keys.add(key)
-            elif r["state"] == "answered" and r["shape"] == "object":
                 keys.add(key)
         return keys
 
@@ -581,11 +581,12 @@ class Engine:
 
     def _object_options(self, user, aside, limit=3) -> list[dict]:
         out = []
+        fine = _fine_dets(self.st)
         for tl, _i, _n in self._lone():
             if self._attach_of(tl) is None or self._attach_of(tl):
                 continue  # not known yet, or it has a candidate
             q = self._object(tl)
-            if q["id"] in aside:
+            if q["id"] in aside or _person_said(q["crops"], fine):
                 continue
             out.append(q)
             if len(out) >= limit:
@@ -731,9 +732,9 @@ def _exists(st: State, identity: int) -> bool:
 #   person (de2.suspects.switch_rank names a reason; config.PROMPT_CHANGE_*).
 # * ``person:<first>,<last>`` - the tracklet tool: is this a person (an unattached tracklet with no attach candidate)?
 # Leverage ordering, the sticky reference and the ``asked`` memory are the questions' (Engine). ``asked`` rows are
-# per ANSWER (State.asked_add, append only; State.asked_said reads them back): every answer, not sure, skip or undo
-# writes NEW rows and never updates an earlier one - the latest row per (key, user) says what holds; an undo appends
-# ``undone``. Prompt rows have anchors ``{key, prompt}``; ``anchors.key`` is the question id the Engine sets aside by
+# per ANSWER (State.asked_add, append only; State.asked_said reads them back): every not sure or skip writes NEW rows
+# and never updates an earlier one - the latest row per (key, user) says what holds (rows 'answered' / 'undone' of the
+# old rule are ignored; nothing writes them now). Prompt rows have anchors ``{key, prompt}``; ``anchors.key`` is the question id the Engine sets aside by
 # (``same:...`` for compare, ``object:...`` for person, the prompt id for change), so that the old Work page and the
 # prompts set aside the same things while both exist.
 PROMPT_KINDS = ("compare", "change", "person", "purity")
@@ -867,20 +868,14 @@ def _purity_options(eng: Engine, user, aside: set) -> list[dict]:
             _purity_scan(eng)
             with eng._lock:
                 known = dict(eng.__dict__.get("_purity", {}))
-    latest: dict = {}
-    for r in eng._rows("purity"):
-        k = r["anchors"].get("key")
-        if k not in latest or (r["ts"] or "", r["id"]) >= (latest[k]["ts"] or "", latest[k]["id"]):
-            latest[k] = r
-    done = {k for k, r in latest.items() if r["state"] == "answered"}
     out = []
     with st.lock:
         for i, got in known.items():
-            sus = [t for t in got.get("suspects") or [] if st.has_tracklet(t) and st.identity_of(t) == i]
+            sus = _unvouched(st, i, [t for t in got.get("suspects") or [] if st.has_tracklet(t)])
             if not sus or not _exists(st, i):
-                continue
+                continue  # settled: every suspect left the person or a person said it is this person
             p = _purity_prompt(eng, i, sus, got.get("similar"))
-            if _prompt_key(p["id"]) in aside or _prompt_key(p["id"]) in done:
+            if _prompt_key(p["id"]) in aside:
                 continue
             out.append(p)
     return out
@@ -893,12 +888,6 @@ def _change_options(eng: Engine, user, aside: set, scan: bool = True) -> list[di
     from . import edits, suspects
     st = eng.st
     cache = eng.__dict__.setdefault("_change_rank", {})
-    latest: dict = {}
-    for r in eng._rows("change"):
-        k = r["anchors"].get("key")
-        if k not in latest or (r["ts"] or "", r["id"]) >= (latest[k]["ts"] or "", latest[k]["id"]):
-            latest[k] = r
-    answered = {k for k, r in latest.items() if r["state"] == "answered"}
     out, seen = [], set()
     with st.lock:
         one = edits._one_object_tracklets(st)
@@ -936,7 +925,7 @@ def _change_options(eng: Engine, user, aside: set, scan: bool = True) -> list[di
             q = made.get((key, rank["at"]))
             if q is None:
                 q = made[(key, rank["at"])] = _change_prompt(eng, tl, int(st.dets_of(tl)[rank["at"]]), rank)
-            if q["id"] not in aside and q["id"] not in answered:
+            if q["id"] not in aside:  # one person all the way (one_object) is left out of the pool above
                 out.append(q)
     return out
 
@@ -966,12 +955,12 @@ def _prompt_options(eng: Engine, user, t0, scan: bool = True) -> list[dict]:
     busy = {i for q in same for i in [q["reference"]["identity"]] + [c["identity"] for c in q["candidates"]]}
     persons = [_person_prompt(q) for q in eng._object_options(user, aside) if q["identity"] not in busy]
     changes = _change_options(eng, user, aside, scan)
-    falloffs = _falloff_options(eng, aside)
+    falloffs = _falloff_options(eng, aside, user)
     purities = _purity_options(eng, user, aside)
     held = {p["targets"]["identity"] for p in purities}  # a compare waits for the person's purity hint
     compares = [p for p in compares if not held & ({p["targets"]["identity"]} | {c["identity"] for c in p["targets"]["candidates"]})]
     ids = {p["id"] for p in falloffs}
-    suspects = [p for p in _suspect_options(eng, aside) if p["id"] not in ids]  # the join decision's suspicions
+    suspects = [p for p in _suspect_options(eng, aside, user) if p["id"] not in ids]  # the join decision's suspicions
     ids |= {p["id"] for p in suspects}
     rest = sorted(falloffs + suspects + [p for p in compares if p["id"] not in ids] + persons + changes + purities,
                   key=lambda p: -(p["leverage"] or 0.0))
@@ -1073,7 +1062,7 @@ def open_prompts(state: State, user: str | None, identity: int | None = None) ->
     return {"by_identity": {str(k): v for k, v in counts.items()}}
 
 
-def refresh_prompt(state: State, prompt_id: str, people: list | None = None) -> dict:
+def refresh_prompt(state: State, prompt_id: str, people: list | None = None, raw: bool = False) -> dict:
     """The SAME prompt formed again from the state now, after an edit made inside it (a thumbnail flagged as someone
     else and moved away): for a compare, the reference and the candidates are found again as the person most of each
     card's images are in now (images in no person, or taken out by a verdict, do not count) and their thumbnails are
@@ -1126,7 +1115,8 @@ def refresh_prompt(state: State, prompt_id: str, people: list | None = None) -> 
                           "p": 0.5, "n_clear": st.identity_summary(i)["n_clear"], "was": k})
         if not cands:
             raise Stale(prompt_id)
-        return _compare_prompt(eng._same(ref, cands))
+        q = eng._same(ref, cands)
+        return q if raw else _compare_prompt(q)
 
 
 def prompt_cause(state: State, prompt_id: str) -> int | None:
@@ -1172,24 +1162,54 @@ def raise_falloff(state: State, answer_id: int, user: str, parts: list[dict]) ->
     return out
 
 
-def _falloff_options(eng: Engine, aside: set) -> list[dict]:
+def _raised(eng: Engine, shape: str) -> dict:
+    """{key: row} of the machine-raised prompts of one shape (``falloff`` / ``suspect``) whose latest row of that
+    shape is ``raised`` (not ``withdrawn``). Rows of other shapes (a person's not sure / skip) never end them for
+    everybody: they set them aside for that person only (``_set_aside_keys``)."""
     latest: dict = {}
-    keys = {r["anchors"].get("key") for r in eng._rows("falloff")}
-    for r in eng._rows():
+    for r in eng._rows(shape):
         k = r["anchors"].get("key")
-        if k in keys and (k not in latest or (r["ts"] or "", r["id"]) >= (latest[k]["ts"] or "", latest[k]["id"])):
+        if k not in latest or (r["ts"] or "", r["id"]) >= (latest[k]["ts"] or "", latest[k]["id"]):
             latest[k] = r
+    return {k: r for k, r in latest.items() if r["state"] == "raised"}
+
+
+def _undecided(eng: Engine, q: dict, user) -> dict:
+    """A compare question (resolved or formed again) keeping only the candidates the state leaves undecided: not in the
+    reference now, no human 'not the same' in force between them, not set aside by this user (not sure / skip of the
+    pair). A compare is SETTLED when none is left."""
+    st = eng.st
+    ref = q["reference"]["identity"]
+    excluded = eng._excluded_pairs(user)
+    keep = []
+    for c in q["candidates"]:
+        i = c["identity"]
+        if i == ref or not _exists(st, i) or (ref, i) in excluded:
+            continue
+        try:
+            if any(e["source"] == "human" for e in st.edges_between(ref, i, "different")):
+                continue
+        except KeyError:
+            continue
+        keep.append(c)
+    return dict(q, candidates=keep)
+
+
+def _falloff_options(eng: Engine, aside: set, user=None) -> list[dict]:
     out = []
-    for k, r in latest.items():
-        if r["shape"] != "falloff" or r["state"] != "raised" or k in aside:
+    for k, r in _raised(eng, "falloff").items():
+        if k in aside:
             continue
         pid = r["anchors"]["prompt"]
         try:
-            q = eng.resolve("same:" + pid.partition(":")[2])
+            q = _undecided(eng, eng.resolve("same:" + pid.partition(":")[2]), user)
         except (Stale, BadAnswer):
             continue
+        if not q["candidates"]:
+            continue  # settled
         q["leverage"] = (r.get("evidence") or {}).get("leverage")
         p = _compare_prompt(q)
+        p["id"] = pid
         p["cause"] = r.get("answer")
         p["sentence"] = {"code": "prompt.falloff", "values": {"identity": q["reference"]["identity"]}}
         out.append(p)
@@ -1256,22 +1276,22 @@ def _latest_rows(eng: Engine) -> dict:
     return latest
 
 
-def _suspect_options(eng: Engine, aside: set) -> list[dict]:
+def _suspect_options(eng: Engine, aside: set, user=None) -> list[dict]:
     out = []
-    for k, r in _latest_rows(eng).items():
-        if r["shape"] != "suspect" or r["state"] != "raised" or k in aside:
+    for k, r in _raised(eng, "suspect").items():
+        if k in aside:
             continue
         a = r["anchors"]
         try:
-            q = eng.resolve("same:" + a["prompt"].partition(":")[2])
+            q = _undecided(eng, eng.resolve("same:" + a["prompt"].partition(":")[2]), user)
         except (Stale, BadAnswer):
             continue
-        ids = {q["reference"]["identity"]} | {c["identity"] for c in q["candidates"]}
-        if len(ids) < 2:  # the two are one person again (a person joined them): nothing to ask
+        if not q["candidates"]:  # settled: the two are one person again, or a person said they are not
             continue
         ev = r.get("evidence") or {}
         q["leverage"] = ev.get("leverage")
         p = _compare_prompt(q)
+        p["id"] = a["prompt"]
         p["cause"] = ev.get("cause")
         p["reason"] = ev.get("reason")
         p["sentence"] = {"code": f"prompt.suspect.{ev.get('reason')}",
@@ -1286,8 +1306,7 @@ def _suspicion_of(eng: Engine, prompt_id: str) -> dict | None:
         key = _prompt_key(prompt_id)
     except BadAnswer:
         return None
-    r = _latest_rows(eng).get(key)
-    return r if r is not None and r["shape"] == "suspect" and r["state"] == "raised" else None
+    return _raised(eng, "suspect").get(key)
 
 
 def open_suspicions(state: State, identity: int | None = None) -> list[dict]:
@@ -1351,30 +1370,157 @@ def prompt_said(state: State, prompt_id: str, user: str | None, limit: int = 3) 
             for r in state.asked_said(anchors, by=user, limit=limit)]
 
 
-def prompt_answered(state: State, prompt_id: str, user: str, answer_id: int) -> list[int]:
-    """Remember that `answer_id` answered this prompt (a NEW asked row); a compare keeps its reference sticky."""
-    eng = Engine.of(state)
+def prompt_touched(state: State, prompt_id: str | None, user: str) -> None:
+    """An answer was given inside this prompt: nothing is recorded for the prompt (it ends when its question is
+    settled, ``prompt_status``); a compare keeps its reference sticky for this user."""
     try:
         kind, rest = _prompt_kind(prompt_id)
     except BadAnswer:
-        return []
+        return
+    if kind == "compare":
+        try:
+            Engine.of(state)._sticky[user] = int(_ints(rest.split(";")[0])[0])
+        except (ValueError, IndexError):
+            pass
+
+
+# --------------------------------------------------------------------------- when a prompt is settled
+# RULE (docs/REDESIGN.md 12.4): a prompt ends when the question it asks is settled in the stored state, never because
+# an answer was committed while it was open. Each kind's condition is what raised it, no longer holding:
+#   compare / falloff / suspicion - no candidate left undecided (_undecided): each is in the reference, or a person
+#     said "not the same", or this user set the pair aside (not sure); a falloff / suspicion also ends when the
+#     machine withdrew it (its cause undone).
+#   change - the tracklet is no longer what was asked (cut, joined pieces changed: Stale), or it is in no person, or
+#     a person said "one person all the way" (one_object in force on it).
+#   person - the tracklet is no longer a lone sizeable one (joined, cut, not a person), or a person said "yes, a
+#     person": a fine verdict in force on at least half of the images the prompt shows.
+#   purity - no suspect left that is still in the person and not vouched for by a person (an active human `same`
+#     link from it to another tracklet of the person: "They are all <name>" stores one).
+# The 'answered' asked rows written before this rule are ignored: such a prompt comes back while its question is
+# still open in the state (e.g. a purity prompt "answered" by an edit of another tracklet).
+def _fine_dets(st: State) -> np.ndarray:
+    """Detections a person said are fine (a human `fine` verdict in force on them), sorted."""
+    parts = []
+    with st.lock:
+        for eid, v in st.verdicts_in_force().items():
+            if v["bit"] == 0 and len(v["dets"]):
+                row = st.evidence(eid) or {}
+                if row.get("source") in ("human", "import:human"):
+                    parts.append(np.asarray(v["dets"], np.int64))
+    return np.unique(np.concatenate(parts)) if parts else np.zeros(0, np.int64)
+
+
+def _person_said(shown, fine: np.ndarray) -> bool:
+    shown = np.asarray(list(shown), np.int64)
+    return bool(len(shown) and len(fine) and 2 * int(np.isin(shown, fine).sum()) >= len(shown))
+
+
+def _vouched(st: State, identity: int, tracklet: int) -> bool:
+    for e in st.edges_of_tracklet(int(tracklet), active=True, kind="same"):
+        if e["source"] == "human" and e["other"] != int(tracklet) and st.identity_of(e["other"]) == identity:
+            return True
+    return False
+
+
+def _unvouched(st: State, identity: int, tracklets) -> list[int]:
+    """The suspect tracklets still in the person that no person vouched for (purity's open part)."""
+    return [int(t) for t in tracklets if st.has_tracklet(t) and st.identity_of(t) == identity
+            and not _vouched(st, identity, t)]
+
+
+def _current(state: State, prompt_id: str, user, people=None) -> tuple[dict | None, str]:
+    """(the prompt as the state describes it now, with only its open part, or None; why) - see the rule above.
+    ``people``: for a compare, the identities the page showed (reference first)."""
+    eng = Engine.of(state)
+    kind, rest = _prompt_kind(prompt_id)
+    key = _prompt_key(prompt_id)
+    if kind == "compare":
+        fall = _raised(eng, "falloff").get(key)
+        sus = _raised(eng, "suspect").get(key)
+        machine = any(r["anchors"].get("key") == key for r in eng._rows("falloff") + eng._rows("suspect"))
+        if machine and fall is None and sus is None:
+            return None, "prompt.settled.withdrawn"
+        try:
+            q = refresh_prompt(state, prompt_id, people, raw=True)
+        except Stale:
+            return None, "prompt.settled.gone"
+        with state.lock:
+            q = _undecided(eng, q, user)
+        if not q["candidates"]:
+            return None, "prompt.settled.decided"
+        p = _compare_prompt(q)
+        p["id"] = prompt_id
+        if fall is not None:
+            p["cause"] = fall.get("answer")
+            p["sentence"] = {"code": "prompt.falloff", "values": {"identity": q["reference"]["identity"]}}
+        elif sus is not None:
+            ev = sus.get("evidence") or {}
+            p["cause"], p["reason"] = ev.get("cause"), ev.get("reason")
+            p["sentence"] = {"code": f"prompt.suspect.{ev.get('reason')}",
+                             "values": {"identity": q["reference"]["identity"], **(ev.get("values") or {})}}
+        return p, ""
+    if kind == "person":
+        try:
+            q = eng.resolve("object:" + rest)
+        except Stale:
+            return None, "prompt.settled.gone"
+        with state.lock:
+            if state.identity_summary(q["identity"])["n_tracklets"] > 1:
+                return None, "prompt.settled.joined"
+        if _person_said(q["crops"], _fine_dets(state)):
+            return None, "prompt.settled.person"
+        return _person_prompt(q), ""
+    if kind == "purity":
+        try:
+            p = resolve_prompt(state, prompt_id)
+        except Stale:
+            return None, "prompt.settled.gone"
+        with state.lock:
+            i = p["targets"]["identity"]
+            open_ = _unvouched(state, i, p["targets"]["tracklets"])
+            if not open_ or not set(state.tracklets_of(i)) - set(p["targets"]["tracklets"]):
+                return None, "prompt.settled.all_this"  # said to be the person, or moved out (together: a person alone)
+            if open_ != p["targets"]["tracklets"]:
+                q = _purity_prompt(eng, p["targets"]["identity"], open_, p["targets"].get("similar"))
+                q["id"] = prompt_id
+                p = q
+        return p, ""
+    try:
+        p = resolve_prompt(state, prompt_id)
+    except Stale:
+        return None, "prompt.settled.gone"
+    tl = p["targets"]["tracklets"][0]
+    from .edits import _one_object_tracklets
     with state.lock:
-        ids = _new_rows(eng, _PROMPT_SHAPE[kind], _prompt_anchors(prompt_id), "answered", user,
-                        answer=int(answer_id), evidence={"answer": int(answer_id)})
-        if kind == "compare":
-            try:
-                first = _ints(rest.split(";")[0])[0]
-                eng._sticky[user] = int(first)
-            except (ValueError, IndexError):
-                pass
-    return ids
+        if state.identity_of(tl) is None:
+            return None, "prompt.settled.gone"
+    if tl in _one_object_tracklets(state):
+        return None, "prompt.settled.one_person"
+    d = state.dets_of(tl)
+    rank = (eng.__dict__.get("_change_rank") or {}).get((tl, int(d[0]), int(d[-1]), len(d)))
+    if rank and rank.get("reasons"):  # the reasons it was raised with (resolve alone does not rank)
+        from . import edits
+        p["focus"]["reasons"] = edits.timed_reasons(rank["reasons"])
+    return p, ""
+
+
+def prompt_status(state: State, prompt_id: str, user, people=None) -> dict:
+    """Is this prompt settled? ``{settled, why: i18n code | '', prompt: the prompt as the state describes it now (its
+    open part only; the same id) | None}``. BadAnswer for something that is not a prompt id."""
+    p, why = _current(state, prompt_id, user, people)
+    return {"settled": p is None, "why": why, "prompt": p}
 
 
 def prompt_unsure(state: State, prompt_id: str, user: str, candidates=None) -> list[int]:
     """"Not sure" about a prompt (all of it, or the compare candidates numbered in `candidates`): new asked rows,
-    never evidence. Stale / BadAnswer as resolve_prompt."""
+    never evidence. Stale when the prompt is settled meanwhile; BadAnswer as resolve_prompt."""
     eng = Engine.of(state)
-    p = resolve_prompt(state, prompt_id)
+    try:
+        p = resolve_prompt(state, prompt_id)  # the cards as the prompt named them (a reply may repeat one)
+    except Stale:
+        p, _ = _current(state, prompt_id, user)  # formed again after an edit inside it
+        if p is None:
+            raise
     ids = []
     with state.lock:
         if p["kind"] == "compare":
@@ -1391,11 +1537,15 @@ def prompt_unsure(state: State, prompt_id: str, user: str, candidates=None) -> l
 
 
 def prompt_skip(state: State, prompt_id: str, user: str) -> list[int]:
-    """Set a prompt aside for this user (new asked rows; a compare's reference stops being sticky)."""
+    """Set a prompt aside for this user (new asked rows; a compare's reference stops being sticky). A prompt settled
+    meanwhile is set aside all the same (nothing to undo: skipping states nothing)."""
     eng = Engine.of(state)
-    p = resolve_prompt(state, prompt_id)
+    _prompt_kind(prompt_id)
+    p, _ = _current(state, prompt_id, user)
     ids = []
     with state.lock:
+        if p is None:
+            return _new_rows(eng, _PROMPT_SHAPE[_prompt_kind(prompt_id)[0]], _prompt_anchors(prompt_id), "skipped", user)
         if p["kind"] == "compare":
             for c in p["targets"]["candidates"]:
                 ids += _new_rows(eng, "same.pair", {"a": p["targets"]["seen"], "b": c["seen"]}, "skipped", user)
@@ -1424,14 +1574,10 @@ def record_unsure(state: State, user: str, prompt_id: str | None, request: dict)
 
 
 def answer_undone(state: State, answer_id: int) -> None:
-    """The answer was undone: a NEW row ``undone`` follows each row it wrote (the latest row of a prompt says what
-    holds for it: its prompt can come again)."""
+    """The answer was undone: the fall-off prompts it raised are withdrawn (a NEW row ``withdrawn``). Nothing else:
+    a prompt the answer had settled is open again because its question is open again in the state."""
     eng = Engine.of(state)
     with state.lock:
-        for r in eng._rows(states=("answered",)):
-            if (r.get("answer") or (r.get("evidence") or {}).get("answer")) == int(answer_id):
-                _new_rows(eng, r["shape"], r["anchors"], "undone", r["by"], answer=int(answer_id),
-                          evidence={"answer": int(answer_id), "undone": True})
         for r in eng._rows("falloff", ("raised",)):  # the prompts it raised go with it
             if r.get("answer") == int(answer_id):
                 _new_rows(eng, "falloff", r["anchors"], "withdrawn", r["by"], answer=int(answer_id),

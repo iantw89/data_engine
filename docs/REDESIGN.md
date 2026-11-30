@@ -323,7 +323,9 @@ tool on the right objects. Kinds: compare an identity with candidates (the ident
 with a reference and candidates, each in / out / not sure); look at a tracklet that may change person (tracklet
 tool focused on the split, zoomed at the suggested place); is this a person (tracklet tool); a reconcile item
 (later). Leverage ordering, the `asked` memory for not sure / skip, and keeping one reference until it is built
-stay as they are. `asked` rows are per ANSWER (never overwritten in place by a repeat).
+stay as they are. `asked` rows are per ANSWER (never overwritten in place by a repeat). A prompt ends when its question
+is settled in the state (12.7, rule 1); an answer given inside it records nothing in `asked` (since 2026-11-29: the
+prompt is only the answer's `context.prompt`).
 
 ### 12.5 The three tools in the page  (`static/tools/detection.js`, `tracklet.js`, `identity.js`)
 
@@ -335,7 +337,8 @@ stay as they are. `asked` rows are per ANSWER (never overwritten in place by a r
   room view (C), magnifier (L), earlier / later along the tracklet (, .), enlarge, the whole tracklet over time.
   FOLDED AWAY, opened on demand: earlier statements about this object, the chain, the machine's reasons and
   scores, ids (admin). Nothing in the folded part is needed for the common decision.
-* One set of hotkeys for all tools, shown on the buttons and in a "?" sheet; every action reachable by keyboard.
+* One set of hotkeys for all tools, shown on the buttons and in a "?" sheet; every action reachable by keyboard
+  (one key map, `static/tools/keys.js`: 12.7, rule 4).
 * A first-time labeler (possibly Spanish only) must be able to work from the prompt sentence and the buttons.
 
 ### 12.6 Import: only what maps exactly
@@ -346,6 +349,117 @@ screen, whose shown images are known from the old task payload, and which no oth
 contradicts (directly or through a chain) - of a contradicted pair of answers both are dropped. Everything else
 is dropped and counted in the import report. No hints are kept. The old machine grouping is imported as machine
 links as before. Statements made in de2 itself are replayed after a re-import.
+
+### 12.7 Edit flows: when a prompt ends, one pending edit, one split session, one key map, results beside the work (built 2026-11-29)
+
+Owner's decision (2026-11-29) after nine reports of the old flows (a purity prompt lost when another tracklet was
+fixed; a result bar covering the edit bar; a zoom that jumped the page and killed the keys; a dialog opened over a
+change prompt; a flagged-image banner that outlived its edit; ...). Modules: `tools/keys.js` (new), `tools/session.js`
+(new; replaces `split.js`'s split view), `tools/tracksplit.js` (the track split, moved), `tools/answers.js` (new),
+`tools/followup.js` (new; the card that was in kit's result bar), `tools/registry.js` (new); rewritten
+`editbar.js`, `someone.js`, `detection.js` (no listener of its own), `kit.js` (no result bar), `pages/work.js`,
+`person.js`; `crop.js` lost its key listener. Server: `questions.prompt_status` / `GET prompt/status`,
+`State.undo_preview` / `GET edit/undo-preview`, `edits.recent` / `GET edit/recent`; `edits._flagged_inside` and the
+request field `flagged` are gone.
+
+**Rule 1 - a prompt ends when its question is settled, never because something was committed.** Every commit made
+while a prompt is open (from any tool, key or popup of the page: `kit.commit` adds `prompt`) stores it as the answer's
+`context.prompt` (log, undo) and marks nothing. After every commit and undo the page asks `GET prompt/status?id=`:
+settled -> the next prompt (after the follow-up card of the last answer, when one is still open: "This question is
+settled. Next question (Enter)"); not settled -> the same prompt, refreshed in place from the state (only its open
+part: the candidates still undecided, the suspects not yet answered), selection, folds, scroll and an open split
+session kept. An undo whose answer was given in another prompt brings that prompt back when it is open again. The
+condition per kind (`questions._current`) and the "nothing (more) wrong here" answer each kind offers:
+
+| kind | settled when | "nothing (more) wrong" answer (what it records) |
+|---|---|---|
+| compare (also fall-off, suspicion two_looks / moves_and_looks_alike) | no candidate left undecided: each is in the reference now, or a person's "not the same" is in force, or this user said not sure / skipped the pair; a fall-off / suspicion also when the machine withdrew it (its cause undone) | Same / Not the same / Not sure per card (belong / not_belong / asked); "None of the others is <name>" (Shift+X) marks every unmarked card Not the same |
+| change | the tracklet is no longer what was asked (cut, or changed: the id no longer resolves), or it is in no person, or "one person all the way" is in force on it | "One person all the way" (Y, or 5 in the split): `one_object` |
+| person | no longer a lone sizeable tracklet (joined, cut, not a person), or a person's `fine` verdict is in force on at least half of the images the prompt shows | "Yes, a person" (Y): `fine` on the images shown |
+| purity | no suspect left that is still in the person and not vouched for (an active human `same` link from it to another tracklet of the person), or the suspects left the person together | "They are all <name>" (Y): `belong` (all_this) |
+
+A painted stretch (a range verdict) on a change prompt's tracklet does not settle it: "does it change person?" stays
+asked. Old `answered` asked rows (the old rule wrote one whenever an answer carried a prompt id) are ignored: such a
+prompt comes back while its condition holds (golden: `purity:217090`, "answered" by an edit of another tracklet, is
+open again); `answered` / `undone` rows are no longer written; not sure / skipped rows keep their meaning (per user).
+
+**Rule 2 - one in-progress intention, one holder.** Outside the stored State a page holds exactly one pending edit per
+edit bar (plus view state: selection, folds, zoom). "Someone else" on an image starts a pending edit in the viewer that
+holds its tracklet (not this person; a split session with a mark there when the tracklet is long) and nothing is
+remembered after the commit (the page-wide flagged list and the server's "still inside" banner are gone). A new
+intention on the same tracklet joins the pending edit; on another target, while the pending edit holds content (a
+touched split session, a "not this person" with a destination chosen), the bar asks inline: "You have <the unsaved
+edit>. Discarding it starts: <the new one>." - Enter keep it, D discard it.
+
+**Rule 3 - one split session per tracklet, one implementation** (`session.js`, opened by `editbar.openSession` from
+every entry path: Split… (3), a change prompt (a normal viewer + bar, nothing moved out of it), "split it first", the
+done box, "someone else" on a long tracklet, an image verdict whose neighbours look the same). Never a dialog over a
+task (a page with no host of the person at all, the Log, opens the person's viewer in a dialog). The session always
+has parts (one whole part, "this person", to begin with); every image verdict on an image of its tracklet - key, menu,
+enlarged image, badge - goes into it: on a person part a stretch around the image (the image at once; the neighbours
+check's stretch, as far as they look the same, when it answers; over NEIGH_PRESELECT_MAX offered as "Paint all N"); the
+same verdict on a painted stretch takes it back, another repaints it, Fine takes it back. "Someone else" is a mark (from
+that image on: a new label B whose machine suggestion is filled in when it names someone; the person parts of the same
+person up to the next change take B; a verdict stretch among them stays painted, positionally in B's part). The first
+image shows "tracklet starts here". One confirm = ONE answer (cuts where the person changes, who each part is, a range
+verdict per painted stretch), one undo, the prompt context like any commit. Fixed slots: the strip is one row of 12
+images that scrolls sideways, so zooming never changes its height.
+
+**Rule 4 - one key map** (`keys.js`): one keydown listener at document level; the tools register layers; the "?"
+sheet is drawn from them. Routing by the image under the pointer and by the open tool, never by focus. Scope order:
+unsaved-edit question > person chooser > image under the pointer > split session > edit bar > prompt > viewer > page >
+global. Final table:
+
+| keys | where | does |
+|---|---|---|
+| F P M B U O | image under the pointer / enlarged / focused | fine · not a person · two people · bad pose · unusable · someone else (into the split session of its tracklet when one is open) |
+| V · , . (Shift ±10) | image | its menu · step along its tracklet |
+| K C L | anywhere | skeleton · room view · magnifier |
+| 1-8, 9, 0, +, Esc | person chooser | a card · a new person · I don't know yet · more · cancel |
+| Enter / D | unsaved-edit question | keep it / discard it |
+| 1-9, Shift+P/M/U, P/M/U over a part, 5, Enter, Esc | split session | paint A, B… (all digits are the session's while it is open) · verdict paints · paint that part · one person all the way (no marks) · confirm · cancel (asks when touched) |
+| 1 2 3 4, Enter, Esc | edit bar (a selection) | not this person · not a person · split · not sure (in a prompt) · do it · cancel the pending edit, then clear the selection |
+| Y | prompt | its "nothing (more) wrong" answer; on a compare card: Same |
+| X, Q, Shift+X, 1-8, Enter | compare prompt | not the same · not sure (this card) · none of the others · choose a card · Done |
+| 2 | person prompt (no selection) | not a person |
+| 4 (Q outside a compare) · N | prompt | not sure (the whole prompt) · skip |
+| ↑ ↓ ← → Space A W E T I | viewer under the pointer | move · fold / unfold (also one-line rows) · select · all · track · lane · over time · more |
+| J R | Person page | same person as… · rename |
+| Z / Ctrl+Z · ? | anywhere | undo the newest answer · this sheet |
+
+The X / N collision is resolved: X is "not the same" everywhere (compare card = identity `apart`); the identity
+catalogue's "not sure" moved from N to Q; N is Skip only. The same keys do the same on Work and Person.
+
+**Rule 5 - results never cover the work.** "Recent answers" (`answers.js`): a column on the right (15rem; folds to a
+strip, folded by default under 1100 px; on a narrow screen opened it overlays), the last 8 answers of this person on
+this recording, newest first, one sentence each (the commit's result; from another tab what its statements said), Undo
+beside each; Z undoes the newest still in force. For each answer in force the panel asks `GET edit/undo-preview`
+(`State.undo_preview`: the undo's steps, rolled back): "Cannot be undone now: <why>" (a later answer was given in reply
+to it, a part it cut changed again, ...) with the button disabled, or what else it brings back. Skip / not sure are
+noted there without Undo. The follow-up "Where do these go?" is in the flow of the page, under the edit it belongs to
+(the viewer's top, the People page above its list).
+
+**One-line folds.** While a pre-selection is shown (purity, look-alikes) every other track, lane and tracklet row is one
+line of 28 px (time range, camera, count, a fold icon) until unfolded by click or →.
+
+State table (what the person sees; every pending edit lives in one edit bar):
+
+| state \ event | select / Space | image verdict key | someone else | starts here / paint | confirm (Enter) | cancel (Esc) | undo (Z) | skip / not sure | navigate away | another prompt arrives | Stale |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| no pending edit | selection; bar shows actions | neighbours check: stretch -> split session opens with it painted; none -> committed at once | short tracklet: "not this person" pending; long: split session with the mark | - | - | clears selection | newest answer undone; its prompt back if open again | recorded, next prompt | leaves | not shown until this one is settled / skipped | - |
+| pending selection edit (not this person / not a person) | the edit follows the selection (joins) | image of another tracklet: committed at once (or a session asks first when the pending holds a destination) | same tracklet: joins; another: asked keep / discard | - | preview -> commit | edit dropped (asked first if a destination is chosen) | as above, pending kept | as above | asked "leave and lose it?" when it holds content | - | the preview says the page is stale; nothing saved |
+| split session open | another selection: asked keep / discard (untouched: just closes) | image of its tracklet: painted in the session; other tracklet: as "no pending edit" (a new session there asks first) | its tracklet: a mark | parts repainted, preview redrawn | one answer | asked "discard?" when touched | as above, session kept | as above | asked | - | "This tracklet changed since …" + Read it again (marks kept if the tracklet is the same) |
+| chooser open | - | acts on the image | as above | - | (pick first) | chooser closed | as above | as above | as above | - | - |
+| preview shown | edit follows selection | as above | as above | redrawn | commit | dropped | as above | as above | as above | - | refused in place |
+| committing | (waits) | (queued in the session) | - | - | - | - | - | - | - | - | refused, kept |
+| follow-up open | as no pending edit | as no pending edit | as no pending edit | - | "Do it" per group | per group "Change" closes | its answer undone: the card goes | prompt settled: "Next question" waits for it | the card goes with the page (the groups stay unassigned, the machine and later prompts take them) | - | the card says the server's refusal |
+| prompt settled | - | - | - | - | Enter = next question | - | re-opens it when its condition holds again | - | - | the next one is shown | - |
+| prompt still open | refreshed in place after every commit / undo | | | | | | | | | | |
+
+The flipped-answer note ("gone back and forth N times") and its counting rule are unchanged. A split session's paints
+are one answer, so in the owner's R9 flow (two people on an image, then fine, then a not-a-person stretch, all inside
+one session) no answer of that person supersedes another and the note does not appear; before, each of those keys
+outside a session committed its own answer and the later ones superseded the earlier.
 
 ## 13. Suggested selections: neighbours, look-alikes, purity hints (built 2026-11-29)
 
@@ -366,18 +480,21 @@ confirm = ONE answer with ONE undo. Nothing happens to what stays unticked. Thre
 
 * A detection verdict "two people in one pose" / "not a person" / "unusable" on one image first asks whether the
   neighbouring images of its tracklet look the same (at most 600 ms; late or none = the verdict applies to the one
-  image at once, as before). When they do, the split view opens on that tracklet with the suggested STRETCH marked
-  ("stretch starts", "back to the person") and painted with the verdict; both sides stay the person. The person moves
-  the marks, repaints, or confirms.
+  image at once, as before). When they do, the split session (12.7, rule 3) opens on that tracklet in the viewer that
+  holds it, with the suggested STRETCH marked ("stretch starts", "back to the person") and painted with the verdict;
+  both sides stay the person. The person moves the marks, repaints, or confirms. Inside an open session the same check
+  runs on every verdict key and extends the stretch there (the image itself is painted at once).
 * The stretch is the contiguous run around the flagged image whose images look like it, as far as they keep looking
   the same (no time window): "two people" = overlaps another detection (IoU >= 0.3) and keeps the flagged box height
   (+-15 %); "not a person" = the same box (IoU >= 0.6, height +-15 %), the same appearance where both have a vector,
   the same pose where both show joints - never "standing still", never the whole tracklet by default; "unusable" =
   small (< 0.5 x the tracklet's median height) or <= 5 confident joints, like the flagged image.
-* A stretch over 300 images is OFFERED on the result line ("Look at the N images like it"), never pre-selected. A
-  stretch that is the whole tracklet with "not a person" pre-chooses the tracklet's own action.
-* Inside the split view the verdict keys paint the part under the pointer and "someone else" is a mark there. A
-  person paint cuts and assigns; a verdict paint does NOT cut: the "after" bars show one lane with a hatched gap.
+* A stretch over 300 images is OFFERED in the session ("Paint all N"), never pre-selected: only the one image is
+  painted. A stretch that is the whole tracklet is painted as one part over the whole tracklet (a range verdict with
+  its ends, which means what "not a person" on the tracklet means).
+* Inside the session a verdict key on an image paints a stretch around it, P / M / U over a part's button paint that
+  whole part, and "someone else" is a mark (12.7). A person paint cuts and assigns; a verdict paint does NOT cut: the
+  "after" bars show one lane with a hatched gap.
 * What it records: each verdict-painted part is a RANGE VERDICT (State `verdict_range`: one statement however long,
   the tracklet not cut; covered ids stored packed); person paints are the existing painted `split`; both in ONE
   answer, one undo. Measured on the owner's own hand marks (golden @refix, Person 17, tracklet 391): his 16 and 6
@@ -406,8 +523,9 @@ confirm = ONE answer with ONE undo. Nothing happens to what stays unticked. Thre
   score = separation x min(1, minority share / 0.05) >= 0.40, people with >= 20 clear detections) gets a prompt
   `purity:<det>,...`. It opens the PERSON VIEW with the suspect tracklets unfolded and pre-selected and the rest
   folded, under one sentence ("Some of these tracklets of <name> may be someone else"), with the tracklet tool's
-  actions (1 Not this person -> where do they go), "They are all <name>" (Y), Not sure, Skip. A compare prompt that
-  uses the person waits until the hint is answered or skipped.
+  actions (1 Not this person -> where do they go), "They are all <name>" (Y), Not sure, Skip; the other tracks, lanes
+  and tracklets are one line each. A compare prompt that uses the person waits until the hint is settled (12.7) or
+  skipped.
 * "They are all <name>" RECORDS a statement (tracklet action `all_this`): one `belong` between the suspect tracklets
   and the rest of the person (seen = what was on screen of each side); membership does not change (the plan is a
   noop) but the human same links are stored and undo removes them. Its preview warns when the two sides look unlike.

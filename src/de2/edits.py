@@ -25,7 +25,7 @@ tracklet    not_this 1                           not_belong(targets | the rest o
 identity    same_as J                            belong(identity | other)
             apart X                              not_belong(identity | other)
             rename R                             rename
-            not_sure N                           none (asked; with ``other``: a ``same.pair`` row)
+            not_sure Q                           none (asked; with ``other``: a ``same.pair`` row)
 
 Request (what the PAGE knows; one request, or ``{requests: [...], ...}`` = several requests as ONE edit = one answer):
 ``{level, action, targets: [tracklet ids | detection ids | [identity id]], seen: {"<target>": [det, ...]} | [det, ...]
@@ -33,7 +33,9 @@ Request (what the PAGE knows; one request, or ``{requests: [...], ...}`` = sever
 targets were shown in), rest: [det] (detections of that identity outside the targets that were on screen),
 other: {identity: id | null, tracklets: [id] | null, seen: [det], new: bool} (the object the statement is about),
 at: [det] (split), label: str | null (rename), cause: evidence id | null (the answer a follow-up confirms),
-prompt: prompt id | null, version: int | null, accept: true | [evidence id | "geometry"], give_way: [evidence id],
+prompt: prompt id | null (the prompt open on the page: stored as the answer's ``context.prompt`` for the log and undo,
+and a compare's reference stays sticky; it marks nothing answered - a prompt ends when its question is settled,
+``questions.prompt_status``), version: int | null, accept: true | [evidence id | "geometry"], give_way: [evidence id],
 at_t: instant (split_track), parts: [{seen: [det], paint: label}] with paints: {label: {kind: stays | person | new |
 unknown | not_object | mixed | unusable, identity?, seen?}} (a painted split)}``.
 
@@ -95,7 +97,10 @@ demand, ``_checks_ready``), or says ``edit.note.no_geometry`` when the recording
 Undo (``undo(state, answer, user, admin=False)``): ``State.undo``, which withdraws the machine attaches made as this
 answer's follow-up in the same transaction, and refuses (``edit.undo_blocked``, why ``answered_after``) while a later
 answer given in reply to it (cause = this answer) is in force. A labeler undoes only their own answers
-(``edit.not_yours``).
+(``edit.not_yours``). The reply names the prompt the answer was given in (``prompt``): a prompt it had settled is
+open again when its question is (nothing is bookkept). ``undo_preview`` says beforehand, from ``State.undo_preview``,
+whether an undo is possible and what it would change; ``recent(state, user)`` lists the person's latest answers (the
+pages' "Recent answers" panel).
 
 Errors: ``EditError(code, **values)`` (``edit.*``; ``Stale`` = ``edit.stale``) and the State's ``NeedsAccept`` /
 ``NeedsChoice`` (their ``.plan``: ``present`` it). Nothing returned to a labeler carries a score; ``admin=True`` adds
@@ -123,7 +128,8 @@ from .state import HUMAN_SOURCES, OUT, VERDICTS, EditError, NeedsAccept, NeedsCh
 
 log = logging.getLogger(__name__)
 
-__all__ = ["LEVELS", "CATALOGUE", "STATE_ACTIONS", "catalogue", "translate", "preview", "commit", "undo", "present",
+__all__ = ["LEVELS", "CATALOGUE", "STATE_ACTIONS", "catalogue", "translate", "preview", "commit", "undo",
+           "undo_preview", "recent", "present",
            "person_tracks", "statements_about", "machine_reasons", "someone_else", "split_suggest", "dets_info",
            "EditError", "Stale", "NeedsAccept", "NeedsChoice"]
 
@@ -168,7 +174,7 @@ CATALOGUE = {
         _a("identity", "same_as", "J", needs=("other",), multi=False),
         _a("identity", "apart", "X", needs=("other",), multi=False),
         _a("identity", "rename", "R", needs=("label",), multi=False),
-        _a("identity", "not_sure", "N", multi=False, records="asked"),
+        _a("identity", "not_sure", "Q", multi=False, records="asked"),
     ],
 }
 
@@ -257,13 +263,6 @@ def _parse_one(body: dict) -> dict:
         flat = list(dict.fromkeys(d for t in targets for d in per.get(t, [])))
     else:
         flat = _ints(seen, "seen", config.EDIT_MAX_DETS)
-    # images the person flagged on this card ("someone else", a verdict that takes them out): never among what an
-    # answer saw, and named by the preview when they are still inside the people it joins (_flagged_inside)
-    flagged = _ints(body.get("flagged"), "flagged", config.EDIT_MAX_DETS)
-    if flagged:
-        out_ = set(flagged)
-        flat = [d for d in flat if d not in out_]
-        per = {t: [d for d in v if d not in out_] for t, v in per.items()}
     other = body.get("other")
     if other is not None:
         if not isinstance(other, dict):
@@ -289,8 +288,7 @@ def _parse_one(body: dict) -> dict:
             "identity": _opt_int(body.get("identity"), "identity"),
             "rest": _ints(body.get("rest"), "rest", config.EDIT_MAX_DETS), "other": other,
             "at": _ints(body.get("at"), "at", config.EDIT_MAX_DETS), "label": label,
-            "at_t": _opt_int(body.get("at_t"), "at_t"), "parts": parts, "paints": paints, "flagged": flagged,
-            "range": rng}
+            "at_t": _opt_int(body.get("at_t"), "at_t"), "parts": parts, "paints": paints, "range": rng}
 
 
 PAINT_KINDS = ("stays", "person", "new", "unknown", "not_object", "mixed", "unusable")
@@ -900,6 +898,18 @@ def _against(st, item, user, plan) -> dict | None:
                     "sentence": {"code": "edit.geometry.looks_different", "values": {"similar": detail.get("similarity")}},
                     "similar": detail.get("similarity"), "seen_a": dets_info(st, a[:3]), "seen_b": dets_info(st, b[:3]),
                     "gives_way": bool(item.get("gives_way"))}
+        if item.get("check") == "inconsistent":
+            # two images of two DIFFERENT cameras at one instant whose views of this person do not agree on one
+            # position (geometry3d's pooled two-view test); the cameras themselves (calibration, timing) may be why
+            cam = st.det["cam"]
+            pair = ([a[0]] if a else []) + ([b[0]] if b else [])
+            names = [st.cameras[int(cam[x])] for x in pair]
+            values = {"camera_a": names[0] if names else "-", "camera_b": names[1] if len(names) > 1 else "-",
+                      "time": clock(detail.get("t")), "samples": int(detail.get("samples") or 0)}
+            return {"kind": "geometry", "check": "inconsistent",
+                    "sentence": {"code": "edit.geometry.inconsistent", "values": values},
+                    "t": detail.get("t"), "camera": None, "dets": dets_info(st, pair),
+                    "gives_way": bool(item.get("gives_way"))}
         pair, camera = [], detail.get("camera")
         cam = st.det["cam"]
         for x in a:  # an instant and a camera where both are visible
@@ -1016,27 +1026,6 @@ def _labels(st, reqs) -> dict:
     return labels
 
 
-def _flagged_inside(st, reqs) -> list[dict]:
-    """The flagged images (a request's ``flagged``) still inside one of the people a "same" answer joins: the person
-    flagged an image of the card as someone else but did not finish moving it (the page offers to finish first)."""
-    out, done = [], set()
-    for r in reqs:
-        if r["level"] != "identity" or r["action"] != "same_as" or not r.get("flagged"):
-            continue
-        ids = {r["targets"][0], (r["other"] or {}).get("identity")} - {None}
-        for d in r["flagged"]:
-            if d in done or not 0 <= d < st.n_det:
-                continue
-            tl = int(st.tracklet_of[d])
-            if tl < 0 or st.flags[d] & OUT:
-                continue  # in no tracklet now, or taken out by a verdict: it no longer counts for anyone
-            i = st.identity_of(tl)
-            if i in ids:
-                done.add(d)
-                out.append({"det": d, "tracklet": tl, "identity": int(i)})
-    return out
-
-
 def present(st, plan: dict | None, reqs: list[dict], user: str, admin: bool = False, done: bool = False,
             split: dict | None = None, unsure=(), lang: str = "en", labels: dict | None = None,
             moved: dict | None = None, fell: list | None = None) -> dict:
@@ -1065,10 +1054,7 @@ def present(st, plan: dict | None, reqs: list[dict], user: str, admin: bool = Fa
         notes.append({"code": "edit.note.no_change", "values": {}})
     if unsure:
         notes.append({"code": "edit.note.not_sure", "values": {"count": len(unsure)}})
-    flagged = _flagged_inside(st, reqs)
-    if flagged:
-        notes.append({"code": "edit.note.flagged_inside", "values": {"count": len(flagged)}})
-    notes += [_named(st, n, lang, labels) for n in _falloff_notes(fell or [], done)]
+    notes +=[_named(st, n, lang, labels) for n in _falloff_notes(fell or [], done)]
     out = {"version": _version(st), "sentence": sentence, "parts": parts if len(parts) > 1 else [],
            "effect": {"dets": int(eff.get("dets") or 0), "merged": len(eff.get("merged") or []),
                       "split": len(eff.get("split") or []), "cut": len(eff.get("cut") or []),
@@ -1078,7 +1064,7 @@ def present(st, plan: dict | None, reqs: list[dict], user: str, admin: bool = Fa
            "needs_accept": bool(plan.get("needs_accept")), "needs_choice": bool(plan.get("needs_choice")),
            "blocked": bool(plan.get("blocked")), "flipped": int(plan.get("flipped") or 0),
            "accept": list(dict.fromkeys(accept)), "split": _split_report(st, split, plan) if split else None,
-           "notes": notes, "flagged": flagged,
+           "notes": notes,
            "falloff": [{"from": p["from"], "tracklets": len(p["tracklets"]), "dets": p["dets"], "large": p["large"]}
                        for p in fell or []]}
     if admin:
@@ -1316,8 +1302,8 @@ def commit(st: State, body, user: str, admin: bool = False, lang: str = "en") ->
         asked = []
         for r in unsure:
             asked += questions.record_unsure(st, user, top["prompt"], r)
-        if answer is not None and top["prompt"]:
-            asked += questions.prompt_answered(st, top["prompt"], user, answer.answer)
+        if answer is not None and top["prompt"]:  # context only: the prompt ends when its question is settled
+            questions.prompt_touched(st, top["prompt"], user)
         fell, raised = [], []
         if answer is not None:
             fell = falloff(st, before, acted, lambda t: st.identity_of(t) if st.has_tracklet(t) else None)
@@ -1393,6 +1379,7 @@ def undo(st: State, answer_id, user: str, admin: bool = False, lang: str = "en")
         extra = (a.outcomes[0].changes if a.outcomes else {}) or {}
         restored = list(extra.get("restored") or [])
         reply = {"answer": a.answer, "undid": answer_id,
+                 "prompt": ((row.get("payload") or {}).get("context") or {}).get("prompt"),
                  "result": {"code": "edit.result.undone" if a.plan["effect"]["dets"] or restored
                             else "edit.result.undone_plain", "values": {"dets": int(a.plan["effect"]["dets"]),
                                                                         "restored": len(restored)}},
@@ -1401,6 +1388,60 @@ def undo(st: State, answer_id, user: str, admin: bool = False, lang: str = "en")
                  "version": _version(st)}
     _refill(st)
     return reply
+
+
+def undo_preview(st: State, answer_id, user: str, admin: bool = False) -> dict:
+    """What Undo of one answer would do, from State.undo_preview (nothing changes): ``{answer, possible, sentence:
+    {code, values}, why: {code, values} | null, restored, machine_undone}`` - ``possible`` false with the reason
+    (``edit.undo_blocked``'s why, already undone, not yours) instead of an error."""
+    answer_id = _opt_int(answer_id, "answer")
+    with _Answering(), st.lock:
+        row = st.evidence(answer_id) if answer_id is not None else None
+        if row is None or row.get("answer") != answer_id:
+            raise EditError("edit.unknown_answer", answer=answer_id)
+        out = {"answer": answer_id, "possible": False, "sentence": None, "why": None, "restored": 0,
+               "machine_undone": 0}
+        if not admin and row["author"] != user:
+            out["why"] = {"code": "edit.not_yours", "values": {"author": row["author"]}}
+            return out
+        try:
+            plan = st.undo_preview(answer_id, user)
+        except EditError as e:
+            code = f"tools.undo_why.{e.values.get('why')}" if e.code == "edit.undo_blocked" and e.values.get("why") \
+                else e.code
+            out["why"] = {"code": code, "values": {}}
+            return out
+        dets = int(plan["effect"].get("dets") or 0)
+        out.update(possible=True, restored=len(plan.get("restored") or []),
+                   machine_undone=len(plan.get("followups") or []),
+                   sentence={"code": "edit.undo_would", "values": {"dets": dets,
+                                                                   "restored": len(plan.get("restored") or [])}})
+    return out
+
+
+def recent(st: State, user: str, limit: int = 8) -> dict:
+    """This person's latest answers on this recording, newest first: ``{answers: [{answer, ts, in_force, said: [{code,
+    values}], prompt}]}`` (``said``: what each statement said, as the log words it; the page shows the result sentence
+    it got at the commit where it has it)."""
+    limit = max(1, min(int(limit), 30))
+    by: dict = {}
+    for r in st.statements(sources=("human",), statuses=None, exclude_kinds=("undo",)):  # newest first
+        if r["author"] != user or r.get("answer") is None:
+            continue
+        a = int(r["answer"])
+        if a not in by:
+            if len(by) >= limit:
+                break
+            by[a] = []
+        by[a].append(r)
+    out = []
+    for a, stmts in by.items():
+        stmts.sort(key=lambda s: s["id"])
+        first = stmts[0]
+        out.append({"answer": a, "ts": first["ts"], "in_force": not any(s["status"] == "retracted" for s in stmts),
+                    "said": [describe_statement(s) for s in stmts][:3],
+                    "prompt": ((first.get("payload") or {}).get("context") or {}).get("prompt")})
+    return {"answers": out}
 
 
 # --------------------------------------------------------------------------- the follow-up (detached groups)
