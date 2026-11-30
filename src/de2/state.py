@@ -1025,6 +1025,29 @@ class State:
         if self._j is not None:
             self._j.arr(a, idx)
 
+    def attempt_identities(self) -> set | None:
+        """None outside an edit attempt; inside one (a preview, a commit or an undo while it runs - the State's lock
+        is held by its thread), the identities the attempt has changed so far: whose members, summary or detections'
+        flags it touched, under the ids they had before and have now (an identity the attempt made is among them).
+        Nothing read about these identities during the attempt may be cached for later: the attempt can be rolled
+        back without any outcome (geometry3d). Another thread waits for the attempt to end and gets None."""
+        if self._j is None:  # the common case, without the lock (another thread's attempt: its reads wait anyway)
+            return None
+        with self._lock:
+            j = self._j
+            if j is None:
+                return None
+            out = {k for d, k, _ in j.keys.values() if d is self._members or d is self._identities}
+            for o, vals in j.objs.values():
+                if isinstance(o, _Tracklet):
+                    out.update((o.identity, vals.get("identity")))
+            for a, idx, _ in j.arrs:
+                if a is self._flags or a is self._tl_of:
+                    tl = np.unique(self._tl_of[idx])
+                    out.update(self._ident.get(int(t)) for t in tl if t >= 0)
+            out.discard(None)
+            return {int(i) for i in out}
+
     def _index_edge(self, e: _Edge) -> None:
         if self._j is not None:
             for d, k in ((self._edges, e.id), (self._adj, e.ta), (self._adj, e.tb), (self._by_ev, e.evidence),

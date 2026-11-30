@@ -535,6 +535,9 @@ class Geometry:
     # ------------------------------------------------------------------ public API
     def positions(self, identity: int, t0=None, t1=None) -> Positions:
         """3D positions of an identity per sync instant at which it has a member detection (cached)."""
+        attempt = self.st.attempt_identities()
+        if attempt is not None and int(identity) in attempt:  # as an edit attempt has it: computed, never kept
+            return self._compute(self.st.tracklets_of(identity), t0, t1)
         while True:
             with self._lock:
                 version = self.version
@@ -561,7 +564,9 @@ class Geometry:
 
     def summary(self, identity: int) -> dict:
         """First / last measured instant and position (median of the first / last 3 measured), measured count."""
-        s = self._summary.get(identity)
+        attempt = self.st.attempt_identities()
+        keep = attempt is None or int(identity) not in attempt
+        s = self._summary.get(identity) if keep else None
         if s is not None:
             return s
         version = self.version
@@ -574,7 +579,7 @@ class Geometry:
         else:
             s = {"t_first": None, "t_last": None, "first": None, "last": None, "n_measured": 0}
         with self._lock:
-            if self.version == version:
+            if keep and self.version == version:
                 self._summary[identity] = s
         return s
 
@@ -609,7 +614,9 @@ class Geometry:
     def _tables(self):
         """(identity of each tracklet, tracklets / t0 / t1 of each identity) as look-up arrays, kept current from
         the outcomes: the identities an outcome names are read again on next use (all after a detection change or
-        a reset). Taken under the State's lock (lock order: State first)."""
+        a reset). Taken under the State's lock (lock order: State first). Never used inside an edit attempt (``_group``
+        reads the State there): the tables hold the committed state only - an attempt is rolled back without an
+        outcome, and ids it makes (identities, tracklets) are made again by later attempts for other things."""
         st = self.st
         with st.lock:
             with self._lock:
@@ -651,21 +658,40 @@ class Geometry:
             return lut
 
     def _group(self, tracklets):
-        """(whole identities, other tracklets, t0, t1) of a group of tracklets; None when it has no instant."""
-        lut = self._tables()
+        """(whole identities, other tracklets, t0, t1, (t0, t1) of each whole identity) of a group of tracklets; None
+        when it has no instant. A whole identity is answered from its cached positions, so inside an edit attempt
+        only an identity the attempt has not changed is taken whole (read from the State, not the tables)."""
         tl = np.unique(np.fromiter((int(x) for x in tracklets), np.int64))
         if not len(tl):
             return None
-        ids = np.where(tl < len(lut["tl"]), lut["tl"][np.minimum(tl, len(lut["tl"]) - 1)], -1)
-        u, cnt = np.unique(ids[ids >= 0], return_counts=True)
-        whole = u[cnt == lut["n"][u]]
-        rest = tl[~np.isin(ids, whole)]
+        attempt = self.st.attempt_identities()
+        if attempt is not None:
+            st = self.st
+            by: dict = {}
+            for t in tl.tolist():
+                by.setdefault(st.identity_of(t), []).append(t)
+            whole = [i for i, ts in by.items()
+                     if i is not None and i not in attempt and len(ts) == len(st.tracklets_of(i))]
+            summ = [st.identity_summary(i) for i in whole]
+            whole = np.asarray(whole, np.int64)
+            w0 = np.asarray([s["t0"] for s in summ], np.int64)
+            w1 = np.asarray([s["t1"] for s in summ], np.int64)
+        else:
+            lut = self._tables()
+            ids = np.where(tl < len(lut["tl"]), lut["tl"][np.minimum(tl, len(lut["tl"]) - 1)], -1)
+            u, cnt = np.unique(ids[ids >= 0], return_counts=True)
+            whole = u[cnt == lut["n"][u]]
+            w0, w1 = lut["t0"][whole], lut["t1"][whole]
+        if attempt is not None:
+            rest = tl[~np.isin(tl, [t for i in whole.tolist() for t in by[i]])]
+        else:
+            rest = tl[~np.isin(ids, whole)]
         lo, hi = [], []
         if len(whole):
-            ok = lut["t1"][whole] >= 0
+            ok = w1 >= 0
             if ok.any():
-                lo.append(int(lut["t0"][whole][ok].min()))
-                hi.append(int(lut["t1"][whole][ok].max()))
+                lo.append(int(w0[ok].min()))
+                hi.append(int(w1[ok].max()))
         for x in rest.tolist():
             s = self.st.tracklet_summary(x)
             if s["t0"] >= 0:
@@ -673,14 +699,13 @@ class Geometry:
                 hi.append(s["t1"])
         if not lo:
             return None
-        return whole, rest, min(lo), max(hi)
+        return whole, rest, min(lo), max(hi), (w0, w1)
 
     def _assemble(self, group, t0, t1) -> Positions:
         """Positions rows of a group over [t0, t1]: its whole identities' cached rows (those alive then) plus one
         computed piece for the other tracklets (an instant can then appear more than once)."""
-        whole, rest, _, _ = group
-        lut = self._lut
-        alive = whole[(lut["t0"][whole] <= t1) & (lut["t1"][whole] >= t0)] if len(whole) else whole
+        whole, rest, _, _, (w0, w1) = group
+        alive = whole[(w0 <= t1) & (w1 >= t0)] if len(whole) else whole
         parts = []
         for i in alive.tolist():
             with self._lock:

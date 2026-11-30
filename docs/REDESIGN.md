@@ -202,6 +202,11 @@ identity and invalidated by the `ranges` of each outcome. `seen_apart(tracklets_
 groups are measured at >= `config.APART_MIN_INSTANTS` common instants more than `config.APART_M` apart (0.5 m),
 or a camera shows both at the same instants with different poses (not a double detection). Registers itself in
 `State.checks`.
+Caches hold the COMMITTED state only (2026-11-30, after a false warning showing a third person's image): a check runs
+inside an edit attempt (a preview's dry run, a refused commit), which is rolled back without any outcome and whose new
+tracklet / identity ids later attempts make again for other things. Inside an attempt (`State.attempt_identities()`
+is not None) the look-up tables are not used or refreshed (the State is read), and no cached value is used or kept
+for an identity the attempt has changed.
 
 ## 7. Proposers  (`de2/propose.py`)
 
