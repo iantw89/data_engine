@@ -10,6 +10,14 @@
 // * "After" bars show the resulting lanes per person; the whole split (cuts + assignments + part verdicts) is ONE answer
 //   (POST edit/preview, then edit/commit; `split` with parts and paints);
 // * no mark: "No change - one person all the way" (one_person).
+// * a part painted "Not a person" / "Two people in one pose" / "Unusable" FLAGS that stretch and does NOT cut the
+//   tracklet (docs/REDESIGN.md 13): a mark that only bounds a verdict stretch inside one person's lane is no cut; the
+//   stretch is sent as a range verdict (ONE statement however long) in the same answer; the "after" bars show the
+//   lane with a gap. Only a change of person paint cuts.
+// * the neighbours check (o.preset, from GET edit/neighbours after a detection verdict): opens with the suggested
+//   stretch already marked and painted with the verdict; the person moves the marks and confirms.
+// * inside the view the verdict keys paint the part under the pointer, and "Someone else" (O) on an image is a mark
+//   (detection.js asks the panel first): nothing opens another editor.
 // trackSplitView({track, identity, rest, onDone, onCancel}) -> element: pick an instant by scrubbing the track's
 // cameras side by side (GET edit/track-instant); from there on it is someone else (split_track, one answer).
 import { clock, commit, count, ctx, fill, get, h, kbd, nameOf, preview, say, span, sum, t, thumbImg } from './kit.js';
@@ -34,6 +42,13 @@ export function splitView(o) {
   const t0 = Math.min(...rows.map((r) => r.t0));
   const t1 = Math.max(...rows.map((r) => r.t1));
   const cam = rows[0].camera;
+  const pre = o.preset || null; // {lo, hi, marks: [{det, i, t}], paint: '!M' | '!P' | '!U', n}
+  if (pre) {
+    for (const m of pre.marks) st.marks.set(m.det, { det: m.det, k: 0, i: m.i, t: m.t });
+    const pad = Math.max(4, Math.round((pre.hi - pre.lo + 1) * 0.3));
+    st.stack.push(st.window);
+    st.window = [{ k: 0, lo: Math.max(0, pre.lo - pad), hi: Math.min(rows[0].n - 1, pre.hi + 1 + pad) }];
+  }
 
   async function fetchSegment(seg, n) {
     const r = rows[seg.k];
@@ -64,12 +79,20 @@ export function splitView(o) {
     for (const d of list) st.dets.set(d.det, d);
     return { list, all };
   }
+  // the part an image of the strip lies in (index into st.parts), or -1
+  function partOf(det) {
+    const d = st.dets.get(Number(det));
+    if (!d || !st.parts) return -1;
+    return st.parts.findIndex((p) => d.i >= p.lo && d.i <= p.hi);
+  }
   const markedK = () => (st.marks.size ? [...st.marks.values()][0].k : null);
   async function drawStrip() {
     const { list, all } = await loadWindow();
     const cells = [];
     list.forEach((d, idx) => {
-      const li = h('li', { class: 'strip-cell' }, imageCell(d.det, 'thumb', { row: d.row }));
+      const j = partOf(d.det);
+      const flagged = j >= 0 && isVerdict(st.paint[j]);
+      const li = h('li', { class: `strip-cell${flagged ? ' painted-out' : ''}` }, imageCell(d.det, 'thumb', { row: d.row }));
       if (!look && d.i > 0) {
         const other = markedK() !== null && markedK() !== d.k;
         const mark = h('button', { type: 'button', class: 'button small mark', title: other ? t('tools.sp.one_tracklet') : t('tools.sp.mark_title'), disabled: other },
@@ -80,7 +103,7 @@ export function splitView(o) {
           mark.classList.toggle('primary', on);
           mark.setAttribute('aria-pressed', String(on));
           li.querySelector('.badge')?.remove();
-          if (on) li.prepend(h('span', { class: 'badge warn' }, t('tools.sp.marked')));
+          if (on) li.prepend(h('span', { class: 'badge warn' }, t(markLabel(d))));
         };
         mark.addEventListener('click', () => {
           if (st.marks.has(d.det)) st.marks.delete(d.det); else st.marks.set(d.det, { det: d.det, k: d.k, i: d.i, t: d.t });
@@ -130,9 +153,28 @@ export function splitView(o) {
     }).catch(() => {});
   }
 
+  // what a mark is: a different person starts here, or a flagged stretch starts / ends (the person comes back)
+  function markLabel(d) {
+    if (!st.parts) return 'tools.sp.marked';
+    const j = st.parts.findIndex((p) => p.lo === d.i);
+    if (j < 0) return 'tools.sp.marked';
+    if (isVerdict(st.paint[j])) return 'tools.sp.mark_stretch';
+    if (j > 0 && isVerdict(st.paint[j - 1])) return 'tools.sp.mark_back';
+    return 'tools.sp.marked';
+  }
   // ---------------------------------------------------------------- the parts and their paints
   async function loadParts() {
     if (look) return;
+    if (!st.marks.size && pre && !st.presetDone) { // the whole tracklet looks like the flagged image: one painted part
+      const r = rows[0];
+      st.parts = [{ k: 0, first: null, t0: r.t0, t1: r.t1, n: r.n, label: 0, thumbs: r.samples.slice(0, 3), lo: 0, hi: r.n - 1 }];
+      st.labels = [{ choice: suggestionChoice({ kind: 'stays' }), suggested: true }];
+      st.paint = [pre.paint];
+      st.brush = pre.paint;
+      st.presetDone = true;
+      drawParts();
+      return;
+    }
     if (!st.marks.size) { st.parts = null; drawParts(); return; }
     const k = markedK();
     const marks = [...st.marks.values()].sort((a, b) => a.i - b.i);
@@ -147,7 +189,16 @@ export function splitView(o) {
     st.labels = data.labels.map((L) => ({ choice: suggestionChoice(L.suggestion), suggested: true, why: L.why }));
     st.paint = st.parts.map((p) => p.label);
     st.brush = 0;
+    if (pre && !st.presetDone) { // the suggested stretch painted with the verdict; both sides stay the person
+      const j = st.parts.findIndex((p) => p.lo === pre.lo);
+      const stays = st.labels.findIndex((L) => L.choice && L.choice.kind === 'stays');
+      const keep = stays >= 0 ? stays : 0;
+      st.paint = st.paint.map(() => keep);
+      if (j >= 0) { st.paint[j] = pre.paint; st.brush = pre.paint; }
+      st.presetDone = true;
+    }
     drawParts();
+    drawStrip();
   }
   function suggestionChoice(s) {
     if (!s) return { kind: 'unknown' };
@@ -219,22 +270,29 @@ export function splitView(o) {
     schedulePreview();
   }
   function afterBars() {
-    const used = [...new Set(st.paint)];
+    // a part painted with a verdict does not cut: it is a gap (flagged images) in the lane of the person around it;
+    // only person paints make lanes
+    const people = [...new Set(st.paint.filter((p) => !isVerdict(p)))];
     const width = Math.max(1, t1 - t0);
-    return h('div', { class: 'after' }, h('span', { class: 'muted small-text' }, t('tools.sp.after')),
-      used.map((p) => {
-        const bar = h('div', { class: 'after-bar' });
-        st.parts.forEach((part, j) => {
-          if (st.paint[j] !== p) return;
-          const seg = h('span', { class: 'after-seg' });
-          seg.style.left = `${(100 * (part.t0 - t0)) / width}%`;
-          seg.style.width = `${Math.max(0.6, (100 * (part.t1 - part.t0)) / width)}%`;
-          seg.style.background = colorOf(p);
-          bar.append(seg);
-        });
-        return h('div', { class: 'after-row' }, h('span', { class: 'after-name' }, chip(p, true), ' ',
-          isVerdict(p) ? t(`edit.detection.${VERDICT_PAINTS.find((v) => v[0] === p)[1]}`) : choiceName(st.labels[p].choice), ` · ${cam}`), bar);
-      }));
+    const lanes = people.map((p) => {
+      const bar = h('div', { class: 'after-bar' });
+      st.parts.forEach((part, j) => {
+        const q = st.paint[j];
+        const inside = isVerdict(q) && [st.paint[j - 1], st.paint[j + 1]].includes(p);
+        if (q !== p && !inside) return;
+        const seg = h('span', { class: `after-seg${isVerdict(q) ? ' after-gap' : ''}`,
+          title: isVerdict(q) ? t(`edit.detection.${VERDICT_PAINTS.find((v) => v[0] === q)[1]}`) : '' });
+        seg.style.left = `${(100 * (part.t0 - t0)) / width}%`;
+        seg.style.width = `${Math.max(0.6, (100 * (part.t1 - part.t0)) / width)}%`;
+        if (!isVerdict(q)) seg.style.background = colorOf(p);
+        bar.append(seg);
+      });
+      return h('div', { class: 'after-row' }, h('span', { class: 'after-name' }, chip(p, true), ' ', choiceName(st.labels[p].choice), ` · ${cam}`), bar);
+    });
+    const only = people.length ? [] : [h('div', { class: 'after-row' }, h('span', { class: 'after-name' }, t('tools.sp.all_flagged')),
+      h('div', { class: 'after-bar' }, h('span', { class: 'after-seg after-gap', style: 'left:0;width:100%' })))];
+    return h('div', { class: 'after' }, h('span', { class: 'muted small-text' }, t('tools.sp.after')), lanes, only,
+      st.paint.some(isVerdict) ? h('p', { class: 'muted small-text' }, t('tools.sp.no_cut')) : null);
   }
   // ---------------------------------------------------------------- the request
   function shownIn(k) { return [...st.dets.values()].filter((d) => d.k === k).map((d) => d.det); }
@@ -260,19 +318,65 @@ export function splitView(o) {
     return { level: 'tracklet', action: 'split', targets: [r.id], seen: { [r.id]: seen }, at: marks,
       identity: o.identity ? o.identity.id : null, rest: o.rest ? o.rest([r.id]) : [], parts, paints, ...(o.prompt ? { prompt: o.prompt } : {}) };
   }
+  // the answer as requests: person paints split (cuts only where the person changes), verdict stretches as ranges
+  function answerBody() {
+    if (!st.parts || !st.paint.some(isVerdict)) return request();
+    const k = markedK() ?? 0;
+    const r = rows[k];
+    const reqs = [];
+    // the person segments, verdict parts dropped: consecutive parts of one label are one segment
+    const segs = [];
+    st.parts.forEach((p, j) => {
+      const q = st.paint[j];
+      if (isVerdict(q)) return;
+      const last = segs[segs.length - 1];
+      if (last && last.label === q) { last.hi = p.hi; last.parts.push(j); } else segs.push({ label: q, lo: p.lo, hi: p.hi, parts: [j] });
+    });
+    if (segs.length > 1) {
+      // cuts where the person changes: at the first image after the previous segment's last part
+      const cuts = segs.slice(1).map((sg) => st.parts[sg.parts[0]]);
+      const shown = shownIn(k);
+      const at = cuts.map((p) => { const m = [...st.marks.values()].find((x) => x.i === p.lo); return m ? m.det : null; }).filter((x) => x !== null);
+      const paints = {};
+      const parts = segs.map((sg) => {
+        const L = st.labels[sg.label];
+        const c = L.choice;
+        const key = LETTER(sg.label);
+        if (c.kind === 'stays') paints[key] = { kind: 'stays' };
+        else if (c.kind === 'person') paints[key] = { kind: 'person', identity: c.identity, seen: (c.thumbs || []).slice(0, 3) };
+        else paints[key] = { kind: c.kind === 'new' ? 'new' : 'unknown' };
+        const inSeg = [...st.dets.values()].filter((d) => d.k === k && d.i >= sg.lo && d.i <= sg.hi && partOf(d.det) >= 0 && !isVerdict(st.paint[partOf(d.det)])).map((d) => d.det);
+        return { paint: key, seen: [...new Set([...st.parts[sg.parts[0]].thumbs, ...inSeg])] };
+      });
+      reqs.push({ level: 'tracklet', action: 'split', targets: [r.id], seen: { [r.id]: [...new Set([...shown, ...parts.flatMap((x) => x.seen)])] }, at,
+        identity: o.identity ? o.identity.id : null, rest: o.rest ? o.rest([r.id]) : [], parts, paints });
+    }
+    st.parts.forEach((p, j) => {
+      const q = st.paint[j];
+      if (!isVerdict(q)) return;
+      const first = p.first ?? [...st.dets.values()].find((d) => d.k === k && d.i === p.lo)?.det ?? null;
+      reqs.push({ level: 'detection', action: VERDICT_PAINTS.find((v) => v[0] === q)[1], targets: [first ?? (pre ? pre.first : null)].filter((x) => x !== null),
+        range: { tracklet: r.id, lo: p.lo, hi: p.hi } });
+    });
+    const body = reqs.length === 1 ? reqs[0] : { requests: reqs };
+    if (o.prompt) body.prompt = o.prompt;
+    return body;
+  }
   function unanswered() { return st.labels.some((L, li) => st.paint.includes(li) && !L.choice); }
   function schedulePreview() { clearTimeout(st.pvTimer); st.pvTimer = setTimeout(drawPreview, 150); }
   async function drawPreview() {
     if (!st.parts) return;
-    const body = request();
+    const body = answerBody();
     const lines = [];
     const byPaint = new Map();
     st.parts.forEach((p, j) => { const key = st.paint[j]; if (!byPaint.has(key)) byPaint.set(key, []); byPaint.get(key).push(j + 1); });
     for (const [key, ks] of byPaint) lines.push(t('tools.sp.goes', { parts: ks.join(', '), count: ks.length, who: isVerdict(key) ? t(`edit.detection.${VERDICT_PAINTS.find((v) => v[0] === key)[1]}`) : choiceName(st.labels[key].choice) }));
-    const head = h('p', { class: 'pv-will' }, t('tools.sp.preview', { camera: cam, marks: count('places', st.marks.size), parts: st.parts.length }));
+    const cutsN = new Set(st.paint.filter((x) => !isVerdict(x))).size > 1 ? null : 0;
+    const head = h('p', { class: 'pv-will' }, cutsN === 0 ? t('tools.sp.preview_flag', { camera: cam })
+      : t('tools.sp.preview', { camera: cam, marks: count('places', st.marks.size), parts: st.parts.length }));
     fill(pvBox, h('div', { class: 'pv' }, head, h('ul', { class: 'goes' }, lines.map((x) => h('li', {}, x))), h('p', { class: 'muted' }, t('tools.thinking'))));
     const got = await preview({ ...body, accept: false });
-    if (JSON.stringify(body) !== JSON.stringify(request())) return; // changed meanwhile
+    if (JSON.stringify(body) !== JSON.stringify(answerBody())) return; // changed meanwhile
     const box = h('div', { class: 'pv', 'aria-live': 'polite' }, head, h('ul', { class: 'goes' }, lines.map((x) => h('li', {}, x))));
     if (got.error) {
       box.append(h('p', { class: 'error' }, t(got.error.code, got.error.values)));
@@ -310,6 +414,45 @@ export function splitView(o) {
       if (v) { e.preventDefault(); e.stopImmediatePropagation(); st.brush = v[0]; drawParts(); }
     }
   }, true);
+  // asked by detection.js: a verdict key over an image of this view paints the part it lies in; "Someone else" on it
+  // is a mark there (a different person starts here). True when handled.
+  root._paintAt = (det, action) => {
+    if (look) return false;
+    if (action === 'someone_else') {
+      const d = st.dets.get(Number(det));
+      if (!d || d.i === 0) return false;
+      if (!st.marks.has(d.det)) st.marks.set(d.det, { det: d.det, k: d.k, i: d.i, t: d.t });
+      st.parts = null;
+      drawStrip();
+      loadParts();
+      return true;
+    }
+    const v = VERDICT_PAINTS.find((x) => x[1] === action);
+    const j = partOf(det);
+    if (!v || j < 0) return false;
+    st.paint[j] = st.paint[j] === v[0] ? (st.paint.find((x) => !isVerdict(x)) ?? 0) : v[0];
+    drawParts();
+    drawStrip();
+    return true;
+  };
+  // a verdict key with the pointer over a part's button paints that part
+  let over = null;
+  root.addEventListener('pointerover', (e) => { over = e.target.closest ? e.target.closest('.part') : null; });
+  root.addEventListener('pointerleave', () => { over = null; });
+  const onPartKey = (e) => {
+    if (!root.isConnected) { document.removeEventListener('keydown', onPartKey, true); return; }
+    if (!over || !root.contains(over) || !st.parts || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    const v = VERDICT_PAINTS.find((x) => x[2] === (e.key || '').toUpperCase());
+    if (!v) return;
+    const j = [...root.querySelectorAll('.part')].indexOf(over);
+    if (j < 0) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    st.paint[j] = st.paint[j] === v[0] ? (st.paint.find((x) => !isVerdict(x)) ?? 0) : v[0];
+    drawParts();
+    drawStrip();
+  };
+  document.addEventListener('keydown', onPartKey, true);
   const total = sum(rows, (r) => r.n);
   const title = look ? t('tools.sp.look', { camera: cam, from: clock(t0), to: clock(t1), dets: count('dets', total) })
     : rows.length > 1 ? t('tools.sp.title_lane', { camera: cam, from: clock(t0), to: clock(t1), tracklets: count('tracklets', rows.length), dets: count('dets', total) })
@@ -318,7 +461,8 @@ export function splitView(o) {
     stripBox, partsBox, pvBox].filter(Boolean));
   drawStrip();
   drawParts();
-  if (o.zoomAt !== undefined && o.zoomAt !== null) zoomAround(o.zoomAt);
+  if (!pre && o.zoomAt !== undefined && o.zoomAt !== null) zoomAround(o.zoomAt);
+  if (pre) loadParts();
   root.focusFirst = () => root.querySelector('button')?.focus({ preventScroll: true });
   return root;
 }

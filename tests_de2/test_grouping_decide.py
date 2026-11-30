@@ -1,0 +1,284 @@
+"""de2.grouping.decide: the one join decision (table rows), the appearance part on a grouped synthetic scene (bridge
+withdrawn, comparison raised with its reason and cause, idempotent, human statements winning both ways, undo), the
+looks_different State check (human warning), reconcile with unchanged evidence, the pages' read of open suspicions."""
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+
+from de2 import config, grouping, questions, reconcile
+from de2.geometry3d import Geometry
+from de2.grouping import decide as D
+from de2.state import State
+from de2.workspace import Workspace
+from synthetic import state_hash
+from test_grouping import make_inputs
+
+DIM = 32
+
+
+def write_vectors(ws: Workspace, person: np.ndarray, looks: dict, seed: int = 0) -> None:
+    """Sparse appearance cache (appearance.load's layout): one unit vector per detection per model, the person's look
+    (``looks``: person -> look index) plus noise."""
+    rng = np.random.default_rng(seed)
+    base = rng.normal(size=(10, DIM))
+    d = ws.cache / "appearance"
+    d.mkdir(parents=True, exist_ok=True)
+    det = np.arange(len(person), dtype=np.int64)
+    for m, noise in (("recording", 0.15), ("generic", 0.3)):
+        v = np.stack([base[looks.get(int(p), 9)] for p in person]) + noise * rng.normal(size=(len(person), DIM))
+        v /= np.linalg.norm(v, axis=1, keepdims=True)
+        np.save(d / f"{m}.det.npy", det)
+        np.save(d / f"{m}.vec.npy", v.astype(np.float16))
+    (d / "sources.json").write_text(json.dumps({"counts": {}, "models": {}}), encoding="utf-8")
+
+
+def grouped(tmp_path, name="d", looks=None):
+    inp, person = make_inputs(autofit_p1=True)
+    ws = Workspace(name, tmp_path / name)
+    grouping.group(inp, ws, log=lambda *a: None)
+    st = State.open(ws)
+    if looks is not None:
+        write_vectors(ws, person, looks)
+        D.looks_of(st)  # pick the vectors up
+    return st, person, inp
+
+
+def ident_of_person(st, person, p):
+    ids = {}
+    for r in st.identities():
+        d = np.concatenate([st.dets_of(t) for t in st.tracklets_of(r["id"])])
+        if (person[d] == p).mean() > 0.9:
+            ids[r["id"]] = len(d)
+    return max(ids, key=ids.get) if ids else None
+
+
+# --------------------------------------------------------------------------- the table
+@pytest.mark.parametrize("kind,against,split,alike,outcome,reason", [
+    ("geometry", None, False, None, D.JOIN, None),
+    ("autofit", None, False, None, D.JOIN, None),
+    ("handoff", None, False, None, D.JOIN, None),
+    ("continuation", None, False, None, D.JOIN, None),
+    ("attach", None, False, None, D.JOIN, None),
+    ("geometry", None, True, None, D.SUSPECTED, D.LOOKS_DIFFERENT),
+    ("attach", "state:looks_different", False, None, D.SUSPECTED, D.LOOKS_DIFFERENT),
+    ("across_ambiguous", None, False, True, D.SUSPECTED, D.MOVES_AND_LOOKS_ALIKE),
+    ("across_ambiguous", None, False, False, D.NOTHING, None),
+    ("across_ambiguous", None, False, None, D.NOTHING, None),
+    ("geometry", "rival", False, None, D.SUSPECTED, D.RIVAL),
+    ("geometry", "pooled_below", False, None, D.SUSPECTED, D.RIVAL),
+    ("geometry", "state:seen_apart", False, None, D.NOTHING, "seen_apart"),
+    ("autofit", "clash", False, None, D.NOTHING, "clash"),
+    ("geometry", "state:two_poses", True, None, D.NOTHING, "two_poses"),
+    ("geometry", "state:inconsistent", False, None, D.NOTHING, "inconsistent"),
+    ("continuation", "state:said_different", False, True, D.NOTHING, "said_different"),
+    ("across_ambiguous", "said_different", False, True, D.NOTHING, "said_different"),
+])
+def test_the_decision_table(kind, against, split, alike, outcome, reason):
+    d = D.decide(kind, against=against, split=split, alike=alike)
+    assert (d.outcome, d.reason) == (outcome, reason)
+
+
+def test_continuation_reports_its_ambiguous_options():
+    from de2.grouping import rules
+    from test_grouping import _tracks
+    rows = [(3, t, (3.0, 3.0, 0.9)) for t in range(0, 30)] + [(2, t, (3.1, 3.0, 0.9)) for t in range(32, 60)]
+    rows += [(6, t, (3.3, 3.0, 0.9)) for t in range(33, 60)]
+    amb: list = []
+    assert len(rules.continuation(_tracks(rows), ambiguous=amb)) == 0
+    assert len(amb) == 2  # the two tight successors of 3, neither the only one
+
+
+# --------------------------------------------------------------------------- the appearance part
+def test_no_vectors_means_geometry_alone(tmp_path):
+    st, person, _ = grouped(tmp_path)
+    r = D.appearance_pass(st)
+    assert r["vectors"] is False and "geometry alone" in r["message"]
+
+
+def test_weak_bridge_withdrawn_and_raised_as_a_comparison(tmp_path):
+    # P2 continues P0 (one hand-off link) but looks like somebody else: the bridge is not kept, the two halves are put
+    # to a person with the reason, the cause is the machine's un-link
+    st, person, _ = grouped(tmp_path, looks={0: 0, 1: 1, 2: 2})
+    p0, p1 = ident_of_person(st, person, 0), ident_of_person(st, person, 1)
+    assert p0 == ident_of_person(st, person, 2)  # joined by the grouping (geometry / motion)
+    r = D.appearance_pass(st)
+    assert r["vectors"] and r["bridges_withdrawn"] == 1 and r["prompts"][D.LOOKS_DIFFERENT] == 1
+    assert set(r["bridge_rules"]) <= {"machine:handoff", "machine:continuation"}
+    a, b = ident_of_person(st, person, 0), ident_of_person(st, person, 2)
+    assert a != b and ident_of_person(st, person, 1) == p1
+    sus = questions.open_suspicions(st)
+    assert len(sus) == 1 and set(sus[0]["identities"]) == {a, b} and sus[0]["reason"] == D.LOOKS_DIFFERENT
+    assert st.evidence(sus[0]["cause"])["kind"] == "unlink"
+    assert questions.open_suspicions(st, identity=b)[0]["other"] == a
+    opts = questions.prompt_options(st, None)
+    mine = [p for p in opts if p["id"] == sus[0]["prompt"]]
+    assert mine and mine[0]["sentence"]["code"] == "prompt.suspect.looks_different"
+    p = questions.resolve_prompt(st, sus[0]["prompt"])
+    assert p["sentence"]["code"] == "prompt.suspect.looks_different" and p["reason"] == D.LOOKS_DIFFERENT
+    # idempotent: nothing more to withdraw or raise, the state means the same
+    h = state_hash(st)
+    r2 = D.appearance_pass(st)
+    assert r2["bridges_withdrawn"] == 0 and sum(r2["prompts"].values()) == 0 and state_hash(st) == h
+    assert len(questions.open_suspicions(st)) == 1
+    st.verify()
+
+
+def test_undo_of_the_unlink_rejoins_and_the_prompt_goes(tmp_path):
+    st, person, _ = grouped(tmp_path, name="u", looks={0: 0, 1: 1, 2: 2})
+    D.appearance_pass(st)
+    sus = questions.open_suspicions(st)[0]
+    st.retract(sus["cause"], author="admin")  # a person undoes the machine's withdrawal
+    assert ident_of_person(st, person, 0) == ident_of_person(st, person, 2)
+    assert questions.open_suspicions(st) == []  # the two are one person again: nothing to ask
+    assert questions.withdraw_suspicions(st, sus["cause"]) == 1
+
+
+def test_a_human_same_between_the_halves_is_never_withdrawn(tmp_path):
+    st, person, _ = grouped(tmp_path, name="h", looks={0: 0, 1: 1, 2: 2})
+    a = int(np.flatnonzero(person == 0)[0])
+    b = int(np.flatnonzero(person == 2)[0])
+    ia = st.identity_of(st.tracklet_of_det(a))
+    side = lambda d: {"tracklets": [st.tracklet_of_det(d)], "identity": ia, "seen": [d]}
+    st.commit({"action": "belong", "a": side(a), "b": side(b)}, "person", accept=True)
+    r = D.appearance_pass(st)
+    assert r["bridges_withdrawn"] == 0 and r["held_by_human"] == 1
+    assert ident_of_person(st, person, 0) == ident_of_person(st, person, 2)
+
+
+def test_a_human_not_the_same_is_never_overridden(tmp_path):
+    st, person, _ = grouped(tmp_path, name="n", looks={0: 0, 1: 1, 2: 0})
+    D.appearance_pass(st)
+    p0, p1 = ident_of_person(st, person, 0), ident_of_person(st, person, 1)
+    a, b = int(np.flatnonzero(person == 0)[0]), int(np.flatnonzero(person == 1)[0])
+    out = st.add_machine_edges("geometry", [(a, b, 1.0)])
+    assert st.identity_of(st.tracklet_of_det(a)) != st.identity_of(st.tracklet_of_det(b)) or out.changes["skipped"]
+
+
+def test_looks_different_warns_a_human_join(tmp_path):
+    # the halves the decision separated (P0 / P2, never at the same time: no geometric objection), joined by a person
+    st, person, _ = grouped(tmp_path, name="w", looks={0: 0, 1: 1, 2: 2})
+    D.appearance_pass(st)
+    a, b = int(np.flatnonzero(person == 0)[3]), int(np.flatnonzero(person == 2)[3])
+    sa = {"tracklets": [st.tracklet_of_det(a)], "identity": st.identity_of(st.tracklet_of_det(a)), "seen": [a]}
+    sb = {"tracklets": [st.tracklet_of_det(b)], "identity": st.identity_of(st.tracklet_of_det(b)), "seen": [b]}
+    plan = st.preview({"action": "belong", "a": sa, "b": sb}, "person")
+    warn = [x for x in plan["against"] if x.get("check") == D.LOOKS_DIFFERENT]
+    assert warn and warn[0]["kind"] == "geometry"
+    det = warn[0]["detail"]
+    assert det["similarity"] < config.DECIDE_LOOKS_DIFFERENT_COS and det["example"]["a"] and det["example"]["b"]
+
+
+def test_looks_different_refuses_a_machine_merge(tmp_path):
+    st, person, _ = grouped(tmp_path, name="m", looks={0: 0, 1: 1, 2: 0})
+    ta = st.tracklet_of_det(int(np.flatnonzero(person == 0)[0]))
+    tb = st.tracklet_of_det(int(np.flatnonzero(person == 1)[0]))
+    c = D.looks_different(st, st.tracklets_of(st.identity_of(ta)), st.tracklets_of(st.identity_of(tb)))
+    assert c is not None and c["kind"] == D.LOOKS_DIFFERENT
+
+
+def test_reconcile_with_unchanged_evidence_changes_no_identity(tmp_path, monkeypatch):
+    st, person, inp = grouped(tmp_path, name="r", looks={0: 0, 1: 1, 2: 2})
+    D.appearance_pass(st)
+    fwd, bwd = tmp_path / "f.npz", tmp_path / "b.npz"
+    off = np.r_[0, np.cumsum(np.bincount(inp.det["cam"], minlength=4))]
+    np.savez(fwd, **{f"raw_cam{c}": inp.forward[off[c]:off[c + 1]] for c in range(4)})
+    np.savez(bwd, **{f"raw_cam{c}": inp.backward[off[c]:off[c + 1]] for c in range(4)})
+    src = st.ws.source()
+    src["autofit"] = {"forward": {"path": str(fwd)}, "backward": {"path": str(bwd)}}
+    st.ws.source_json.write_text(json.dumps(src))
+    monkeypatch.setattr(reconcile, "_geometry_for_copy", lambda s, c: Geometry.install(
+        c, Geometry(c, inp.cams, inp.boxes, inp.kp, cache_dir=c.ws.cache / "positions")))
+    before = sorted(sorted(st.tracklets_of(r["id"])) for r in st.identities())
+    plan = reconcile.plan(st, workdir=tmp_path)
+    assert not plan.effect["splits"] and not plan.effect["merges"], plan.effect
+    reconcile.apply(st, plan, "test")
+    assert sorted(sorted(st.tracklets_of(r["id"])) for r in st.identities()) == before
+
+
+def test_reconcile_applies_the_decision_last_and_its_undo_takes_it_back(tmp_path, monkeypatch):
+    # vectors arrive after the grouping; a reconcile (the change path's, the admin's) reruns the rules under the same
+    # decision: the different-looking join is not made again (its link removed), the comparison is raised with the
+    # reason; the decision's own pass then finds nothing left; undo re-joins and the comparison is no longer offered
+    st, person, inp = grouped(tmp_path, name="rc")
+    assert ident_of_person(st, person, 0) == ident_of_person(st, person, 2)
+    write_vectors(st.ws, person, {0: 0, 1: 1, 2: 2})
+    D.looks_of(st)
+    fwd, bwd = tmp_path / "f.npz", tmp_path / "b.npz"
+    off = np.r_[0, np.cumsum(np.bincount(inp.det["cam"], minlength=4))]
+    np.savez(fwd, **{f"raw_cam{c}": inp.forward[off[c]:off[c + 1]] for c in range(4)})
+    np.savez(bwd, **{f"raw_cam{c}": inp.backward[off[c]:off[c + 1]] for c in range(4)})
+    src = st.ws.source()
+    src["autofit"] = {"forward": {"path": str(fwd)}, "backward": {"path": str(bwd)}}
+    st.ws.source_json.write_text(json.dumps(src))
+    monkeypatch.setattr(reconcile, "_geometry_for_copy", lambda s, c: Geometry.install(
+        c, Geometry(c, inp.cams, inp.boxes, inp.kp, cache_dir=c.ws.cache / "positions")))
+    record = reconcile.apply(st, reconcile.plan(st, workdir=tmp_path), "test")
+    assert record["decide"]["vectors"] and record["decide"]["prompts"][D.LOOKS_DIFFERENT] == 1
+    assert record["decide"]["bridges_withdrawn"] == 0  # nothing the machine suspects is left standing
+    assert ident_of_person(st, person, 0) != ident_of_person(st, person, 2)
+    assert [s["reason"] for s in questions.open_suspicions(st)] == [D.LOOKS_DIFFERENT]
+    reconcile.undo(st, record["id"], "admin")
+    assert ident_of_person(st, person, 0) == ident_of_person(st, person, 2)
+    assert questions.open_suspicions(st) == []
+
+
+def test_grouping_with_vectors_is_deterministic(tmp_path):
+    a, person, _ = grouped(tmp_path, name="x1", looks={0: 0, 1: 1, 2: 2})
+    b, _, _ = grouped(tmp_path, name="x2", looks={0: 0, 1: 1, 2: 2})
+    D.appearance_pass(a)
+    D.appearance_pass(b)
+    assert state_hash(a) == state_hash(b)
+
+
+def test_grouping_with_vectors_already_there_suspects_instead_of_joining(tmp_path):
+    # a regroup keeps cache/appearance: the decision meets the vectors inside the commits - P2 (moves on from P0 but
+    # looks like somebody else) is not joined, and the refused join is raised as a comparison with its reason
+    inp, person = make_inputs(autofit_p1=True)
+    ws = Workspace("v", tmp_path / "v")
+    write_vectors(ws, person, {0: 0, 1: 1, 2: 2})
+    report = grouping.group(inp, ws, log=lambda *a: None)
+    st = State.open(ws)
+    a, b = ident_of_person(st, person, 0), ident_of_person(st, person, 2)
+    assert a != b
+    assert report["decide"]["vectors"] and report["decide"]["prompts"][D.LOOKS_DIFFERENT] >= 1
+    sus = questions.open_suspicions(st)
+    assert any(set(s["identities"]) == {a, b} and s["reason"] == D.LOOKS_DIFFERENT for s in sus)
+    assert D.appearance_pass(st)["bridges_withdrawn"] == 0  # nothing left standing that the machine suspects
+    st.verify()
+
+
+def test_a_refused_machine_join_is_raised_once_and_only_for_looks(tmp_path):
+    st, person, _ = grouped(tmp_path, name="rr", looks={0: 0, 1: 1, 2: 2})
+    D.appearance_pass(st)
+    for s in questions.open_suspicions(st):
+        questions.prompt_answered(st, s["prompt"], "person", 1)  # clear the pass's own prompt
+    a, b = int(np.flatnonzero(person == 0)[0]), int(np.flatnonzero(person == 1)[0])
+    assert D.raise_refused(st, [(a, b, "seen_apart")], "machine") == 0
+    assert D.raise_refused(st, [(a, b, D.LOOKS_DIFFERENT), (b, a, D.LOOKS_DIFFERENT)], "machine") == 1
+    assert D.raise_refused(st, [(a, b, D.LOOKS_DIFFERENT)], "machine") == 0  # already raised
+    sus = questions.open_suspicions(st, identity=st.identity_of(st.tracklet_of_det(a)))
+    assert len(sus) == 1 and sus[0]["reason"] == D.LOOKS_DIFFERENT
+    assert sus[0]["other"] == st.identity_of(st.tracklet_of_det(b))
+
+
+def test_looks_different_warning_shape(tmp_path):
+    st, person, _ = grouped(tmp_path, name="ws", looks={0: 0, 1: 1, 2: 0})
+    ta = st.tracklet_of_det(int(np.flatnonzero(person == 0)[0]))
+    tb = st.tracklet_of_det(int(np.flatnonzero(person == 1)[0]))
+    c = D.looks_different(st, st.tracklets_of(st.identity_of(ta)), st.tracklets_of(st.identity_of(tb)))
+    d = c["detail"]
+    assert set(d) == {"similarity", "threshold", "vectors", "model", "example"}
+    assert 1 <= len(d["example"]["a"]) <= 3 and 1 <= len(d["example"]["b"]) <= 3
+    assert len({st.tracklet_of_det(x) for x in d["example"]["a"]}) == len(d["example"]["a"])  # different tracklets
+
+
+def test_answering_the_suspicion_ends_it(tmp_path):
+    st, person, _ = grouped(tmp_path, name="ans", looks={0: 0, 1: 1, 2: 2})
+    D.appearance_pass(st)
+    pid = questions.open_suspicions(st)[0]["prompt"]
+    questions.prompt_answered(st, pid, "person", 1)
+    assert questions.open_suspicions(st) == []
+    assert all(p["id"] != pid or p.get("reason") is None for p in questions.prompt_options(st, None))

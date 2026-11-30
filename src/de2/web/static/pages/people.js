@@ -1,7 +1,9 @@
 // People: two lists with the same identity cards (docs/REDESIGN.md 12.5).
 // * PEOPLE - the sizeable identities as lanes over time (GET people; thumbnails nearest each person's mean appearance),
 //   their status from done.py loaded after the page (GET done), multi-select -> "These are the same person" (identity
-//   same_as requests as one answer, with preview).
+//   same_as requests as one answer, with preview). Open questions (GET prompt/open: the prompts Work serves, one
+//   source) mark the lanes involved ("1 open question", a button opening that prompt in Work); the sort "open
+//   questions first" lists only those people, the most questions first.
 // * UNASSIGNED - everything below the size threshold (GET edit/unassigned: thousands on a long recording, most tiny):
 //   ordered by size, by time or by camera, filtered to a time range or a camera, single-detection fragments hidden by
 //   default (with their count); each fragment a small card that opens in place into the viewer; multi-select ->
@@ -40,11 +42,36 @@ export async function render(main, context) {
   main.append(root);
   let data = null;
   let done = null;
+  let open = null; // {by_identity: {id: count}} from GET prompt/open
   const bar = h('div', { class: 'dock people-dock', hidden: true });
   const listBox = h('div', {});
 
   // ---------------------------------------------------------------- the people (lanes)
+  // while the recording's questions are still being prepared, ask again a little later (markers fill in then)
+  let openRetry = null;
+  async function loadOpen() {
+    try { open = await get('/prompt/open', { quiet: true }); } catch (_) { open = { by_identity: {}, ready: true }; }
+    if (open.ready === false && !openRetry) {
+      openRetry = setTimeout(async () => {
+        openRetry = null;
+        if (!root.isConnected) return;
+        open = null;
+        if (view.sort === 'open') { await loadPeople(); if (view.tab === 'people') drawPeople(); }
+        markOpen();
+      }, 5000);
+    }
+    return open;
+  }
   async function loadPeople() {
+    if (view.sort === 'open') {
+      const by = (await loadOpen()).by_identity || {};
+      const ids = Object.keys(by).sort((a, b) => by[b] - by[a] || Number(a) - Number(b)).slice(0, view.shown);
+      data = ids.length ? await api(recordingPath(context.recording, `/people?${new URLSearchParams({ ids: ids.join(','), limit: '200' })}`))
+        : { ...(data || {}), people: [], total: 0 };
+      if (!data.timeline) data = await api(recordingPath(context.recording, '/people?limit=1')).then((d) => ({ ...d, people: [], total: 0 }));
+      setContext({ hz: data.timeline.hz || 10, seconds: data.timeline.seconds });
+      return;
+    }
     const lanes = [];
     let page = null;
     do {
@@ -67,6 +94,25 @@ export async function render(main, context) {
     if (o.gaps) parts.push(t('done.open.gaps', { count: o.gaps }));
     return h('span', { class: `lane-status status-${lane.status}` }, h('span', { class: 'badge' }, t(`done.status.${lane.status}`)),
       parts.length ? h('span', { class: 'muted small-text' }, ` ${parts.join(' · ')}`) : null);
+  }
+  // "N open questions" on a lane: opens the person's first open prompt in Work
+  function openMark(p) {
+    const n = open && open.by_identity ? open.by_identity[String(p.id)] || 0 : 0;
+    if (!n) return h('span', { class: 'lane-open-q', 'data-id': String(p.id) });
+    return h('span', { class: 'lane-open-q', 'data-id': String(p.id) }, h('button', { type: 'button', class: 'linkish open-q', onclick: async () => {
+      let got;
+      try { got = await get(`/prompt/open?identity=${p.id}`, { quiet: true }); } catch (_) { return; }
+      const first = (got.prompts || [])[0];
+      if (first) location.assign(`/r/${encodeURIComponent(context.recording)}/work?prompt=${encodeURIComponent(first.id)}`);
+    } }, t('people.open_q', { count: n })));
+  }
+  async function markOpen() {
+    if (!open) await loadOpen();
+    if (!root.isConnected || !data) return;
+    for (const node of root.querySelectorAll('.lane-open-q[data-id]')) {
+      const p = data.people.find((x) => String(x.id) === node.dataset.id);
+      if (p) node.replaceWith(openMark(p));
+    }
   }
   async function loadDone() {
     try { done = await api(recordingPath(context.recording, '/done'), { quiet: true }); } catch (_) { return; }
@@ -108,7 +154,7 @@ export async function render(main, context) {
     const li = h('li', { class: `lane${view.selected.has(p.id) ? ' on' : ''}` }, check,
       p.reps.length ? h('div', { class: 'lane-thumbs' }, p.reps.map((d) => imageCell(d, 'small'))) : h('span', { class: 'crop-missing' }, '–'),
       h('div', { class: 'lane-name' }, h('a', { href: `/r/${encodeURIComponent(context.recording)}/people/${p.id}` }, nameOf(p)),
-        h('span', { class: 'muted small-text' }, t('people.lane_facts', { count: p.n, cameras: p.cameras.length })), statusOf(p), toggle),
+        h('span', { class: 'muted small-text' }, t('people.lane_facts', { count: p.n, cameras: count('cameras', p.cameras.length) })), statusOf(p), openMark(p), toggle),
       bars);
     host(li, { identity: p.id, viewer: () => (slot() ? V : null), unfold });
     return li;
@@ -122,14 +168,14 @@ export async function render(main, context) {
   }
   function drawPeople() {
     const spanAll = Math.max(1, data.timeline.instants);
-    const sort = h('select', { 'aria-label': t('people.sort') }, ['size', 'time', 'id'].map((s) => h('option', { value: s, selected: s === view.sort }, t(`people.sort.${s}`))));
+    const sort = h('select', { 'aria-label': t('people.sort') }, ['size', 'time', 'id', 'open'].map((s) => h('option', { value: s, selected: s === view.sort }, t(`people.sort.${s}`))));
     sort.addEventListener('change', async () => { view.sort = sort.value; await loadPeople(); drawPeople(); });
     fill(listBox,
       h('div', { class: 'controls' }, h('label', { class: 'field inline' }, h('span', {}, t('people.sort')), sort),
         h('span', { class: 'muted small-text' }, t('tools.people.select_how'))),
       h('div', { class: 'lanes-head' }, axisRow(spanAll)),
-      data.people.length ? h('ul', { class: 'lanes' }, data.people.map((p) => lane(p, spanAll))) : h('p', {}, t('people.none')),
-      data.total > data.people.length ? h('button', { type: 'button', class: 'button', onclick: async () => { view.shown += PAGE; await loadPeople(); drawPeople(); } },
+      data.people.length ? h('ul', { class: 'lanes' }, data.people.map((p) => lane(p, spanAll))) : h('p', {}, t(view.sort !== 'open' ? 'people.none' : open && open.ready === false ? 'people.open_wait' : 'people.none_open')),
+      view.sort !== 'open' && data.total > data.people.length ? h('button', { type: 'button', class: 'button', onclick: async () => { view.shown += PAGE; await loadPeople(); drawPeople(); } },
         t('people.more', { count: data.total - data.people.length })) : null);
   }
 
@@ -355,11 +401,14 @@ export async function render(main, context) {
   paint();
   window.__de2 = { timings, firstPaintMs: Math.round(performance.now() - started), frag };
   loadDone();
+  markOpen();
   const off = onChanged(async () => {
     await loadPeople();
     if (view.tab === 'people') drawPeople();
     else resetFrag();
     loadDone();
+    open = null;
+    markOpen();
   });
   function onKey(e) {
     if (!root.isConnected) { detach && detach(); return; }

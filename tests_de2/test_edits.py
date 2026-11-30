@@ -51,6 +51,7 @@ def requests(st, d) -> dict:
                                         "at_t": 5}
     out[("tracklet", "one_person")] = {**tl([1, 2]), "action": "one_person"}
     out[("tracklet", "not_sure")] = {**tl([1]), "action": "not_sure", "identity": x}
+    out[("tracklet", "all_this")] = {**tl([0]), "action": "all_this", "identity": x, "rest": [d[1][0], d[2][0]]}
     out[("identity", "same_as")] = {"level": "identity", "action": "same_as", "targets": [y], "seen": [d[4][1]],
                                     "other": {"identity": z, "seen": [d[5][1]]}}
     out[("identity", "apart")] = {"level": "identity", "action": "apart", "targets": [x], "seen": [d[0][1]],
@@ -70,7 +71,7 @@ def test_catalogue_is_complete_and_has_one_implementation_per_action():
     assert set(cat["verdicts"]) == set(VERDICTS)  # every detection verdict of 12.1
     assert {a["id"] for a in cat["actions"]["detection"]} == set(VERDICTS) | {"someone_else"}
     assert [a["id"] for a in cat["actions"]["tracklet"]] == ["not_this", "belongs", "not_person", "split",
-                                                            "split_track", "one_person", "not_sure"]
+                                                            "split_track", "one_person", "not_sure", "all_this"]
     assert [a["id"] for a in cat["actions"]["identity"]] == ["same_as", "apart", "rename", "not_sure"]
     for lv in cat["levels"]:
         hot = [a["key"] for a in cat["actions"][lv] if a["key"] is not None]  # a step reached via another: no key

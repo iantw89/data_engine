@@ -10,6 +10,7 @@
 // * a chain of people's answers: it blocks until a link is picked (and the page asks again when one pick is not
 //   enough: the next preview shows the chain that is left); long chains are collapsed to their ends and the picks;
 // * measured geometry: a warning with an instant and camera where both are visible; accept = same anyway.
+// * looks_different (two groups that look unlike are joined): a warning with the similarity and images, never blocking.
 // `memo` keeps the person's picks across re-renders of the same pending edit.
 import { clock, h, kbd, say, t, thumbImg, when } from './kit.js';
 import { imageCell } from './detection.js';
@@ -62,6 +63,15 @@ export function againstView(pv, memo, { onChange, onSplitFirst, onNode } = {}) {
         h('h4', {}, '⚠ ', say(item.sentence)),
         item.t !== null && item.t !== undefined ? h('p', {}, t('tools.pv.geometry_where', { camera: item.camera || '–', time: clock(item.t) })) : null,
         h('div', { class: 'crops' }, (item.dets || []).slice(0, 4).map((d) => imageCell(d.det, 'small')))));
+    } else if (item.kind === 'looks_different') {
+      // joining two groups that look unlike (the grouping's appearance check): a warning like the geometry one,
+      // never a blocker; images of both sides when the server sends them
+      out.commitText = out.commitText || t('tools.pv.same_anyway');
+      const sides = [item.seen_a || [], item.seen_b || []];
+      box.append(h('div', { class: 'warn-box', role: 'note' },
+        h('h4', {}, '⚠ ', item.sentence ? say(item.sentence) : t('tools.pv.looks_different', { similar: item.similar ?? '–' })),
+        sides[0].length || sides[1].length ? h('div', { class: 'seen-pair' },
+          sides.map((list) => h('figure', {}, h('div', { class: 'crops' }, list.slice(0, 3).map((d) => imageCell(d.det ?? d, 'small')))))) : null));
     } else if (item.kind === 'other_author' && !statements.length) {
       box.append(h('p', { class: 'muted small-text' }, t('tools.pv.other_author', { who: item.author })));
     } else if (item.kind === 'flipped') {

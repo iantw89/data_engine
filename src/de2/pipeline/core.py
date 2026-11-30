@@ -52,7 +52,10 @@ STAGES = [
     Stage("autofit", ("tracklets", "align", "calibration")),
     Stage("group", ("tracklets", "autofit", "align", "calibration", "detect")),
     Stage("reid", ("group",), optional=True, gpu=True),
-    Stage("warm", ("group",)),
+    # the join decision with every kind of evidence: after re-id when its vectors exist (its fingerprint names them, so
+    # new or retrained vectors make it run again - "decide again"); without them geometry alone decided at group
+    Stage("decide", ("group",)),
+    Stage("warm", ("decide",)),
 ]
 BY_NAME = {s.name: s for s in STAGES}
 ORDER = [s.name for s in STAGES]

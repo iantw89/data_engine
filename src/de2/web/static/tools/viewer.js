@@ -143,6 +143,22 @@ export function createViewer(data, opts = {}) {
   }
 
   // open the track and lane of a tracklet, select it, focus it
+  function open1(r) {
+    V.open.add(r.track);
+    const key = `${r.track}/${r.camera}`;
+    V.openCam.add(key);
+    const lane = V.rows.filter((x) => x.track === r.track && x.camera === r.camera && x.n >= SHORT).sort((a, b) => a.t0 - b.t0);
+    const at = lane.indexOf(r);
+    if (at >= (V.shown.get(key) || CHUNK)) V.shown.set(key, at + 1);
+    if (r.n < SHORT) V.shortOpen.add(key);
+  }
+  // unfold the rows of many tracklets with ONE redraw (a suggested selection: dozens of rows on a 3,000-tracklet
+  // person; one reveal each redrew the whole viewer every time); no focus, no scroll, no selection change
+  V.revealMany = (ids) => {
+    let any = false;
+    for (const id of ids) { const r = byId(id); if (r) { open1(r); any = true; } }
+    if (any) render();
+  };
   function reveal(id, select = false) {
     const r = byId(id);
     if (!r) return;
@@ -294,12 +310,14 @@ export function createViewer(data, opts = {}) {
     setTimeout(() => { if (node.isConnected) io.observe(node); }, 50);
   }
   function trackletRow(r, fl, small = false) {
-    const node = h('div', { class: `trk-row${small ? ' small' : ''}`, role: 'checkbox', tabindex: V.focus === r.id ? '0' : '-1', 'data-row': String(r.id),
+    const mark = V.marks && V.marks.get(r.id); // a suggested selection's row (suggest.js): pre-ticked / listed
+    const node = h('div', { class: `trk-row${small ? ' small' : ''}${mark ? ` sug-${mark}` : ''}`, role: 'checkbox', tabindex: V.focus === r.id ? '0' : '-1', 'data-row': String(r.id),
       'aria-checked': 'false', 'aria-label': `${r.camera} ${span(r.t0, r.t1)}, ${count('dets', r.n)}` },
     h('input', { type: 'checkbox', tabindex: '-1', 'aria-hidden': 'true' }),
     h('div', { class: 'tl-meta' }, h('span', {}, span(r.t0, r.t1)), h('span', { class: 'muted' }, count('dets', r.n)),
       fl.has(r.id) ? h('span', { class: 'flag-chip' }, '⚑ ', t('tools.tl.flag_short')) : null,
       r.one ? h('span', { class: 'tl-badge' }, '✓ ', t('tools.tl.one_person')) : null,
+      mark ? h('span', { class: `sug-tag ${mark}` }, t(`tools.sug.tag.${mark}`)) : null,
       h('span', { class: 'row-tools' },
         h('button', { type: 'button', class: 'linkish', onclick: (e) => { e.stopPropagation(); toggleLook(r.id); } }, t('tools.tl.over_time'), kbd('T')),
         h('button', { type: 'button', class: 'linkish', onclick: (e) => { e.stopPropagation(); toggleMore(r.id); } }, V.more.has(r.id) ? t('tools.less') : t('tools.more'), kbd('I')))),

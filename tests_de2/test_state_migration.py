@@ -13,7 +13,8 @@ from de2.workspace import Workspace
 from synthetic import state_hash
 
 REAL = Path(r"C:\data_engine_data\_next")
-NAMES = ["felix_20251223173052_20251223183103", "golden_20250505071549_20250505080000@refix"]
+NAMES = ["felix_20251222153033_20251222163044", "felix_20251223173052_20251223183103",
+         "golden_20250505071549_20250505080000@refix"]
 
 
 def copy_workspace(src: Path, dst: Path) -> None:
@@ -51,6 +52,23 @@ def test_real_workspace_copy_migrates_and_verifies(tmp_path, name):
     st.verify()
     assert state_hash(st) == h
     # an edit and its undo on the copy, whatever it holds: join a lone tracklet to the largest identity
+    # a range verdict over most of the longest tracklet, and its undo (payload-only: no new column)
+    longest = max(st._tracklets, key=lambda t: len(st.dets_of(t)))
+    ld = st.dets_of(longest)
+    if len(ld) >= 3:
+        edit = [{"action": "verdict_range", "tracklet": int(longest), "first": int(ld[1]), "last": int(ld[-2]),
+                 "verdict": "unusable", "seen": [int(ld[1]), int(ld[-2])]}]
+        plan = st.preview(edit, "test")
+        assert state_hash(st) == h and plan["effect"]["cut"] == []
+        try:
+            a = st.commit(edit, "test", accept=True)
+        except NeedsChoice:
+            assert state_hash(st) == h
+        else:
+            assert st.evidence(a.answer)["payload"]["range"]["n"] == len(ld) - 2
+            st.verify()
+            st.undo(a.answer, "test")
+            assert state_hash(st) == h
     ids = st.identities()
     big = max(ids, key=lambda r: r["n_tracklets"])
     lone = [r for r in ids if r["n_tracklets"] == 1 and r["id"] != big["id"]]

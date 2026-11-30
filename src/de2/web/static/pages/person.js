@@ -4,7 +4,7 @@
 // loaded after the page. Keys: the one scheme of the tools (the "?" sheet).
 import { api, recordingPath } from '../api.js';
 import {
-  ctx, fill, get, h, helpSheet, loadCatalogue, nameOf, onChanged, results, setContext, t, timings, typing, undo,
+  count, ctx, fill, get, h, helpSheet, loadCatalogue, nameOf, onChanged, results, say, setContext, t, timings, typing, undo,
 } from '../tools/kit.js';
 import { host } from '../tools/someone.js';
 import { createViewer } from '../tools/viewer.js';
@@ -72,6 +72,11 @@ export async function render(main, context) {
       fill(leftBox, h('h2', {}, t('done.left.title')), h('p', { class: 'muted' }, t('done.unavailable')));
       return;
     }
+    // the open questions about this person: the same prompts Work serves (GET prompt/open), each opened there
+    let asks = [];
+    try { asks = (await api(recordingPath(context.recording, `/prompt/open?identity=${V.person.id}`), { quiet: true })).prompts || []; } catch (_) { asks = []; }
+    const askItem = (q) => h('li', {}, h('a', { href: `/r/${encodeURIComponent(context.recording)}/work?prompt=${encodeURIComponent(q.id)}` }, say(q.sentence)),
+      q.reason ? h('span', { class: 'muted small-text' }, ' ', t(`tools.work.suspect.${q.reason}`), ' ', t('tools.work.suspect_stake', { dets: count('dets', q.at_stake) })) : null);
     const c = left.checks;
     const item = (ok, title, kids) => h('li', { class: `check ${ok ? 'ok' : 'open'}` }, h('strong', {}, ok ? '✓ ' : '• ', title), kids && kids.length ? h('ul', { class: 'plain' }, kids) : null);
     // a tracklet that may change person: opened here, in the split view
@@ -84,6 +89,7 @@ export async function render(main, context) {
     fill(leftBox,
       h('h2', {}, t('done.left.title'), ' ', h('span', { class: `badge status-${left.status}` }, t(`done.status.${left.status}`))),
       h('ul', { class: 'plain checks' },
+        asks.length ? item(false, t('done.check.asked', { count: asks.length }), asks.slice(0, 8).map(askItem)) : null,
         item(c.complete.ok, t('done.check.complete'), [
           ...c.complete.likeliest.map((x) => h('li', {}, t('done.likely', { name: t('identity.person', { n: String(x.identity) }), count: x.n_clear }), ' ',
             h('a', { href: `/r/${encodeURIComponent(context.recording)}/people/${x.identity}` }, t('tools.open')))),

@@ -382,3 +382,16 @@ body:has(.result-bar:not([hidden])) main { padding-bottom: calc(var(--result-h, 
 .pv-flagged { border-left: 4px solid var(--warn); padding: .3rem .6rem; margin: .4rem 0; display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 .pv-flagged p { margin: 0; flex-basis: 100%; }
 .ref-card:has(.ref-view) { position: static; } /* unfolded: no longer pinned over the candidates */
+
+/* suggested selections (docs/REDESIGN.md 13): pre-ticked / listed rows, the edit bar's line, painted verdict stretches */
+.sug-pre { box-shadow: inset 4px 0 0 var(--focus); }
+.sug-listed { box-shadow: inset 4px 0 0 color-mix(in srgb, var(--focus) 35%, transparent); }
+.sug-tag { font-size: .7rem; padding: 0 .4rem; border-radius: 999px; border: 1px solid var(--focus); width: max-content; }
+.sug-tag.listed { border-style: dashed; color: var(--muted); }
+.sug-line { margin: .3rem 0; padding: .35rem .6rem; border: 1px solid var(--focus); border-radius: var(--radius); background: color-mix(in srgb, var(--focus) 7%, var(--panel)); font-size: .88rem; }
+.sug-line p { margin: .1rem 0; }
+.sug-acts { display: flex; flex-wrap: wrap; gap: .4rem; margin: .2rem 0; }
+.sug-lanes { list-style: none; margin: .1rem 0; padding: 0; display: flex; flex-wrap: wrap; gap: .2rem 1rem; font-size: .85rem; }
+.strip-cell.painted-out { opacity: .55; outline: 2px dashed var(--warn); outline-offset: -2px; }
+.after-seg.after-gap { background: repeating-linear-gradient(45deg, transparent 0 4px, color-mix(in srgb, var(--warn) 45%, transparent) 4px 8px); border: 1px dashed var(--warn); }
+.lane-open-q .open-q { color: var(--warn); font-weight: 600; font-size: .85rem; }

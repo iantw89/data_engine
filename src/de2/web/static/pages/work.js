@@ -147,6 +147,7 @@ export async function render(main, context) {
         if (p.kind === 'compare') await comparePrompt(p);
         else if (p.kind === 'change') await changePrompt(p);
         else if (p.kind === 'person') await personPrompt(p);
+        else if (p.kind === 'purity') await purityPrompt(p);
         else if (p.kind === 'detection') await detectionPrompt(p);
         if (W.prompt === p) body.dataset.prompt = p.id;
       } catch (err) {
@@ -249,7 +250,11 @@ export async function render(main, context) {
             closer(c.identity))));
       list.append(foldable(card, c.identity, 'cand-view'));
     });
-    fill(body, sentence(p), refCard, list, pvSlot, bottom([doneBtn]));
+    // the machine's suspicion (the join decision raised it): why it asks, and how much is at stake - the smaller side
+    const stake = p.reason ? Math.min(ref.person.n, ...cands.map((c) => (briefs.people[String(c.identity)] || {}).n ?? Infinity)) : 0;
+    const why = p.reason ? h('p', { class: 'suspect-why' }, '⚠ ', t(`tools.work.suspect.${p.reason}`), ' ',
+      h('span', { class: 'muted' }, t('tools.work.suspect_stake', { dets: count('dets', Number.isFinite(stake) ? stake : ref.person.n) }))) : null;
+    fill(body, sentence(p), why, refCard, list, pvSlot, bottom([doneBtn]));
     drawComparePreview(pvSlot, doneBtn);
     W.keys = (e) => {
       const k = Number(e.key);
@@ -348,6 +353,52 @@ export async function render(main, context) {
       const k = (e.key || '').toLowerCase();
       if (k === 'y') { yes(); return true; }
       if (k === '2') { no(); return true; }
+      return false;
+    };
+  }
+
+  // ---------------------------------------------------------------- (e) purity: some tracklets may be someone else
+  // The Person view with the suspect tracklets unfolded and pre-selected, the rest folded; the tracklet tool's own
+  // actions (1 Not this person -> where do they go) or "They are all <name>" (tracklet all_this: a statement).
+  async function purityPrompt(p) {
+    const data = await personData(p.targets.identity);
+    const V = personViewer(data, { prompt: p, openTracks: [], onCommitted: () => load() });
+    const sus = p.targets.tracklets.filter((x) => V.byId(x));
+    if (!sus.length) throw Object.assign(new Error('stale'), { code: 'edit.stale' });
+    V.marks = new Map(sus.map((x) => [x, 'pre']));
+    V.revealMany(sus);
+    V.sel = new Set(sus);
+    V.paintSelection();
+    V.bar.render();
+    const name = nameOf(data.person);
+    const pv = h('div', { class: 'pv-slot' });
+    const allThem = async () => {
+      const ids = [...V.sel].filter((x) => sus.includes(x));
+      if (!ids.length) return;
+      const seen = Object.fromEntries(ids.map((x) => [x, [...V.el.querySelectorAll(`.img-cell[data-row="${x}"]`)].map((c) => Number(c.dataset.det)).slice(0, 6)]));
+      for (const x of ids) if (!seen[x].length) seen[x] = V.byId(x).samples.slice(0, 1);
+      const req = { level: 'tracklet', action: 'all_this', targets: ids, seen, identity: data.person.id, rest: V.restDets(ids), prompt: p.id };
+      const got = await preview({ ...req, accept: false });
+      if (got.error) { fill(pv, h('p', { class: 'error' }, t(got.error.code, got.error.values))); return; }
+      const v = againstView(got.preview, {}, { onChange: () => {} });
+      const unlike = p.targets.similar !== null && p.targets.similar !== undefined && !(got.preview.against || []).some((x) => x.kind === 'looks_different')
+        ? h('div', { class: 'against geometry' }, h('p', { class: 'warn' }, '⚠ ', t('tools.pv.looks_different', { similar: p.targets.similar }))) : null;
+      fill(pv, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), unlike, v.el,
+        previewButtons({ ready: v.ready, onCommit: async () => {
+          const reply = await commit({ ...req, accept: got.preview.accept.length ? got.preview.accept : true });
+          await answered(reply);
+        }, onCancel: () => fill(pv) })));
+    };
+    fill(body, sentence(p),
+      h('p', { class: 'muted small-text' }, t('tools.work.purity_how', { name, count: count('tracklets', sus.length) })),
+      pv,
+      bottom([h('button', { type: 'button', class: 'button big', onclick: () => { V.bar.choose('not_this'); V.bar.el?.scrollIntoView({ block: 'nearest' }); } }, kbd('1'), t('edit.tracklet.not_this')),
+        h('button', { type: 'button', class: 'button big primary', onclick: allThem }, kbd('Y'), t('tools.work.all_them', { name }))]),
+      V.el);
+    W.keys = (e) => {
+      const k = (e.key || '').toLowerCase();
+      if (k === 'y') { allThem(); return true; }
+      if (k === '1' && !(e.target.closest && e.target.closest('.dock'))) { V.bar.choose('not_this'); return true; }
       return false;
     };
   }

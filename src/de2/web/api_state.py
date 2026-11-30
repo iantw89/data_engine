@@ -181,12 +181,23 @@ def entry(st, row: dict) -> dict:
 @router.get("/people")
 def people(request: Request, dataset: str, min_clear: int | None = Query(None, ge=0),
            sort: str = Query("size", pattern="^(size|time|id)$"), offset: int = Query(0, ge=0),
-           limit: int = Query(50, ge=1, le=200), q: str | None = Query(None, max_length=60)) -> dict:
+           limit: int = Query(50, ge=1, le=200), q: str | None = Query(None, max_length=60),
+           ids: str | None = Query(None, max_length=4000)) -> dict:
+    """``ids``: only these identities, in this order (the People page's "open questions first": the people of the
+    open prompts, questions.open_prompts)."""
     st = _state(request, dataset)
     min_clear = config.PEOPLE_MIN_CLEAR if min_clear is None else min_clear
     every = st.identities(0)
     shown = [r for r in every if r["n_clear"] >= min_clear]
     hidden = len(every) - len(shown)
+    if ids:
+        try:
+            order = [int(x) for x in ids.split(",") if x.strip()]
+        except ValueError:
+            raise AppError(422, "error.invalid", field="ids") from None
+        at = {r["id"]: r for r in every}
+        shown = [at[i] for i in dict.fromkeys(order) if i in at]
+        sort = "ids"
     if q and q.strip():
         needle = q.strip().lower()
         shown = [r for r in shown if str(r["id"]).startswith(needle) or (r["label"] or "").lower().find(needle) >= 0]

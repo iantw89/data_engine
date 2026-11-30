@@ -695,8 +695,8 @@ def _exists(st: State, identity: int) -> bool:
 # ``undone``. Prompt rows have anchors ``{key, prompt}``; ``anchors.key`` is the question id the Engine sets aside by
 # (``same:...`` for compare, ``object:...`` for person, the prompt id for change), so that the old Work page and the
 # prompts set aside the same things while both exist.
-PROMPT_KINDS = ("compare", "change", "person")
-_PROMPT_SHAPE = {"compare": "same", "person": "object", "change": "change"}
+PROMPT_KINDS = ("compare", "change", "person", "purity")
+_PROMPT_SHAPE = {"compare": "same", "person": "object", "change": "change", "purity": "purity"}
 
 
 def _prompt_kind(prompt_id: str) -> tuple[str, str]:
@@ -708,7 +708,7 @@ def _prompt_kind(prompt_id: str) -> tuple[str, str]:
 
 def _prompt_key(prompt_id: str) -> str:
     kind, rest = _prompt_kind(prompt_id)
-    return {"compare": "same:", "person": "object:", "change": "change:"}[kind] + rest
+    return {"compare": "same:", "person": "object:", "change": "change:", "purity": "purity:"}[kind] + rest
 
 
 def _compare_prompt(q: dict) -> dict:
@@ -755,6 +755,94 @@ def _change_prompt(eng: Engine, tl: int, at: int, rank: dict, source: dict | Non
             "cause": None, "leverage": round(settles / seconds, 3),
             "details": {"leverage": round(settles / seconds, 3), "settles": settles, "seconds": seconds,
                         "score": score, "tracklet": tl, "source": source or {}}}
+
+
+# --------------------------------------------------------------------------- purity hints (docs/REDESIGN.md 13, A)
+# A person whose tracklets fall into two groups that look different (looks.purity: the two-group test, score >= 0.40)
+# is pointed at: the prompt opens the Person view with the suspect tracklets unfolded and pre-selected ("Some of these
+# tracklets may be someone else"); the answers are the tracklet tool's ("Not this person") or "They are all <name>"
+# (tracklet ``all_this``: a statement). Only on IMPORTED recordings (the old links); on natively grouped recordings the
+# grouping's join decision raises its own "same person?" suspicions. The scores are computed in a background thread
+# (looks caches them per person until it changes); prompt/next uses what is ready and never waits. A compare prompt
+# that would use a person with an open purity hint is held until the hint is answered, said not sure or skipped.
+# id ``purity:<det>,...``: the first detection of each suspect tracklet (the person is the one they are in now).
+def _imported(st: State) -> bool:
+    try:
+        return bool(st.ws.source().get("imported_at"))
+    except Exception:
+        return False
+
+
+def _purity_prompt(eng: Engine, identity: int, suspects: list, similar) -> dict:
+    st = eng.st
+    dets = [int(st.dets_of(t)[0]) for t in suspects]
+    sus_d = np.concatenate([np.asarray(st.dets_of(t), np.int64) for t in suspects])
+    clear = int((st.det["clear"][sus_d] & ((st.flags[sus_d] & OUT) == 0)).sum())
+    lev = round(clear / config.PURITY_SECONDS, 3)
+    return {"id": "purity:" + ",".join(str(d) for d in sorted(dets)), "kind": "purity", "tool": "person",
+            "sentence": {"code": "prompt.purity", "values": {"identity": int(identity), "count": len(suspects)}},
+            "targets": {"identity": int(identity), "tracklets": [int(t) for t in suspects],
+                        "seen": [int(x) for x in _spread(st, sus_d, 6)], "similar": similar},
+            "focus": None, "cause": None, "leverage": lev,
+            "details": {"leverage": lev, "settles": clear, "seconds": config.PURITY_SECONDS}}
+
+
+def _purity_scan(eng: Engine) -> None:
+    """Background: the purity score of every sizeable person (looks.purity caches each until the person changes)."""
+    from . import looks
+    st = eng.st
+    try:
+        with st.lock:
+            ids = [r["id"] for r in st.identities(config.PURITY_MIN_CLEAR)]
+        for i in ids:
+            try:
+                got = looks.purity(st, i, admin=True)
+            except KeyError:
+                continue
+            with eng._lock:
+                eng.__dict__.setdefault("_purity", {})[i] = got
+    finally:
+        with eng._lock:
+            eng.__dict__["_purity_running"] = False
+
+
+def _purity_options(eng: Engine, user, aside: set) -> list[dict]:
+    from . import looks
+    st = eng.st
+    if not _imported(st) or not looks.vectors_ready(st):
+        return []
+    with eng._lock:
+        running = eng.__dict__.get("_purity_running")
+        known = dict(eng.__dict__.get("_purity", {}))
+        stamp = eng.__dict__.get("_purity_version")
+    version = st.version()
+    if not running and (stamp != version or not known):
+        with eng._lock:
+            eng.__dict__["_purity_running"] = True
+            eng.__dict__["_purity_version"] = version
+        if Engine.background:
+            threading.Thread(target=_purity_scan, args=(eng,), name="de2-purity", daemon=True).start()
+        else:
+            _purity_scan(eng)
+            with eng._lock:
+                known = dict(eng.__dict__.get("_purity", {}))
+    latest: dict = {}
+    for r in eng._rows("purity"):
+        k = r["anchors"].get("key")
+        if k not in latest or (r["ts"] or "", r["id"]) >= (latest[k]["ts"] or "", latest[k]["id"]):
+            latest[k] = r
+    done = {k for k, r in latest.items() if r["state"] == "answered"}
+    out = []
+    with st.lock:
+        for i, got in known.items():
+            sus = [t for t in got.get("suspects") or [] if st.has_tracklet(t) and st.identity_of(t) == i]
+            if not sus or not _exists(st, i):
+                continue
+            p = _purity_prompt(eng, i, sus, got.get("similar"))
+            if _prompt_key(p["id"]) in aside or _prompt_key(p["id"]) in done:
+                continue
+            out.append(p)
+    return out
 
 
 def _change_options(eng: Engine, user, aside: set) -> list[dict]:
@@ -835,10 +923,15 @@ def _prompt_options(eng: Engine, user, t0) -> list[dict]:
     persons = [_person_prompt(q) for q in eng._object_options(user, aside) if q["identity"] not in busy]
     changes = _change_options(eng, user, aside)
     falloffs = _falloff_options(eng, aside)
+    purities = _purity_options(eng, user, aside)
+    held = {p["targets"]["identity"] for p in purities}  # a compare waits for the person's purity hint
+    compares = [p for p in compares if not held & ({p["targets"]["identity"]} | {c["identity"] for c in p["targets"]["candidates"]})]
     ids = {p["id"] for p in falloffs}
-    rest = sorted(falloffs + [p for p in compares if p["id"] not in ids] + persons + changes,
+    suspects = [p for p in _suspect_options(eng, aside) if p["id"] not in ids]  # the join decision's suspicions
+    ids |= {p["id"] for p in suspects}
+    rest = sorted(falloffs + suspects + [p for p in compares if p["id"] not in ids] + persons + changes + purities,
                   key=lambda p: -(p["leverage"] or 0.0))
-    if sticky is not None and sticky["id"] not in aside and rest:
+    if sticky is not None and sticky["id"] not in aside and rest and sticky["reference"]["identity"] not in held:
         sp = _compare_prompt(sticky)
         if sp["leverage"] >= config.QUESTION_STICKY_SHARE * (rest[0]["leverage"] or 0.0):
             rest = [sp] + [p for p in rest if p["id"] != sp["id"]]
@@ -864,9 +957,18 @@ def resolve_prompt(state: State, prompt_id: str) -> dict:
         if cause is not None:  # a fall-off prompt: said as one, answered against the answer that raised it
             p["cause"] = cause
             p["sentence"] = {"code": "prompt.falloff", "values": {"identity": q["reference"]["identity"]}}
+        else:
+            s = _suspicion_of(eng, prompt_id)
+            if s is not None:  # the machine's suspicion (de2.grouping.decide): said with its reason
+                ev = s.get("evidence") or {}
+                p["reason"] = ev.get("reason")
+                p["sentence"] = {"code": f"prompt.suspect.{ev.get('reason')}",
+                                 "values": {"identity": q["reference"]["identity"], **(ev.get("values") or {})}}
         return p
     if kind == "person":
         return _person_prompt(eng.resolve("object:" + rest))
+    if kind == "purity":
+        return _resolve_purity(eng, prompt_id, rest)
     try:
         first, last, at = _ints(rest)
     except ValueError:
@@ -879,6 +981,50 @@ def resolve_prompt(state: State, prompt_id: str) -> dict:
     if tl < 0 or int(d[0]) != first or int(d[-1]) != last or int(st.tracklet_of[at]) != tl or at == first:
         raise Stale(prompt_id)
     return _change_prompt(eng, tl, at, {"reasons": [], "score": 0.0})
+
+
+def _resolve_purity(eng: Engine, prompt_id: str, rest: str) -> dict:
+    from . import looks
+    st = eng.st
+    try:
+        dets = _ints(rest)
+    except ValueError:
+        raise BadAnswer("prompt") from None
+    with st.lock:
+        if not dets or any(d < 0 or d >= st.n_det for d in dets):
+            raise BadAnswer("prompt")
+        tls = [int(st.tracklet_of[d]) for d in dets]
+        ids = [st.identity_of(t) for t in tls if t >= 0]
+        ids = [i for i in ids if i is not None]
+        if not ids:
+            raise Stale(prompt_id)
+        identity = max(set(ids), key=ids.count)
+        sus = [t for t in tls if t >= 0 and st.identity_of(t) == identity]
+    similar = looks.purity(st, identity).get("similar")
+    with st.lock:
+        p = _purity_prompt(eng, identity, sus, similar)
+    p["id"] = prompt_id
+    return p
+
+
+def open_prompts(state: State, user: str | None, identity: int | None = None) -> dict:
+    """The open prompts (the one source Work serves by leverage): of one person ``{prompts: [...]}``, else
+    ``{by_identity: {identity: count}}`` for the People page's markers."""
+    def people(p):
+        tg = p["targets"]
+        out = {tg.get("identity")}
+        for c in tg.get("candidates") or []:
+            out.add(c["identity"])
+        return {i for i in out if i is not None}
+    opts = prompt_options(state, user)
+    if identity is not None:
+        return {"prompts": [{"id": p["id"], "kind": p["kind"], "sentence": p["sentence"], "identities": sorted(people(p))}
+                            for p in opts if int(identity) in people(p)]}
+    counts: dict = {}
+    for p in opts:
+        for i in people(p):
+            counts[int(i)] = counts.get(int(i), 0) + 1
+    return {"by_identity": {str(k): v for k, v in counts.items()}}
 
 
 def refresh_prompt(state: State, prompt_id: str, people: list | None = None) -> dict:
@@ -1002,6 +1148,133 @@ def _falloff_options(eng: Engine, aside: set) -> list[dict]:
         p["sentence"] = {"code": "prompt.falloff", "values": {"identity": q["reference"]["identity"]}}
         out.append(p)
     return out
+
+
+# --------------------------------------------------------------------------- the machine's suspicions
+# The join decision (de2.grouping.decide) raises a "same person?" compare between exactly two people when it did not
+# join them or separated them although some evidence says they are one: ``looks_different`` (geometry says the same,
+# their appearance differs: the weak bridge between the halves was not kept) or ``moves_and_looks_alike`` (one of
+# several continuations across a gap, and both appearance models agree strongly). One mechanism with the fall-off
+# prompts: an ``asked`` row (shape ``suspect``, state ``raised``, anchors {key, prompt, from, part, reason}, evidence
+# {reason, values, leverage, cause}: ``cause`` = the machine statement that separated them, e.g. the un-link) offered
+# while it is the latest row of its key, the prompt still fits and the two are still apart; answering, skipping or
+# "not sure" ends it like any prompt. The People / Person pages read the same rows (``open_suspicions``).
+SUSPECT_REASONS = ("looks_different", "moves_and_looks_alike")
+
+
+def raise_suspicion(state: State, user: str, parts: list[dict], reason: str, cause: int | None = None,
+                    values: dict | None = None) -> list[str]:
+    """Raise one compare prompt per part ({from, identity}: the two people as they are now) with this reason. A pair
+    already raised (its key's latest row is a raised suspicion) is not raised again. Returns the prompt ids."""
+    if reason not in SUSPECT_REASONS:
+        raise ValueError(reason)
+    eng = Engine.of(state)
+    out = []
+    with state.lock:
+        latest = _latest_rows(eng)
+        for p in parts:
+            ref, part = p.get("from"), p.get("identity")
+            if ref is None or part is None or ref == part or not _exists(state, ref) or not _exists(state, part):
+                continue
+            tls = state.tracklets_of(part)
+            cand = {"kind": "tracklet" if len(tls) == 1 else "identity", "identity": int(part),
+                    "tracklet": tls[0] if len(tls) == 1 else None, "p": 0.5,
+                    "n_clear": state.identity_summary(part)["n_clear"]}
+            q = eng._same(int(ref), [cand])
+            if not q["candidates"]:
+                continue
+            pid = "compare:" + q["id"].partition(":")[2]
+            key = _prompt_key(pid)
+            held = latest.get(key)
+            if held is not None and not (held["shape"] == "suspect" and held["state"] == "withdrawn"):
+                continue  # raised already, or a person answered / skipped / set this pair aside: never asked again
+            # by the machine (the decision reruns on the same evidence)
+            lev = float(q["leverage"] or 0.0)
+            if reason == "moves_and_looks_alike":
+                lev *= config.DECIDE_ALIKE_LEVERAGE  # put ahead of ordinary compares of the same size
+            _new_rows(eng, "suspect", {"key": key, "prompt": pid, "from": int(ref), "part": int(part),
+                                       "reason": reason}, "raised", user,
+                      evidence={"reason": reason, "values": values or {}, "leverage": lev, "cause": cause})
+            out.append(pid)
+    return out
+
+
+def _latest_rows(eng: Engine) -> dict:
+    latest: dict = {}
+    for r in eng._rows():
+        k = (r.get("anchors") or {}).get("key") if isinstance(r.get("anchors"), dict) else None
+        if k is not None and (k not in latest or (r["ts"] or "", r["id"]) >= (latest[k]["ts"] or "", latest[k]["id"])):
+            latest[k] = r
+    return latest
+
+
+def _suspect_options(eng: Engine, aside: set) -> list[dict]:
+    out = []
+    for k, r in _latest_rows(eng).items():
+        if r["shape"] != "suspect" or r["state"] != "raised" or k in aside:
+            continue
+        a = r["anchors"]
+        try:
+            q = eng.resolve("same:" + a["prompt"].partition(":")[2])
+        except (Stale, BadAnswer):
+            continue
+        ids = {q["reference"]["identity"]} | {c["identity"] for c in q["candidates"]}
+        if len(ids) < 2:  # the two are one person again (a person joined them): nothing to ask
+            continue
+        ev = r.get("evidence") or {}
+        q["leverage"] = ev.get("leverage")
+        p = _compare_prompt(q)
+        p["cause"] = ev.get("cause")
+        p["reason"] = ev.get("reason")
+        p["sentence"] = {"code": f"prompt.suspect.{ev.get('reason')}",
+                         "values": {"identity": q["reference"]["identity"], **(ev.get("values") or {})}}
+        out.append(p)
+    return out
+
+
+def _suspicion_of(eng: Engine, prompt_id: str) -> dict | None:
+    """The latest suspect row of this prompt when it is raised, else None."""
+    try:
+        key = _prompt_key(prompt_id)
+    except BadAnswer:
+        return None
+    r = _latest_rows(eng).get(key)
+    return r if r is not None and r["shape"] == "suspect" and r["state"] == "raised" else None
+
+
+def open_suspicions(state: State, identity: int | None = None) -> list[dict]:
+    """The machine's open suspicions, most leverage first - the same rows Work serves (one store): [{prompt, reason,
+    identities: [reference, other], other (the identity that is not `identity`, when given), at_stake (clear
+    detections of the smaller one), leverage, values, cause}]. ``identity``: only those that involve it."""
+    eng = Engine.of(state)
+    out = []
+    with state.lock:
+        for p in _suspect_options(eng, set()):
+            ref = p["targets"]["identity"]
+            others = [c.get("identity") for c in p["targets"]["candidates"]]
+            pair = [ref] + [o for o in others if o is not None and o != ref][:1]
+            if len(pair) < 2 or (identity is not None and int(identity) not in pair):
+                continue
+            at_stake = min(state.identity_summary(i)["n_clear"] for i in pair)
+            out.append({"prompt": p["id"], "reason": p["reason"], "identities": pair,
+                        "other": (pair[1] if pair[0] == identity else pair[0]) if identity is not None else None,
+                        "at_stake": int(at_stake), "leverage": p.get("leverage"),
+                        "values": p["sentence"]["values"], "cause": p.get("cause")})
+    out.sort(key=lambda x: -(x["leverage"] or 0.0))
+    return out
+
+
+def withdraw_suspicions(state: State, cause: int, user: str = "machine") -> int:
+    """The machine statement that raised suspicions was withdrawn (e.g. its un-link undone): their prompts go."""
+    eng = Engine.of(state)
+    n = 0
+    with state.lock:
+        for k, r in _latest_rows(eng).items():
+            if r["shape"] == "suspect" and r["state"] == "raised" and (r.get("evidence") or {}).get("cause") == cause:
+                _new_rows(eng, "suspect", r["anchors"], "withdrawn", user, evidence={**(r.get("evidence") or {}),
+                                                                                    "withdrawn": True})
+                n += 1
+    return n
 
 
 def _new_rows(eng: Engine, shape: str, anchors: dict, state_: str, user, answer=None, evidence=None) -> list[int]:

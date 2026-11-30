@@ -776,3 +776,273 @@ def track_instant(st: State, tracklets, t: int) -> list[dict]:
                 best[cam] = cand
     return [{"camera": c, "t": v[0], "det": v[1], "tracklet": v[2], "starts": v[3], "before": v[4]}
             for c, v in sorted(best.items())]
+
+
+# --------------------------------------------------------------------------- suggested selections (docs/REDESIGN.md 13)
+# One human flag, generalised by the machine as a pre-selection the person confirms inside the tool already open.
+# The suggestion is never stored and never evidence; only what the person confirms is.
+def _identity_sums(st: State, identity: int) -> dict:
+    """tracklet -> (sum of its usable unit vectors, count) over a whole identity (cached until it changes)."""
+    def compute():
+        with st.lock:
+            tls = list(st.tracklets_of(int(identity)))
+        return _tracklet_sums(st, tls)
+    return _cached(st, "identity_sums", identity, compute)
+
+
+_warming: set = set()
+
+
+def warm_person(st: State, identity: int) -> None:
+    """Start computing a person's tracklet appearance sums in the background (the person's view just opened): the
+    first "Not this person" then finds its look-alikes from memory (felix: 2-5 s cold for a big person, ~50 ms warm).
+    Only once the vectors are loaded; one thread per person at a time."""
+    if not vectors_ready(st):
+        return
+    key = (id(st), int(identity))
+    with _lock:
+        if key in _warming:
+            return
+        _warming.add(key)
+
+    def run():
+        try:
+            _identity_sums(st, int(identity))
+        except Exception:  # the person changed meanwhile: the next read computes it
+            pass
+        finally:
+            with _lock:
+                _warming.discard(key)
+    threading.Thread(target=run, name="de2-looks-warm", daemon=True).start()
+
+
+def _row_brief(st: State, t: int) -> dict:
+    s = st.tracklet_summary(int(t))
+    return {"tracklet": int(t), "n": s["n"], "camera": s["camera"], "t0": s["t0"], "t1": s["t1"]}
+
+
+def lookalikes(st: State, tracklet: int, admin: bool = False) -> dict:
+    """The other tracklets of the same person that look like `tracklet` (B, "Not this person" on a tracklet).
+
+    Strict: cos(mean, the tracklet's mean) >= LOOKALIKE_PRE_COS, at least LOOKALIKE_PRE_REL closer to it than to the
+    rest of the person, at least LOOK_MIN_VECTORS vectors. Pre-ticked (``pre``): the most similar strict ones, never
+    more than half the person's vectors (with the tracklet) and at most LOOKALIKE_PRE_MAX tracklets /
+    LOOKALIKE_PRE_MAX_DETS detections; the strict ones beyond (``more``) are listed unticked - ticking them all is the
+    person's deliberate choice. Looser band (``listed``, unticked): cos >= LOOKALIKE_LIST_COS and closer to it than to
+    the rest, at most LOOKALIKE_LIST_MAX. The tracklet without vectors: nothing (``no_vectors``)."""
+    t = int(tracklet)
+    with st.lock:
+        identity = st.identity_of(t)
+    empty = {"tracklet": t, "identity": identity, "pre": [], "more": [], "listed": [], "no_vectors": False,
+             "strict_total": 0, "strict_dets": 0, "caps": {"tracklets": config.LOOKALIKE_PRE_MAX,
+                                                          "dets": config.LOOKALIKE_PRE_MAX_DETS},
+             "half": False, "pending": not vectors_ready(st)}
+    if identity is None:
+        return empty
+    sums = _identity_sums(st, identity)
+    mine = sums.get(t)
+    if mine is None or mine[1] < config.LOOK_MIN_VECTORS:
+        return {**empty, "no_vectors": not empty["pending"]}
+    mw = _unit(mine[0])
+    total = sum((s for s, _ in sums.values()), np.zeros_like(mine[0]))
+    whole = sum(c for _, c in sums.values())
+    strict, band, score = [], [], {}
+    for o, (s, c) in sums.items():
+        if o == t or c < 1:
+            continue
+        mo = _unit(s)
+        rest = _unit(total - mine[0] - s)
+        if mo is None or mw is None:
+            continue
+        cos = float(mo @ mw)
+        rel = cos - (float(mo @ rest) if rest is not None else 0.0)
+        score[o] = (round(cos, 3), round(rel, 3))
+        if cos >= config.LOOKALIKE_PRE_COS and rel >= config.LOOKALIKE_PRE_REL and c >= config.LOOK_MIN_VECTORS:
+            strict.append((cos, o, c))
+        elif cos >= config.LOOKALIKE_LIST_COS and rel >= 0.0:
+            band.append((cos, o, c))
+    strict.sort(reverse=True)
+    band.sort(reverse=True)
+    with st.lock:
+        briefs = {o: _row_brief(st, o) for _, o, _ in strict + band[:config.LOOKALIKE_LIST_MAX]}
+    pre, more = [], []
+    vec_budget = 0.5 * whole - mine[1]
+    n_det = 0
+    half = False
+    for cos, o, c in strict:
+        # best first; one that would pass the detection cap or half the person is left unticked and the next most
+        # similar is tried (a single 7,000-detection look-alike must not leave nothing ticked)
+        b = briefs[o]
+        fits = len(pre) < config.LOOKALIKE_PRE_MAX and n_det + b["n"] <= config.LOOKALIKE_PRE_MAX_DETS
+        if fits and vec_budget - c < 0:
+            half = True
+        if fits and vec_budget - c >= 0:
+            pre.append(b)
+            n_det += b["n"]
+            vec_budget -= c
+        else:
+            more.append(b)
+    out = {**empty, "pre": pre, "more": more, "listed": [briefs[o] for _, o, _ in band[:config.LOOKALIKE_LIST_MAX]],
+           "strict_total": len(strict), "strict_dets": int(sum(briefs[o]["n"] for _, o, _ in strict)), "half": half}
+    if admin:
+        out["details"] = {"score": {str(k): v for k, v in score.items()}}
+    return out
+
+
+def _two_groups(x: np.ndarray, w: np.ndarray, iters: int = 25):
+    """Weighted spherical 2-means on unit rows: (labels, 0 = the larger side; separation 1 - cos(centres); minority
+    share) or None. The measurement of 2026-11-28 (two_means of the study)."""
+    k = len(x)
+    if k < 2:
+        return None
+    sim = x @ x.T
+    i0 = int(np.argmax(w))
+    seeds = [(i0, int(np.argmin(sim[i0])))]
+    rng = np.random.default_rng(0)
+    for _ in range(4):
+        a, b = rng.choice(k, 2, replace=False)
+        seeds.append((int(a), int(b)))
+    best = None
+    for a, b in seeds:
+        c = np.stack([x[a], x[b]])
+        for _ in range(iters):
+            lab = np.argmax(x @ c.T, axis=1)
+            new = []
+            for g in (0, 1):
+                u = _unit((x[lab == g] * w[lab == g, None]).sum(0)) if (lab == g).any() else None
+                new.append(u if u is not None else c[g])
+            new = np.stack(new)
+            if np.allclose(new, c):
+                break
+            c = new
+        lab = np.argmax(x @ c.T, axis=1)
+        if lab.min() == lab.max():
+            continue
+        inertia = float((w * (1 - np.max(x @ c.T, axis=1))).sum())
+        if best is None or inertia < best[0]:
+            best = (inertia, c, lab)
+    if best is None:
+        return None
+    _, c, lab = best
+    if w[lab == 1].sum() > w[lab == 0].sum():
+        lab = 1 - lab
+    share = float(w[lab == 1].sum() / w.sum())
+    return lab, float(1.0 - c[0] @ c[1]), share
+
+
+def purity(st: State, identity: int, admin: bool = False) -> dict:
+    """Does this person look like two? (A, imported recordings' old links) The two-group split of its tracklet mean
+    vectors (each with at least LOOK_MIN_VECTORS); score = separation x min(1, minority share / PURITY_MIN_SHARE); the
+    tracklets of the smaller group are the ``suspects`` when the score >= PURITY_SCORE. ``similar``: the cosine
+    between the two groups' mean appearance (what the "these look different" line says)."""
+    def compute():
+        sums = _identity_sums(st, identity)
+        ok = [(t, s, c) for t, (s, c) in sums.items() if c >= config.LOOK_MIN_VECTORS]
+        blank = {"score": 0.0, "suspects": [], "similar": None, "share": 0.0}
+        if len(ok) < 2:
+            return blank
+        x = np.stack([_unit(s) for _, s, _ in ok]).astype(np.float64)
+        w = np.array([c for _, _, c in ok], np.float64)
+        got = _two_groups(x, w)
+        if got is None:
+            return blank
+        lab, sep, share = got
+        score = sep * min(1.0, share / config.PURITY_MIN_SHARE)
+        sus = sorted(int(t) for (t, _, _), g in zip(ok, lab) if g == 1)
+        return {"score": round(score, 3), "suspects": sus if score >= config.PURITY_SCORE else [],
+                "similar": round(1.0 - sep, 2), "share": round(share, 3)}
+    got = dict(_cached(st, "purity", identity, compute))
+    got["identity"] = int(identity)
+    if not admin:
+        got.pop("score", None)
+    return got
+
+
+def _box_iou(a, b) -> float:
+    x1, y1 = max(a[0], b[0]), max(a[1], b[1])
+    x2, y2 = min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+    ua = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / ua if ua > 0 else 0.0
+
+
+def neighbours(st: State, det: int, verdict: str) -> dict:
+    """C: after a detection verdict on one image, the contiguous run of its tracklet around it whose images look like
+    it - the suggested STRETCH, which the split view opens marked and painted with the verdict:
+    * mixed: the image overlaps another detection (IoU >= NEIGH_MIXED_IOU) and keeps the flagged image's box height
+      (+/- NEIGH_HEIGHT_TOL) - on the owner's hand-marked runs (golden, Person 17) the box height was the signal;
+    * not_object: the same box (IoU with the flagged box >= NEIGH_SAME_BOX_IOU, height +/- tol), the same appearance
+      where both have a vector (cos >= NEIGH_SAME_COS), the same pose where both show enough joints (mean joint
+      distance / box height <= NEIGH_POSE_DIST); never "standing still", never the whole tracklet by default;
+    * unusable: small (< NEIGH_SMALL_SHARE x the tracklet's median height) or few confident joints
+      (<= NEIGH_FEW_JOINTS), like the flagged image, with a box of about its size.
+    The run goes as far as the neighbours keep looking the same; ``preselect`` only up to NEIGH_PRESELECT_MAX images
+    (a longer one is offered, never pre-selected); n == 1: none looks the same (the verdict applies at once)."""
+    from .detstore import DetStore
+    det = int(det)
+    with st.lock:
+        if not 0 <= det < st.n_det or int(st.tracklet_of[det]) < 0:
+            return {"det": det, "tracklet": None, "i": 0, "lo": 0, "hi": 0, "n": 1, "length": 1, "preselect": False,
+                    "whole": False, "marks": [], "reason": None}
+        t = int(st.tracklet_of[det])
+        d = np.asarray(st.dets_of(t), np.int64)
+        identity = st.identity_of(t)
+    j = int(np.flatnonzero(d == det)[0])
+    ds = DetStore.of(st.ws, st)
+    bx, kp = ds.observations(d)
+    bx = np.asarray(bx, np.float64)
+    kp = np.asarray(kp, np.float64)
+    h = bx[:, 3] - bx[:, 1]
+    nj = (kp[:, :, 2] >= config.JOINT_PEAK).sum(1)
+    hs = max(float(h[j]), 1.0)
+    tol = config.NEIGH_HEIGHT_TOL
+    cols = st.det
+    if verdict == "mixed":
+        def ok(k):
+            if abs(h[k] - hs) > tol * hs:
+                return False
+            others = ds.frame_dets(int(cols["cam"][d[k]]), int(cols["frame"][d[k]]))
+            others = others[others != d[k]]
+            if not len(others):
+                return False
+            ob = np.asarray(ds.boxes(others), np.float64)
+            return max(_box_iou(bx[k], b) for b in ob) >= config.NEIGH_MIXED_IOU
+    elif verdict == "not_object":
+        have, x = vectors(st, d)
+        vec = {int(k): x[r] for r, k in enumerate(np.flatnonzero(have))}
+
+        def ok(k):
+            if abs(h[k] - hs) > tol * hs or _box_iou(bx[j], bx[k]) < config.NEIGH_SAME_BOX_IOU:
+                return False
+            if j in vec and k in vec and float(vec[j] @ vec[k]) < config.NEIGH_SAME_COS:
+                return False
+            m = (kp[j, :, 2] >= config.JOINT_PEAK) & (kp[k, :, 2] >= config.JOINT_PEAK)
+            if m.sum() >= 5:
+                a = (kp[j, m, :2] - bx[j, :2]) / hs
+                b = (kp[k, m, :2] - bx[k, :2]) / max(float(h[k]), 1.0)
+                if float(np.mean(np.linalg.norm(a - b, axis=1))) > config.NEIGH_POSE_DIST:
+                    return False
+            return True
+    else:  # unusable
+        med = float(np.median(h)) if len(h) else 0.0
+
+        def ok(k):
+            bad = h[k] < config.NEIGH_SMALL_SHARE * med or nj[k] <= config.NEIGH_FEW_JOINTS
+            return bool(bad) and abs(h[k] - hs) <= 2 * tol * hs
+    lo = j
+    while lo - 1 >= 0 and ok(lo - 1):
+        lo -= 1
+    hi = j
+    while hi + 1 < len(d) and ok(hi + 1):
+        hi += 1
+    n = hi - lo + 1
+    marks = []
+    if n > 1:
+        if lo > 0:
+            marks.append({"det": int(d[lo]), "i": lo, "t": int(cols["t"][d[lo]]), "kind": "start"})
+        if hi + 1 < len(d):
+            marks.append({"det": int(d[hi + 1]), "i": hi + 1, "t": int(cols["t"][d[hi + 1]]), "kind": "after"})
+    return {"det": det, "tracklet": t, "identity": identity, "i": j, "lo": lo, "hi": hi, "n": n, "length": len(d),
+            "first": int(d[lo]), "last": int(d[hi]), "t0": int(cols["t"][d[lo]]), "t1": int(cols["t"][d[hi]]),
+            "preselect": 1 < n <= config.NEIGH_PRESELECT_MAX, "whole": 1 < n == len(d), "marks": marks,
+            "reason": {"code": f"look.neighbours.{verdict}", "values": {"count": n}} if n > 1 else None}

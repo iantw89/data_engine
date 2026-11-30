@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .. import config
+from .decide import SUSPECTED, decide
 from .rules import Candidates
 
 SHIFT = 1 << 31
@@ -142,9 +143,14 @@ class RuleReport:
     seconds: float = 0.0
     state_s: float = 0.0
     examples: list = field(default_factory=list)
+    decisions: dict = field(default_factory=dict)  # 'outcome:reason' -> count (grouping.decide)
+
+    def note(self, d) -> None:
+        k = f"{d.outcome}:{d.reason}" if d.reason else d.outcome
+        self.decisions[k] = self.decisions.get(k, 0) + 1
 
     def as_dict(self) -> dict:
-        return {"proposed": self.proposed, "committed": self.committed, "supporting": self.supporting,
+        return {"decisions": dict(sorted(self.decisions.items())), "proposed": self.proposed, "committed": self.committed, "supporting": self.supporting,
                 "redundant": self.redundant,
                 "refused": dict(sorted(self.refused.items())), "ambiguous": self.ambiguous,
                 "pooled_below": self.pooled_below, "rounds": self.rounds, "seconds": round(self.seconds, 2),
@@ -196,6 +202,7 @@ class Committer:
                 adj.setdefault(x, []).append(i)
                 adj.setdefault(y, []).append(i)
         state_open = {}
+        suspected = {}  # refused by a State check the decision calls a suspicion (looks_different): kept across rounds
         linked = self._linked(cand.rule)
         for r in range(rounds or config.GROUP_MAX_ROUNDS):
             T = self.tables()
@@ -222,6 +229,7 @@ class Committer:
                 c = T.conflict(x, y)
                 if c:
                     done[i] = True
+                    rep.note(decide(cand.rule, against=c))
                     rep.refused[c] = rep.refused.get(c, 0) + 1
                     continue
                 score = float(cand.score[i])
@@ -229,10 +237,12 @@ class Committer:
                     row = T.pooled(x, y)
                     if row is None or row[F_N] < config.GROUP_MIN_SAMPLES or row[F_2] / row[F_N] < config.GROUP_SUPPORT:
                         state_open[i] = "pooled_below"
+                        rep.note(decide(cand.rule, against="pooled_below"))
                         continue
                     score = float(row[F_2] / row[F_N])
                     if rivals and self._rival(T, i, x, y, row, ta, tb, adj, done):
                         state_open[i] = "ambiguous"
+                        rep.note(decide(cand.rule, against="rival"))
                         continue
                 T.merge(x, y)
                 edges.append((int(cand.a[i]), int(cand.b[i]), round(max(score, 1e-6), 6)))
@@ -250,8 +260,13 @@ class Committer:
                 done[i] = True
                 kind = skipped.get((a, b))
                 if kind is not None:
+                    d = decide(cand.rule, against=f"state:{kind}")
+                    rep.note(d)
                     rep.refused[f"state:{kind}"] = rep.refused.get(f"state:{kind}", 0) + 1
+                    if d.outcome == SUSPECTED:  # e.g. they look different: left open for a person, with the reason
+                        suspected[i] = d.reason
                     continue
+                rep.note(decide(cand.rule))
                 rep.committed += 1
                 linked.add((min(int(ta[i]), int(tb[i])), max(int(ta[i]), int(tb[i]))))
                 self.log.append((cand.rule, a, b, s, r, {n: v[i] for n, v in cand.measures.items()}))
@@ -283,6 +298,9 @@ class Committer:
             rep.supporting += sum(1 for a, b, _s in support if (a, b) not in skipped)
         rep.ambiguous += sum(1 for v in state_open.values() if v == "ambiguous")
         rep.pooled_below += sum(1 for v in state_open.values() if v == "pooled_below")
+        for i in [i for i in suspected if gid[int(ta[i])] >= 0 and gid[int(ta[i])] == gid[int(tb[i])]]:
+            suspected.pop(i)  # joined by other links after all: nothing left to suspect between them
+        state_open.update(suspected)
         self.left.setdefault(cand.rule, []).extend(
             (int(cand.a[i]), int(cand.b[i]), float(cand.score[i]), why) for i, why in sorted(state_open.items()))
         rep.seconds += time.perf_counter() - started

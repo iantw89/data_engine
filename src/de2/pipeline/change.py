@@ -148,6 +148,7 @@ def rebase(p: Pipeline, author: str, log=print) -> dict:
     log(f"retimed {len(update.get('ids', []))} detections ({outcome.status}) in {time.time() - started:.1f} s")
     rplan = reconcile.plan(st, None, progress=None)
     record = reconcile.apply(st, rplan, f"generation:{author}")
+    decided = record.get("decide") or {}  # the same join decision ran last inside reconcile.apply
     st.verify()
     # the group stage is now up to date with its inputs (rebased, not regrouped)
     fp = core.fingerprint(p, "group")
@@ -159,6 +160,7 @@ def rebase(p: Pipeline, author: str, log=print) -> dict:
                {"author": author, "pending": pend, "retimed": len(update.get("ids", [])),
                 "reconcile": {"id": record["id"], "accepted": len(record["accepted"]),
                               "effect": {k: (len(v) if isinstance(v, list) else v) for k, v in record["effect"].items()}},
+                "decide": decided,
                 "seconds": round(time.time() - started, 1)})
     return {"retimed": len(update.get("ids", [])), "reconcile": record["id"], "accepted": len(record["accepted"]),
             "seconds": round(time.time() - started, 1)}

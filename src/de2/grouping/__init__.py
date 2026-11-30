@@ -19,6 +19,11 @@ input and nothing of the old engine's solve (docs/REDESIGN.md sections 1, 5-7; o
 
 ``rerun(state, author, context)``: the same proposers (step 3 on) on an existing state, whose human statements stay
 fixed - what ``de2.reconcile`` runs on its copy of a natively grouped workspace.
+
+Every outcome goes through ONE decision (``decide.py``: JOIN / SUSPECTED with a reason / NOTHING). Its appearance part
+(``decide.appearance_pass``) needs the recording's re-id vectors, which exist only after the pipeline's re-id stage: the
+pipeline order is group (simultaneous and geometric evidence) -> reid -> ``decide_again`` (the appearance part on the
+state as it is; cheap; also whenever the vectors change) -> warm. Without vectors the decision is geometry alone.
 """
 from __future__ import annotations
 
@@ -30,6 +35,7 @@ from pathlib import Path
 import numpy as np
 
 from .. import config
+from . import decide
 from .commit import Committer, RuleReport
 from .evidence import alignment_check, clashes, pair_cells, prepare
 from .inputs import Inputs, from_old_workspace, from_pipeline
@@ -273,13 +279,21 @@ def group(inputs: Inputs, workspace, log=print) -> dict:
     result = propose_and_commit(state, g, inputs.forward, inputs.backward, inputs.kp, inputs.boxes, inputs.cams,
                                 log=log)
     timings.update(result["timings"])
+    decision = None
+    if decide.looks_of(state) is not None:  # vectors already there (a regroup keeps cache/appearance)
+        mark = time.perf_counter()
+        decision = decide.appearance_pass(state, author="grouping")
+        decision["prompts"][decide.LOOKS_DIFFERENT] += decide.raise_refused(
+            state, [(a, b, why) for rows in result["ambiguous"].values() for a, b, _s, why in rows], "grouping")
+        timings["decide_s"] = round(time.perf_counter() - mark, 2)
     mark = time.perf_counter()
     state.verify()
     timings["verify_s"] = round(time.perf_counter() - mark, 2)
     timings["total_s"] = round(time.perf_counter() - started, 2)
     report = {"dataset": workspace.dataset, "partition": part["stats"], "rules": result["rules"],
               "evidence": result["evidence"], "clash_pairs": result["clash_pairs"], "alignment": result["alignment"], "result": _summary(state),
-              "left_open": {k: len(v) for k, v in result["ambiguous"].items()}, "timings": timings,
+              "left_open": {k: len(v) for k, v in result["ambiguous"].items()}, "decide": _brief(decision),
+              "timings": timings,
               "settings": settings(), "inputs": inputs.fingerprints}
     out = Path(workspace.root) / "grouping"
     _write_json(out / "grouping.json", report)
@@ -331,6 +345,24 @@ def _autofit_by_det(state) -> tuple[np.ndarray, np.ndarray]:
     return out[0], out[1]
 
 
+def _brief(decision: dict | None) -> dict | None:
+    if decision is None:
+        return {"vectors": False}
+    return {k: v for k, v in decision.items() if k != "splits"}
+
+
+def decide_again(state, author: str = "decide", log=lambda *a: None) -> dict:
+    """The decision's appearance part on the state as it is (the pipeline's ``decide`` stage; after a model is
+    retrained): weak bridges of people whose appearance splits are withdrawn and raised as comparisons, ambiguous
+    continuations that look alike are raised; idempotent. Written to ``grouping/decide.json``."""
+    started = time.perf_counter()
+    report = decide.appearance_pass(state, author=author)
+    report["seconds"] = round(time.perf_counter() - started, 2)
+    log(f"decide: {_brief(report)}")
+    _write_json(Path(state.ws.root) / "grouping" / "decide.json", report)
+    return report
+
+
 def is_grouped(state) -> bool:
     return state.meta_get(META_KEY) is not None
 
@@ -341,8 +373,15 @@ def rerun(state, author: str, context=None, log=lambda *a: None) -> dict:
 
     g = Geometry.of(state)
     forward, backward = _autofit_by_det(state)
-    return propose_and_commit(state, g, forward, backward, g.kp, g.boxes, g.cams, author=author, context=context,
-                              log=log)
+    out = propose_and_commit(state, g, forward, backward, g.kp, g.boxes, g.cams, author=author, context=context,
+                             log=log)
+    # the same decision's appearance part (no prompts: on reconcile's copy they would be lost; the real state raises
+    # them in decide_again)
+    passed = decide.appearance_pass(state, author=author, raise_prompts=False)
+    out["decide"] = _brief(passed)
+    # the halves the pass separated, one detection of each (reconcile raises their comparison on the real state)
+    out["decide_pairs"] = [r["dets"] + [decide.LOOKS_DIFFERENT] for r in passed.get("splits") or [] if r.get("dets")]
+    return out
 
 
 def run(dataset: str, old_dir=None, autofit_dir=None, data_root=None, log=print) -> dict:

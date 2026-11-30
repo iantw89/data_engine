@@ -1169,6 +1169,8 @@ def check(state: State, tracklets_a, tracklets_b) -> dict | None:
 
 def register() -> None:
     State.register_check(check)
+    from .grouping.decide import looks_different  # the join decision's appearance check (after the geometric ones)
+    State.register_check(looks_different)
 
 
 register()

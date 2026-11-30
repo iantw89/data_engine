@@ -346,3 +346,77 @@ screen, whose shown images are known from the old task payload, and which no oth
 contradicts (directly or through a chain) - of a contradicted pair of answers both are dropped. Everything else
 is dropped and counted in the import report. No hints are kept. The old machine grouping is imported as machine
 links as before. Statements made in de2 itself are replayed after a re-import.
+
+## 13. Suggested selections: neighbours, look-alikes, purity hints (built 2026-11-29)
+
+A person flags ONE thing - one image ("two people in one pose", "not a person", "unusable"), one tracklet ("not
+this person") - or the machine points at one part of a person. The machine pre-selects the other things that look
+the same, **inside the tool that is already open** (the split view, the tracklet list, the person view); the person
+confirms or trims. No new interface, no editor that opens another editor. The suggestion is never stored and never
+evidence: only what the person confirms is (a machine join is never feedback). Suggestions never slow selecting or
+flagging: the selection or verdict shows at once and the suggestion arrives after it.
+
+One behaviour, the **suggested selection** (`static/tools/suggest.js`), is shared: the pre-selected set (rows tagged
+"suggested"), the listed set (shown unticked, tagged "similar"), one reason line in plain words, the caps said in
+words, "Untick all", the ordinary preview counting exactly what is selected (with its fall-off notes), and one
+confirm = ONE answer with ONE undo. Nothing happens to what stays unticked. Thresholds are in `config.py`
+(`LOOKALIKE_*`, `NEIGH_*`, `PURITY_*`, `LOOK_MIN_VECTORS`).
+
+### 13.1 Neighbours check, inside the split view (`looks.neighbours`, `GET edit/neighbours`)
+
+* A detection verdict "two people in one pose" / "not a person" / "unusable" on one image first asks whether the
+  neighbouring images of its tracklet look the same (at most 600 ms; late or none = the verdict applies to the one
+  image at once, as before). When they do, the split view opens on that tracklet with the suggested STRETCH marked
+  ("stretch starts", "back to the person") and painted with the verdict; both sides stay the person. The person moves
+  the marks, repaints, or confirms.
+* The stretch is the contiguous run around the flagged image whose images look like it, as far as they keep looking
+  the same (no time window): "two people" = overlaps another detection (IoU >= 0.3) and keeps the flagged box height
+  (+-15 %); "not a person" = the same box (IoU >= 0.6, height +-15 %), the same appearance where both have a vector,
+  the same pose where both show joints - never "standing still", never the whole tracklet by default; "unusable" =
+  small (< 0.5 x the tracklet's median height) or <= 5 confident joints, like the flagged image.
+* A stretch over 300 images is OFFERED on the result line ("Look at the N images like it"), never pre-selected. A
+  stretch that is the whole tracklet with "not a person" pre-chooses the tracklet's own action.
+* Inside the split view the verdict keys paint the part under the pointer and "someone else" is a mark there. A
+  person paint cuts and assigns; a verdict paint does NOT cut: the "after" bars show one lane with a hatched gap.
+* What it records: each verdict-painted part is a RANGE VERDICT (State `verdict_range`: one statement however long,
+  the tracklet not cut; covered ids stored packed); person paints are the existing painted `split`; both in ONE
+  answer, one undo. Measured on the owner's own hand marks (golden @refix, Person 17, tracklet 391): his 16 and 6
+  marks all fall inside the 45- and 14-image suggestions (the box height was the signal that changes).
+
+### 13.2 Look-alikes, pre-ticked rows (`looks.lookalikes`, `GET edit/lookalikes`)
+
+* Trigger: ONE tracklet selected with "Not this person" (directly, from an image flag on a short tracklet, or the
+  part cut off by a split). Its look-alikes in the same person become pre-ticked rows of the same viewer (unfolded,
+  tagged "suggested"); the looser band is listed unticked; the edit bar gains one line with the count, the reason
+  and "Untick all".
+* Strict rule (pre-ticked): cos(tracklet mean, flagged mean) >= 0.75, at least 0.10 closer to it than to the rest of
+  the person, >= 3 vectors (measured on golden's injected mixtures: precision 0.999, recall 0.645). Listed band:
+  cos >= 0.50 and closer to it than to the rest, at most 12.
+* Caps: at most 30 tracklets and 5,000 detections pre-ticked, best first (one too big for the detection cap is
+  skipped and the next most similar tried), never more than half of the person. Beyond: "19 of 435 look-alike
+  tracklets are ticked - the most similar, at most 30 tracklets and 5,000 detections at once"; the rest listed
+  unticked, grouped by camera lane with counts, each lane unfoldable, and an explicit "Tick all 435 (109,268
+  detections)" the person must choose. After the move, if look-alikes remain, the result line offers "Look at the
+  remaining N". No vectors on the flagged tracklet: said plainly, nothing offered.
+* What it records: nothing new - the tracklet-level `belongs` / `not_this` over the whole selection, `seen` per row.
+
+### 13.3 Purity hints and the machine's suspicions: open prompts (`looks.purity`, `questions`)
+
+* Imported recordings' old links: a person whose tracklet mean vectors fall into two groups (weighted 2-means,
+  score = separation x min(1, minority share / 0.05) >= 0.40, people with >= 20 clear detections) gets a prompt
+  `purity:<det>,...`. It opens the PERSON VIEW with the suspect tracklets unfolded and pre-selected and the rest
+  folded, under one sentence ("Some of these tracklets of <name> may be someone else"), with the tracklet tool's
+  actions (1 Not this person -> where do they go), "They are all <name>" (Y), Not sure, Skip. A compare prompt that
+  uses the person waits until the hint is answered or skipped.
+* "They are all <name>" RECORDS a statement (tracklet action `all_this`): one `belong` between the suspect tracklets
+  and the rest of the person (seen = what was on screen of each side); membership does not change (the plan is a
+  noop) but the human same links are stored and undo removes them. Its preview warns when the two sides look unlike.
+* Natively grouped recordings: the join decision raises "same person?" comparisons itself
+  (`questions.raise_suspicion`, reasons `looks_different`, `moves_and_looks_alike`, `rival`). Work renders them as
+  compare prompts with the reason and what is at stake (the smaller side).
+* Where they show - ONE source, the open prompts Work serves by leverage (`GET prompt/open`, which carries each
+  suspicion's reason and stake from `questions.open_suspicions`): Work; the People page (a marker "N open questions"
+  on the lanes involved, opening that prompt in Work, and the order "With open questions first"); the Person page's
+  "What is left for this person".
+* Edit previews show the join decision's `looks_different` check like the geometry warning, with example images of
+  both sides; it never blocks.

@@ -285,6 +285,9 @@ class Plan:
     # state ("add") and stored links no longer supported ("remove"), each {rule, a, b, ta, tb, score}; reviewed as ONE
     # line ("N supporting links added, M removed"), applied with the items (status open | applied)
     supporting: dict = field(default_factory=lambda: {"add": [], "remove": [], "status": "open"})
+    # joins the rerun's decision SUSPECTED instead of making (a State check refused them: they look different):
+    # [[det a, det b, reason]]; apply raises them as "same person?" comparisons (de2.grouping.decide.raise_refused)
+    suspected: list = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -357,6 +360,19 @@ def snapshot(state: State, directory: Path) -> tuple[Workspace, str, list]:
         for p in app.glob("*"):
             if p.is_file():
                 _link_or_copy(p, copy.cache / "appearance" / p.name)
+        # the dense vectors (the join decision's appearance evidence on the copy): linked only - gigabytes are never
+        # copied; without a link the copy decides on geometry and the state's own decide stage adds the rest
+        dense = app / "dense"
+        if dense.is_dir():
+            for p in dense.rglob("*"):
+                if p.is_file():
+                    dst = copy.cache / "appearance" / "dense" / p.relative_to(dense)
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    try:
+                        os.link(p, dst)
+                    except OSError:
+                        shutil.rmtree(copy.cache / "appearance" / "dense", ignore_errors=True)
+                        break
     memo = Path(ws.cache) / "positions"
     if memo.is_dir():
         for p in memo.glob("memo_*.npz"):
@@ -404,7 +420,7 @@ def plan(state: State, scope: dict | None = None, progress=None, workdir: Path |
 
     started = time.perf_counter()
     report = progress or (lambda *a: None)
-    timings, notes = {}, []
+    timings, notes, suspected = {}, [], []
     base = Path(workdir) if workdir else None
     tmp = Path(tempfile.mkdtemp(prefix="de2-reconcile-", dir=str(base) if base else None))
     cs = g2 = None
@@ -490,6 +506,8 @@ def plan(state: State, scope: dict | None = None, progress=None, workdir: Path |
             rerun = grouping.rerun(cs, PLAN_AUTHOR)
             for rule, items in rerun["ambiguous"].items():
                 notes.append(f"grouping:{rule}:left_open:{len(items)}")
+                suspected += [[int(a), int(b), why] for a, b, _s, why in items if why == "looks_different"]
+            suspected += rerun.get("decide_pairs") or []  # bridges the copy's decision did not keep
             timings["grouping_s"] = _s(mark)
         elif g2 is not None:
             alone = [t for t in _alone(cs, in_scope) if _usable_instants(cs, t) >= config.ATTACH_MIN_INSTANTS]
@@ -535,7 +553,7 @@ def plan(state: State, scope: dict | None = None, progress=None, workdir: Path |
                   "machine_edges_before": sum(len(v) for v in before_edges.values()),
                   "machine_edges_after": sum(len(v) for v in after_edges.values())}
         return Plan(state.ws.dataset, scope, fp, _now(), items, effect, counts, timings, notes, uuid.uuid4().hex[:12],
-                    supporting)
+                    supporting, suspected)
     finally:
         if g2 is not None:
             g2.close()
@@ -911,10 +929,34 @@ def apply(state: State, plan_: Plan, author: str, accept=None, ident: str | None
                   "apply_s": _s(started), "undone": None}
         path = _record_path(state.ws, h.id)
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(record, indent=1), encoding="utf-8")
-        os.replace(tmp, path)
-        return record
+        _write_record(path, record)
+    # LAST, once the hold is released (the decision triangulates in worker threads that need the State's lock): the
+    # join decision's appearance part on the state itself (de2.grouping.decide). The removals above never split an
+    # identity, so a bridge the decision does not keep is withdrawn here and its comparison raised; its un-links are
+    # listed in this reconcile's record (its undo takes them back). A no-op when nothing changed.
+    from . import grouping
+    from .grouping.decide import raise_refused
+    decided = grouping.decide_again(state, author=tag)
+    # the joins the rerun suspected instead of making (they look different): a comparison each, with the reason
+    decided["prompts"] = dict(decided.get("prompts") or {})
+    raised = raise_refused(state, plan_.suspected or [], tag)
+    decided["prompts"]["looks_different"] = decided["prompts"].get("looks_different", 0) + raised
+    for row in decided.get("splits") or []:
+        if row.get("evidence") is not None:
+            record["written"].append({"evidence": row["evidence"], "op": "decide_unlink",
+                                      "edges": len(row.get("edges", [])), "status": "applied"})
+    record["decide"] = {k: v for k, v in decided.items() if k != "splits"}
+    if decided.get("bridges_withdrawn"):
+        after_ident, _ = _partition(state)
+        record["effect"] = _effect(state, before_ident, after_ident, weight, lambda t: True)
+    _write_record(path, record)
+    return record
+
+
+def _write_record(path: Path, record: dict) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(record, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def _supporting_adds(state: State, sup: dict, tag: str, ctx: dict) -> list:

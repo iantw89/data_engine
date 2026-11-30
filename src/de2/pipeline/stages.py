@@ -436,10 +436,55 @@ def run_reid(p: Pipeline) -> Result:
                   evidence={"queue": lines, "done": {n: bool(v) for n, v in done.items()}})
 
 
-# --------------------------------------------------------------------------- i. warm
-def fingerprint_warm(p: Pipeline) -> dict:
+# --------------------------------------------------------------------------- i. decide
+def fingerprint_decide(p: Pipeline) -> dict:
+    """The re-id stage's output (its vectors; None while they do not exist or with --no-reid) and the decision's code
+    and settings: new or retrained vectors make the decision run again."""
+    from .. import grouping
     reid = None if p.options().get("no_reid") else (p.manifest("reid") or {}).get("output_digest")
-    return {"reid": reid, "code": file_sha256(SRC / "de2" / "questions.py")}
+    return {"reid": reid, "code": file_sha256(SRC / "de2" / "grouping" / "decide.py"),
+            "settings": digest({k: v for k, v in vars(config).items() if k.startswith("DECIDE_")}),
+            "grouping": digest(grouping.settings())}
+
+
+def release(p: Pipeline, stage: str) -> None:
+    """Ask a de2 server that has the recording open to let go before this process writes its State (``core.REBUILD``;
+    the server closes the recording within PIPELINE_RELEASE_CHECK_S, writes ``core.RELEASED`` and answers
+    ``recording.preparing`` until warm marks it READY again). Waits a few of the server's checks; with no server running
+    nobody answers and the stage goes on."""
+    if p.rebuild_path.is_file():
+        return  # already released for an earlier stage of this run
+    asked = now()
+    write_json(p.rebuild_path, {"since": asked, "pid": os.getpid(), "stage": stage})
+    deadline = time.time() + 3 * float(config.PIPELINE_RELEASE_CHECK_S)
+    while time.time() < deadline:
+        if (read_json(p.released_path) or {}).get("at", "") >= asked:
+            return
+        time.sleep(0.25)
+
+
+def run_decide(p: Pipeline) -> Result:
+    """``grouping.decide_again``: the join decision's appearance part on the state as it is (weak bridges of people
+    whose appearance splits withdrawn and raised as comparisons; ambiguous continuations that look alike raised). Cheap
+    (no regroup); idempotent; with no vectors it says the decision was geometry alone."""
+    from .. import grouping
+    from ..state import State
+    release(p, "decide")
+    st = State.open(p.ws)
+    report = grouping.decide_again(st, author="decide", log=lambda m: p.log("decide", m))
+    brief = {k: v for k, v in report.items() if k != "splits"}
+    st.verify()
+    if not report.get("vectors"):
+        return Result(outputs={"decided": "geometry", "version": st.version()}, metrics=brief,
+                      message="no appearance vectors yet: the decision is geometry alone")
+    return Result(outputs={"decided": "appearance", "version": st.version()}, metrics=brief,
+                  message=f"{report['bridges_withdrawn']} bridge(s) not kept, "
+                          f"{sum(report['prompts'].values())} comparison(s) raised")
+
+
+# --------------------------------------------------------------------------- j. warm
+def fingerprint_warm(p: Pipeline) -> dict:
+    return {"code": file_sha256(SRC / "de2" / "questions.py")}
 
 
 def run_warm(p: Pipeline) -> Result:

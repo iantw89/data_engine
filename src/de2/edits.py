@@ -61,7 +61,9 @@ offer_split: null | {tracklet, camera, between: [det, det], t: [t, t]}, gives_wa
 ``{kind: 'chain', tracklets: [{tracklet, camera, t0, t1, dets: [{det, camera, t}]}], links: [{from, to, evidence,
 relation, author, ts, said, new, machine, may_give_way}], gives_way: [ids]}`` (link i joins tracklets[i] and
 tracklets[(i+1) % n]; the last one is the closing ``different``),
-``{kind: 'geometry', check, sentence, t, camera, dets: [{det, camera, t}], gives_way}``,
+``{kind: 'geometry', check, sentence, t, camera, dets: [{det, camera, t}], gives_way}``, ``{kind: 'looks_different',
+check, sentence, similar, seen_a: [{det, camera, t}], seen_b, gives_way}`` (the grouping's appearance check on a join:
+a warning that ``accept`` passes like the geometry ones),
 ``{kind: 'other_author', evidence, author}``, ``{kind: 'flipped', times}``.
 
 Commit (``commit(state, request, user, admin=False, lang='en')``) returns as soon as the State commit is done:
@@ -160,6 +162,7 @@ CATALOGUE = {
         _a("tracklet", "split_track", None, needs=("at_t", "identity"), hint=True, via="split"),
         _a("tracklet", "one_person", "5", via="split"),
         _a("tracklet", "not_sure", "4", records="asked"),
+        _a("tracklet", "all_this", None, needs=("identity", "rest"), via="purity"),
     ],
     "identity": [
         _a("identity", "same_as", "J", needs=("other",), multi=False),
@@ -170,7 +173,7 @@ CATALOGUE = {
 }
 
 # the State edit actions each catalogue action may produce (the only server implementation of each action)
-STATE_ACTIONS = {**{("detection", v): ("verdict",) for v in VERDICT_ACTIONS},
+STATE_ACTIONS = {**{("detection", v): ("verdict", "verdict_range") for v in VERDICT_ACTIONS},
                  ("detection", "someone_else"): (),
                  ("tracklet", "not_this"): ("not_belong",),
                  ("tracklet", "belongs"): ("not_belong", "belong"),
@@ -179,6 +182,7 @@ STATE_ACTIONS = {**{("detection", v): ("verdict",) for v in VERDICT_ACTIONS},
                  ("tracklet", "split_track"): ("cut", "belong", "not_belong"),
                  ("tracklet", "one_person"): ("one_object",),
                  ("tracklet", "not_sure"): (),
+                 ("tracklet", "all_this"): ("belong",),
                  ("identity", "same_as"): ("belong",),
                  ("identity", "apart"): ("not_belong",),
                  ("identity", "rename"): ("rename",),
@@ -273,11 +277,20 @@ def _parse_one(body: dict) -> dict:
     if label is not None:
         label = " ".join(label.split())[:LABEL_MAX] or None
     parts, paints = _parse_parts(body)
+    rng = body.get("range")
+    if rng is not None:  # a range verdict: every detection of a stretch of one tracklet (docs/REDESIGN.md 13)
+        if level != "detection" or not isinstance(rng, dict):
+            raise EditError("edit.bad_request", field="range")
+        rng = {"tracklet": _opt_int(rng.get("tracklet"), "range"), "lo": _opt_int(rng.get("lo"), "range"),
+               "hi": _opt_int(rng.get("hi"), "range")}
+        if None in rng.values() or rng["lo"] < 0 or rng["hi"] < rng["lo"]:
+            raise EditError("edit.bad_request", field="range")
     return {"level": level, "action": action, "entry": entry, "targets": targets, "per": per, "seen": flat,
             "identity": _opt_int(body.get("identity"), "identity"),
             "rest": _ints(body.get("rest"), "rest", config.EDIT_MAX_DETS), "other": other,
             "at": _ints(body.get("at"), "at", config.EDIT_MAX_DETS), "label": label,
-            "at_t": _opt_int(body.get("at_t"), "at_t"), "parts": parts, "paints": paints, "flagged": flagged}
+            "at_t": _opt_int(body.get("at_t"), "at_t"), "parts": parts, "paints": paints, "flagged": flagged,
+            "range": rng}
 
 
 PAINT_KINDS = ("stays", "person", "new", "unknown", "not_object", "mixed", "unusable")
@@ -379,6 +392,20 @@ def _seen_by_tracklet(st, r) -> dict:
 
 
 def _verdict(st, r) -> list:
+    """A detection verdict on the targets - or, with ``range``, on every detection of a stretch of one tracklet (by its
+    positions lo..hi; the targets name its first detection as the page saw it): ONE statement however long."""
+    rng = r.get("range")
+    if rng:
+        t = rng["tracklet"]
+        if not st.has_tracklet(t):
+            raise Stale(tracklet=t)
+        d = st.dets_of(t)
+        if rng["hi"] >= len(d) or (r["targets"] and int(d[rng["lo"]]) != r["targets"][0]):
+            raise Stale(tracklet=t)
+        r["targets"] = [int(x) for x in d[rng["lo"]:rng["hi"] + 1]]
+        # the State's range verdict: one statement over the stretch, stored packed; the tracklet is not cut
+        return [{"action": "verdict_range", "tracklet": int(t), "first": r["targets"][0], "last": r["targets"][-1],
+                 "verdict": r["action"], "seen": [r["targets"][0], r["targets"][-1]]}]
     return [{"action": "verdict", "dets": list(r["targets"]), "verdict": r["action"]}]
 
 
@@ -421,6 +448,16 @@ def _belongs(st, r) -> list:
         acts.append({"action": "not_belong", "a": _side(r), "b": _rest(r)})
     acts.append({"action": "belong", "a": _side(r), "b": side_b})
     return acts
+
+
+def _all_this(st, r) -> list:
+    """"They are all <name>" (a purity hint, docs/REDESIGN.md 13): the tracklets ARE the person they are in - one
+    membership statement between them and the rest of the person (seen: what was on the screen of each side)."""
+    if r["identity"] is None:
+        raise EditError("edit.needs_identity")
+    if not r["rest"]:
+        raise EditError("edit.nothing_left", identity=r["identity"])
+    return [{"action": "belong", "a": _side(r), "b": _rest(r)}]
 
 
 def _not_person(st, r) -> list:
@@ -611,6 +648,7 @@ HANDLERS = {**{("detection", v): _verdict for v in VERDICT_ACTIONS},
             ("tracklet", "not_person"): _not_person, ("tracklet", "split"): _split,
             ("tracklet", "split_track"): _split_track,
             ("tracklet", "one_person"): _one_person, ("tracklet", "not_sure"): _unsure,
+            ("tracklet", "all_this"): _all_this,
             ("identity", "same_as"): _same_as, ("identity", "apart"): _apart, ("identity", "rename"): _rename,
             ("identity", "not_sure"): _unsure}
 
@@ -713,7 +751,8 @@ def describe_statement(row: dict) -> dict:
         if p.get("tracklets"):
             return {"code": "edit.said.not_person", "values": {"count": len(p["tracklets"])}}
         v = p.get("verdict") if p.get("verdict") in VERDICTS else "other"
-        return {"code": f"edit.said.verdict.{v}", "values": {"count": len(p.get("dets") or [])}}
+        n = (p.get("range") or {}).get("n") if p.get("range") else len(p.get("dets") or [])
+        return {"code": f"edit.said.verdict.{v}", "values": {"count": int(n or 0)}}
     if kind == "reject":
         v = p.get("reason") if p.get("reason") in VERDICTS else "other"
         return {"code": f"edit.said.verdict.{v}", "values": {"count": len(p.get("dets") or [])}}
@@ -764,6 +803,8 @@ def _sentence(st, reqs, plan, done: bool, moved: dict | None = None) -> tuple[di
                 v = {**v, "identity": r["identity"], "target": r["other"]["identity"]}
         elif a == "not_person":
             code = f"{stem}not_person"
+        elif a == "all_this":
+            code, v = f"{stem}all_this", {"count": n, "identity": r["identity"]}
         elif a == "split" and r["parts"]:
             code, v = f"{stem}split_painted", {"parts": len(r["parts"]), "dets": dets}
         elif a == "split":
@@ -854,6 +895,11 @@ def _against(st, item, user, plan) -> dict | None:
         detail = item.get("detail") or {}
         ex = detail.get("example") or {}
         a, b = list(ex.get("a") or []), list(ex.get("b") or [])
+        if item.get("check") == "looks_different":  # the join decision's appearance check: a warning, never a blocker
+            return {"kind": "looks_different", "check": "looks_different",
+                    "sentence": {"code": "edit.geometry.looks_different", "values": {"similar": detail.get("similarity")}},
+                    "similar": detail.get("similarity"), "seen_a": dets_info(st, a[:3]), "seen_b": dets_info(st, b[:3]),
+                    "gives_way": bool(item.get("gives_way"))}
         pair, camera = [], detail.get("camera")
         cam = st.det["cam"]
         for x in a:  # an instant and a camera where both are visible
@@ -1014,7 +1060,8 @@ def present(st, plan: dict | None, reqs: list[dict], user: str, admin: bool = Fa
         against.append({"kind": "flipped", "times": int(plan["flipped"])})
     notes = []
     statuses = [a.get("status") for a in plan.get("actions") or []]
-    if statuses and all(s == "noop" for s in statuses):
+    # "They are all <name>" changes no membership by design (noop) but IS recorded: no "nothing changes" note
+    if statuses and all(s == "noop" for s in statuses) and not all(r["action"] == "all_this" for r in reqs):
         notes.append({"code": "edit.note.no_change", "values": {}})
     if unsure:
         notes.append({"code": "edit.note.not_sure", "values": {"count": len(unsure)}})
@@ -1208,7 +1255,19 @@ def _falloff_notes(parts, done: bool) -> list[dict]:
     notes = []
     stem = "edit.note.falloff" if done else "edit.note.falloff_would"
     by: dict = {}
+    large: dict = {}
     for p in parts:
+        if p["large"]:
+            large.setdefault(p["from"], []).append(p)
+    many = {i for i, ps in large.items() if len(ps) > 3}  # a person breaking into many large parts: ONE note
+    for i in sorted(many, key=str):
+        ps = large[i]
+        notes.append({"code": f"{stem}_many", "values": {"identity": i, "parts": len(ps) + 1,
+                                                          "dets": sum(p["dets"] for p in ps),
+                                                          "biggest": max(p["dets"] for p in ps)}})
+    for p in parts:
+        if p["large"] and p["from"] in many:
+            continue
         if p["large"]:
             notes.append({"code": f"{stem}_split", "values": {"identity": p["from"], "dets": p["dets"]}})
         else:
@@ -1622,6 +1681,10 @@ class FollowUps:
                     o = st.add_machine_edges("attach", [e for _, e in edges], author="machine",
                                              context={"after": int(answer)}, no_bridge=True, follows=int(answer))
                     bad = {(int(a), int(b)) for a, b, _s, _k in o.changes.get("skipped") or []}
+                    # the join decision (grouping builder): an attach refused because the two look different is a
+                    # suspicion, raised as a "same person?" comparison with its reason
+                    from .grouping.decide import raise_refused
+                    raise_refused(st, [(a, b, k) for a, b, _s, k in o.changes.get("skipped") or []], "machine")
                     for item, (a, b, _s) in edges:
                         auto = (a, b) not in bad and o.status in ("applied", "noop")
                         with self._lock:

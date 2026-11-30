@@ -73,7 +73,7 @@ def random_edit(st, rng):
     acts = []
     for _ in range(1 if rng.random() < 0.7 else 2):
         kind = str(rng.choice(["belong", "belong", "not_belong", "not_belong", "cut", "verdict", "tracklet",
-                               "one_object", "rename"]))
+                               "one_object", "rename", "range", "range"]))
         if kind in ("belong", "not_belong"):
             acts.append({"action": kind, "a": side(int(rng.integers(1, 3))), "b": side(int(rng.integers(1, 3)))})
         elif kind == "cut":
@@ -87,6 +87,14 @@ def random_edit(st, rng):
             d = st.dets_of(int(rng.choice(tls)))
             acts.append({"action": "verdict", "dets": d[: max(1, len(d) // 2)].tolist(),
                          "verdict": str(rng.choice(["not_object", "mixed", "bad_pose", "unusable", "fine", "fine"]))})
+        elif kind == "range":
+            t = int(rng.choice(tls))
+            d = st.dets_of(t)
+            i, j = sorted(int(x) for x in rng.integers(0, len(d), 2))
+            exc = [int(d[k]) for k in range(i, j + 1) if rng.random() < 0.1][:3]
+            acts.append({"action": "verdict_range", "tracklet": t, "first": int(d[i]), "last": int(d[j]),
+                         "except": exc, "seen": [int(d[i]), int(d[j])],
+                         "verdict": str(rng.choice(["not_object", "mixed", "unusable", "fine"]))})
         elif kind == "tracklet":
             t = int(rng.choice(tls))
             acts.append({"action": "tracklet_not_object", "tracklets": [t], "seen": seen_of(t)})
@@ -140,7 +148,7 @@ def test_random_edits_and_undos(tmp_path, seed):
         h = state_hash(st)
         try:
             a = st.commit(edit, "u" if rng.random() < 0.7 else "v", accept=True, give_way=give)
-        except NeedsChoice:
+        except (NeedsChoice, EditError):  # a give_way that unblocks can reach a later action that is invalid
             assert state_hash(st) == h
             continue
         stats["commit"] += 1

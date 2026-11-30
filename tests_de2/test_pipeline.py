@@ -72,7 +72,7 @@ def test_all_stages_run_once_and_write_manifests(tmp_path, fakes):
     run(tmp_path)
     assert fakes.calls == []  # everything is done: nothing reruns
     st = core.status(p)
-    assert [r["state"] for r in st["stages"]] == ["done"] * 7 + ["skipped", "done"]
+    assert [r["state"] for r in st["stages"]] == ["done"] * 7 + ["skipped", "done", "done"]
 
 
 def test_changed_setting_reruns_the_stage_and_only_what_its_output_changes(tmp_path, fakes):
@@ -84,11 +84,12 @@ def test_changed_setting_reruns_the_stage_and_only_what_its_output_changes(tmp_p
     fakes.calls.clear()
     fakes.settings["tracklets"] = "v3"
     fakes.output["tracklets"] = "out2"  # new output: autofit and group are stale
-    fakes.output["group"] = "out2"      # group's new output: warm too
+    fakes.output["group"] = "out2"      # group's new output: decide and warm too
+    fakes.output["decide"] = "out2"
     p = Pipeline("rec_20250101000000_20250101010000", tmp_path)
     assert core.state_of(p, "tracklets")["state"] == "stale"
     run(tmp_path)
-    assert fakes.calls == ["tracklets", "autofit", "group", "warm"]
+    assert fakes.calls == ["tracklets", "autofit", "group", "decide", "warm"]
 
 
 def test_a_killed_stage_leaves_no_manifest_and_a_rerun_completes_it(tmp_path, fakes):
@@ -101,14 +102,14 @@ def test_a_killed_stage_leaves_no_manifest_and_a_rerun_completes_it(tmp_path, fa
     assert not p.ready_path.exists()  # warm never ran: nobody sees the recording
     fakes.calls.clear()
     out = run(tmp_path)
-    assert out["stopped"] is None and fakes.calls == ["group", "warm"]
+    assert out["stopped"] is None and fakes.calls == ["group", "decide", "warm"]
 
 
 def test_from_reruns_that_stage_and_everything_after(tmp_path, fakes):
     run(tmp_path, no_reid=True)
     fakes.calls.clear()
     run(tmp_path, from_="autofit")
-    assert fakes.calls == ["autofit", "group", "warm"]
+    assert fakes.calls == ["autofit", "group", "decide", "warm"]
 
 
 def test_until_stops_after_that_stage(tmp_path, fakes):
@@ -127,7 +128,7 @@ def test_needs_admin_stops_what_depends_on_it_and_runs_the_rest(tmp_path, fakes)
     fakes.result["calibration"] = "done"
     fakes.calls.clear()
     out = run(tmp_path)
-    assert out["stopped"] is None and fakes.calls == ["calibration", "align", "autofit", "group", "warm"]
+    assert out["stopped"] is None and fakes.calls == ["calibration", "align", "autofit", "group", "decide", "warm"]
 
 
 def test_optional_reid_waiting_for_its_gpu_job_does_not_block_warm(tmp_path, fakes):
@@ -185,3 +186,19 @@ def test_is_ready_and_dataset_listing(tmp_path, fakes):
     assert workspace.datasets(tmp_path) == [] and workspace.preparing(tmp_path) == [p.dataset]
     core.write_json(p.ready_path, {"ready": core.now()})
     assert workspace.datasets(tmp_path) == [p.dataset] and workspace.preparing(tmp_path) == []
+
+
+def test_decide_runs_after_reid_and_again_when_new_vectors_arrive(tmp_path, fakes):
+    """Order: group -> reid (optional, GPU) -> decide -> warm. Without vectors (reid waiting) decide runs on geometry
+    alone and the recording becomes READY; when the vectors arrive (reid's output) decide runs again, then warm."""
+    fakes.result["reid"] = "waiting_gpu"
+    out = run(tmp_path)
+    assert out["ready"] and fakes.calls.index("reid") < fakes.calls.index("decide") < fakes.calls.index("warm")
+    assert [s.name for s in core.STAGES][-3:] == ["reid", "decide", "warm"]
+    fakes.calls.clear()
+    fakes.result["reid"] = "done"
+    # decide's real fingerprint names reid's output: model the vectors' arrival by its setting changing with it
+    fakes.settings["decide"] = "vectors"
+    fakes.output["decide"] = "out2"
+    out = run(tmp_path)
+    assert fakes.calls == ["reid", "decide", "warm"] and out["ready"]

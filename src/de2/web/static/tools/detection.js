@@ -10,7 +10,13 @@
 //   the page shows exactly that state;
 // * "Someone else" (O) is not a verdict: it opens the tracklet tool on the image's tracklet wherever the image is
 //   (someone.js, one mechanism for every page).
-import { commit, ctx, get, h, onChanged, t, typing } from './kit.js';
+// * the neighbours check (docs/REDESIGN.md 13): "Two people in one pose", "Not a person" and "Unusable" first ask
+//   whether the neighbouring images of the tracklet look the same (GET edit/neighbours, at most NEIGH_WAIT_MS); when
+//   they do, the split view opens on the tracklet with that stretch marked and painted (one answer when confirmed);
+//   when none does, or the answer is late, the verdict applies to the one image at once. A stretch longer than the
+//   pre-selection cap is offered on the result line, never pre-selected.
+// * inside a split view a verdict key paints the part the image lies in, and "Someone else" is a mark there.
+import { commit, ctx, get, h, onChanged, results, t, timings, typing } from './kit.js';
 import { hideMenu, menu } from '../popup.js';
 
 const ORDER = ['fine', 'not_object', 'mixed', 'bad_pose', 'unusable'];
@@ -89,13 +95,38 @@ export function imageCell(det, size = 'thumb', opts = {}) {
 
 // ------------------------------------------------------------------ applying a verdict
 const TAKES_OUT = new Set(['not_object', 'mixed', 'unusable']); // verdicts that put the image outside every person
+const NEIGH_WAIT_MS = 600;
 export async function setVerdict(det, verdict, cell = null) {
+  // inside a split view: the verdict paints the part, "someone else" is a mark (no other editor opens)
+  const panel = cell && cell.closest ? cell.closest('.strip-panel') : null;
+  if (panel && panel._paintAt && panel._paintAt(Number(det), verdict)) return null;
   if (verdict === 'someone_else') { const m = await import('./someone.js'); return m.someoneElse(Number(det), cell); }
   const current = verdicts.get(Number(det)) ?? null;
   if ((current ?? 'fine') === verdict) return null; // nothing to change (the x on no badge, Fine on a fine image)
-  const reply = await commit({ level: 'detection', action: verdict, targets: [Number(det)] });
+  let nb = null;
+  if (TAKES_OUT.has(verdict) && !(cell && cell.closest && cell.closest('dialog'))) {
+    const started = performance.now();
+    nb = await Promise.race([get(`/edit/neighbours?det=${det}&verdict=${verdict}`, { quiet: true }).catch(() => null),
+      new Promise((resolve) => setTimeout(() => resolve(null), NEIGH_WAIT_MS))]);
+    timings.push({ what: 'neighbours', ms: Math.round(performance.now() - started) });
+    if (nb && nb.n > 1 && nb.preselect) {
+      const m = await import('./someone.js');
+      if (await m.openStretch(Number(det), verdict, nb, cell)) return null;
+    }
+  }
+  const reply = await commit({ level: 'detection', action: verdict, targets: [Number(det)] }, { quietResult: Boolean(nb && nb.n > 1) });
+  if (reply && nb && nb.n > 1 && !nb.preselect) offerStretch(reply, det, verdict, nb, cell);
+  else if (reply && nb && nb.n > 1) results.show(reply);
   if (reply && TAKES_OUT.has(verdict)) (await import('./someone.js')).noteFlag(Number(det));
   return reply;
+}
+// a stretch longer than the pre-selection cap: the one image is marked; the result line offers the whole stretch
+function offerStretch(reply, det, verdict, nb, cell) {
+  const take = h('button', { type: 'button', class: 'button small', onclick: async () => {
+    const m = await import('./someone.js');
+    await m.openStretch(Number(det), verdict, { ...nb, preselect: true }, cell);
+  } }, t('tools.sp.offer_stretch', { count: nb.n }));
+  results.show(reply, h('span', { class: 'rb-extra' }, h('span', { class: 'rb-note' }, ` ${t('tools.sp.offer_why', { count: nb.n })} `), take));
 }
 
 let open = null;

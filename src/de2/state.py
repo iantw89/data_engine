@@ -82,8 +82,23 @@ now lie in different parts are ``Stale``.
 * ``{'action': 'verdict', 'dets': [d..], 'verdict': 'not_object'|'mixed'|'bad_pose'|'unusable'|'fine'}``: the latest
   verdict on a detection wins (``fine`` = none); an earlier verdict (or old ``reject``) whose every detection now has
   a later verdict becomes ``superseded``. ``unusable`` (flag 16) is out of identities like not_object / mixed.
+* ``{'action': 'verdict_range', 'tracklet': t, 'first': d, 'last': d, 'verdict': ..., 'seen': [d..] (default
+  [first, last]), 'except': [d..] (default [])}``: ONE statement for a stretch of any length: every detection of the
+  tracklet from ``first`` to ``last`` in time (inclusive), except those listed, gets the verdict; the tracklet is NOT
+  cut. The covered ids are resolved at commit and stored packed (``payload['dets_z']``, ``statement_dets(payload)``
+  reads them; ``payload['range']`` = {tracklet, first, last, except, n, min, max, t0, t1} for audit), so later cuts
+  never change what it covers (a redo, too, covers what the answer covered). Latest verdict wins per detection, as for
+  ``verdict``: a later verdict on some of its detections overrides it there only; it is ``superseded`` once later
+  verdicts cover all of it. ``first`` / ``last`` / ``seen`` / ``except`` outside the tracklet: ``Stale``; nothing
+  left: ``edit.empty_range``. Inside an edit ``tracklet`` may name the tracklet as it was when the edit began: the
+  range then spans every part an earlier cut of the same edit made (a painted split: cuts + ranges + memberships).
 * ``{'action': 'tracklet_not_object', 'tracklets': [t..], 'seen': [d..]}``: verdict not_object on every detection of
-  the tracklets (stored as a ``verdict`` row with ``tracklets`` and ``seen``).
+  the tracklets (stored as a ``verdict`` row with ``tracklets``, ``seen`` and the ``dets`` list; kept as it is; a
+  stretch that happens to be a whole tracklet may equally be sent as ``verdict_range`` with its ends).
+* "They are all <name>" (a purity hint answered yes) = ``belong`` with side a = the shown tracklets, side b = the rest
+  of the identity they are already in (both with that ``identity``): status ``noop`` (no identity changes), but the
+  human ``same`` edges (a star over the seen detections) are stored and hold against machine rules; undo removes
+  them.
 * ``{'action': 'cut', 'tracklet': t, 'at': [d..], 'seen': [d..] (default: at)}``: the tracklet changes person at each
   detection of ``at`` (from that detection's frame on a new tracklet, the earlier part keeps the id); adjacent parts
   are kept apart (a human ``different``). A point at the tracklet's first detection is dropped
@@ -172,7 +187,8 @@ answer's follow-up are switched off on a re-joined part and stay off after a red
 
 Small reads: ``version()`` (max evidence id), ``next_tracklet_id()`` (the second part of a cut gets it, further parts
 the next ones), ``has_tracklet(t)``, ``has_identity(i)``, ``one_object_marks() -> {evidence: [seen]}``,
-``verdicts_in_force() -> {evidence: {dets, bit, latest_wins}}``, ``edge(id)``, ``edges_of_tracklet(t, active=True,
+``verdicts_in_force() -> {evidence: {dets, bit, latest_wins}}``, ``verdicts_of(dets) -> {det: {flags, evidence}}``
+(the badges of a page's visible detections: the latest verdict in force on each, or None), ``edge(id)``, ``edges_of_tracklet(t, active=True,
 kind=None)`` (each with ``other``), ``statements(sources=HUMAN_SOURCES, statuses=('applied','noop'),
 exclude_kinds=('undo',), limit=None)`` newest first, ``followups(answer, live=True)``.
 Asked, per answer (12.4): ``asked_add(shape, anchors, state, by, answer=None, evidence=None, ts=None) -> id`` (append
@@ -207,11 +223,13 @@ Notes on interpretation
 """
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
 import sqlite3
 import threading
+import zlib
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -229,7 +247,8 @@ NOT_OBJECT, MIXED, BAD_POSE, RETIRED, UNUSABLE = 1, 2, 4, 8, 16
 OUT = NOT_OBJECT | MIXED | RETIRED | UNUSABLE  # THE mask of flags that put a detection outside every identity
 REASONS = {"not_object": NOT_OBJECT, "mixed": MIXED, "bad_pose": BAD_POSE, "unusable": UNUSABLE}
 VERDICTS = {**REASONS, "fine": 0}  # detection verdicts of an edit; the latest one on a detection wins
-EDIT_ACTIONS = ("verdict", "tracklet_not_object", "cut", "one_object", "belong", "not_belong", "rename")
+EDIT_ACTIONS = ("verdict", "verdict_range", "tracklet_not_object", "cut", "one_object", "belong", "not_belong",
+                "rename")
 EDIT_KINDS = ("verdict", "tracklet_cut", "one_object", "member", "label", "undo")  # evidence kinds of edits
 HUMAN_SOURCES = ("human", "import:human")
 DET_COLUMNS = {"cam": np.int16, "frame": np.int32, "idx": np.int32, "t": np.int32, "gen": np.int16,
@@ -478,6 +497,26 @@ class Answer:
     detached: list              # groups that left together: [{identity, tracklets, from}]
     superseded: list            # evidence ids that gave way (undo: [])
     plan: dict                  # the plan as applied (same shape as preview's)
+
+
+def pack_dets(d) -> str:
+    """Detection ids, stored compactly in a row: sorted, delta-encoded, zlib, base64 (a 3,000-image stretch is ~1 KB)."""
+    d = np.unique(np.asarray(d, np.int64))
+    deltas = np.diff(np.r_[0, d]).astype("<i8")
+    return base64.b64encode(zlib.compress(deltas.tobytes(), 9)).decode("ascii")
+
+
+def unpack_dets(s: str) -> np.ndarray:
+    return np.cumsum(np.frombuffer(zlib.decompress(base64.b64decode(s)), "<i8")).astype(np.int64)
+
+
+def statement_dets(payload: dict) -> np.ndarray:
+    """The detections a verdict / reject row covers: its ``dets`` list, or the packed ``dets_z`` of a range verdict
+    or whole-tracklet verdict (sorted ids)."""
+    p = payload or {}
+    if p.get("dets_z"):
+        return unpack_dets(p["dets_z"])
+    return np.asarray(p.get("dets") or [], np.int64)
 
 
 def _jsonable(x):
@@ -945,7 +984,7 @@ class State:
             if kind == "reject":
                 self._rejects[eid] = (np.asarray(p["dets"], np.int64), REASONS[p["reason"]], False)
             elif kind == "verdict":
-                self._rejects[eid] = (np.asarray(p["dets"], np.int64), VERDICTS[p["verdict"]], True)
+                self._rejects[eid] = (statement_dets(p), VERDICTS[p["verdict"]], True)
             elif kind == "member":
                 self._member_st[eid] = (p["relation"], np.asarray(p["a"]["seen"], np.int64),
                                         np.asarray(p["b"]["seen"], np.int64))
@@ -1162,6 +1201,21 @@ class State:
         """Detection verdicts (and old rejections) in force: {evidence id: {'dets': array, 'bit', 'latest_wins'}}."""
         with self._lock:
             return {int(k): {"dets": d, "bit": int(b), "latest_wins": bool(x)} for k, (d, b, x) in self._rejects.items()}
+
+    def verdicts_of(self, dets) -> dict:
+        """For the badges of the detections on a page: {det: {'flags': int, 'evidence': the latest verdict statement
+        in force on it or None}} (a range verdict is looked up by its packed ids; cost ~ statements in force)."""
+        d = np.unique(np.asarray(dets, np.int64))
+        with self._lock:
+            last = np.full(len(d), -1, np.int64)
+            if len(d):
+                lo, hi = int(d[0]), int(d[-1])
+                for eid in sorted(self._rejects):
+                    od = self._rejects[eid][0]
+                    if len(od) and int(od[0]) <= hi and int(od[-1]) >= lo:
+                        last[np.isin(d, od)] = eid
+            return {int(x): {"flags": int(self._flags[x]), "evidence": None if e < 0 else int(e)}
+                    for x, e in zip(d.tolist(), last.tolist())}
 
     def edge(self, edge_id) -> dict | None:
         """One edge as a dict (its columns), or None."""
@@ -1999,7 +2053,8 @@ class State:
         if row["kind"] == "retract":
             target = self.evidence(p.get("target"))
             return self._payload_dets(target) if target and target["kind"] != "retract" else []
-        out = list(p.get("dets") or []) + list(p.get("seen") or [])
+        out = statement_dets(p).tolist() if p.get("dets_z") else list(p.get("dets") or [])
+        out += list(p.get("seen") or [])
         for k in ("a", "b"):  # old say_same/say_different: lists of dets; a membership statement: sides
             v = p.get(k)
             out += list(v.get("seen") or []) if isinstance(v, dict) else list(v or [])
@@ -2108,7 +2163,8 @@ class State:
         Returns the edges added (also listed in self._followed while an operation runs)."""
         stmts = {self._edges[i].evidence for x in (t, c) for i in self._adj.get(x, ())
                  if self._edges[i].active and self._edges[i].evidence in self._member_st}
-        stmts |= {s for s in self._member_st if not self._by_ev.get(s)}  # all seen in one tracklet: no edge yet
+        stmts |= {s for s in self._member_st  # all seen in one tracklet: no edge in force (yet, or any more)
+                  if not any(self._edges[i].active for i in self._by_ev.get(s, ()))}
         stmts = sorted(stmts)
         added = []
         for s in stmts:
@@ -2928,6 +2984,28 @@ class State:
             if a.get("verdict") not in VERDICTS:
                 raise EditError("edit.bad_verdict", verdict=a.get("verdict"))
             return {"action": kind, "dets": sorted(self._edit_seen(a.get("dets"), "dets")), "verdict": a["verdict"]}
+        if kind == "verdict_range":
+            if a.get("verdict") not in VERDICTS:
+                raise EditError("edit.bad_verdict", verdict=a.get("verdict"))
+            first, last = self._edit_seen([a.get("first")], "first")[0], self._edit_seen([a.get("last")], "last")[0]
+            exc = self._edit_seen(a.get("except"), "except") if a.get("except") else []
+            seen = self._edit_seen(a.get("seen") or [first, last], "seen")
+            if stale:
+                named = self._edit_tracklet(a.get("tracklet"), "tracklet")
+                for d in [first, last] + seen + exc:
+                    if int(self._tl_of[d]) < 0 or not self._names(ctx, int(self._tl_of[d]), {named}):
+                        raise Stale(det=d, tracklet=named)
+            else:
+                named = int(self._tl_of[first])
+            if self._tl_of[first] < 0 or self._tl_of[last] < 0:
+                raise Stale(det=first, tracklet=named)
+            if int(self._frame[first]) > int(self._frame[last]):
+                first, last = last, first
+            out = {"action": kind, "tracklet": named, "first": first, "last": last, "except": sorted(exc),
+                   "verdict": a["verdict"], "seen": seen}
+            if not stale and a.get("_dets_z"):  # a redo covers what the answer covered when it was given
+                out["_dets_z"] = a["_dets_z"]
+            return out
         if kind in ("belong", "not_belong"):
             sa, sb = self._check_side(a.get("a"), "a", stale, ctx), self._check_side(a.get("b"), "b", stale, ctx)
             both = sorted(set(sa["tracklets"]) & set(sb["tracklets"]))
@@ -3359,8 +3437,34 @@ class State:
         raise RuntimeError(f"statement {eid} did not settle")
 
     # actions -------------------------------------------------------------
+    def _range_dets(self, ctx, act) -> np.ndarray:
+        """The detections a range verdict covers NOW: those of its tracklet (all parts of it an earlier cut of the same
+        edit made) from `first` to `last` in time, inclusive, except those listed."""
+        t0, t1 = int(self._tl_of[act["first"]]), int(self._tl_of[act["last"]])
+        start = self._start_tracklet(ctx, t0)
+        cand = {t0, t1} | {int(x) for pair in ctx["boundaries"] for x in pair
+                           if x in self._tracklets and self._start_tracklet(ctx, int(x)) == start}
+        d = np.concatenate([np.asarray(self._dets_of(t), np.int64) for t in sorted(cand)])
+        f = self._frame[d]
+        d = d[(f >= self._frame[act["first"]]) & (f <= self._frame[act["last"]])]
+        if act["except"]:
+            d = d[~np.isin(d, np.asarray(act["except"], np.int64))]
+        return np.unique(d)
+
     def _do_verdict(self, ctx, act):
-        if act["action"] == "tracklet_not_object":
+        if act["action"] == "verdict_range":
+            act = dict(act)
+            z = act.pop("_dets_z", None)
+            d = unpack_dets(z) if z else self._range_dets(ctx, act)
+            if not len(d):
+                raise EditError("edit.empty_range", tracklet=act["tracklet"])
+            payload = {"verdict": act["verdict"], "seen": act["seen"], "dets_z": pack_dets(d),
+                       "range": {"tracklet": int(self._tl_of[act["first"]]), "first": act["first"],
+                                 "last": act["last"], "except": act["except"], "n": int(len(d)),
+                                 "min": int(d[0]), "max": int(d[-1]),
+                                 "t0": int(self._t[act["first"]]), "t1": int(self._t[act["last"]])}}
+            ctx["cur_seen"] = act["seen"]
+        elif act["action"] == "tracklet_not_object":
             tls = set(act["tracklets"]) | {int(self._tl_of[d]) for d in act["seen"]}
             d = np.unique(np.concatenate([self._dets_of(t) for t in sorted(tls) if t in self._tracklets]))
             payload = {"verdict": "not_object", "dets": d.tolist(), "tracklets": act["tracklets"],
@@ -3380,13 +3484,15 @@ class State:
         ch = new != old
         special = d[ch]
         gave = 0
+        lo, hi = (int(d.min()), int(d.max())) if len(d) else (0, -1)
         for o in sorted(x for x in self._rejects if x < eid):  # earlier verdicts now overridden on every detection
             od = self._rejects[o][0]
-            if not len(od) or not np.isin(od, d).any():
+            if not len(od) or int(od.max()) < lo or int(od.min()) > hi or not np.isin(od, d).any():
                 continue
             covered = np.zeros(len(od), bool)
+            olo, ohi = int(od.min()), int(od.max())
             for x, (xd, _, excl) in self._rejects.items():
-                if x > o and excl:
+                if x > o and excl and len(xd) and int(xd.max()) >= olo and int(xd.min()) <= ohi:
                     covered |= np.isin(od, xd)
             if covered.all():
                 self._supersede(o, eid, ctx)
@@ -3527,7 +3633,8 @@ class State:
         return eid, "applied", {"previous": previous}
 
     def _apply_edit(self, acts, ctx) -> None:
-        handlers = {"verdict": self._do_verdict, "tracklet_not_object": self._do_verdict, "cut": self._do_cut,
+        handlers = {"verdict": self._do_verdict, "tracklet_not_object": self._do_verdict,
+                    "verdict_range": self._do_verdict, "cut": self._do_cut,
                     "one_object": self._do_one_object, "belong": self._do_member, "not_belong": self._do_member,
                     "rename": self._do_rename}
         for k, raw in enumerate(acts):
@@ -3824,7 +3931,7 @@ class State:
                     self._jk(d, r["id"])
                     d.pop(r["id"])
             if r["kind"] == "verdict":
-                vdets.append(np.asarray(r["payload"]["dets"], np.int64))
+                vdets.append(statement_dets(r["payload"]))
             if r["kind"] == "label" and r["status"] == "applied":
                 t = int(self._tl_of[r["payload"]["anchor"]])
                 i = self._ident.get(t) if t >= 0 else None
@@ -3842,9 +3949,9 @@ class State:
                 if srow["kind"] in ("reject", "verdict"):
                     self._jk(self._rejects, s)
                     excl = srow["kind"] == "verdict"
-                    self._rejects[s] = (np.asarray(p["dets"], np.int64),
+                    self._rejects[s] = (statement_dets(p),
                                         VERDICTS[p["verdict"]] if excl else REASONS[p["reason"]], excl)
-                    vdets.append(np.asarray(p["dets"], np.int64))
+                    vdets.append(statement_dets(p))
                 elif srow["kind"] == "member":
                     self._jk(self._member_st, s)
                     self._member_st[s] = (p["relation"], np.asarray(p["a"]["seen"], np.int64),
@@ -3965,6 +4072,8 @@ class State:
         for r in orig:
             a = (r["payload"] or {}).get("action")
             if a is not None:
+                if a.get("action") == "verdict_range" and r["payload"].get("dets_z"):
+                    a = dict(a, _dets_z=r["payload"]["dets_z"])  # what it covered, not what the range spans now
                 acts.append(a)
         sup = [int(s) for r in orig for s, _ in (r["result"] or {}).get("superseded", [])]
         # the same choices as the answer made: the chain links it named, accept for what it accepted

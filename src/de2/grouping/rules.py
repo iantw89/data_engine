@@ -276,14 +276,16 @@ def handoff(tr: Tracks3D) -> Candidates:
                       {"distance_m": dm, "gap_s": np.array(gs, np.float64)})
 
 
-def continuation(tr: Tracks3D, n_measured_min: int | None = None) -> Candidates:
+def continuation(tr: Tracks3D, n_measured_min: int | None = None, ambiguous: list | None = None) -> Candidates:
     """The unique continuation across a gap (old solve/identity.link_components, one pass; commit repeats it):
     identities with >= GROUP_CONT_MIN_MEASURED measured instants; X's successor Y begins after X ends (spans do not
     overlap); 'tight': gap <= GROUP_CONT_GAP_S and distance <= GROUP_CONT_RADIUS_M + GROUP_CONT_SPEED_MPS x gap; linked
     when Y is X's only tight successor, X is Y's only tight predecessor, and distance <= GROUP_CONT_MAX_M. Else the
     same-spot rule: within GROUP_SPOT_GAP_S exactly one start within GROUP_SPOT_CLEAR_M of where X ended (and one end
     for Y), at <= GROUP_SPOT_M, and nobody else measured within GROUP_SPOT_CLEAR_M of the spot in between. Ends are
-    the median root over the first / last second measured (10 instants), as the old summaries."""
+    the median root over the first / last second measured (10 instants), as the old summaries. `ambiguous`: a list that
+    receives (last det of X, first det of Y, gap s, distance m) for every tight option of an end that was NOT linked
+    because it is not unique (the across-time suspicions of grouping.decide)."""
     need = config.GROUP_CONT_MIN_MEASURED if n_measured_min is None else n_measured_min
     order = np.lexsort((tr.rows_t, tr.rows_id))
     gid = tr.rows_id[order]
@@ -347,6 +349,8 @@ def continuation(tr: Tracks3D, n_measured_min: int | None = None) -> Candidates:
                 if not ((np.linalg.norm(mroot[lo:hi] - spot, axis=1) <= config.GROUP_SPOT_CLEAR_M) & others).any():
                     y, kind = yy, "same spot, nobody else there"
         if y is None:
+            if ambiguous is not None and len(near) >= 1:
+                ambiguous.extend((E[x][6], E[o[0]][3], o[1], o[2]) for o in near)
             continue
         a.append(E[x][6])
         b.append(E[y][3])

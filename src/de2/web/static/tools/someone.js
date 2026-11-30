@@ -69,6 +69,15 @@ export async function someoneElse(det, cell = null) {
   }
   noteFlag(det, info);
   if (info.identity === null || info.identity === undefined) { untracked(det, info); return null; }
+  const V = await toolFor(info, det, cell);
+  if (!V) return null;
+  act(V, info, det);
+  return { V, info };
+}
+
+// the viewer that shows a tracklet of a person: (a) a host around the image, (b) an open viewer of the person, (c) any
+// host of the person unfolded, (d) the person's viewer in a dialog
+async function toolFor(info, det, cell) {
   const source = cell && cell.isConnected ? cell : document.querySelector(`.img-cell[data-det="${det}"]`);
   const mine = live().filter((x) => x.identity() === info.identity);
   const holds = (x) => { const V = x.viewer(); return V && V.byId(info.tracklet) ? V : null; };
@@ -82,9 +91,17 @@ export async function someoneElse(det, cell = null) {
     V = null;
   }
   if (!V) V = await inDialog(info);
-  if (!V) return null;
-  act(V, info, det);
-  return { V, info };
+  return V;
+}
+
+// C, the neighbours check: the split view on the image's tracklet with the suggested stretch marked and painted with
+// the verdict (info = GET edit/neighbours), wherever the image is. False when no tool can show it (no person).
+export async function openStretch(det, verdict, info, cell = null) {
+  if (info.identity === null || info.identity === undefined) return false;
+  const V = await toolFor({ identity: info.identity, tracklet: info.tracklet }, Number(det), cell);
+  if (!V) return false;
+  V.bar.openStretch(info, verdict);
+  return true;
 }
 
 function act(V, info, det) {

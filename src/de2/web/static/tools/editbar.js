@@ -4,7 +4,13 @@
 // against it (preview.js), accept / give way, and after the commit the result with Undo (kit.results).
 // createEditBar(V, {identity, prompt, onCommitted, resultNote}) -> bar; bar.render() after a selection change (the viewer calls
 // it through its onSelection), bar.choose(action), bar.cancel(), bar.pending.
-import { action, commit, count, get, h, kbd, preview, results, say, sum, t, toast } from './kit.js';
+// "Not this person" on ONE tracklet asks for its look-alikes (GET edit/lookalikes) once the selection shows; they come
+// back as pre-ticked rows of the same list (suggest.js), with one line here; after the move the rows still unticked
+// are offered on the result line ("Look at the remaining N"), never moved on their own.
+// bar.openStretch(info, verdict): the split view on a tracklet with a suggested stretch marked and painted (the
+// neighbours check after a detection verdict, docs/REDESIGN.md 13).
+import { action, commit, count, get, h, kbd, preview, results, say, sum, t, timings, toast } from './kit.js';
+import { suggestRows } from './suggest.js';
 import { chooser, choiceName } from './chooser.js';
 import { againstView, previewButtons } from './preview.js';
 import { splitView, trackSplitView } from './split.js';
@@ -34,6 +40,7 @@ export function createEditBar(V, o = {}) {
             title: disabled ? t('tools.act.split_one') : null, onclick: () => choose(a.id) }, kbd(a.key), label);
         })),
         splitBlocked ? h('span', { class: 'muted small-text' }, t('tools.act.split_one')) : null));
+    if (p && p.suggest) { const line = p.suggest.line(); if (line) bar.el.append(line); }
     if (p) bar.el.append(body(p, rows));
     const anchor = V.dockAnchor();
     if (anchor) anchor.after(bar.el); else V.el.append(bar.el);
@@ -46,15 +53,50 @@ export function createEditBar(V, o = {}) {
     const rows = V.selected();
     if (!rows.length) return;
     if (id === 'split' && rows.length > 1 && !V.wholeTrack() && !oneLane(rows)) { toast(t('tools.act.split_one')); return; }
+    if (V.marks && V.marks.size) V.marks.clear(); // a new pending edit: the last suggestion's marks go
     bar.pending = { action: id, choice: null, memo: {}, server: undefined };
     if (!results.groups.some((g) => !g.done && !g.auto)) results.hide(); // the last result makes room
     render();
+    if (id === 'not_this' && rows.length === 1 && o.lookalikes !== false) lookFor(bar.pending, rows[0].id);
     const f = bar.el && (bar.el.querySelector('.ch-search') || bar.el.querySelector('.ts-slider') || bar.el.querySelector('.pv-commit:not([disabled])'));
     f?.focus({ preventScroll: true });
     bar.el?.scrollIntoView({ block: 'nearest' });
   }
   bar.choose = choose;
-  function cancel() { bar.pending = null; render(); if (V.focus !== null) V.focusRow(V.focus); }
+  // the look-alikes of the one tracklet: asked after the selection shows; applied only if nothing changed meanwhile
+  async function lookFor(p, tracklet, given = null) {
+    const started = performance.now();
+    let data = given;
+    if (!data) {
+      // the appearance vectors may still be loading (a server just started): ask again a few times, never block
+      for (let tries = 0; ; tries++) {
+        try { data = await get(`/edit/lookalikes?tracklet=${tracklet}`, { quiet: true }); } catch (_) { return; }
+        if (!data.pending || tries >= 5 || bar.pending !== p) break;
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+      timings.push({ what: 'lookalikes', ms: Math.round(performance.now() - started) });
+    }
+    if (bar.pending !== p || !V.sel.has(tracklet)) return;
+    p.suggest = suggestRows(V, data, { onChange: () => { if (bar.pending === p) { p.server = undefined; render(); } } });
+    p.suggest.apply();
+    p.server = undefined;
+    render();
+  }
+  bar.lookFor = lookFor;
+  // C: the split view on the tracklet with the suggested stretch (marks + painted verdict); a whole-tracklet "not a
+  // person" is the tracklet's own action, pre-chosen
+  bar.openStretch = (info, verdict) => {
+    V.reveal(info.tracklet, true);
+    if (info.whole && verdict === 'not_object') { choose('not_person'); return; }
+    const paint = { mixed: '!M', not_object: '!P', unusable: '!U' }[verdict];
+    bar.pending = { action: 'split', choice: null, memo: {},
+      preset: { lo: info.lo, hi: info.hi, marks: info.marks, paint, first: info.first, n: info.n },
+      why: info.reason ? t(info.reason.code, info.reason.values) : null };
+    render();
+    // the split view opened where the person was not looking (the image may be far above): bring it into view
+    (bar.el?.querySelector('.strip-panel') || bar.el)?.scrollIntoView({ block: 'start' });
+  };
+  function cancel() { const had = V.marks && V.marks.size; if (had) V.marks.clear(); bar.pending = null; if (had) V.render(); render(); if (V.focus !== null) V.focusRow(V.focus); }
   bar.cancel = cancel;
 
   function body(p, rows) {
@@ -118,11 +160,17 @@ export function createEditBar(V, o = {}) {
         previewButtons({ ready: false, chooseFirst: t('tools.pv.choose_first'), onCommit: () => {}, onCancel: cancel })));
       return;
     }
-    if (p.server === undefined) {
+    if (p.server === undefined || p.server === null) {
+      // one fetch per request; a redraw while it is in flight waits for the same answer and fills ITS slot
       slot.replaceChildren(h('div', { class: 'pv' }, h('p', { class: 'muted' }, t('tools.thinking'))));
-      p.server = null;
-      p.server = await preview({ ...body, accept: false });
-      if (bar.pending !== p) return;
+      const key = JSON.stringify(body);
+      if (p.server === undefined || p.fetchKey !== key) {
+        p.server = null;
+        p.fetchKey = key;
+        p.fetching = preview({ ...body, accept: false }).then((got) => { if (p.fetchKey === key) p.server = got; return got; });
+      }
+      await p.fetching;
+      if (bar.pending !== p || !slot.isConnected || p.fetchKey !== key) return;
     }
     const got = p.server;
     if (!got) return;
@@ -157,12 +205,31 @@ export function createEditBar(V, o = {}) {
     if (!reply) return;
     if (reply.refused) { p.server = { preview: reply.refused }; render(); return; }
     bar.pending = null;
+    // what was moved is what the request carried (the viewer may already have reloaded with the new state)
+    const left = p.suggest ? p.suggest.remaining(new Set(body.targets || [])) : [];
+    const leftData = p.suggest ? p.suggest.data : null;
+    if (V.marks) V.marks.clear();
     V.clear();
     const firstSeen = Object.values(body.seen || {})[0];
     const named = p.choice && p.choice.kind === 'new' ? nameField(firstSeen && firstSeen[0]) : null;
     const note = o.resultNote ? o.resultNote(p.choice, reply) : null; // what the host adds (a prompt: "that is the reference")
-    results.show(reply, named || note ? h('span', { class: 'rb-extra' }, note ? h('span', { class: 'rb-note' }, ` ${note}`) : null, named) : null);
+    // look-alikes left unticked are not moved: the result line offers them, the person decides
+    const again = left.length ? h('button', { type: 'button', class: 'button small', onclick: () => lookAgain(left, leftData) },
+      t('tools.sug.remaining', { count: left.length })) : null;
+    results.show(reply, named || note || again ? h('span', { class: 'rb-extra' }, note ? h('span', { class: 'rb-note' }, ` ${note}`) : null, named, again) : null);
     o.onCommitted && o.onCommitted(reply);
+  }
+  // "Look at the remaining N": the same selection on the look-alikes still in the person (as they are now)
+  function lookAgain(ids, data) {
+    const still = ids.filter((x) => V.byId(x));
+    if (!still.length) { toast(t('tools.sug.none_left')); return; }
+    const byId = new Map([...data.pre, ...data.more].map((r) => [r.tracklet, r]));
+    const rows = still.map((x) => byId.get(x)).filter(Boolean);
+    const pre = rows.slice(0, data.caps.tracklets);
+    V.sel = new Set([pre[0].tracklet]);
+    V.reveal(pre[0].tracklet, true);
+    choose('not_this');
+    lookFor(bar.pending, pre[0].tracklet, { ...data, pre: pre.slice(1), more: rows.slice(pre.length), listed: [] });
   }
   // "A new person": the person may name the new identity right away (a rename: its own small answer)
   function nameField(seenDet) {
@@ -202,7 +269,7 @@ export function createEditBar(V, o = {}) {
     const lane = rows.slice().sort((a, b) => a.t0 - b.t0);
     if (!p.view) {
       p.view = splitView({ rows: lane, identity: identity(), rest: (ids) => V.restDets(ids), zoomAt: p.zoomAt, why: p.why,
-        onDone: done, onCancel: cancel });
+        preset: p.preset, prompt: o.prompt ? o.prompt.id : undefined, onDone: done, onCancel: cancel });
     }
     return p.view;
   }

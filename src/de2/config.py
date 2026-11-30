@@ -568,3 +568,61 @@ REID_FINETUNE_MINUTES = 60
 # The alignment page lists a stretch that begins with a step of at least ALIGN_LOOK_STEP frames for a look (the
 # visual check) even when the library does not flag it (e.g. after a file join).
 ALIGN_LOOK_STEP = 2
+
+
+# suggested selections (docs/REDESIGN.md 13): thresholds as measured on golden (2026-11-28/29), to be re-measured on use
+LOOKALIKE_PRE_COS = 0.75        # B: a pre-ticked look-alike is this similar to the flagged tracklet...
+LOOKALIKE_PRE_REL = 0.10        # ...and this much closer to it than to the rest of the person
+LOOKALIKE_LIST_COS = 0.50       # B: the looser band, listed unticked
+LOOKALIKE_LIST_MAX = 12
+LOOKALIKE_PRE_MAX = 30          # B: at most this many tracklets pre-ticked (the most similar)...
+LOOKALIKE_PRE_MAX_DETS = 5000   # ...and at most this many detections
+PURITY_SCORE = 0.40             # A: two-group separation x min(1, minority share / PURITY_MIN_SHARE)
+PURITY_MIN_SHARE = 0.05
+PURITY_MIN_CLEAR = 20           # A: people this size and larger are checked
+PURITY_SECONDS = 8.0            # A: what a purity prompt costs a person (leverage)
+NEIGH_MIXED_IOU = 0.3           # C: "two people in one pose": overlaps another detection...
+NEIGH_HEIGHT_TOL = 0.15         # ...and keeps the flagged image's box height
+NEIGH_SAME_BOX_IOU = 0.6        # C: "not a person": the same box...
+NEIGH_SAME_COS = 0.8            # ...the same appearance where both have a vector...
+NEIGH_POSE_DIST = 0.15          # ...the same pose (mean joint distance / box height)
+NEIGH_SMALL_SHARE = 0.5         # C: "unusable": small...
+NEIGH_FEW_JOINTS = 5            # ...or few confident joints
+NEIGH_PRESELECT_MAX = 300       # C: a longer stretch is offered, never pre-selected
+
+# ---------------------------------------------------------------------------------------------------------------
+# DECIDE_*: the join decision (de2/grouping/decide.py; the grouping builder, 2026-11-29). Measurements: the purity
+# study (docs/REDESIGN.md section 13) and the join-decision study of 2026-11-29 (golden @refix against the
+# reference, felix 12-22 inspected, human answers of golden and felix 12-23).
+# ---------------------------------------------------------------------------------------------------------------
+# Appearance split of a person: weighted spherical 2-means on the tracklet mean vectors (recording's model; a tracklet
+# counts with >= DECIDE_SPLIT_MIN_VECTORS vectors, a person with >= DECIDE_SPLIT_MIN_CLEAR clear detections); score =
+# separation x min(1, minority share / DECIDE_SPLIT_MIN_SHARE). Injected mixtures on golden: AUC 0.995, at 0.40
+# precision / recall 0.96 / 0.96, 2 % of pure people flagged. The split is acted on only when at most DECIDE_BRIDGE_MAX
+# machine links bridge the two groups (felix 12-22, old alignment, 21 such at 0.40: 11 two people, 6 one, 4 unclear;
+# the 26 held by many links were mostly one person seen through racks / by another camera). Re-measured 2026-11-29 on a
+# copy of felix 12-22 as rebuilt that day (native grouping, corrected alignment, dense vectors of its own model): flagged
+# at 0.3 / 0.4 / 0.5: 74 / 49 / 33, of them held by 1-2 links 25 / 21 / 17. All 25 weak bridges inspected on contact
+# sheets: score >= 0.5: 12 two people, 2 one, 3 unclear; 0.4-0.5: 1 / 1 / 2; 0.3-0.4: 1 / 1 / 2. A wrong cut costs one
+# "same person?" comparison (it is raised with the cut), a missed mix is expensive -> 0.30, the lowest score measured
+# (14 two-people bridges caught, 4 one-person cuts asked back). Many-link cases inspected: 3 one person, 1 a real mix
+# (held by 31 links): not cut, see DECIDE_BRIDGE_MAX.
+DECIDE_SPLIT_SCORE = 0.30
+DECIDE_SPLIT_MIN_SHARE = 0.05
+DECIDE_SPLIT_MIN_VECTORS = 3
+DECIDE_SPLIT_MIN_CLEAR = 20
+DECIDE_BRIDGE_MAX = 2
+# looks_different (a State check): two groups, each with >= DECIDE_CHECK_MIN_VECTORS vectors, whose mean vectors
+# (recording's model) have cosine below DECIDE_LOOKS_DIFFERENT_COS. Human answers: felix 12-23 "same" 1 of 54 below 0.3,
+# "different" 329 of 400; golden "same" 4 of 27 (one of them wrong by the reference).
+DECIDE_LOOKS_DIFFERENT_COS = 0.3
+DECIDE_CHECK_MIN_VECTORS = 20
+# Across time, ambiguous continuation: a suspicion when both models' group means agree at least this much. Felix 12-23
+# human answers: 25 such pairs, 1 said different (46 % of the human "same" re-identifications) - not enough for an
+# automatic join (target 99.5 %), hence a suspicion, its leverage multiplied by DECIDE_ALIKE_LEVERAGE.
+DECIDE_ALIKE_RECORDING = 0.8
+DECIDE_ALIKE_GENERIC = 0.8
+DECIDE_ALIKE_LEVERAGE = 2.0
+# The split rows are applied to a fixed point (a half that splits again is cut in the next round); felix 12-22: one round
+# left 1 split of a half behind (a second pass cut it), so a rerun was not a no-op; at most this many rounds.
+DECIDE_MAX_ROUNDS = 5

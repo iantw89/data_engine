@@ -44,6 +44,20 @@ Reads of the tools' pages (``de2.looks``; no score for a labeler, ``details`` fo
   parts, suggestion: {kind: stays | person | unknown, identity?, brief?}, why}]}``.
 * ``GET edit/track-instant?tracklets=&t=`` -> ``{lanes: [{camera, det, t, tracklet, starts}], cuts: [det]}``.
 
+Suggested selections (docs/REDESIGN.md 13: one human flag, generalised as a pre-selection the person confirms)
+* ``GET edit/lookalikes?tracklet=`` -> ``{tracklet, identity, pre, more, listed, strict_total, strict_dets, caps, half,
+  no_vectors, pending}`` (looks.lookalikes; rows ``{tracklet, n, camera, t0, t1}``): pre-ticked rows after "Not this
+  person" on a tracklet.
+* ``GET edit/neighbours?det=&verdict=mixed|not_object|unusable`` -> ``{tracklet, i, lo, hi, n, length, first, last,
+  preselect, whole, marks, reason}`` (looks.neighbours): the stretch the split view opens marked and painted.
+* ``GET edit/purity?identity=`` -> ``{identity, suspects, similar, share}`` (looks.purity): the tracklets a purity hint
+  pre-selects.
+* ``GET prompt/open?identity=`` -> ``{prompts: [{id, kind, sentence, identities, reason?, at_stake?}]}``; without
+  ``identity``, ``{by_identity: {id: count}, suspicions: {id: count}}`` - the open prompts of a person / of the
+  recording, from the one source Work serves; the machine's suspicions among them (questions.open_suspicions, the
+  same rows) carry their ``reason`` (looks_different | moves_and_looks_alike | rival) and ``at_stake`` (clear
+  detections of the smaller side).
+
 Prompts (12.4)
 * ``GET prompt/next`` -> ``{ready, status, prompt, upcoming, progress}``; ``prompt`` = ``{id, kind (compare | change |
   person), tool (identity | tracklet), sentence {code, values}, targets, focus, cause}`` with every detection id as
@@ -185,9 +199,11 @@ def _id_list(text: str, field: str, cap: int = 200) -> list[int]:
 def edit_person(request: Request, dataset: str, identity: int, per: int = Query(8, ge=1, le=24)) -> dict:
     st = api_state._state(request, dataset)
     try:
-        return edits.person_tracks(st, identity, per)
+        out = edits.person_tracks(st, identity, per)
     except KeyError:
         raise AppError(404, "person.unknown") from None
+    looks.warm_person(st, identity)  # the look-alikes of a "Not this person" are then ready (docs/REDESIGN.md 13)
+    return out
 
 
 @router.get("/edit/about")
@@ -317,6 +333,37 @@ def edit_agreement(request: Request, dataset: str, identity: int = Query(..., ge
         raise AppError(404, "person.unknown") from None
 
 
+@router.get("/edit/lookalikes")
+def edit_lookalikes(request: Request, dataset: str, tracklet: int = Query(..., ge=0)) -> dict:
+    """B: the person's other tracklets that look like this one (pre-ticked / listed rows), looks.lookalikes."""
+    st = api_state._state(request, dataset)
+    try:
+        return _clean(looks.lookalikes(st, tracklet, _admin(request)))
+    except KeyError:
+        raise AppError(404, "tracklet.unknown") from None
+
+
+@router.get("/edit/neighbours")
+def edit_neighbours(request: Request, dataset: str, det: int = Query(..., ge=0),
+                    verdict: str = Query(..., pattern="^(mixed|not_object|unusable)$")) -> dict:
+    """C: the stretch of the image's tracklet that looks like it (looks.neighbours)."""
+    st = api_state._state(request, dataset)
+    try:
+        return _clean(looks.neighbours(st, det, verdict))
+    except KeyError:
+        raise AppError(404, "tracklet.unknown") from None
+
+
+@router.get("/edit/purity")
+def edit_purity(request: Request, dataset: str, identity: int = Query(..., ge=0)) -> dict:
+    """A: the tracklets of a person that look like someone else (looks.purity)."""
+    st = api_state._state(request, dataset)
+    try:
+        return _clean(looks.purity(st, identity, _admin(request)))
+    except KeyError:
+        raise AppError(404, "person.unknown") from None
+
+
 @router.get("/edit/suggest")
 def edit_suggest(request: Request, dataset: str, tracklets: str = Query(..., min_length=1, max_length=4000),
                  exclude: str | None = Query(None, max_length=2000),
@@ -402,6 +449,8 @@ def present_prompt(st, p: dict | None, admin: bool, lang: str = "en", user: str 
         sentence["values"]["identity_name"] = edits.person_name(st, sentence["values"]["identity"], lang)
     out = {"id": p["id"], "kind": p["kind"], "tool": p["tool"], "sentence": sentence, "targets": t,
            "focus": focus, "cause": p.get("cause"), "said": questions.prompt_said(st, p["id"], user)}
+    if p.get("reason"):  # the machine's suspicion: why it asks (the page says it beside the comparison)
+        out["reason"] = p["reason"]
     if admin:
         out["details"] = p.get("details")
     return out
@@ -424,6 +473,37 @@ def _next(request: Request, st) -> dict:
 def prompt_next(request: Request, dataset: str) -> dict:
     st = api_state._state(request, dataset)
     return _next(request, st)
+
+
+def _count_by(suspicions) -> dict:
+    counts: dict = {}
+    for s in suspicions:
+        for i in s["identities"]:
+            counts[int(i)] = counts.get(int(i), 0) + 1
+    return counts
+
+
+@router.get("/prompt/open")
+def prompt_open(request: Request, dataset: str, identity: int | None = Query(None, ge=0)) -> dict:
+    """The open prompts of a person, or the count per person of the recording (People markers, Person done box)."""
+    st = api_state._state(request, dataset)
+    if not questions.Engine.of(st).start().ready:  # started like prompt/next: People / Person ask again later
+        return {"prompts": [], "by_identity": {}, "suspicions": {}, "ready": False}
+    out = questions.open_prompts(st, _user(request), identity)
+    lang = _lang(request)
+    # the machine's suspicions among them (questions.open_suspicions: the same prompt rows): with their reason and
+    # what is at stake, so that People / Person say WHY they ask
+    sus = {s["prompt"]: s for s in questions.open_suspicions(st, identity)}
+    if identity is None:
+        out["suspicions"] = {str(k): v for k, v in _count_by(sus.values()).items()}
+    for p in out.get("prompts", []):
+        s = sus.get(p["id"])
+        if s is not None:
+            p["reason"], p["at_stake"] = s["reason"], s["at_stake"]
+        v = p["sentence"] = dict(p["sentence"], values=dict(p["sentence"]["values"]))
+        if v["values"].get("identity") is not None:
+            v["values"]["identity_name"] = edits.person_name(st, v["values"]["identity"], lang)
+    return {**out, "ready": True}
 
 
 @router.get("/prompt/show")

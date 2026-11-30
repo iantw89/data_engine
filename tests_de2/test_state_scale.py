@@ -21,6 +21,7 @@ def big_scene(seed=0):
     rng.shuffle(ident)
     lengths = rng.integers(10, 145, N_TL)
     lengths = np.maximum(1, (lengths * (N_DET / lengths.sum())).astype(np.int64))
+    lengths[0] = 3500  # one long tracklet (a receptionist), for the range verdict
     lengths[-1] += N_DET - lengths.sum()
     starts = np.r_[0, np.cumsum(lengths)[:-1]]
     cam = rng.integers(0, N_CAM, N_TL)
@@ -162,6 +163,15 @@ def test_scale(tmp_path, capsys):
     op("undo (restores the superseded statement)", lambda: st.undo(a.answer, "v"))
     last = st.log(1)[0]["answer"]
     op("undo of the undo (re-applies)", lambda: st.undo(last, "v"))
+    long_d = st.dets_of(0)
+    assert len(long_d) >= 3200
+    rng = [{"action": "verdict_range", "tracklet": 0, "first": int(long_d[100]), "last": int(long_d[3099]),
+            "verdict": "not_object", "seen": [int(long_d[100]), int(long_d[3099])]}]
+    op("preview verdict_range (3,000 detections)", lambda: st.preview(rng, "u"))
+    ra = op("commit verdict_range (3,000 detections)", lambda: st.commit(rng, "u"))
+    assert ra.plan["effect"]["cut"] == [] and int((st.flags[long_d] & 1).sum()) == 3000
+    op("verdicts_of (200 visible detections)", lambda: st.verdicts_of(long_d[:200]))
+    op("undo verdict_range (3,000 detections)", lambda: st.undo(ra.answer, "u"))
     op("identities()", lambda: st.identities())
     op("tracks_of(largest)", lambda: st.tracks_of(big))
     op("det_of_key (first call builds the index)", lambda: st.det_of_key(st.key_of_det(12345)))

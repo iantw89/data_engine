@@ -207,7 +207,9 @@ def state_hash(st: State) -> str:
                 k = (source, _json.dumps(p["edges"]))
             else:
                 k = ("row", eid)
-            key[eid] = k
+            # a digest, not the text: the key is repeated once per edge (a machine row's edge list is megabytes on a
+            # real workspace, and its 30,000 edges each carried a copy into the blob: tens of GB)
+            key[eid] = hashlib.sha1(_json.dumps(k).encode()).hexdigest()
         edges = sorted((e.kind, e.a, e.b, e.source, e.score, key.get(e.evidence))
                        for e in st._edges.values() if e.active)
         live = sorted((key[i], s) for i, s in st._conn.execute(
