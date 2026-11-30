@@ -1681,10 +1681,6 @@ class FollowUps:
                     o = st.add_machine_edges("attach", [e for _, e in edges], author="machine",
                                              context={"after": int(answer)}, no_bridge=True, follows=int(answer))
                     bad = {(int(a), int(b)) for a, b, _s, _k in o.changes.get("skipped") or []}
-                    # the join decision (grouping builder): an attach refused because the two look different is a
-                    # suspicion, raised as a "same person?" comparison with its reason
-                    from .grouping.decide import raise_refused
-                    raise_refused(st, [(a, b, k) for a, b, _s, k in o.changes.get("skipped") or []], "machine")
                     for item, (a, b, _s) in edges:
                         auto = (a, b) not in bad and o.status in ("applied", "noop")
                         with self._lock:

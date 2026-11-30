@@ -285,8 +285,9 @@ class Plan:
     # state ("add") and stored links no longer supported ("remove"), each {rule, a, b, ta, tb, score}; reviewed as ONE
     # line ("N supporting links added, M removed"), applied with the items (status open | applied)
     supporting: dict = field(default_factory=lambda: {"add": [], "remove": [], "status": "open"})
-    # joins the rerun's decision SUSPECTED instead of making (a State check refused them: they look different):
-    # [[det a, det b, reason]]; apply raises them as "same person?" comparisons (de2.grouping.decide.raise_refused)
+    # the people the rerun's decision separated (a person's two looks held by a weak bridge, not kept):
+    # [{dets: [det a, det b], score, links}]; apply raises them as "same person?" comparisons
+    # (de2.grouping.decide.raise_two_looks)
     suspected: list = field(default_factory=list)
 
     def to_dict(self) -> dict:
@@ -506,7 +507,6 @@ def plan(state: State, scope: dict | None = None, progress=None, workdir: Path |
             rerun = grouping.rerun(cs, PLAN_AUTHOR)
             for rule, items in rerun["ambiguous"].items():
                 notes.append(f"grouping:{rule}:left_open:{len(items)}")
-                suspected += [[int(a), int(b), why] for a, b, _s, why in items if why == "looks_different"]
             suspected += rerun.get("decide_pairs") or []  # bridges the copy's decision did not keep
             timings["grouping_s"] = _s(mark)
         elif g2 is not None:
@@ -935,17 +935,18 @@ def apply(state: State, plan_: Plan, author: str, accept=None, ident: str | None
     # identity, so a bridge the decision does not keep is withdrawn here and its comparison raised; its un-links are
     # listed in this reconcile's record (its undo takes them back). A no-op when nothing changed.
     from . import grouping
-    from .grouping.decide import raise_refused
+    from .grouping.decide import TWO_LOOKS, raise_two_looks
     decided = grouping.decide_again(state, author=tag)
-    # the joins the rerun suspected instead of making (they look different): a comparison each, with the reason
+    # the people the rerun's decision separated (the plan's removals took their bridge away, so the pass above no
+    # longer sees them as one): a two_looks comparison each
     decided["prompts"] = dict(decided.get("prompts") or {})
-    raised = raise_refused(state, plan_.suspected or [], tag)
-    decided["prompts"]["looks_different"] = decided["prompts"].get("looks_different", 0) + raised
+    raised = raise_two_looks(state, plan_.suspected or [], tag)
+    decided["prompts"][TWO_LOOKS] = decided["prompts"].get(TWO_LOOKS, 0) + raised
     for row in decided.get("splits") or []:
         if row.get("evidence") is not None:
             record["written"].append({"evidence": row["evidence"], "op": "decide_unlink",
                                       "edges": len(row.get("edges", [])), "status": "applied"})
-    record["decide"] = {k: v for k, v in decided.items() if k != "splits"}
+    record["decide"] = {k: v for k, v in decided.items() if k not in ("splits", "comparisons")}
     if decided.get("bridges_withdrawn"):
         after_ident, _ = _partition(state)
         record["effect"] = _effect(state, before_ident, after_ident, weight, lambda t: True)

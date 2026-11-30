@@ -21,7 +21,8 @@ the assembled ``Positions`` are kept in memory and spliced over each operation's
 ``inconsistent``: the pooled two-view test of the old association (``two_view``: the residual of the body joints of
 two detections of different cameras at one instant, with the physical vetoes) over the pairs the two groups make at
 their common instants - the test that covers a group seen by one camera only, which has no 3D position for
-seen_apart to compare.
+seen_apart to compare. ``grouping.decide.looks_different`` is registered with ``State.register_warning``: a person's
+join meets it as a warning; a machine join never does (owner's decision 2026-11-29).
 """
 from __future__ import annotations
 
@@ -1169,8 +1170,8 @@ def check(state: State, tracklets_a, tracklets_b) -> dict | None:
 
 def register() -> None:
     State.register_check(check)
-    from .grouping.decide import looks_different  # the join decision's appearance check (after the geometric ones)
-    State.register_check(looks_different)
+    from .grouping.decide import looks_different  # appearance: a warning to a person's join, never a machine refusal
+    State.register_warning(looks_different)
 
 
 register()

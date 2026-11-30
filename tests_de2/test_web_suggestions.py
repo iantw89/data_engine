@@ -196,17 +196,18 @@ def test_a_machine_suspicion_is_one_open_prompt_with_its_reason_in_work_people_a
     Engine.of(st).warm()
     c = client(data)
     x, y = st.identity_of(0), st.identity_of(6)
-    pid = questions.raise_suspicion(st, "machine", [{"from": x, "identity": y}], "looks_different")
+    pid = questions.raise_suspicion(st, "machine", [{"from": x, "identity": y}], "two_looks",
+                                     values={"score": 0.5, "links": 1, "count": 1})
     assert len(pid) == 1
     whole = read(c, "prompt/open")
     assert whole["suspicions"] == {str(x): 1, str(y): 1}
     assert whole["by_identity"][str(x)] >= 1 and whole["by_identity"][str(y)] >= 1
     mine = [p for p in read(c, f"prompt/open?identity={y}")["prompts"] if p["id"] == pid[0]]
-    assert len(mine) == 1 and mine[0]["reason"] == "looks_different" and mine[0]["at_stake"] > 0
-    assert mine[0]["sentence"]["code"] == "prompt.suspect.looks_different"
+    assert len(mine) == 1 and mine[0]["reason"] == "two_looks" and mine[0]["at_stake"] > 0
+    assert mine[0]["sentence"]["code"] == "prompt.suspect.two_looks"
     assert pid[0] in {p["id"] for p in questions.prompt_options(st, "boss")}   # the same prompt Work serves
     shown = read(c, f"prompt/show?id={pid[0]}")["prompt"]
-    assert shown.get("reason") == "looks_different"
+    assert shown.get("reason") == "two_looks"
 
 
 def test_a_person_breaking_into_many_large_parts_is_one_note():

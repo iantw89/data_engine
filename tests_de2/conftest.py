@@ -16,6 +16,7 @@ def _isolated_state(monkeypatch, tmp_path):
     """No registered checks leak between tests; every State opened in a test is closed after it; nothing defaults
     to the real data root."""
     monkeypatch.setattr(State, "checks", [])
+    monkeypatch.setattr(State, "warnings", [])
     monkeypatch.setenv("DE2_DATA_ROOT", str(tmp_path / "_next"))
     yield
     for st in list(State._instances.values()):

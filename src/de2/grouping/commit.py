@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .. import config
-from .decide import SUSPECTED, decide
+from .decide import decide
 from .rules import Candidates
 
 SHIFT = 1 << 31
@@ -202,7 +202,6 @@ class Committer:
                 adj.setdefault(x, []).append(i)
                 adj.setdefault(y, []).append(i)
         state_open = {}
-        suspected = {}  # refused by a State check the decision calls a suspicion (looks_different): kept across rounds
         linked = self._linked(cand.rule)
         for r in range(rounds or config.GROUP_MAX_ROUNDS):
             T = self.tables()
@@ -260,11 +259,8 @@ class Committer:
                 done[i] = True
                 kind = skipped.get((a, b))
                 if kind is not None:
-                    d = decide(cand.rule, against=f"state:{kind}")
-                    rep.note(d)
+                    rep.note(decide(cand.rule, against=f"state:{kind}"))
                     rep.refused[f"state:{kind}"] = rep.refused.get(f"state:{kind}", 0) + 1
-                    if d.outcome == SUSPECTED:  # e.g. they look different: left open for a person, with the reason
-                        suspected[i] = d.reason
                     continue
                 rep.note(decide(cand.rule))
                 rep.committed += 1
@@ -298,9 +294,6 @@ class Committer:
             rep.supporting += sum(1 for a, b, _s in support if (a, b) not in skipped)
         rep.ambiguous += sum(1 for v in state_open.values() if v == "ambiguous")
         rep.pooled_below += sum(1 for v in state_open.values() if v == "pooled_below")
-        for i in [i for i in suspected if gid[int(ta[i])] >= 0 and gid[int(ta[i])] == gid[int(tb[i])]]:
-            suspected.pop(i)  # joined by other links after all: nothing left to suspect between them
-        state_open.update(suspected)
         self.left.setdefault(cand.rule, []).extend(
             (int(cand.a[i]), int(cand.b[i]), float(cand.score[i]), why) for i, why in sorted(state_open.items()))
         rep.seconds += time.perf_counter() - started

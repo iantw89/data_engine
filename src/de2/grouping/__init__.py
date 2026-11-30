@@ -283,8 +283,6 @@ def group(inputs: Inputs, workspace, log=print) -> dict:
     if decide.looks_of(state) is not None:  # vectors already there (a regroup keeps cache/appearance)
         mark = time.perf_counter()
         decision = decide.appearance_pass(state, author="grouping")
-        decision["prompts"][decide.LOOKS_DIFFERENT] += decide.raise_refused(
-            state, [(a, b, why) for rows in result["ambiguous"].values() for a, b, _s, why in rows], "grouping")
         timings["decide_s"] = round(time.perf_counter() - mark, 2)
     mark = time.perf_counter()
     state.verify()
@@ -348,7 +346,7 @@ def _autofit_by_det(state) -> tuple[np.ndarray, np.ndarray]:
 def _brief(decision: dict | None) -> dict | None:
     if decision is None:
         return {"vectors": False}
-    return {k: v for k, v in decision.items() if k != "splits"}
+    return {k: v for k, v in decision.items() if k not in ("splits", "comparisons")}
 
 
 def decide_again(state, author: str = "decide", log=lambda *a: None) -> dict:
@@ -379,8 +377,9 @@ def rerun(state, author: str, context=None, log=lambda *a: None) -> dict:
     # them in decide_again)
     passed = decide.appearance_pass(state, author=author, raise_prompts=False)
     out["decide"] = _brief(passed)
-    # the halves the pass separated, one detection of each (reconcile raises their comparison on the real state)
-    out["decide_pairs"] = [r["dets"] + [decide.LOOKS_DIFFERENT] for r in passed.get("splits") or [] if r.get("dets")]
+    # the people the pass separated, one detection of each with the split's score and links (reconcile raises their
+    # two_looks comparison on the real state)
+    out["decide_pairs"] = [{k: c[k] for k in ("dets", "score", "links")} for c in passed.get("comparisons") or []]
     return out
 
 

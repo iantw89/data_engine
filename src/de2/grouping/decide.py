@@ -10,11 +10,16 @@ as they stand; ``decide`` turns both into the outcome:
 | any | a human "not the same" (``said_different``) | NOTHING: a person's statement is never overridden |
 | any | measured apart: ``seen_apart`` / ``two_poses`` / ``inconsistent`` / ``clash`` / ``contradicted`` | NOTHING |
 | simultaneous (autofit, geometry, colocated), across time unique (handoff, continuation), attach decisive | ``rival`` / ``pooled_below`` (a comparably good alternative) | SUSPECTED (``rival``): left open, as the ambiguity margin always did |
-| the same | ``looks_different`` (the two groups' mean appearance, recording model, below DECIDE_LOOKS_DIFFERENT_COS) | SUSPECTED (``looks_different``) |
 | the same | nothing | JOIN |
-| a person's joined identity whose appearance splits in two groups (``split``) held by at most DECIDE_BRIDGE_MAX machine links | - | SUSPECTED (``looks_different``): the bridge is not kept (withdrawn as a machine un-link) and the two halves are raised as one comparison |
+| a person's joined identity whose appearance splits in two groups (``split``) held by at most DECIDE_BRIDGE_MAX machine links | - | SUSPECTED (``two_looks``): the bridge is not kept (withdrawn as a machine un-link) and the two halves are raised as one comparison |
 | across time, ambiguous (not the only continuation) | both models agree strongly (DECIDE_ALIKE_RECORDING / _GENERIC) | SUSPECTED (``moves_and_looks_alike``): raised as a comparison ahead of the rest; never an automatic join (about 96 % precision measured on human answers) |
 | across time, ambiguous | otherwise | NOTHING |
+
+Appearance never stops a machine join pair by pair (owner's decision 2026-11-29, "remove the refusal"): the two
+groups' mean appearance is not in the table. On felix 12-22 that pairwise rule refused 36 joins of which 28 were one
+person (mostly a short single-camera tracklet seen through rack bars or past a post while the person is seen from 4+
+cameras at the same instants: an occluded fragment's mean vector is weak evidence, simultaneous geometry is strong).
+The person-level split row is the only place appearance acts against a machine join.
 
 Without the recording's appearance vectors (no re-id yet, or ``--no-reid``) the appearance rows do not apply: the
 decision runs on geometry and the trackers alone (``appearance_pass`` says so in its report).
@@ -23,19 +28,16 @@ decision runs on geometry and the trackers alone (``appearance_pass`` says so in
 the comparisons (``questions.raise_suspicion``), each with its reason. It runs after the re-id stage (the pipeline's
 ``decide`` stage) and again whenever the vectors change, and last in every ``reconcile.apply`` (the change path's, the
 admin's). The split rows are applied to a fixed point (at most DECIDE_MAX_ROUNDS rounds: a half that splits again is
-cut in the next round), so a second run on the same evidence changes no identity; a prompt is never raised twice for a
-pair, and never again once a person answered, skipped or set it aside. A link a human statement supports is never
-withdrawn: human links are infinite in the minimum cut, so a person's "same" between the halves keeps them together.
+cut in the next round), so a second run on the same evidence changes no identity; the ``two_looks`` comparisons are
+raised only once the fixed point is reached, between the people the halves of each withdrawn bridge belong to THEN (a
+comparison raised in an earlier round would name a person a later round split again and go stale). A prompt is never
+raised twice for a pair, and never again once a person answered, skipped or set it aside. A link a human statement
+supports is never withdrawn: human links are infinite in the minimum cut, so a person's "same" between the halves keeps
+them together.
 
-Every machine join path meets the same table: the grouping's commits and reconcile's rerun (``commit.Committer``: a
-join a State check refuses as ``looks_different`` is left open and listed), the decisive attach after a person's edit
-(``edits.FollowUps``) and ``propose.auto_attach``; ``raise_refused`` turns each such refusal into a "same person?"
-comparison of the two groups with the reason (in the grouping, in ``reconcile.apply`` from ``Plan.suspected``, in the
-attach paths at once).
-
-``looks_different`` is also a registered State check (geometry3d.register): every merge - the machine's follow-up attach
-after an edit, reconcile's re-added links, a human join (where it is a non-blocking warning that ``accept`` passes,
-like the geometry warnings) - meets it.
+``looks_different`` (the two groups' mean appearance by the recording's model below DECIDE_LOOKS_DIFFERENT_COS) is a
+State WARNING (``State.register_warning``, geometry3d.register): only a person's join meets it, as a non-blocking
+warning that ``accept`` passes, like the geometry warnings; machine merges never meet it.
 """
 from __future__ import annotations
 
@@ -53,7 +55,8 @@ ACROSS = ("handoff", "continuation")
 MEASURED_APART = ("seen_apart", "two_poses", "inconsistent", "clash", "contradicted")
 OPEN = ("rival", "pooled_below", "ambiguous")
 # reasons a suspicion is raised with (i18n: prompt.suspect.<reason>)
-LOOKS_DIFFERENT, MOVES_AND_LOOKS_ALIKE, RIVAL = "looks_different", "moves_and_looks_alike", "rival"
+TWO_LOOKS, MOVES_AND_LOOKS_ALIKE, RIVAL = "two_looks", "moves_and_looks_alike", "rival"
+LOOKS_DIFFERENT = "looks_different"  # the human-join warning's kind (never a machine outcome)
 
 
 @dataclass(frozen=True)
@@ -77,12 +80,10 @@ def decide(kind: str, against: str | None = None, split: bool = False, alike: bo
         return Decision(SUSPECTED, MOVES_AND_LOOKS_ALIKE) if alike else Decision(NOTHING, None)
     if against in OPEN:
         return Decision(SUSPECTED, RIVAL)
-    if against == LOOKS_DIFFERENT:
-        return Decision(SUSPECTED, LOOKS_DIFFERENT)
     if against is not None:
         return Decision(NOTHING, against)
     if split:
-        return Decision(SUSPECTED, LOOKS_DIFFERENT)
+        return Decision(SUSPECTED, TWO_LOOKS)
     return Decision(JOIN, None)
 
 
@@ -216,10 +217,10 @@ def install(state, vectors: dict | None) -> Looks | None:
 
 # --------------------------------------------------------------------------- the State check
 def looks_different(state, tracklets_a, tracklets_b) -> dict | None:
-    """State check (registered by geometry3d.register): the two groups' mean appearance by the recording's model,
-    each with >= DECIDE_CHECK_MIN_VECTORS vectors, has cosine below DECIDE_LOOKS_DIFFERENT_COS -> {kind:
-    'looks_different', detail: {similarity, threshold, vectors: [a, b], example: {a: [det], b: [det]}}}. A machine merge
-    it meets is refused (a suspicion, not a join); a human join gets it as a warning that accept passes."""
+    """State warning (``State.register_warning`` by geometry3d.register): the two groups' mean appearance by the
+    recording's model, each with >= DECIDE_CHECK_MIN_VECTORS vectors, has cosine below DECIDE_LOOKS_DIFFERENT_COS ->
+    {kind: 'looks_different', detail: {similarity, threshold, vectors: [a, b], example: {a: [det], b: [det]}}}. Only a
+    person's join meets it (a warning that accept passes); machine merges never do."""
     lk = looks_of(state)
     if lk is None:
         return None
@@ -236,29 +237,25 @@ def looks_different(state, tracklets_a, tracklets_b) -> dict | None:
                        "vectors": [int(na), int(nb)], "model": "recording", "example": {"a": ea, "b": eb}}}
 
 
-def raise_refused(state, pairs, author: str, cause: int | None = None) -> int:
-    """Machine merges the decision called SUSPECTED because a State check refused them (``looks_different``: the
-    grouping's commits, the decisive attach after a person's edit): raise the two groups as a "same person?" comparison
-    with the reason. `pairs`: [(det a, det b, reason)]. Returns the number of prompts raised."""
+def raise_two_looks(state, rows, author: str) -> int:
+    """Raise the ``two_looks`` comparisons of withdrawn bridges: `rows` [{dets: [det of the larger half, det of the
+    smaller], score, links, cause}] (``appearance_pass``'s ``comparisons``; reconcile's ``Plan.suspected``), each
+    between the people those two detections belong to now - nothing when they are one again. Prompt values: ``score``
+    (the split score), ``links`` (the machine links that held the halves) and ``count`` (= links: the sentence's plural).
+    Returns the number of prompts raised."""
     from .. import questions
-    n, seen = 0, set()
-    for a, b, why in pairs:
-        if why != LOOKS_DIFFERENT:
-            continue
-        ta, tb = int(state.tracklet_of[int(a)]), int(state.tracklet_of[int(b)])
+    n = 0
+    for row in rows:
+        a, b = (int(x) for x in row["dets"])
+        ta, tb = int(state.tracklet_of[a]), int(state.tracklet_of[b])
         ia = state.identity_of(ta) if ta >= 0 else None
         ib = state.identity_of(tb) if tb >= 0 else None
-        if ia is None or ib is None or ia == ib or (min(ia, ib), max(ia, ib)) in seen:
+        if ia is None or ib is None or ia == ib:
             continue
-        seen.add((min(ia, ib), max(ia, ib)))
-        sim = None
-        lk = looks_of(state)
-        if lk is not None:
-            ma, _ = lk.group("recording", state.tracklets_of(ia))
-            mb, _ = lk.group("recording", state.tracklets_of(ib))
-            sim = round(float(ma @ mb), 3) if ma is not None and mb is not None else None
-        n += len(questions.raise_suspicion(state, author, [{"from": ib, "identity": ia}], LOOKS_DIFFERENT,
-                                           cause=cause, values={"similarity": sim}))
+        links = int(row["links"])
+        n += len(questions.raise_suspicion(state, author, [{"from": ia, "identity": ib}], TWO_LOOKS,
+                                           cause=row.get("cause"),
+                                           values={"score": row["score"], "links": links, "count": links}))
     return n
 
 
@@ -367,30 +364,66 @@ def splits(state, lk: Looks) -> list[Split]:
 
 # --------------------------------------------------------------------------- the decision's appearance part
 def appearance_pass(state, author: str = "decide", vectors: dict | None = None, raise_prompts: bool = True) -> dict:
-    """Withdraw the weak bridges of identities whose appearance splits (SUSPECTED looks_different) and raise the
-    comparisons; raise the across-time suspicions (moves_and_looks_alike). Returns the report."""
+    """Withdraw the weak bridges of identities whose appearance splits (SUSPECTED two_looks) and, at the fixed point,
+    raise their comparisons; raise the across-time suspicions (moves_and_looks_alike). Returns the report, whose
+    ``comparisons`` ([{dets, score, links, cause}], one per pair of people) are what ``raise_two_looks`` raises (with
+    ``raise_prompts=False``: what reconcile carries to the real state)."""
     from .. import questions
 
     lk = install(state, vectors) if vectors is not None else looks_of(state)
     if lk is None:
         return {"vectors": False, "message": "no appearance vectors of the recording's model: geometry alone decided"}
     report = {"vectors": True, "flagged": 0, "bridges_withdrawn": 0, "links_withdrawn": 0, "held_by_many": 0,
-              "held_by_human": 0, "prompts": {LOOKS_DIFFERENT: 0, MOVES_AND_LOOKS_ALIKE: 0}, "bridge_rules": {},
-              "splits": []}
+              "held_by_human": 0, "prompts": {TWO_LOOKS: 0, MOVES_AND_LOOKS_ALIKE: 0}, "bridge_rules": {},
+              "splits": [], "comparisons": []}
     # to a fixed point: a half that itself splits is cut in the next round, so that running the pass again on the same
     # evidence changes nothing (a rerun changes no identity)
     report["rounds"] = 0
     seen_held: set = set()
+    withdrawn: list = []  # (report row, larger half's tracklets, smaller half's tracklets)
     for _round in range(config.DECIDE_MAX_ROUNDS):
         report["rounds"] += 1
-        if not _split_round(state, lk, author, report, seen_held, raise_prompts, questions):
+        if not _split_round(state, lk, author, report, seen_held, withdrawn):
             break
+    # the fixed point: one comparison per pair of people a withdrawn bridge separated, as they are NOW (a later round may
+    # have split a half again; a prompt built in that earlier round would name a person who no longer exists as such)
+    pairs: set = set()
+    for row, major, minor in withdrawn:
+        da, db = _representative(state, major), _representative(state, minor)
+        ia = state.identity_of(int(state.tracklet_of[da])) if da is not None else None
+        ib = state.identity_of(int(state.tracklet_of[db])) if db is not None else None
+        row["halves"] = [ia, ib]
+        if ia is None or ib is None or ia == ib or (min(ia, ib), max(ia, ib)) in pairs:
+            continue
+        pairs.add((min(ia, ib), max(ia, ib)))
+        report["comparisons"].append({"dets": [da, db], "score": row["score"], "links": len(row["edges"]),
+                                      "cause": row["evidence"]})
+    if raise_prompts:
+        report["prompts"][TWO_LOOKS] += raise_two_looks(state, report["comparisons"], author)
     _across_time(state, lk, author, report, raise_prompts, questions)
     return report
 
 
-def _split_round(state, lk, author, report, seen_held, raise_prompts, questions) -> int:
-    """One round of the split rows of the table; returns the number of bridges withdrawn."""
+def _representative(state, tracklets) -> int | None:
+    """A detection of the person who now holds most of these tracklets' detections (the first of its largest one)."""
+    weight, best = {}, {}
+    for t in tracklets:
+        i = state.identity_of(int(t))
+        if i is None:
+            continue
+        n = len(state.dets_of(int(t)))
+        weight[i] = weight.get(i, 0) + n
+        if n > best.get(i, (-1, None))[0]:
+            best[i] = (n, int(t))
+    if not weight:
+        return None
+    i = max(weight, key=lambda k: (weight[k], -k))
+    return int(state.dets_of(best[i][1])[0])
+
+
+def _split_round(state, lk, author, report, seen_held, withdrawn) -> int:
+    """One round of the split rows of the table (bridges withdrawn; their comparisons are raised at the fixed point);
+    returns the number of bridges withdrawn."""
     found = splits(state, lk)
     cut = 0
     for sp in found:
@@ -411,26 +444,17 @@ def _split_round(state, lk, author, report, seen_held, raise_prompts, questions)
             seen_held.add(key)
             continue
         out = state.retract_edges(sp.bridge, author, source="machine:decide",
-                                  context={"decide": LOOKS_DIFFERENT, "identity": sp.identity, "score": sp.score})
+                                  context={"decide": TWO_LOOKS, "identity": sp.identity, "score": sp.score})
         if out.status != "applied":
             seen_held.add(key)
             continue
         cut += 1
         row["evidence"], row["edges"] = out.evidence_id, list(sp.bridge)
-        row["dets"] = [int(state.dets_of(sp.major[0])[0]), int(state.dets_of(sp.minor[0])[0])]  # one of each half
         report["bridges_withdrawn"] += 1
         report["links_withdrawn"] += len(sp.bridge)
         for k, v in sp.bridge_rules.items():
             report["bridge_rules"][k] = report["bridge_rules"].get(k, 0) + v
-        ia, ib = state.identity_of(sp.major[0]), state.identity_of(sp.minor[0])
-        row["halves"] = [ia, ib]
-        if raise_prompts and ia is not None and ib is not None and ia != ib:
-            ma, _ = lk.group("recording", state.tracklets_of(ia))
-            mb, _ = lk.group("recording", state.tracklets_of(ib))
-            sim = round(float(ma @ mb), 3) if ma is not None and mb is not None else None
-            got = questions.raise_suspicion(state, author, [{"from": ia, "identity": ib}], LOOKS_DIFFERENT,
-                                            cause=out.evidence_id, values={"similarity": sim})
-            report["prompts"][LOOKS_DIFFERENT] += len(got)
+        withdrawn.append((row, list(sp.major), list(sp.minor)))
     return cut
 
 

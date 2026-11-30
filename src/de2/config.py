@@ -612,9 +612,12 @@ DECIDE_SPLIT_MIN_SHARE = 0.05
 DECIDE_SPLIT_MIN_VECTORS = 3
 DECIDE_SPLIT_MIN_CLEAR = 20
 DECIDE_BRIDGE_MAX = 2
-# looks_different (a State check): two groups, each with >= DECIDE_CHECK_MIN_VECTORS vectors, whose mean vectors
-# (recording's model) have cosine below DECIDE_LOOKS_DIFFERENT_COS. Human answers: felix 12-23 "same" 1 of 54 below 0.3,
-# "different" 329 of 400; golden "same" 4 of 27 (one of them wrong by the reference).
+# looks_different: a WARNING on a person's join (State.register_warning; never a machine refusal - owner's decision
+# 2026-11-29 "remove the refusal": as a refusal of machine joins on felix 12-22 it stopped 36 joins, 28 of them one
+# person, 7 two, 1 unclear, with the same and the different cases over the same range of similarity): two groups, each
+# with >= DECIDE_CHECK_MIN_VECTORS vectors, whose mean vectors (recording's model) have cosine below
+# DECIDE_LOOKS_DIFFERENT_COS. Human answers: felix 12-23 "same" 1 of 54 below 0.3, "different" 329 of 400; golden "same"
+# 4 of 27 (one of them wrong by the reference). DECIDE_CHECK_MIN_VECTORS also gates the across-time comparison below.
 DECIDE_LOOKS_DIFFERENT_COS = 0.3
 DECIDE_CHECK_MIN_VECTORS = 20
 # Across time, ambiguous continuation: a suspicion when both models' group means agree at least this much. Felix 12-23

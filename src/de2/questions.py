@@ -1198,14 +1198,16 @@ def _falloff_options(eng: Engine, aside: set) -> list[dict]:
 
 # --------------------------------------------------------------------------- the machine's suspicions
 # The join decision (de2.grouping.decide) raises a "same person?" compare between exactly two people when it did not
-# join them or separated them although some evidence says they are one: ``looks_different`` (geometry says the same,
-# their appearance differs: the weak bridge between the halves was not kept) or ``moves_and_looks_alike`` (one of
-# several continuations across a gap, and both appearance models agree strongly). One mechanism with the fall-off
+# join them or separated them although some evidence says they are one: ``two_looks`` (a person the machine had joined
+# whose appearance splits into two looks held together by at most DECIDE_BRIDGE_MAX machine links: that bridge was not
+# kept; values ``score`` - the split score - ``links`` - the links that held the halves - and ``count`` = links, the
+# sentence's plural) or ``moves_and_looks_alike`` (one of several continuations across a gap, and both appearance models
+# agree strongly; values ``similarity``, ``gap_s``, ``distance_m``). One mechanism with the fall-off
 # prompts: an ``asked`` row (shape ``suspect``, state ``raised``, anchors {key, prompt, from, part, reason}, evidence
 # {reason, values, leverage, cause}: ``cause`` = the machine statement that separated them, e.g. the un-link) offered
 # while it is the latest row of its key, the prompt still fits and the two are still apart; answering, skipping or
 # "not sure" ends it like any prompt. The People / Person pages read the same rows (``open_suspicions``).
-SUSPECT_REASONS = ("looks_different", "moves_and_looks_alike")
+SUSPECT_REASONS = ("two_looks", "moves_and_looks_alike")
 
 
 def raise_suspicion(state: State, user: str, parts: list[dict], reason: str, cause: int | None = None,

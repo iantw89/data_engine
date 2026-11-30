@@ -28,7 +28,9 @@ replayed with the ordinary operations, passing ``source='import:human'`` and ``t
 Public API (all methods thread-safe; one RLock per State)
 ---------------------------------------------------------
 ``State.open(workspace)`` (process-wide instance), ``close()``, ``State.checks`` / ``State.register_check(fn)``
-(``fn(state, tracklets_a, tracklets_b) -> {'kind', 'detail', 'evidence'?} | None``), ``subscribe(fn) -> unsubscribe``.
+(``fn(state, tracklets_a, tracklets_b) -> {'kind', 'detail', 'evidence'?} | None``; every merge meets them),
+``State.warnings`` / ``State.register_warning(fn)`` (same signature; only a HUMAN merge meets them, as a warning that
+``accept`` / ``force`` passes; a machine merge never does), ``subscribe(fn) -> unsubscribe``.
 Reads: ``identity_of(tracklet)``, ``tracklets_of(identity)``, ``tracklet_of_det(det)``, ``dets_of(tracklet)``,
 ``tracklet_summary(tracklet)``, ``identity_summary(identity)``, ``identities(min_clear=0)``, ``tracks_of(identity)``,
 ``edges_between(identity_a, identity_b, kind=None)``, ``edges_of_evidence(evidence_id)``, ``det_of_key(key)``,
@@ -636,6 +638,7 @@ class State:
     """In-memory state of one workspace, backed by its arrays and SQLite database. Use `State.open`."""
 
     checks: list = []  # geometric checks: fn(state, tracklets_a, tracklets_b) -> conflict dict | None
+    warnings: list = []  # the same signature, met by human merges only (a warning accept passes), never by the machine
     _instances: dict = {}
     _instances_lock = threading.Lock()
 
@@ -742,6 +745,13 @@ class State:
         """Register a geometric check (usable as a decorator)."""
         if fn not in cls.checks:
             cls.checks.append(fn)
+        return fn
+
+    @classmethod
+    def register_warning(cls, fn):
+        """Register a check that only a human merge meets (a warning that accept passes; machine merges never)."""
+        if fn not in cls.warnings:
+            cls.warnings.append(fn)
         return fn
 
     def subscribe(self, fn):
@@ -1688,7 +1698,7 @@ class State:
                 return _conflict("said_different", [e.evidence for e in blocking],
                                  {"edges": [e.id for e in blocking]}), []
             if geometric and not (human and force):
-                c = self._run_checks(m.members(r1), m.members(r2))
+                c = self._run_checks(m.members(r1), m.members(r2), human)
                 if c:
                     return c, []
             cut += diffs
@@ -1696,8 +1706,8 @@ class State:
             m.union(r1, r2)
         return None, cut
 
-    def _run_checks(self, ta: list, tb: list) -> dict | None:
-        for check in list(self.checks):
+    def _run_checks(self, ta: list, tb: list, human: bool) -> dict | None:
+        for check in list(self.checks) + (list(self.warnings) if human else []):
             c = check(self, ta, tb)
             if c:
                 return _conflict(c.get("kind", "seen_apart"), c.get("evidence", ()), c.get("detail"))
@@ -1882,7 +1892,7 @@ class State:
             label = components()
         if not force:
             for ta, tb in merged:
-                c = self._run_checks(ta, tb)
+                c = self._run_checks(ta, tb, True)
                 if c:
                     return c, [], []
         uf = UnionFind()
@@ -3582,7 +3592,7 @@ class State:
                 r1, r2 = m.find(elig[0]), m.find(t)
                 if r1 == r2:
                     continue
-                c = self._run_checks(m.members(r1), m.members(r2))
+                c = self._run_checks(m.members(r1), m.members(r2), True)
                 if c:
                     item = {"kind": "geometry", "check": c["kind"], "detail": c.get("detail") or {}}
                     if self._resolve(ctx, item, []) is None:

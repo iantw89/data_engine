@@ -411,12 +411,22 @@ confirm = ONE answer with ONE undo. Nothing happens to what stays unticked. Thre
 * "They are all <name>" RECORDS a statement (tracklet action `all_this`): one `belong` between the suspect tracklets
   and the rest of the person (seen = what was on screen of each side); membership does not change (the plan is a
   noop) but the human same links are stored and undo removes them. Its preview warns when the two sides look unlike.
-* Natively grouped recordings: the join decision raises "same person?" comparisons itself
-  (`questions.raise_suspicion`, reasons `looks_different`, `moves_and_looks_alike`, `rival`). Work renders them as
-  compare prompts with the reason and what is at stake (the smaller side).
+* Natively grouped recordings: the join decision (`de2/grouping/decide.py`) raises "same person?" comparisons itself
+  (`questions.raise_suspicion`), with two reasons: `two_looks` (a person the machine joined whose appearance splits
+  into two looks held together by at most `DECIDE_BRIDGE_MAX` machine links: that bridge is withdrawn and the halves
+  compared; values `score` - the split score - `links` - the links that held them - and `count` = links for the
+  sentence's plural) and `moves_and_looks_alike` (an ambiguous continuation across a gap that both models find alike;
+  never joined). Work renders them as compare prompts with the reason and what is at stake (the smaller side).
+* Appearance never stops a machine join pair by pair (owner's decision 2026-11-29, "remove the refusal"): no machine
+  path - the first grouping, reconcile's rerun, the attach after a person's edit, `propose.auto_attach`, the change
+  path - refuses a join because the two groups' mean vectors differ. On felix 12-22 that pairwise refusal stopped 36
+  joins: 28 one person (mostly a short single-camera tracklet seen through rack bars or past a post while the person is
+  seen from 4+ cameras at the same instants), 7 two people, 1 unclear, with no threshold between them. The person-level
+  `two_looks` rule is the only place appearance acts against a machine join.
 * Where they show - ONE source, the open prompts Work serves by leverage (`GET prompt/open`, which carries each
   suspicion's reason and stake from `questions.open_suspicions`): Work; the People page (a marker "N open questions"
   on the lanes involved, opening that prompt in Work, and the order "With open questions first"); the Person page's
   "What is left for this person".
-* Edit previews show the join decision's `looks_different` check like the geometry warning, with example images of
-  both sides; it never blocks.
+* Edit previews show `looks_different` (the two groups' mean appearance below `DECIDE_LOOKS_DIFFERENT_COS`) like the
+  geometry warning, with example images of both sides; it never blocks. It is a State WARNING
+  (`State.register_warning`): only a person's join meets it, never a machine merge.

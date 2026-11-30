@@ -187,8 +187,6 @@ def auto_attach(state: State, tracklets, author: str = "machine") -> dict:
     outcome = state.add_machine_edges("attach", edges, author=author) if edges else None
     skipped = (outcome.changes.get("skipped", []) if outcome else [])
     if skipped:
-        from .grouping.decide import raise_refused  # refused as looking different: a suspicion (grouping.decide)
-        raise_refused(state, [(a, b, k) for a, b, _s, k in skipped], author)
         bad = {(a, b) for a, b, _, _ in skipped}
         keep = []
         for (a, b, _), item in zip(edges, attached):

@@ -55,7 +55,7 @@ Suggested selections (docs/REDESIGN.md 13: one human flag, generalised as a pre-
 * ``GET prompt/open?identity=`` -> ``{prompts: [{id, kind, sentence, identities, reason?, at_stake?}]}``; without
   ``identity``, ``{by_identity: {id: count}, suspicions: {id: count}}`` - the open prompts of a person / of the
   recording, from the one source Work serves; the machine's suspicions among them (questions.open_suspicions, the
-  same rows) carry their ``reason`` (looks_different | moves_and_looks_alike | rival) and ``at_stake`` (clear
+  same rows) carry their ``reason`` (two_looks | moves_and_looks_alike) and ``at_stake`` (clear
   detections of the smaller side).
 
 Prompts (12.4)
