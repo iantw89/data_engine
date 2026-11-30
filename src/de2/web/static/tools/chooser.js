@@ -9,7 +9,7 @@
 // unassigned)" ({kind: 'unknown'}: left as it is, for the machine's follow-up and a later prompt) - two different
 // choices. Keys: 1-8 the visible cards (while the search box is empty), 9 a new person, 0 I don't know yet, + more,
 // Esc cancel.
-import { clock, count, fill, get, h, kbd, nameOf, say, span, t, thumbImg } from './kit.js';
+import { clock, count, fill, focusByKeyboard, get, h, kbd, nameOf, say, span, t, thumbImg } from './kit.js';
 import { layer } from './keys.js';
 
 const FIRST = 3;
@@ -134,7 +134,7 @@ export function chooser(o) {
     { keys: ['0'], label: 'help.keys.chooser_unknown', inInput: true, run: () => { if (!empty() || o.noUnknown) return false; o.onPick({ kind: 'unknown' }); return true; } },
     { keys: ['+', '='], label: 'help.keys.chooser_more', inInput: true, run: () => { if (!empty()) return false; showMore(); return true; } },
     { keys: ['Escape'], label: 'help.keys.esc', inInput: true, run: () => { if (!o.onCancel) return false; o.onCancel(); return true; } },
-    { keys: ['ArrowDown'], label: null, inInput: true, run: (e) => { if (e.target !== input) return false; cards.querySelector('button')?.focus(); return true; } },
+    { keys: ['ArrowDown'], label: null, inInput: true, run: (e) => { if (e.target !== input) return false; focusByKeyboard(cards.querySelector('button')); return true; } }, // (an arrow move: keyboard focus)
   ] });
   root.focusFirst = () => input.focus({ preventScroll: true });
   draw();

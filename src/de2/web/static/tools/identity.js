@@ -187,7 +187,7 @@ export function identityTool(V, o = {}) {
         ],
       }))) : h('p', { class: 'muted' }, t('tools.gap.none')));
   }
-  function fragSeen(card) { return [...card.querySelectorAll('.img-cell[data-det]')].map((c) => Number(c.dataset.det)); }
+  function fragSeen(card) { return [...card.querySelectorAll('.img-cell[data-det]:not([data-look])')].map((c) => Number(c.dataset.det)); }
   async function joinFragment(f, card) {
     const slot = card.querySelector('.frag-pv') || card.appendChild(h('div', { class: 'frag-pv' }));
     const body = { level: 'identity', action: 'same_as', targets: [f.identity], seen: fragSeen(card).slice(0, 8),
@@ -218,13 +218,10 @@ export function identityTool(V, o = {}) {
     { keys: ['J'], label: 'edit.identity.same_as', run: () => { startSame(); return true; } },
     { keys: ['R'], label: 'edit.identity.rename', run: () => { startRename(); return true; } },
     { keys: ['Escape'], label: 'help.keys.esc', run: () => T.cancel() },
-    { keys: ['Enter'], label: 'help.keys.enter', run: (e) => {
-      if (e.target.closest && e.target.closest('button, a')) return false;
-      const go = T.el.querySelector('.id-panel .pv-commit:not([disabled])');
-      if (!go) return false;
-      go.click();
-      return true;
-    } },
+    // Enter does the panel's pending edit; a disabled one says why (the text the disabled button itself shows)
+    { keys: ['Enter'], label: 'help.keys.enter', on: () => Boolean(T.el.querySelector('.id-panel .pv-commit')), at: () => T.el.querySelector('.id-panel .pv-commit'),
+      why: () => { const go = T.el.querySelector('.id-panel .pv-commit'); return go && go.disabled ? go.textContent.trim() || t('keys.why.loading') : null; },
+      run: () => { T.el.querySelector('.id-panel .pv-commit').click(); return true; } },
   ] });
   paint();
   loadReps();

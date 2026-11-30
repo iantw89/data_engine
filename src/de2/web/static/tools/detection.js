@@ -81,18 +81,22 @@ function paint(cell) {
   if (!v) return;
   cell.classList.add(`v-${v}`);
   cell.append(h('span', { class: `v-badge ${v}` }, t(`tools.badge.${v}`),
-    h('button', { type: 'button', title: t('tools.take_back'), 'aria-label': t('tools.take_back'),
+    cell.dataset.look ? null : h('button', { type: 'button', title: t('tools.take_back'), 'aria-label': t('tools.take_back'),
       onclick: (e) => { e.stopPropagation(); actOnImage(det, 'fine', cell); } }, '✕')));
 }
 
 // ------------------------------------------------------------------ the image cell
+// opts.look: an image for LOOKING only (the chain view, while its edit is pending - docs/REDESIGN.md 12.7, one pending
+// edit): skeleton, room view, magnifier, enlarge and stepping work; no verdict (no corner menu, no badge x, the verdict
+// keys say why instead of acting), and it is never counted as what an edit saw (no data-row; restDets skips it)
 export function imageCell(det, size = 'thumb', opts = {}) {
   const cell = h('span', { class: `img-cell${opts.ring ? ' ring' : ''}`, 'data-det': String(det), 'data-orig': String(det) });
-  if (opts.row !== undefined && opts.row !== null) cell.dataset.row = String(opts.row);
+  if (opts.row !== undefined && opts.row !== null && !opts.look) cell.dataset.row = String(opts.row);
+  if (opts.look) cell.dataset.look = '1';
   cell.append(h('de-crop', { recording: ctx.recording, det: String(det), size, ...(opts.nocaption ? { nocaption: '' } : {}) }));
-  const button = h('button', { type: 'button', class: 'v-btn', title: t('tools.verdict_menu'), 'aria-label': t('tools.verdict_menu'), 'aria-haspopup': 'menu',
+  const button = opts.look ? null : h('button', { type: 'button', class: 'v-btn', title: t('tools.verdict_menu'), 'aria-label': t('tools.verdict_menu'), 'aria-haspopup': 'menu',
     onclick: (e) => { e.stopPropagation(); openMenu(cell, button); } }, '⚑');
-  cell.append(button);
+  if (button) cell.append(button);
   cell.addEventListener('click', (e) => e.stopPropagation()); // a click on an image enlarges it; it never selects
   if (verdicts.has(Number(det))) paint(cell); else ask([det]);
   return cell;
@@ -182,26 +186,31 @@ function paintDialog() {
   dialog.querySelector('.dialog-verdict')?.remove();
   const det = dialogDet();
   const v = det !== null ? verdicts.get(det) : null;
+  dialog.querySelector('.dialog-look')?.remove();
+  if (dialog.dataset.look) dialog.querySelector('.crop-dialog-bar')?.prepend(h('span', { class: 'dialog-look muted small-text' }, t('tools.chain.look_only')));
   if (det !== null && !verdicts.has(det)) { ask([det]); return; }
   if (v) dialog.querySelector('.crop-dialog-bar')?.prepend(h('span', { class: `v-badge dialog-verdict ${v}` }, t(`tools.badge.${v}`)));
 }
 new MutationObserver(() => paintDialog()).observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['open'] });
 
 // the enlarged image, else the one under the pointer (looked up now: a redrawn page never leaves a stale hover), else
-// the one with focus, else the image a prompt is about (.img-cell.asked)
+// the one with focus, else the image a prompt is about (.img-cell.asked). `look`: an image for looking only (imageCell)
 export function targetImage() {
   const det = dialogDet();
   if (det !== null) {
-    const cell = document.querySelector(`.img-cell[data-det="${det}"]`);
-    return { det, cell, dialog: true };
+    const dialog = document.querySelector('dialog.crop-dialog[open]');
+    const look = Boolean(dialog && dialog.dataset.look);
+    const cell = document.querySelector(`.img-cell[data-det="${det}"]${look ? '[data-look]' : ':not([data-look])'}`)
+      || document.querySelector(`.img-cell[data-det="${det}"]`);
+    return { det, cell, dialog: true, look };
   }
   if (pointer.x >= 0) {
     const under = document.elementFromPoint(pointer.x, pointer.y);
     const cell = under && under.closest && under.closest('.img-cell');
-    if (cell) return { det: Number(cell.dataset.det), cell };
+    if (cell) return { det: Number(cell.dataset.det), cell, look: Boolean(cell.dataset.look) };
   }
   const a = document.activeElement && document.activeElement.closest && document.activeElement.closest('.img-cell');
-  if (a) return { det: Number(a.dataset.det), cell: a };
+  if (a) return { det: Number(a.dataset.det), cell: a, look: Boolean(a.dataset.look) };
   const asked = document.querySelector('.img-cell.asked');
   if (asked) return { det: Number(asked.dataset.det), cell: asked };
   return null;

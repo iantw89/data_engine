@@ -9,13 +9,16 @@
 import { api, h, recordingPath, toast } from '../api.js';
 import { language, t } from '../i18n.js';
 import { cropSource, requestHeight } from '../crop.js';
+import { describe, failureBox, noteSaved, report, reportContext } from '../report.js';
 
-export { h, t, toast };
+export { h, t, toast, describe, failureBox, report };
 
 
 export const ctx = { recording: '', hz: 10, admin: false, user: null, catalogue: null, seconds: 0, prompt: null };
 
 export function setContext(values) { Object.assign(ctx, values); }
+// what a browser-side error report names besides the route (report.js)
+reportContext(() => ({ recording: ctx.recording, prompt: ctx.prompt ? ctx.prompt.id : '' }));
 export function path(rest) { return recordingPath(ctx.recording, rest); }
 export function get(rest, { quiet = false } = {}) { return api(path(rest), { quiet }); }
 export function post(rest, body, { quiet = false } = {}) { return api(path(rest), { method: 'POST', body, quiet }); }
@@ -78,6 +81,23 @@ export function typing(target) {
   return Boolean(input) && !['checkbox', 'radio', 'button', 'submit', 'range'].includes(input.type);
 }
 
+// HOW the focused element got its focus (the key map's Enter / Space rule, keys.js): by keyboard when the person moved
+// it there with Tab / Shift+Tab, or a tool moved it on an arrow key (focusByKeyboard); every other focus - a click, a
+// redraw putting it back, a tool focusing its first control - is not keyboard focus and does not capture Enter / Space.
+// keepPlace carries it over when a redraw replaces the focused element.
+const byKeyboard = new WeakSet();
+let tabbedAt = -1e9;
+export function noteTab() { tabbedAt = performance.now(); } // (keys.js's one keydown listener tells it)
+document.addEventListener('focusin', (e) => {
+  if (performance.now() - tabbedAt < 400) byKeyboard.add(e.target); else byKeyboard.delete(e.target);
+}, true);
+export function keyboardFocused(el) { return Boolean(el) && byKeyboard.has(el); }
+export function focusByKeyboard(el, opts = {}) {
+  if (!el || !el.focus) return;
+  el.focus(opts);
+  byKeyboard.add(el);
+}
+
 // ------------------------------------------------------------------ keeping the reader's place
 // A re-read after an edit redraws what changed; the reader must stay where they were: the same images at the same
 // height in the window, the same control focused. keepPlace(fn) notes the element at the top of the window and the
@@ -106,7 +126,7 @@ export function notePlace() {
   const active = document.activeElement;
   if (active && active !== document.body && !active.closest('dialog[open], .recent')) {
     const key = placeKey(active);
-    if (key) place.focus = { ...key, el: active, i: key.node === active ? -1 : [...key.node.querySelectorAll(FOCUSABLE)].indexOf(active) };
+    if (key) place.focus = { ...key, el: active, keyboard: keyboardFocused(active), i: key.node === active ? -1 : [...key.node.querySelectorAll(FOCUSABLE)].indexOf(active) };
   }
   // several anchors down the window: one image may move or appear elsewhere after the redraw, most do not
   const seen = new Set();
@@ -131,7 +151,10 @@ export function restorePlace(place) {
   if (f && !f.el.isConnected && (!document.activeElement || document.activeElement === document.body)) {
     const node = findKey(f);
     const target = node && (f.i < 0 ? node : node.querySelectorAll(FOCUSABLE)[f.i] || node);
-    if (target && target.focus) target.focus({ preventScroll: true });
+    if (target && target.focus) {
+      if (f.keyboard) focusByKeyboard(target, { preventScroll: true });
+      else target.focus({ preventScroll: true });
+    }
   }
 }
 export async function keepPlace(fn) {
@@ -143,15 +166,27 @@ export async function keepPlace(fn) {
 const listeners = new Set();
 export function onChanged(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 // after any commit or undo: every component re-reads from the server (awaited), the reader's place kept
+// A listener that fails is the PAGE's failure, after the answer or undo itself succeeded: reported, and said at the top of
+// the page (saved, the page could not show what changed: reload) - never silently.
 export async function changed(info = {}) {
   await keepPlace(() => Promise.all([...listeners].map(async (fn) => { // independent re-reads: side by side
-    try { await fn(info); } catch (err) { console.error(err); }
+    try { await fn(info); } catch (err) { console.error(err); pageFailed(err, { saved: info.reply ? true : null }); }
   })));
+}
+// a browser-side failure after a request went through: reported, and one line at the top of the page with Reload
+export function pageFailed(err, { saved = null } = {}) {
+  report(err, 'change-bus');
+  if (document.querySelector('.page-failure')) return;
+  const main = document.getElementById('main');
+  if (!main) return;
+  const box = failureBox(err, { saved, code: saved === true ? 'error.page_after_save' : null });
+  box.classList.add('page-failure');
+  main.prepend(box);
 }
 // what a commit or an undo tells besides the page's own listeners (answers.js listens: the Recent answers panel)
 const answered = new Set();
 export function onAnswer(fn) { answered.add(fn); return () => answered.delete(fn); }
-function tellAnswer(info) { for (const fn of [...answered]) { try { fn(info); } catch (err) { console.error(err); } } }
+function tellAnswer(info) { for (const fn of [...answered]) { try { fn(info); } catch (err) { console.error(err); report(err, 'answer-listener'); } } }
 
 // ------------------------------------------------------------------ leaving with an unsaved edit
 const guards = new Set(); // () => i18n sentence of what would be lost, or null
@@ -167,6 +202,16 @@ window.addEventListener('beforeunload', (e) => { if (unsaved()) { e.preventDefau
 export const timings = []; // {what, ms} as seen by the page (the report's round trips)
 function timed(what, started) { timings.push({ what, ms: Math.round(performance.now() - started) }); if (timings.length > 200) timings.shift(); }
 function withPrompt(body) { return ctx.prompt && body && !body.prompt ? { ...body, prompt: ctx.prompt.id } : body; }
+// a failed request as the tools show it in place ({code, values, kind}); a failure of the page's own code is reported.
+// `saving`: for a commit the generic failures say whether the answer was saved (a refusal with its own code never is;
+// a crash on the server: not saved, the commit is one transaction; the server not reached: not known; the page's
+// own code failed before the request: not saved)
+const SAVE_CODES = { 'error.internal': 'error.internal_not_saved', 'error.network': 'error.network_unknown', 'error.page': 'error.page_not_saved' };
+function failure(err, where, saving = false) {
+  const d = describe(err);
+  if (d.kind === 'page') report(err, where);
+  return { code: saving && SAVE_CODES[d.code] ? SAVE_CODES[d.code] : d.code, values: d.values, kind: d.kind };
+}
 
 // POST edit/preview: {preview} or {error: {code, values}} (never throws, never a toast: the page shows it in place)
 export async function preview(body) {
@@ -177,7 +222,7 @@ export async function preview(body) {
     return { preview: data };
   } catch (err) {
     timed('preview', started);
-    return { error: { code: err.code || 'error.internal', values: err.values || {} } };
+    return { error: failure(err, 'preview') };
   }
 }
 
@@ -194,10 +239,12 @@ export async function commit(body, { toastErrors = false } = {}) {
     if (err.status === 409 && (err.code === 'edit.needs_accept' || err.code === 'edit.needs_choice') && err.values && err.values.preview) {
       return { refused: err.values.preview };
     }
-    if (toastErrors) toast(t(err.code || 'error.internal', err.values || {}), 'error');
-    return { error: { code: err.code || 'error.internal', values: err.values || {} } };
+    const error = failure(err, 'commit', true);
+    if (toastErrors) toast(t(error.code, error.values), 'error');
+    return { error };
   }
   timed('commit', started);
+  noteSaved();
   tellAnswer({ reply });
   await changed({ reply });
   return reply;
@@ -212,7 +259,7 @@ export async function undo(answerId) {
     reply = await post('/edit/undo', { answer: answerId }, { quiet: true });
   } catch (err) {
     timed('undo', started);
-    return { error: { code: err.code || 'error.internal', values: err.values || {} } };
+    return { error: failure(err, 'undo') };
   }
   timed('undo', started);
   tellAnswer({ undo: reply });

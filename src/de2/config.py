@@ -290,6 +290,12 @@ EDIT_SPLIT_FIRST_DETS = 60
 # view (evenly spread usable ones), per tracklet of a detached group; alternatives besides the suggestion per group.
 EDIT_SEEN_SHOWN = 6
 EDIT_CHAIN_DETS = 2
+# The chain's evidence per link (docs/REDESIGN.md 12.2, the chain view): at most EDIT_CHAIN_SEEN seen detections per
+# side of a person's statement (those inside the two tracklets the link joins first). A machine link's score is said as
+# a strength (labelers never see the number): strong from EDIT_CHAIN_STRONG, fair from EDIT_CHAIN_FAIR, else weak.
+EDIT_CHAIN_SEEN = 4
+EDIT_CHAIN_STRONG = 0.8
+EDIT_CHAIN_FAIR = 0.5
 EDIT_PERSON_SAMPLES = 8
 EDIT_GROUP_THUMBS = 2
 EDIT_ALTERNATIVES = 3

@@ -12,7 +12,8 @@ Kinds (the prompt id spells its anchor detections, so it survives state changes)
   the reference, then ``propose.links(reference)``; each candidate same / not the same / not sure. The reference stays
   first while it has candidates (``config.QUESTION_STICKY_SHARE``).
 * ``change:<first>,<last>,<at>`` - a tracklet that may change person (``de2.suspects.switch_rank``;
-  ``config.PROMPT_CHANGE_*``), shown in the split view at ``at``.
+  ``config.PROMPT_CHANGE_*``), shown in the split view at ``at``; after a cut that did not answer it, re-formed on the
+  part that still holds ``at`` (a new id).
 * ``person:<first>,<last>`` - is this a person? A lone tracklet with no attach candidate.
 
 Order: leverage = (clear detections expected to be settled) / (expected seconds) (``config.QUESTION_*``). ``asked``
@@ -455,6 +456,8 @@ class Engine:
         for tl, i, n, c in self._attach_best().get(ref, ()):
             if i in seen or (ref, i) in excluded or n < config.QUESTION_MIN_CLEAR:
                 continue
+            if not _exists(st, i) or any(e["source"] == "human" for e in st.edges_between(ref, i, "different")):
+                continue  # a person said "not the same" (the prompt's settled rule, _undecided, says so too)
             seen.add(i)
             out.append({"kind": "tracklet", "identity": i, "tracklet": tl, "p": float(c["score"]), "n_clear": n,
                         "why": {"attach": {k: c.get(k) for k in ("score", "n_compared", "n_match", "n_overlap")}}})
@@ -580,13 +583,15 @@ class Engine:
 
 
     def _object_options(self, user, aside, limit=3) -> list[dict]:
+        from .edits import _one_object_tracklets
         out = []
         fine = _fine_dets(self.st)
+        one = _one_object_tracklets(self.st)
         for tl, _i, _n in self._lone():
             if self._attach_of(tl) is None or self._attach_of(tl):
                 continue  # not known yet, or it has a candidate
             q = self._object(tl)
-            if q["id"] in aside or _person_said(q["crops"], fine):
+            if q["id"] in aside or _person_said(q["crops"], fine) or tl in one:
                 continue
             out.append(q)
             if len(out) >= limit:
@@ -761,6 +766,9 @@ def _compare_prompt(q: dict) -> dict:
     return {"id": "compare:" + q["id"].partition(":")[2], "kind": "compare", "tool": "identity",
             "sentence": {"code": "prompt.compare", "values": {"identity": ref["identity"], "count": len(cands)}},
             "targets": {"identity": ref["identity"], "seen": list(ref["crops"]), "candidates": cands},
+            "subject": {"identity": ref["identity"], "tracklets": [], "candidates": [c["identity"] for c in cands],
+                        "at": None},
+            "remains": {"code": "prompt.remains.compare", "values": {"identity": ref["identity"], "count": len(cands)}},
             "focus": None, "cause": None, "leverage": q.get("leverage"),
             "details": {"leverage": q.get("leverage"), "settles": q.get("settles"), "seconds": q.get("seconds"),
                         "candidates": [{"n": c["n"], "identity": c["identity"], "tracklet": c.get("tracklet"),
@@ -772,6 +780,8 @@ def _person_prompt(q: dict) -> dict:
     return {"id": "person:" + q["id"].partition(":")[2], "kind": "person", "tool": "tracklet",
             "sentence": {"code": "prompt.person", "values": {"camera": q["camera"], "count": q["n"]}},
             "targets": {"tracklets": [q["tracklet"]], "identity": q["identity"], "seen": list(q["crops"])},
+            "subject": {"identity": q["identity"], "tracklets": [q["tracklet"]], "candidates": [], "at": None},
+            "remains": {"code": "prompt.remains.person", "values": {"camera": q["camera"], "count": len(q["crops"])}},
             "focus": None, "cause": None, "leverage": q.get("leverage"),
             "details": {"leverage": q.get("leverage"), "settles": q.get("settles"), "seconds": q.get("seconds"),
                         "tracklet": q["tracklet"], "identity": q["identity"]}}
@@ -792,6 +802,9 @@ def _change_prompt(eng: Engine, tl: int, at: int, rank: dict, source: dict | Non
             "sentence": {"code": "prompt.change", "values": {"camera": s["camera"], "t": int(st.det["t"][at]),
                                                              "time": _clock(int(st.det["t"][at]))}},
             "targets": {"tracklets": [tl], "identity": s["identity"], "seen": eng._strip(tl, at)},
+            "subject": {"identity": s["identity"], "tracklets": [tl], "candidates": [], "at": int(at)},
+            "remains": {"code": "prompt.remains.change", "values": {"camera": s["camera"], "t": int(st.det["t"][at]),
+                                                                    "time": _clock(int(st.det["t"][at]))}},
             "focus": {"tracklet": tl, "at": int(at), "index": index,
                       "reasons": edits.timed_reasons(rank.get("reasons") or [])},
             "cause": None, "leverage": round(settles / seconds, 3),
@@ -825,6 +838,8 @@ def _purity_prompt(eng: Engine, identity: int, suspects: list, similar) -> dict:
             "sentence": {"code": "prompt.purity", "values": {"identity": int(identity), "count": len(suspects)}},
             "targets": {"identity": int(identity), "tracklets": [int(t) for t in suspects],
                         "seen": [int(x) for x in _spread(st, sus_d, 6)], "similar": similar},
+            "subject": {"identity": int(identity), "tracklets": [int(t) for t in suspects], "candidates": [], "at": None},
+            "remains": {"code": "prompt.remains.purity", "values": {"identity": int(identity), "count": len(suspects)}},
             "focus": None, "cause": None, "leverage": lev,
             "details": {"leverage": lev, "settles": clear, "seconds": config.PURITY_SECONDS}}
 
@@ -925,7 +940,9 @@ def _change_options(eng: Engine, user, aside: set, scan: bool = True) -> list[di
             q = made.get((key, rank["at"]))
             if q is None:
                 q = made[(key, rank["at"])] = _change_prompt(eng, tl, int(st.dets_of(tl)[rank["at"]]), rank)
-            if q["id"] not in aside:  # one person all the way (one_object) is left out of the pool above
+            # one person all the way (one_object) is left out of the pool above; a question a person answered on the
+            # tracklet, or one with nothing left on a side of its point, is settled (_change_settled)
+            if q["id"] not in aside and not _change_settled(eng, tl, int(q["subject"]["at"])):
                 out.append(q)
     return out
 
@@ -1002,21 +1019,16 @@ def resolve_prompt(state: State, prompt_id: str) -> dict:
         return _person_prompt(eng.resolve("object:" + rest))
     if kind == "purity":
         return _resolve_purity(eng, prompt_id, rest)
-    try:
-        first, last, at = _ints(rest)
-    except ValueError:
-        raise BadAnswer("prompt") from None
-    st = state
-    if not (0 <= min(first, last, at) and max(first, last, at) < st.n_det):
-        raise BadAnswer("prompt")
-    tl = int(st.tracklet_of[first])
-    d = st.dets_of(tl) if tl >= 0 else []
-    if tl < 0 or int(d[0]) != first or int(d[-1]) != last or int(st.tracklet_of[at]) != tl or at == first:
+    tl, at = _change_subject(state, prompt_id, rest)
+    if tl is None:
         raise Stale(prompt_id)
     return _change_prompt(eng, tl, at, {"reasons": [], "score": 0.0})
 
 
-def _resolve_purity(eng: Engine, prompt_id: str, rest: str) -> dict:
+def _resolve_purity(eng: Engine, prompt_id: str, rest: str, shown: int | None = None) -> dict:
+    """``shown``: the person the page asked about. The prompt stays about that person while it still holds a suspect:
+    suspects that went elsewhere meanwhile never turn it into a question about another person (without it, the person
+    holding most of them)."""
     from . import looks
     st = eng.st
     try:
@@ -1031,7 +1043,11 @@ def _resolve_purity(eng: Engine, prompt_id: str, rest: str) -> dict:
         ids = [i for i in ids if i is not None]
         if not ids:
             raise Stale(prompt_id)
-        identity = max(set(ids), key=ids.count)
+        if shown is not None and shown not in ids:
+            raise Stale(prompt_id)  # every suspect left the person asked about
+        # (no page context: the person holding most suspects, then most of their detections)
+        size = {i: sum(len(st.dets_of(t)) for t in tls if t >= 0 and st.identity_of(t) == i) for i in set(ids)}
+        identity = shown if shown is not None else max(sorted(set(ids)), key=lambda i: (ids.count(i), size[i]))
         sus = [t for t in tls if t >= 0 and st.identity_of(t) == identity]
     similar = looks.purity(st, identity).get("similar")
     with st.lock:
@@ -1390,10 +1406,17 @@ def prompt_touched(state: State, prompt_id: str | None, user: str) -> None:
 #   compare / falloff / suspicion - no candidate left undecided (_undecided): each is in the reference, or a person
 #     said "not the same", or this user set the pair aside (not sure); a falloff / suspicion also ends when the
 #     machine withdrew it (its cause undone).
-#   change - the tracklet is no longer what was asked (cut, joined pieces changed: Stale), or it is in no person, or
-#     a person said "one person all the way" (one_object in force on it).
+#   change - a person answered it ON THE TRACKLET with the suspected point in view (a cut, one person all the way, a
+#     membership statement, a painted stretch or "not a person" whose detections lie on both sides of the point), or
+#     nothing is left on one side of the point (flagged out), or the point is gone / cut exactly there / in no person;
+#     after a cut that did not answer it, it is asked again about the part that still holds the point (see
+#     _change_subject / _change_settled below).
 #   person - the tracklet is no longer a lone sizeable one (joined, cut, not a person), or a person said "yes, a
-#     person": a fine verdict in force on at least half of the images the prompt shows.
+#     person": a fine verdict in force on at least half of the images the prompt shows, or "one person all the way".
+# EVERY open prompt carries ``subject`` ({identity, tracklets, candidates, at}: what the page highlights - the
+# tracklet holding the point, the person and the suspects still open, the candidates still undecided) and ``remains``
+# (i18n {code, values}: the question still open, said after a partial answer); both are formed from the state now, so
+# a page re-derives its highlight from them after every commit, never from a selection.
 #   purity - no suspect left that is still in the person and not vouched for by a person (an active human `same`
 #     link from it to another tracklet of the person: "They are all <name>" stores one).
 # The 'answered' asked rows written before this rule are ignored: such a prompt comes back while its question is
@@ -1426,6 +1449,141 @@ def _unvouched(st: State, identity: int, tracklets) -> list[int]:
     """The suspect tracklets still in the person that no person vouched for (purity's open part)."""
     return [int(t) for t in tracklets if st.has_tracklet(t) and st.identity_of(t) == identity
             and not _vouched(st, identity, t)]
+
+
+# --------------------------------------------------------------------------- the change prompt's subject and answer
+# A change prompt asks about ONE suspected change point `at` in one tracklet. Its subject is the tracklet that holds
+# `at` NOW: the tracklet the id names (first .. last), or, after a cut that did not answer the question, the part of it
+# that still contains `at` (a descendant through tracklets' ``cut:<parent>`` origins); the prompt is then re-formed on
+# that part (its id spells the part's first and last detection). It is SETTLED when (in this order):
+#   * nothing holds `at` any more as part of that tracklet (gone), or the part holding it starts AT `at` (a cut there:
+#     the tracklet changes person at that point, said), or the part is in no person;
+#   * "one person all the way" is in force on the part (one_object);
+#   * a person's statement ON THE TRACKLET saw it on both sides of `at` (with the point in view): a cut, "one person all
+#     the way", a membership statement (each side of one is ONE object), a range verdict (a painted stretch: its
+#     covered detections) or "not a person" on the tracklet (its seen) - whichever was chosen, the person looked at the
+#     point and said what is there. Plain verdicts on single images never count (they are about images, not the
+#     tracklet); a statement whose warrant lies on one side of `at` only does not count;
+#   * the question lost its substance: every detection on one side of `at` in the part is out of every identity
+#     (flagged not a person / two people / unusable), so there is no "before" and "after" left to differ.
+# Undo restores the state, so the same rule re-opens the prompt.
+_SAID_KINDS = ("tracklet_cut", "one_object", "member", "verdict", "same", "different")
+
+
+def _warrant(row: dict) -> np.ndarray:
+    """The detections a tracklet-level human statement was made with (see above); empty for the others."""
+    from .state import statement_dets
+    p = row.get("payload") or {}
+    k = row["kind"]
+    if k == "tracklet_cut":
+        d = list(p.get("seen") or []) + list(p.get("at") or [])
+    elif k == "one_object":
+        d = list(p.get("seen") or [])
+    elif k == "member":
+        d = list((p.get("a") or {}).get("seen") or []) + list((p.get("b") or {}).get("seen") or [])
+    elif k in ("same", "different"):  # statements of the old path (imported): their two sides
+        d = [x for side in ("a", "b") for x in (p.get(side) or []) if isinstance(x, int)]
+    elif k == "verdict" and p.get("range"):
+        return statement_dets(p)
+    elif k == "verdict" and p.get("tracklets"):
+        d = list(p.get("seen") or [])
+    else:
+        d = []
+    return np.asarray(d, np.int64)
+
+
+def _said_index(eng: Engine) -> dict:
+    """{evidence id: warrant detections} of the tracklet-level human statements in force, and {tracklet now: [ids]}
+    (memoised until the next operation)."""
+    def build():
+        st = eng.st
+        by_eid, by_tl = {}, {}
+        rows = [r for r in st.statements() if r["kind"] in _SAID_KINDS]
+        with st.lock:
+            n = st.n_det
+            for r in rows:
+                w = _warrant(r)
+                w = w[(w >= 0) & (w < n)]
+                if not len(w):
+                    continue
+                by_eid[int(r["id"])] = w
+                for t in np.unique(st.tracklet_of[w]).tolist():
+                    if t >= 0:
+                        by_tl.setdefault(int(t), []).append(int(r["id"]))
+        return {"eid": by_eid, "tl": by_tl}
+    return eng._memoised("said", build)
+
+
+def _descends(st: State, t: int, root: int) -> bool:
+    """Is tracklet t the tracklet `root` or a part a cut made of it (``cut:<parent>`` origins)?"""
+    for _ in range(64):
+        if t == root:
+            return True
+        if not st.has_tracklet(t):
+            return False
+        origin = st.tracklet_summary(t).get("origin") or ""
+        if not origin.startswith("cut:"):
+            return False
+        t = int(origin[4:])
+    return False
+
+
+def _change_subject(state: State, prompt_id: str, rest: str) -> tuple:
+    """(tracklet holding `at` now, at) of a change prompt id, or (None, why) when nothing does (see above)."""
+    try:
+        first, last, at = _ints(rest)
+    except ValueError:
+        raise BadAnswer("prompt") from None
+    st = state
+    if not (0 <= min(first, last, at) and max(first, last, at) < st.n_det) or at == first:
+        raise BadAnswer("prompt")
+    with st.lock:
+        root, tl = int(st.tracklet_of[first]), int(st.tracklet_of[at])
+        if root < 0 or tl < 0 or not _descends(st, tl, root):
+            return None, "prompt.settled.gone"
+        d = st.dets_of(tl)
+        if int(d[0]) == at:
+            return None, "prompt.settled.cut_here"
+        return tl, at
+
+
+def _change_lineage(st: State, root: int, last: int) -> set:
+    """The tracklets the asked tracklet (`root`, which ran to detection `last`) is made of now: `root` and every part
+    a cut made of it."""
+    d = st.dets_of(root)
+    if int(d[-1]) == last:
+        return {root}  # not cut since (a cut leaves the earlier part with the id)
+    f = st.det["frame"]
+    near = (st.det["cam"] == st.det["cam"][d[0]]) & (f >= f[d[0]]) & (f <= f[last])
+    cand = np.unique(st.tracklet_of[near])
+    return {int(t) for t in cand.tolist() if t >= 0 and _descends(st, int(t), root)}
+
+
+def _change_settled(eng: Engine, tl: int, at: int, root: int | None = None, last: int | None = None) -> str:
+    """Why the change prompt on tracklet tl (holding `at`; `root` and `last`: the tracklet the id names and its last
+    detection) is settled, or ''."""
+    st = eng.st
+    said = _said_index(eng)
+    with st.lock:
+        if st.identity_of(tl) is None:
+            return "prompt.settled.no_person"
+        f = st.det["frame"]
+        f_at = int(f[at])
+        root = tl if root is None else root
+        lineage = _change_lineage(st, root, int(st.dets_of(root)[-1]) if last is None else last)
+        eids = sorted({e for t in lineage for e in said["tl"].get(t, ())})
+        lin = np.asarray(sorted(lineage), np.int64)
+        for e in eids:
+            w = said["eid"][e]
+            w = w[np.isin(st.tracklet_of[w], lin)]
+            if len(w) and (f[w] < f_at).any() and (f[w] >= f_at).any():
+                return "prompt.settled.answered"
+        d = np.asarray(st.dets_of(tl), np.int64)
+        later = f[d] >= f_at
+        out = (st.flags[d] & OUT) != 0
+        if out[~later].all() or out[later].all():
+            return "prompt.settled.one_side_out"
+    return ""
 
 
 def _current(state: State, prompt_id: str, user, people=None) -> tuple[dict | None, str]:
@@ -1469,12 +1627,15 @@ def _current(state: State, prompt_id: str, user, people=None) -> tuple[dict | No
                 return None, "prompt.settled.joined"
         if _person_said(q["crops"], _fine_dets(state)):
             return None, "prompt.settled.person"
+        from .edits import _one_object_tracklets
+        if q["tracklet"] in _one_object_tracklets(state):  # "one person all the way" said of it: it is a person
+            return None, "prompt.settled.one_person"
         return _person_prompt(q), ""
     if kind == "purity":
         try:
-            p = resolve_prompt(state, prompt_id)
+            p = _resolve_purity(eng, prompt_id, rest, int(people[0]) if people else None)
         except Stale:
-            return None, "prompt.settled.gone"
+            return None, "prompt.settled.all_this" if people else "prompt.settled.gone"
         with state.lock:
             i = p["targets"]["identity"]
             open_ = _unvouched(state, i, p["targets"]["tracklets"])
@@ -1485,17 +1646,20 @@ def _current(state: State, prompt_id: str, user, people=None) -> tuple[dict | No
                 q["id"] = prompt_id
                 p = q
         return p, ""
-    try:
-        p = resolve_prompt(state, prompt_id)
-    except Stale:
-        return None, "prompt.settled.gone"
-    tl = p["targets"]["tracklets"][0]
+    tl, at = _change_subject(state, prompt_id, rest)
+    if tl is None:
+        return None, at
     from .edits import _one_object_tracklets
     with state.lock:
         if state.identity_of(tl) is None:
-            return None, "prompt.settled.gone"
-    if tl in _one_object_tracklets(state):
-        return None, "prompt.settled.one_person"
+            return None, "prompt.settled.no_person"
+        if tl in _one_object_tracklets(state):
+            return None, "prompt.settled.one_person"
+        first, last, _ = _ints(rest)
+        why = _change_settled(eng, tl, at, int(state.tracklet_of[first]), last)
+        if why:
+            return None, why
+        p = _change_prompt(eng, tl, at, {"reasons": [], "score": 0.0})
     d = state.dets_of(tl)
     rank = (eng.__dict__.get("_change_rank") or {}).get((tl, int(d[0]), int(d[-1]), len(d)))
     if rank and rank.get("reasons"):  # the reasons it was raised with (resolve alone does not rank)
@@ -1508,6 +1672,8 @@ def prompt_status(state: State, prompt_id: str, user, people=None) -> dict:
     """Is this prompt settled? ``{settled, why: i18n code | '', prompt: the prompt as the state describes it now (its
     open part only; the same id) | None}``. BadAnswer for something that is not a prompt id."""
     p, why = _current(state, prompt_id, user, people)
+    if p is not None and not (p["subject"]["tracklets"] or p["subject"]["candidates"]):
+        p, why = None, "prompt.settled.gone"  # the invariant: an open prompt always names what it asks about
     return {"settled": p is None, "why": why, "prompt": p}
 
 
@@ -1532,7 +1698,8 @@ def prompt_unsure(state: State, prompt_id: str, user: str, candidates=None) -> l
             if wanted is not None and not ids:
                 raise BadAnswer("candidates")
         if candidates is None:
-            ids += _new_rows(eng, _PROMPT_SHAPE[p["kind"]], _prompt_anchors(prompt_id), "unsure", user)
+            for pid in dict.fromkeys([prompt_id, p["id"]]):  # a change prompt re-formed on a part: both ids
+                ids += _new_rows(eng, _PROMPT_SHAPE[p["kind"]], _prompt_anchors(pid), "unsure", user)
     return ids
 
 
@@ -1550,7 +1717,8 @@ def prompt_skip(state: State, prompt_id: str, user: str) -> list[int]:
             for c in p["targets"]["candidates"]:
                 ids += _new_rows(eng, "same.pair", {"a": p["targets"]["seen"], "b": c["seen"]}, "skipped", user)
             eng._sticky.pop(user, None)
-        ids += _new_rows(eng, _PROMPT_SHAPE[p["kind"]], _prompt_anchors(prompt_id), "skipped", user)
+        for pid in dict.fromkeys([prompt_id, p["id"]]):  # a change prompt re-formed on a part: both ids
+            ids += _new_rows(eng, _PROMPT_SHAPE[p["kind"]], _prompt_anchors(pid), "skipped", user)
     return ids
 
 

@@ -67,7 +67,7 @@ function makeStrip(row, S, opts) {
       const marked = opts.marks && S.marks.some((m) => m.i === d.i);
       const li = h('li', { class: `ss-slot${isVerdict(p) ? (outPaint(p) ? ' painted-out' : ' painted') : ''}${marked ? ' marked' : ''}`, 'data-slot': `${row.id}:${d.i}` });
       if (j >= 0) li.style.setProperty('--lc', S.colorOf(p));
-      li.append(imageCell(d.det, 'thumb', { row: row.id }));
+      li.append(imageCell(d.det, 'thumb', opts.look ? { look: true } : { row: row.id }));
       const foot = h('div', { class: 'ss-foot' });
       if (opts.marks) {
         if (d.i === 0) foot.append(h('span', { class: 'ss-start', title: t('tools.sp.starts_title') }, t('tools.sp.starts')));
@@ -97,9 +97,10 @@ function makeStrip(row, S, opts) {
   return { box, draw };
 }
 
-export function lookStrip(row) {
+// look: the chain view's strip (images for looking only, never counted as what an edit saw: detection.js `look`)
+export function lookStrip(row, { look = false } = {}) {
   const S = { window: { lo: 0, hi: row.n - 1 }, stack: [], loaded: new Map(), dets: new Map(), byDet: new Map(), marks: [] };
-  const strip = makeStrip(row, S, { marks: false });
+  const strip = makeStrip(row, S, { marks: false, look });
   const root = h('div', { class: 'strip-panel look' }, h('h4', {}, t('tools.sp.look', { camera: row.camera, from: clock(row.t0), to: clock(row.t1), dets: count('dets', row.n) })), strip.box);
   strip.draw();
   return root;
@@ -425,6 +426,9 @@ export function openSession(o) {
   let pvCall = 0;
   async function drawPreview() {
     const call = ++pvCall;
+    S.ready = false; // (Enter never confirms the previous preview's request while the new one is coming)
+    S.commitNow = null;
+    S.why = t('keys.why.loading');
     const body = await requests();
     if (call !== pvCall || S.closed) return;
     const lines = [];
@@ -434,6 +438,7 @@ export function openSession(o) {
     const problem = S.problem ? h('div', { class: 'warn-box', role: 'alert' }, h('p', {}, '⚠ ', t(S.problem.code, S.problem.values || {})),
       S.problem.code === 'edit.stale' ? h('p', {}, t('tools.sp.stale_how'), ' ', h('button', { type: 'button', class: 'button small', onclick: () => o.onStale && o.onStale(S) }, t('tools.sp.reload'))) : null) : null;
     if (!body) {
+      S.why = `${t('tools.sp.no_marks')} ${t('tools.sp.no_change')} (5)`;
       fill(pvBox, h('div', { class: 'pv' }, problem, h('p', { class: 'muted' }, t('tools.sp.no_marks')),
         h('div', { class: 'pv-buttons' },
           h('button', { type: 'button', class: 'button primary', onclick: onePerson }, kbd('5'), t('tools.sp.no_change')),
@@ -447,7 +452,8 @@ export function openSession(o) {
     if (call !== pvCall || S.closed) return;
     const box = h('div', { class: 'pv', 'aria-live': 'polite' }, problem, head, h('ul', { class: 'goes' }, lines.map((x) => h('li', {}, x))));
     if (got.error) {
-      box.append(h('p', { class: 'error' }, t(got.error.code, got.error.values)),
+      S.why = t(got.error.code, got.error.values);
+      box.append(h('p', { class: 'error' }, S.why),
         previewButtons({ ready: false, onCommit: () => {}, onCancel: () => o.onCancel && o.onCancel(S) }));
       fill(pvBox, box);
       return;
@@ -455,6 +461,7 @@ export function openSession(o) {
     box.querySelector('.pv-will').append(' ', h('span', { class: 'pv-server' }, say(got.preview.sentence)));
     const v = againstView(got.preview, S.memo, { onChange: drawPreview });
     S.ready = v.ready && !unanswered();
+    S.why = !v.ready ? t('tools.pv.pick_first') : unanswered() ? t('keys.why.unanswered') : null;
     S.commitNow = () => doCommit(body, got.preview, v);
     box.append(v.el, previewButtons({ ready: S.ready, commitText: v.commitText, onCommit: S.commitNow, onCancel: () => o.onCancel && o.onCancel(S) }));
     box.querySelector('.pv-buttons').append(h('button', { type: 'button', class: 'button', onclick: () => { S.marks = []; S.paint = [0]; S.offer = null; S.touched = true; redraw(); } }, t('tools.sp.clear_marks')));
@@ -518,15 +525,18 @@ export function openSession(o) {
       redraw();
       return true;
     } },
-    { keys: ['Enter'], label: 'help.keys.enter', run: (e) => { if (e.target.closest && e.target.closest('button, a')) return false; if (S.ready && S.commitNow) { S.commitNow(); return true; } return false; } },
+    // Enter confirms; while it cannot, it says why where the preview is (S.why: the state the preview shows)
+    { keys: ['Enter'], label: 'help.keys.enter', at: () => pvBox.querySelector('.pv-buttons') || pvBox,
+      why: () => (S.ready && S.commitNow && !S.busy ? null : S.busy ? t('keys.why.saving') : S.why || t('keys.why.loading')),
+      run: () => { S.commitNow(); return true; } },
     { keys: ['Escape'], label: 'help.keys.esc', run: () => { o.onCancel && o.onCancel(S); return true; } },
   ] });
   const unguard = guardLeave(() => (S.dirty() && !S.closed ? t('tools.sp.unsaved', { camera: row.camera }) : null));
 
   // ---------------------------------------------------------------- opening
   const title = t('tools.sp.title', { camera: row.camera, from: clock(row.t0), to: clock(row.t1), dets: count('dets', n) });
-  root.append(h('h4', {}, title), h('p', { class: 'how' }, t('tools.sp.how')), o.why ? h('p', { class: 'suggestion' }, o.why) : null,
-    strip.box, offerBox, partsBox, pvBox);
+  root.append(...[h('h4', {}, title), h('p', { class: 'how' }, t('tools.sp.how')), o.why ? h('p', { class: 'suggestion' }, o.why) : null,
+    strip.box, offerBox, partsBox, pvBox].filter(Boolean)); // (append(null) writes "null")
   sessions.set(row.id, S);
   S.start = async () => {
     await Promise.all([S.detAt(0), S.detAt(n - 1)]);

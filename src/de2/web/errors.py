@@ -6,7 +6,10 @@ each one has both languages); raising an unknown code is a programming error.
 """
 from __future__ import annotations
 
+import json
 import logging
+import threading
+import time
 import traceback
 from datetime import datetime, timezone
 
@@ -66,9 +69,59 @@ def response(status: int, code: str, headers: dict | None = None, **values) -> J
     return JSONResponse({"code": code, "values": values}, status_code=status, headers=headers)
 
 
+CLIENT_MAX_BYTES = 16384  # one browser-side error report (message, stack, route, recording, prompt)
+CLIENT_PER_MINUTE = 30  # reports per signed-in user and minute (the page itself sends at most 5)
+CLIENT_FIELDS = {"where": 80, "message": 1000, "stack": 6000, "route": 300, "recording": 200, "prompt": 400}
+_client_lock = threading.Lock()
+_client_sent: dict[str, list[float]] = {}
+
+
 def install(app: FastAPI, log_dir=None) -> None:
     """``log_dir``: where an unhandled error is also written (``errors.log``: time, request, body, traceback), so a
-    crash a person reports can be read afterwards; the console alone is lost when nobody is looking at it."""
+    crash a person reports can be read afterwards; the console alone is lost when nobody is looking at it.
+
+    ``POST /api/client-error`` (every signed-in role, labelers too): a browser-side error the pages caught or saw
+    escape (``static/report.js``) is appended to the same ``errors.log``, marked ``CLIENT``, with who and where (the
+    page route, recording, prompt), the message and the stack. Only those fields are kept, each clipped; the request's
+    cookies and headers are never written. At most ``CLIENT_MAX_BYTES`` per report (413) and ``CLIENT_PER_MINUTE`` per
+    user (429, ``{written: false}`` is not an error the page shows)."""
+    @app.post("/api/client-error")
+    async def _client_error(request: Request) -> JSONResponse:
+        raw = await request.body()
+        if len(raw) > CLIENT_MAX_BYTES:
+            return response(413, "error.invalid", field="size")
+        try:
+            data = json.loads(raw.decode("utf-8", "replace") or "{}")
+        except ValueError:
+            return response(422, "error.invalid", field="body")
+        if not isinstance(data, dict):
+            return response(422, "error.invalid", field="body")
+        user = getattr(request.state, "user", None) or {}
+        who = str(user.get("name") or "?")[:80]
+        now = time.time()
+        with _client_lock:
+            sent = [x for x in _client_sent.get(who, []) if now - x < 60]
+            if len(sent) >= CLIENT_PER_MINUTE:
+                _client_sent[who] = sent
+                return JSONResponse({"written": False}, status_code=429)
+            sent.append(now)
+            _client_sent[who] = sent
+        fields = {k: str(data.get(k) or "")[:n] for k, n in CLIENT_FIELDS.items()}
+        saved = data.get("saved") is True
+        if log_dir is not None:
+            try:
+                from pathlib import Path
+                Path(log_dir).mkdir(parents=True, exist_ok=True)
+                with open(Path(log_dir) / "errors.log", "a", encoding="utf-8") as f:
+                    f.write(f"\n=== {datetime.now(timezone.utc).isoformat(timespec='seconds')} CLIENT {fields['where']} "
+                            f"user={who} route={fields['route']} recording={fields['recording']} prompt={fields['prompt']} "
+                            f"answer_saved_just_before={'yes' if saved else 'no'}\n"
+                            f"message: {fields['message']}\n{fields['stack']}\n")
+            except Exception:
+                log.exception("could not write errors.log")
+        log.warning("client error (%s) on %s: %s", fields["where"], fields["route"], fields["message"])
+        return JSONResponse({"written": log_dir is not None})
+
     @app.exception_handler(AppError)
     async def _app_error(_request: Request, exc: AppError) -> JSONResponse:
         return response(exc.status, exc.code, **exc.values)

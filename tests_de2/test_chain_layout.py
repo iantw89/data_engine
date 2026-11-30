@@ -58,6 +58,69 @@ def test_every_drawn_link_stands_between_its_two_tracklets():
         assert sum(x.get("elided", 0) for x in out) == hidden
 
 
+CALLS = r"""
+import * as L from %s;
+const calls = JSON.parse(process.argv[1]);
+const out = calls.map(([fn, args]) => {
+  if (fn === 'chainKeep') { const [links, picks, expanded] = args; const keep = L.chainKeep(links, new Set(picks), expanded); return links.map((_, i) => keep(i)); }
+  if (fn === 'escLevel') { const v = { ...args[0], open: new Set(args[0].open || []) }; return L.escLevel(v); }
+  return L[fn](...args);
+});
+console.log(JSON.stringify(out));
+"""
+
+
+def run(calls):
+    url = json.dumps((STATIC / "tools" / "chainlayout.js").as_uri())
+    r = subprocess.run([NODE, "--input-type=module", "-e", CALLS % url, json.dumps(calls)], capture_output=True,
+                       text=True, timeout=60, check=True)
+    return json.loads(r.stdout)
+
+
+def test_the_diagram_collapses_long_chains_but_keeps_picks_and_cuts():
+    short = [{"evidence": i} for i in range(5)]
+    long = [{"evidence": i, "cut": i == 4} for i in range(10)]
+    a, b, c = run([["chainKeep", [short, [], False]], ["chainKeep", [long, [6], False]], ["chainKeep", [long, [], True]]])
+    assert a == [True] * 5 and c == [True] * 10
+    assert [i for i, k in enumerate(b) if k] == [0, 4, 6, 8, 9]  # first, the machine's cut, the pick, the last two
+
+
+def test_stepping_through_links_stops_at_the_ends():
+    out = run([["stepLink", [4, None, 1]], ["stepLink", [4, None, -1]], ["stepLink", [4, 0, -1]], ["stepLink", [4, 2, 1]],
+               ["stepLink", [4, 3, 1]], ["stepLink", [0, None, 1]], ["stepLink", [4, 9, 1]]])
+    assert out == [0, 3, 0, 3, 3, None, 0]
+
+
+def test_a_blocking_chain_names_whose_answers_can_give_way():
+    links = [{"may_give_way": True, "author": "ian"}, {"may_give_way": False, "author": "machine"},
+             {"may_give_way": True, "author": "ana"}, {"may_give_way": True, "author": "ian"},
+             {"may_give_way": False, "author": "boss", "new": True}]
+    assert run([["whoGivesWay", [links]]]) == [["ian", "ana"]]
+
+
+def test_esc_backs_out_one_level_at_a_time():
+    out = run([["escLevel", [{"returning": True, "strips": [3], "open": [1], "focus": 1}]],
+               ["escLevel", [{"returning": False, "strips": [3], "open": [1], "focus": 1}]],
+               ["escLevel", [{"strips": [], "open": [1], "focus": 1}]],
+               ["escLevel", [{"strips": [], "open": [2], "focus": 1}]],
+               ["escLevel", [{"strips": [], "open": [], "focus": 1}]]])
+    assert out == ["back", "strip", "link", "links", None]
+
+
+def test_a_machine_links_pair_says_how_its_two_images_relate():
+    pair = [{"det": 1}, {"det": 2}]
+    out = run([["pairCaption", [{"pair": pair, "simultaneous": True, "gap_s": 0}]],
+               ["pairCaption", [{"pair": pair, "simultaneous": True, "gap_s": -0.3}]],
+               ["pairCaption", [{"pair": pair, "simultaneous": False, "gap_s": 1.2}]],
+               ["pairCaption", [{"pair": pair, "simultaneous": None, "gap_s": 1.2}]],
+               ["pairCaption", [{"pair": pair[:1], "simultaneous": True}]],
+               ["pairCaption", [{"pair": [{"det": 1, "camera": "c5"}, {"det": 2, "camera": "c5"}], "simultaneous": True,
+                                 "gap_s": 0.2}]]])
+    assert [x and x["code"] for x in out] == ["tools.chain.pair_same", "tools.chain.pair_near", "tools.chain.pair_across",
+                                              "tools.chain.pair_plain", None, "tools.chain.pair_one_cam"]
+    assert out[1]["values"] == {"gap_s": 0.3} and out[2]["values"] == {"gap_s": 1.2}
+
+
 def test_the_owners_three_tracklet_chain():
     """golden @refix, Person 3: 15 = 16 (ian), 16 = 12 (ian), now 12 is not 15 - the dashed 'your answer' link."""
     [out] = layouts([[3, None]])

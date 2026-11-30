@@ -39,6 +39,7 @@ _R = r"/api/r/[^/]+"
 # every edit goes through api_edit.py (edit/*, prompt/*).
 LABELER_API = [(methods.split(), re.compile(f"^{path}$")) for methods, path in (
     ("GET POST", r"/api/me"), ("POST", r"/api/logout"), ("GET", r"/api/recordings"),
+    ("POST", r"/api/client-error"),  # a browser-side error report (errors.py)
     ("GET", _R + r"/(summary|crop|room|dets|frame)"),
     ("POST", _R + r"/crops"),
     ("GET", _R + r"/(people|log)"),

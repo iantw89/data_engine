@@ -60,11 +60,13 @@ label, side}], needs_accept, needs_choice, blocked, flipped, accept: [what to se
 values}]}``. An item is one of
 ``{kind: 'statement', evidence, author, ts, statement, said, seen: [{det, camera, t}], other_author, differing_views,
 offer_split: null | {tracklet, camera, between: [det, det], t: [t, t]}, gives_way}``,
-``{kind: 'chain', tracklets: [{tracklet, camera, t0, t1, dets: [{det, camera, t}], cut_from}], links: [{from, to,
-evidence, relation, author, ts, said, new, machine, cut, rule, also: [{rule, cut}], may_give_way}], gives_way: [ids]}``
+``{kind: 'chain', tracklets: [{tracklet, camera, t0, t1, n, dets: [{det, camera, t}], cut_from, strip: {tracklet,
+camera, t0, t1, n, part} | null}], links: [{from, to, evidence, relation, author, ts, said, new, machine, cut, rule,
+also: [{rule, cut}], may_give_way, other_author, basis}], gives_way: [ids]}``
 (``also``: the other machine links between the same two tracklets, one per rule; link i joins tracklets[i] and
 tracklets[(i+1) % n]; the last one is the closing ``different``, back to tracklets[0]; every tracklet is described as
-it is inside the answer - ``cut_from``: a part the answer itself cuts off that tracklet),
+it is inside the answer - ``cut_from``: a part the answer itself cuts off that tracklet; ``strip``: the tracklet that
+holds its detections now, for a strip of it; ``basis``: what the link was based on, see "the chain's evidence"),
 ``{kind: 'geometry', check, sentence, t, camera, dets: [{det, camera, t}], gives_way}``, ``{kind: 'looks_different',
 check, sentence, similar, seen_a: [{det, camera, t}], seen_b, gives_way}`` (the grouping's appearance check on a join:
 a warning that ``accept`` passes like the geometry ones),
@@ -289,6 +291,7 @@ def _parse_one(body: dict) -> dict:
     return {"level": level, "action": action, "entry": entry, "targets": targets, "per": per, "seen": flat,
             "identity": _opt_int(body.get("identity"), "identity"),
             "rest": _ints(body.get("rest"), "rest", config.EDIT_MAX_DETS), "other": other,
+            "left_open": _ints(body.get("left_open"), "left_open", config.EDIT_MAX_TARGETS),
             "at": _ints(body.get("at"), "at", config.EDIT_MAX_DETS), "label": label,
             "at_t": _opt_int(body.get("at_t"), "at_t"), "parts": parts, "paints": paints, "range": rng}
 
@@ -452,9 +455,20 @@ def _belongs(st, r) -> list:
 
 def _all_this(st, r) -> list:
     """"They are all <name>" (a purity hint, docs/REDESIGN.md 13): the tracklets ARE the person they are in - one
-    membership statement between them and the rest of the person (seen: what was on the screen of each side)."""
+    membership statement between them and the rest of the person (seen: what was on the screen of each side).
+    ``left_open``: the suspects the person left unselected (owner, 2026-11-30: the answer covers ONLY the selected
+    ones; the others stay open). They are on neither side: an image of one sent as "rest" is not what the person
+    vouched for as the rest of the person, so it is left out of side b (b names exactly the tracklets holding the
+    remaining rest images - a side never names a tracklet it saw nothing of), and a target that is also left open is
+    a contradiction (``edit.bad_request``)."""
     if r["identity"] is None:
         raise EditError("edit.needs_identity")
+    open_ = set(r.get("left_open") or [])
+    if open_ & set(r["targets"]):
+        raise EditError("edit.bad_request", field="left_open")
+    if open_:
+        with st.lock:
+            r["rest"] = [d for d in r["rest"] if not (0 <= d < st.n_det and int(st.tracklet_of[d]) in open_)]
     if not r["rest"]:
         raise EditError("edit.nothing_left", identity=r["identity"])
     return [{"action": "belong", "a": _side(r), "b": _rest(r)}]
@@ -803,8 +817,10 @@ def _sentence(st, reqs, plan, done: bool, moved: dict | None = None) -> tuple[di
                 v = {**v, "identity": r["identity"], "target": r["other"]["identity"]}
         elif a == "not_person":
             code = f"{stem}not_person"
-        elif a == "all_this":
-            code, v = f"{stem}all_this", {"count": n, "identity": r["identity"]}
+        elif a == "all_this":  # only some of the suspects: says how many stay open
+            left = len(r.get("left_open") or [])
+            code, v = ((f"{stem}all_this_some", {"count": n, "open": left, "identity": r["identity"]}) if left
+                       else (f"{stem}all_this", {"count": n, "identity": r["identity"]}))
         elif a == "split" and r["parts"]:
             code, v = f"{stem}split_painted", {"parts": len(r["parts"]), "dets": dets}
         elif a == "split":
@@ -855,14 +871,26 @@ def _chain_tracklet(st, t, node: dict | None = None) -> dict:
     answer shortens is back to its old extent - read now, such a node came back blank (no image, camera or time) and
     the link to it was drawn to nothing."""
     if node is not None:
-        return {"tracklet": int(t), "camera": node["camera"], "t0": node["t0"], "t1": node["t1"],
-                "dets": dets_info(st, node["dets"]), "cut_from": node.get("cut_from")}
+        out = {"tracklet": int(t), "camera": node["camera"], "t0": node["t0"], "t1": node["t1"], "n": node.get("n"),
+               "dets": dets_info(st, node["dets"]), "cut_from": node.get("cut_from")}
+    else:
+        try:
+            s = st.tracklet_summary(int(t))
+        except KeyError:
+            return {"tracklet": int(t), "camera": None, "t0": None, "t1": None, "n": 0, "dets": [], "cut_from": None,
+                    "strip": None}
+        out = {"tracklet": int(t), "camera": s["camera"], "t0": s["t0"], "t1": s["t1"], "n": s["n"],
+               "dets": dets_info(st, _samples(st, t, config.EDIT_CHAIN_DETS)), "cut_from": None}
+    # the tracklet that holds this one's detections NOW (a part the answer cuts off: its parent), for "Show this
+    # tracklet" (GET edit/strip reads tracklets as they are); ``part``: the node is only a part of it
+    now = out["cut_from"] if out["cut_from"] is not None else out["tracklet"]
     try:
-        s = st.tracklet_summary(int(t))
+        s = st.tracklet_summary(int(now))
+        out["strip"] = {"tracklet": int(now), "camera": s["camera"], "t0": s["t0"], "t1": s["t1"], "n": s["n"],
+                        "part": (s["t0"], s["t1"]) != (out["t0"], out["t1"])}
     except KeyError:
-        return {"tracklet": int(t), "camera": None, "t0": None, "t1": None, "dets": [], "cut_from": None}
-    return {"tracklet": int(t), "camera": s["camera"], "t0": s["t0"], "t1": s["t1"],
-            "dets": dets_info(st, _samples(st, t, config.EDIT_CHAIN_DETS)), "cut_from": None}
+        out["strip"] = None
+    return out
 
 
 def _rule(source) -> str:
@@ -870,7 +898,187 @@ def _rule(source) -> str:
     return str(source or "").split(":", 1)[-1]
 
 
-def _against(st, item, user, plan) -> dict | None:
+# --------------------------------------------------------------------------- the chain's evidence, per link
+# A link of a chain is judged by what it was based on (docs/REDESIGN.md 12.2, the chain view). Every link carries a
+# ``basis``: ``available`` with what can be shown, else ``reason`` (an i18n key) saying in words why nothing can.
+# * a person's statement: who, when, where it was given (``origin``: compare / purity / change / person prompt, a split,
+#   the tracklet tool, an imported answer), and the detections that person SAW per side (``sides``; each detection with
+#   ``here`` = it lies in one of the two tracklets the link joins, those first); seen detections that can no longer be
+#   shown are counted per cause (``missing``: gone / retired / replaced since the statement);
+# * the edit's own link: what is on the person's screen now (the request's seen detections);
+# * a machine link: the rule, its strength in words, the rule's anchor pair (two cameras
+#   at one instant for the rules that measure at the same instants, last seen / first seen for the rules that join
+#   (the chain carries no score, not even for an admin)
+#   across time) and the grouping's measurements behind it where the grouping kept them (``grouping/links.json``: the
+#   links that merged in the first grouping), else ``measured: null`` with ``not_kept``; the same for every other
+#   machine link between the same two tracklets (``also``).
+_ORIGINS = ("compare", "purity", "change", "person")
+_MEASURED = {"autofit": ("common", "seconds"), "geometry": ("n2", "n"), "colocated": ("median_m", "instants"),
+             "handoff": ("distance_m", "gap_s"), "attach": ("n_match", "n_compared"),
+             "continuation": ("distance_m", "gap_s", "how")}
+_measures_cache: dict = {}
+
+
+def _rule_measures(st) -> dict:
+    """{(rule, a, b): measures} of the links the first grouping committed (grouping/links.json), read once per file
+    version. Empty when the workspace was not grouped natively (an imported one)."""
+    from pathlib import Path
+    path = Path(st.ws.root) / "grouping" / "links.json"
+    try:
+        stamp = path.stat().st_mtime_ns
+    except OSError:
+        return {}
+    key = str(path)
+    got = _measures_cache.get(key)
+    if got and got[0] == stamp:
+        return got[1]
+    import json
+    try:
+        rows = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        rows = []
+    table = {(str(r.get("rule")), int(r["a"]), int(r["b"])): r.get("measures") or {} for r in rows
+             if isinstance(r, dict) and "a" in r and "b" in r}
+    _measures_cache[key] = (stamp, table)
+    return table
+
+
+def _strength(score) -> str:
+    s = float(score or 0.0)
+    return "strong" if s >= config.EDIT_CHAIN_STRONG else "fair" if s >= config.EDIT_CHAIN_FAIR else "weak"
+
+
+def _in_node(st, d: int, node: dict) -> bool:
+    """Does detection d lie in this chain tracklet as it is INSIDE the answer (a part the answer cuts off holds the
+    detections of its parent within its own time)?"""
+    tl = int(st.tracklet_of[d])
+    if tl not in (node["tracklet"], node.get("cut_from")):
+        return False
+    t = int(st.det["t"][d])
+    if t < 0 or node.get("t0") is None:
+        return tl == node["tracklet"]
+    return int(node["t0"]) <= t <= int(node["t1"])
+
+
+def _shown_dets(st, dets, ends, after=None) -> tuple[list, dict]:
+    """The detections of a side that can still be shown (those in the link's two tracklets first, at most
+    EDIT_CHAIN_SEEN), and the count of those that cannot, per cause (`after`: the statement's id, for 'replaced')."""
+    from .state import RETIRED
+    missing = {"gone": 0, "retired": 0, "replaced": 0}
+    replaced = st.replaced_since(after) if after is not None else np.zeros(0, np.int64)
+    ok = []
+    for d in dict.fromkeys(int(x) for x in dets):
+        if not 0 <= d < st.n_det:
+            missing["gone"] += 1
+        elif st.flags[d] & RETIRED:
+            missing["retired"] += 1
+        elif len(replaced) and d in replaced:
+            missing["replaced"] += 1
+        else:
+            ok.append(d)
+    here = [d for d in ok if any(_in_node(st, d, n) for n in ends)]
+    rest = [d for d in ok if d not in set(here)]
+    shown = (here + rest)[:config.EDIT_CHAIN_SEEN]
+    info = dets_info(st, shown)
+    hs = set(here)
+    for x in info:
+        x["here"] = x["det"] in hs
+    return info, {k: v for k, v in missing.items() if v}
+
+
+def _origin(row: dict, kinds_in_answer: set) -> str:
+    """Where a person's statement was given, in words the page knows."""
+    if row.get("source") == "import:human":
+        return "import"
+    ctx_ = (row.get("payload") or {}).get("context") or {}
+    prompt = str(ctx_.get("prompt") or "")
+    kind = prompt.partition(":")[0]
+    if kind in _ORIGINS:
+        return kind
+    if "tracklet_cut" in kinds_in_answer:
+        return "split"
+    return "tool"
+
+
+def _human_basis(st, evidence_id: int, ends: list) -> dict:
+    row = st.evidence(int(evidence_id))
+    if row is None:
+        return {"kind": "statement", "available": False, "reason": "tools.chain.no_statement"}
+    p = row.get("payload") or {}
+    kinds = set()
+    if row.get("answer") is not None:
+        with st.lock:
+            kinds = {r[0] for r in st._conn.execute("SELECT kind FROM evidence WHERE answer=?", (row["answer"],))}
+    sides, missing = [], {}
+    raw = [p.get("a"), p.get("b")] if row["kind"] in ("member", "same", "different") else [{"seen": seen_of(row)}]
+    for s in raw:
+        dets = (s.get("seen") or []) if isinstance(s, dict) else list(s or [])
+        shown, miss = _shown_dets(st, dets, ends, after=row["id"])
+        for k, v in miss.items():
+            missing[k] = missing.get(k, 0) + v
+        sides.append({"seen": shown, "identity": s.get("identity") if isinstance(s, dict) else None,
+                      "n": len(dets)})
+    available = any(s["seen"] for s in sides)
+    return {"kind": "statement", "origin": _origin(row, kinds), "author": row["author"], "ts": row["ts"],
+            "said": describe_statement(row), "relation": p.get("relation") or row["kind"],
+            "task": ((p.get("context") or {}).get("task_type") if row.get("source") == "import:human" else None),
+            "sides": sides, "missing": missing, "available": available,
+            "reason": None if available else ("tools.chain.seen_missing" if missing else "tools.chain.seen_none")}
+
+
+def _new_basis(reqs: list, st, ends: list) -> dict:
+    """The edit's own link: what is on the person's screen now (the request's seen detections, per side)."""
+    a, b = [], []
+    for r in reqs or []:
+        a += list(r.get("seen") or [])
+        b += list(r.get("rest") or []) + list(((r.get("other") or {}).get("seen")) or [])
+    sides = [{"seen": _shown_dets(st, x, ends)[0], "identity": None, "n": len(x)} for x in (a, b)]
+    available = any(s["seen"] for s in sides)
+    return {"kind": "new", "sides": sides, "available": available,
+            "reason": None if available else "tools.chain.new_screen"}
+
+
+def _pair_basis(st, edge_id, rule: str, measures: dict) -> dict:
+    """One machine link's own evidence: its anchor pair and the rule's measurements behind it (when kept)."""
+    from .grouping.rules import simultaneous
+    e = st.edge(edge_id) if edge_id is not None else None
+    if e is None:
+        return {"rule": rule, "pair": [], "simultaneous": simultaneous(rule), "measured": None,
+                "available": False, "reason": "tools.chain.edge_gone"}
+    shown, missing = _shown_dets(st, [e["a"], e["b"]], [])
+    shown.sort(key=lambda x: (x["t"] < 0, x["t"]))
+    m = measures.get((rule, int(e["a"]), int(e["b"]))) or measures.get((rule, int(e["b"]), int(e["a"])))
+    measured = None
+    if m and rule in _MEASURED:
+        values = {}
+        for k in _MEASURED[rule]:
+            v = m.get(k)
+            if k == "how":
+                values["how"] = "spot" if "spot" in str(v) else "reach"
+            elif isinstance(v, float):
+                values[k] = round(v, 1)
+            elif v is not None:
+                values[k] = v
+        measured = {"code": f"tools.chain.measured.{rule}", "values": values}
+    gap = None
+    if len(shown) == 2 and shown[0]["t"] >= 0 and shown[1]["t"] >= 0:
+        gap = round((shown[1]["t"] - shown[0]["t"]) / float(config.SYNC_HZ), 1)
+    return {"rule": rule, "pair": shown, "simultaneous": simultaneous(rule), "gap_s": gap, "measured": measured,
+            "strength": _strength(e["score"]), "missing": missing, "available": len(shown) == 2,
+            "reason": None if len(shown) == 2 else "tools.chain.pair_missing"}
+
+
+def _machine_basis(st, link: dict) -> dict:
+    """A machine link's basis (the chain carries no score, not even for an admin: the strength says it in words)."""
+    measures = _rule_measures(st)
+    rule = _rule(link.get("machine"))
+    main = _pair_basis(st, link.get("edge"), rule, measures)
+    also = [_pair_basis(st, x.get("edge"), _rule(x.get("machine")), measures) | {"cut": bool(x.get("cut"))}
+            for x in link.get("also") or []]
+    return {"kind": "machine", **main, "also": also}
+
+
+def _against(st, item, user, plan, reqs=()) -> dict | None:
     kind = item["kind"]
     if kind == "statement":
         row = _row(st, item["evidence"]) or {"id": item["evidence"], "kind": item.get("statement"), "payload": {},
@@ -896,6 +1104,13 @@ def _against(st, item, user, plan) -> dict | None:
         for i, link in enumerate(item["links"]):
             row = _row(st, link.get("evidence")) if link.get("evidence") is not None else None
             machine = bool(link.get("machine"))
+            ends = [tls[i], tls[(i + 1) % n]]
+            if machine:
+                basis = _machine_basis(st, link)
+            elif link.get("new"):
+                basis = _new_basis(reqs, st, ends)
+            else:
+                basis = _human_basis(st, link.get("evidence"), ends)
             links.append({"from": i, "to": (i + 1) % n, "evidence": link.get("evidence"),
                           "relation": link.get("relation"), "author": link.get("author"), "ts": link.get("ts"),
                           "said": describe_statement(row) if row else None, "new": bool(link.get("new")),
@@ -904,7 +1119,9 @@ def _against(st, item, user, plan) -> dict | None:
                           # the other machine links between the same two tracklets (one rule each): said, not hidden
                           "also": [{"rule": _rule(x["machine"]), "cut": bool(x["cut"])} for x in link.get("also") or []]
                           if machine else [],
-                          "may_give_way": not link.get("new") and not machine})
+                          "may_give_way": not link.get("new") and not machine,
+                          "other_author": bool(not machine and not link.get("new") and link.get("author") != user),
+                          "basis": basis})
         gives = item.get("gives_way")
         return {"kind": "chain", "machine": bool(item.get("machine")), "tracklets": tls, "links": links,
                 "gives_way": gives if gives == "machine" else list(gives or [])}
@@ -1057,7 +1274,7 @@ def present(st, plan: dict | None, reqs: list[dict], user: str, admin: bool = Fa
     against = []
     accept = []
     for item in plan.get("against") or []:
-        x = _against(st, item, user, plan)
+        x = _against(st, item, user, plan, reqs)
         if x is not None:
             against.append(x)
         if item["kind"] == "statement":

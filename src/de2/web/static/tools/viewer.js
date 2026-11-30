@@ -45,6 +45,9 @@ export function createViewer(data, opts = {}) {
     flagged: [], flaggedAll: false, el: h('section', { class: 'tl-tool', 'aria-label': t('tools.tl.title') }),
     topSlot: h('div', { class: 'tl-top' }), // the follow-up of this viewer's last answers (editbar.js puts it here)
     expanded: new Set(), // rows a person unfolded while a pre-selection folds the others to one line
+    // what an open prompt asks about (Work sets it from the server's prompt after every commit): highlighted, never a
+    // one-line row; not the selection, so a commit's clearing of the selection never takes it away
+    subject: new Set(),
   };
   const byId = (id) => V.rows.find((r) => r.id === id);
   V.byId = byId;
@@ -227,7 +230,7 @@ export function createViewer(data, opts = {}) {
     const ids = list.map((r) => r.id);
     const flags = list.filter((r) => fl.has(r.id)).length;
     // while a pre-selection is shown, a lane without a pre-selected row is one line until it is unfolded
-    const line = !open && V.focusMode && !list.some((r) => V.marks.get(r.id));
+    const line = !open && V.focusMode && !list.some((r) => V.marks.get(r.id) || V.subject.has(r.id));
     if (line) {
       return [h('div', { class: 'lane-row oneline', 'data-lane': key, 'data-ids': ids.join(','), tabindex: '-1',
         onclick: (e) => selectMany(ids, e.shiftKey || e.ctrlKey || e.metaKey) },
@@ -328,7 +331,7 @@ export function createViewer(data, opts = {}) {
   }
   function trackletRow(r, fl, small = false) {
     const mark = V.marks && V.marks.get(r.id); // a suggested selection's row (suggest.js): pre-ticked / listed
-    if (V.focusMode && !mark && !V.expanded.has(r.id) && !V.sel.has(r.id)) { // one line beside a pre-selection
+    if (V.focusMode && !mark && !V.expanded.has(r.id) && !V.sel.has(r.id) && !V.subject.has(r.id)) { // one line beside a pre-selection
       const node = h('div', { class: 'trk-row oneline', role: 'checkbox', tabindex: V.focus === r.id ? '0' : '-1', 'data-row': String(r.id),
         'aria-checked': 'false', 'aria-label': `${r.camera} ${span(r.t0, r.t1)}, ${count('dets', r.n)}` },
       h('input', { type: 'checkbox', tabindex: '-1', 'aria-hidden': 'true' }),
@@ -344,6 +347,7 @@ export function createViewer(data, opts = {}) {
     h('div', { class: 'tl-meta' }, h('span', {}, span(r.t0, r.t1)), h('span', { class: 'muted' }, count('dets', r.n)),
       fl.has(r.id) ? h('span', { class: 'flag-chip' }, '⚑ ', t('tools.tl.flag_short')) : null,
       r.one ? h('span', { class: 'tl-badge' }, '✓ ', t('tools.tl.one_person')) : null,
+      h('span', { class: 'subject-tag' }, '? ', t('tools.tl.subject')),
       mark ? h('span', { class: `sug-tag ${mark}` }, t(`tools.sug.tag.${mark}`)) : null,
       h('span', { class: 'row-tools' },
         h('button', { type: 'button', class: 'linkish', onclick: (e) => { e.stopPropagation(); toggleLook(r.id); } }, t('tools.tl.over_time'), kbd('T')),
@@ -423,6 +427,7 @@ export function createViewer(data, opts = {}) {
     for (const node of V.el.querySelectorAll('.trk-row')) {
       const on = V.sel.has(Number(node.dataset.row));
       node.classList.toggle('on', on);
+      node.classList.toggle('subject', V.subject.has(Number(node.dataset.row)));
       node.setAttribute('aria-checked', String(on));
       const box = node.querySelector(':scope > input');
       if (box) box.checked = on;
@@ -471,7 +476,7 @@ export function createViewer(data, opts = {}) {
     const skip = new Set(exclude.map(Number));
     const mine = new Set(V.rows.map((r) => r.id));
     const extra = opts.extraRest ? opts.extraRest() : [];
-    const shown = [...V.el.querySelectorAll('.img-cell[data-det]')].map((c) => Number(c.dataset.det));
+    const shown = [...V.el.querySelectorAll('.img-cell[data-det]:not([data-look])')].map((c) => Number(c.dataset.det)); // (look: the chain view's)
     return [...new Set([...shown, ...extra])].filter((d) => {
       const tl = trackletOf(d);
       return tl !== undefined && tl !== null && mine.has(tl) && !skip.has(tl);

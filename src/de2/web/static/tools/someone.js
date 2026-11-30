@@ -16,9 +16,8 @@ import { ctx, fill, get, h, keepPlace, t, toast } from './kit.js';
 import { createViewer } from './viewer.js';
 import { createEditBar } from './editbar.js';
 import { lookStrip } from './session.js';
+import { hosts } from './registry.js';
 import { modal } from '../popup.js';
-
-const hosts = new Set(); // {el, identity(), viewer(), unfold()}
 
 // a host of one person's tracklets: identity (a number or a function), viewer() -> the open viewer or null,
 // unfold() -> (async) the viewer after unfolding the host in place. Forgotten once the element leaves the page.
@@ -37,12 +36,12 @@ export function viewerWithBar(data, opts = {}) {
   const V = createViewer(data, {
     compact: opts.compact ?? true, lookFirst: opts.lookFirst ?? false, reserved: opts.reserved ?? 0, openTracks: opts.openTracks,
     extraRest: opts.extraRest,
-    onSelection: () => { if (bar) bar.selectionChanged(); },
+    onSelection: () => { if (bar) bar.selectionChanged(); if (opts.onSelection) opts.onSelection(V); },
     onRender: () => { if (bar) bar.render(); },
     lookFor: (r, close) => { const el = lookStrip(r); el.append(h('button', { type: 'button', class: 'button small', onclick: close }, t('crop.close'), h('kbd', { class: 'kbd' }, 'T'))); return el; },
   });
   const reread = () => keepPlace(async () => { try { V.setData(await get(`/edit/person/${V.person.id}?per=6`, { quiet: true })); } catch (_) { /* the person is gone: its host is redrawn by its page */ } });
-  bar = createEditBar(V, { prompt: opts.prompt, resultNote: opts.resultNote,
+  bar = createEditBar(V, { prompt: opts.prompt, resultNote: opts.resultNote, note: opts.note,
     onCommitted: (reply) => { if (!reply || reply.refused || reply.error) return; if (opts.onCommitted) opts.onCommitted(reply, V); else reread(); } });
   V.bar = bar;
   V.reread = reread;

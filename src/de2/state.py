@@ -197,7 +197,8 @@ the next ones), ``has_tracklet(t)``, ``has_identity(i)``, ``one_object_marks() -
 ``verdicts_in_force() -> {evidence: {dets, bit, latest_wins}}``, ``verdicts_of(dets) -> {det: {flags, evidence}}``
 (the badges of a page's visible detections: the latest verdict in force on each, or None), ``edge(id)``, ``edges_of_tracklet(t, active=True,
 kind=None)`` (each with ``other``), ``statements(sources=HUMAN_SOURCES, statuses=('applied','noop'),
-exclude_kinds=('undo',), limit=None)`` newest first, ``followups(answer, live=True)``.
+exclude_kinds=('undo',), limit=None)`` newest first, ``followups(answer, live=True)``, ``replaced_since(evidence_id)``
+(detections whose observation a later detection change replaced: a statement's ``seen`` image is no longer what it saw).
 Asked, per answer (12.4): ``asked_add(shape, anchors, state, by, answer=None, evidence=None, ts=None) -> id`` (append
 only; ``asked_set`` never updates these rows), ``asked_said(anchors, by=None, shape=None, limit=50)`` newest first
 (rows of asked_add carry ``answer``). ``overrides(author=None, other_only=False)`` -> the log
@@ -1198,6 +1199,25 @@ class State:
         time order (the first part keeps the tracklet's id)."""
         with self._lock:
             return int(self._next_tracklet)
+
+    def replaced_since(self, evidence_id: int) -> np.ndarray:
+        """Detection ids whose observation a detection change applied AFTER `evidence_id` replaced (same det id, a new
+        box and pose: ``change_detections(update=...)``): an image of such a detection is no longer what a statement
+        made before saw. Read from the changes' history files (sorted, unique; a change without one is skipped)."""
+        with self._lock:
+            ids = [int(r[0]) for r in self._conn.execute(
+                "SELECT id FROM evidence WHERE kind='detections' AND status='applied' AND id>?", (int(evidence_id),))]
+            cache = self.__dict__.setdefault("_replaced_cache", {})
+            out = []
+            for eid in ids:
+                if eid not in cache:
+                    try:
+                        with np.load(self._history_path(eid), allow_pickle=False) as z:
+                            cache[eid] = np.asarray(z["upd_ids"], np.int64)
+                    except (OSError, KeyError, ValueError):
+                        cache[eid] = np.zeros(0, np.int64)
+                out.append(cache[eid])
+        return np.unique(np.concatenate(out)) if out else np.zeros(0, np.int64)
 
     def has_tracklet(self, tracklet) -> bool:
         with self._lock:

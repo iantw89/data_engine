@@ -300,3 +300,10 @@ ul.reconcile-items { list-style: none; padding: 0; margin: 0; }
 .strip-gap .zoom { display: flex; flex-direction: column; align-items: center; gap: .1rem; min-height: 6rem; }
 .held { margin-top: .4rem; }
 @media (max-width: 48rem) { .sides { grid-template-columns: 1fr; } .side-sep { display: none; } }
+
+/* why a key's action is unavailable now (keys.js explain): one line in place, next to what it is about */
+.key-why { color: var(--warn); background: var(--warn-bg); border: 1px solid var(--warn); padding: .3rem .6rem; border-radius: var(--radius); margin: .3rem 0; font-size: .9rem; }
+/* a failure said truthfully (report.js failureBox): its sentence, whether the answer was saved, Reload */
+.failure { display: flex; flex-direction: column; gap: .4rem; align-items: flex-start; margin: .5rem 0; }
+.failure p { margin: 0; }
+.page-failure { position: sticky; top: 0; z-index: 30; background: var(--bg, #fff); padding: .5rem; border: 1px solid var(--error); border-radius: var(--radius); }

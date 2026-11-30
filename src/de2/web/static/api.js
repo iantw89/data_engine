@@ -5,6 +5,7 @@ import { t } from './i18n.js';
 export class ApiError extends Error {
   constructor(status, code, values = {}) {
     super(code);
+    this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.values = values;

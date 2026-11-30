@@ -110,6 +110,15 @@ main:has(> .tools) { max-width: 92rem; }
 .trk-row:focus { outline: none; }
 .trk-row:focus-visible { box-shadow: 0 0 0 3px var(--focus); }
 .trk-row.on { border-color: var(--accent); background: var(--sel); }
+/* what an open prompt asks about (viewer V.subject): a ring that no selection or commit takes away */
+.trk-row.subject { box-shadow: inset 5px 0 0 var(--warn), 0 0 0 2px var(--warn); }
+.subject-tag { display: none; font-size: .7rem; padding: 0 .4rem; border-radius: 999px; border: 1px solid var(--warn); background: var(--warn-bg); width: max-content; }
+.trk-row.subject .subject-tag { display: inline-block; }
+.answer-about { flex-basis: 100%; font-size: .85rem; color: var(--muted); }
+.answer-open { flex-basis: 100%; }
+.answer-open:empty { display: none; }
+.open-line { display: flex; flex-wrap: wrap; gap: .3rem .8rem; align-items: baseline; padding: .4rem .7rem; border: 2px solid var(--warn); border-radius: var(--radius); background: var(--warn-bg); margin: .2rem 0 .5rem; }
+.open-line .still { font-weight: 600; }
 .trk-row.small { padding: .15rem .45rem; }
 .tl-crops { display: flex; gap: .3rem; flex-wrap: nowrap; overflow: hidden; align-items: flex-end; min-width: 0; }
 .tl-short { display: flex; gap: .6rem; align-items: center; padding: .3rem .5rem; margin-left: 3rem; border: 1px dashed var(--line); border-radius: var(--radius); font-size: .85rem; color: var(--muted); cursor: pointer; }
@@ -455,3 +464,39 @@ body.has-recent.recent-folded { padding-right: 2.6rem; }
 .sug-lanes { list-style: none; margin: .1rem 0; padding: 0; display: flex; flex-wrap: wrap; gap: .2rem 1rem; font-size: .85rem; }
 .after-seg.after-gap { background: repeating-linear-gradient(45deg, transparent 0 4px, color-mix(in srgb, var(--warn) 45%, transparent) 4px 8px); border: 1px dashed var(--warn); }
 .lane-open-q .open-q { color: var(--warn); font-weight: 600; font-size: .85rem; }
+
+/* the chain view (chainview.js, docs/REDESIGN.md 12.2): the links one line each, a link's evidence, a tracklet's strip */
+.chain-node.shown { border-color: var(--focus); }
+.chain-link.focus .line { border-color: var(--focus); }
+.chain-links { list-style: none; margin: .4rem 0 .2rem; padding: 0; display: flex; flex-direction: column; gap: .15rem; }
+.chain-li { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: .15rem .4rem; }
+.chain-li.focus { box-shadow: 0 0 0 2px var(--focus); }
+.chain-li.picked { border-color: var(--error); }
+.chain-li.picked .cl-what strong { text-decoration: line-through; color: var(--error); }
+.chain-li.new { border-style: dashed; border-color: var(--accent); }
+.cl-line { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .7rem; font-size: .85rem; min-height: 1.9rem; }
+.cl-toggle { white-space: nowrap; }
+.cl-ends { color: var(--muted); font-size: .8rem; white-space: nowrap; }
+.cl-what { flex: 1 1 14rem; min-width: 0; }
+.cl-machine { font-size: .8rem; color: var(--muted); }
+.cl-machine.gives { color: var(--accent); text-decoration: line-through; }
+.cl-wrong.on { border-color: var(--error); color: var(--error); }
+.cl-evidence { margin: .25rem 0 .3rem 1.4rem; padding-top: .25rem; border-top: 1px dashed var(--line); font-size: .86rem; }
+.cl-evidence p { margin: .1rem 0 .25rem; }
+.cl-evidence h5 { margin: .35rem 0 .1rem; font-size: .82rem; }
+.cl-evidence .seen-pair figure { max-width: 100%; }
+.cl-evidence .crops { display: flex; flex-wrap: wrap; gap: .25rem; }
+.cl-evidence figure { margin: 0 0 .2rem; display: flex; flex-direction: column; gap: .15rem; }
+.cl-evidence figcaption { font-size: .75rem; color: var(--muted); }
+.cl-also { list-style: none; margin: 0; padding: 0; }
+.cl-nodes { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .2rem; }
+.img-cell.here de-crop .crop-button { box-shadow: 0 0 0 2px var(--accent); border-radius: var(--radius); }
+.img-cell[data-look] .v-btn { display: none; }
+.chain-strip { margin: .3rem 0; padding: .3rem .4rem; border: 1px solid var(--focus); border-radius: var(--radius); background: var(--bg); }
+.chain-strip .cs-head { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .6rem; font-size: .85rem; }
+.chain-strip .strip-panel.look { margin: .2rem 0 0; border: 0; padding: 0; background: none; }
+.chain-hint { margin: .25rem 0 0; }
+.chain-return { position: fixed; left: 50%; bottom: 1rem; transform: translateX(-50%); z-index: 40; box-shadow: 0 4px 16px rgb(0 0 0 / .25); border-radius: var(--radius); }
+.chain-return[hidden] { display: none; }
+.dialog-look { margin-right: .6rem; }
+.chain-box .chain-strip h4 { color: var(--ink); font-size: .88rem; }

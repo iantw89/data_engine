@@ -241,6 +241,20 @@ Every user-visible string, including errors, is an i18n key with English and Spa
 `{code, values}` for errors, never English prose. Sign-in reuses `data_engine.accounts` with its own database
 under `C:\data_engine_data\_next\app.sqlite3`; roles admin and labeler; one labeler per recording.
 
+**Errors are told truthfully (2026-11-30, `static/report.js`, `errors.py`).** The owner was told twice "Something went
+wrong on the server" after Done when the server had saved the answer and the PAGE had failed (the Work page showed any
+browser-side exception as `error.internal`). Now every failure says which of three it is: a refusal or crash of the
+server (its code's sentence; a crash during a commit: "your answer was NOT saved"), the server not reached ("it is not
+known whether your answer was saved: reload and look at Recent answers"), or the page's own code (`error.page`, never
+"the server"). After an answer that was saved, a failure to show what comes next says so: "Your answer was saved. The
+page could not show what comes next ... Reload" (`error.page_after_save`), with a Reload button, in place of the prompt
+(Work's draw), or at the top of the page (a change-bus listener, an uncaught error). Work never shows an endless
+"getting ready" when the server refuses `prompt/next`. Browser-side errors are reported (window `error` /
+`unhandledrejection` and the caught ones above): `POST /api/client-error` (every signed-in role; at most 16 KB; 30 per
+user and minute on the server, 5 per minute and 20 per page load on the page; only `where`, `message`, `stack`,
+`route`, `recording`, `prompt`, `saved` are kept, clipped; no cookie or header is written) appends them to
+`<data root>/_logs/errors.log` with the marker `CLIENT`, beside the server's own unhandled errors.
+
 ## 10. CLI  (`python -m de2 ...`)
 
 `import DATASET [--round N]`, `status DATASET`, `verify DATASET`, `serve [--port 8610]`, `user add NAME --role R`.
@@ -318,7 +332,8 @@ exactly one server implementation.
 
 ### 12.4 Prompts instead of question shapes  (`de2/questions.py`)
 
-A prompt is `{id, sentence (i18n key + values), tool, targets, focus, cause}`: the machine opening the right
+A prompt is `{id, sentence (i18n key + values), tool, targets, subject, remains, focus, cause}` (`subject` / `remains`:
+what it asks about and the question still open, 12.7): the machine opening the right
 tool on the right objects. Kinds: compare an identity with candidates (the identity tool's "same person as…"
 with a reference and candidates, each in / out / not sure); look at a tracklet that may change person (tracklet
 tool focused on the split, zoomed at the suggested place); is this a person (tracklet tool); a reconcile item
@@ -337,8 +352,9 @@ prompt is only the answer's `context.prompt`).
   room view (C), magnifier (L), earlier / later along the tracklet (, .), enlarge, the whole tracklet over time.
   FOLDED AWAY, opened on demand: earlier statements about this object, the chain, the machine's reasons and
   scores, ids (admin). Nothing in the folded part is needed for the common decision.
-* One set of hotkeys for all tools, shown on the buttons and in a "?" sheet; every action reachable by keyboard
-  (one key map, `static/tools/keys.js`: 12.7, rule 4).
+* One set of hotkeys for all tools, shown on the buttons and in a "?" sheet that lists only the keys that work where
+  the person is now; every action reachable by keyboard (one key map, `static/tools/keys.js`, its decisions in
+  `keyroute.js`: 12.7, rule 4). A key whose action is unavailable says why in place, never nothing.
 * A first-time labeler (possibly Spanish only) must be able to work from the prompt sentence and the buttons.
 
 ### 12.6 Import: only what maps exactly
@@ -374,14 +390,48 @@ condition per kind (`questions._current`) and the "nothing (more) wrong here" an
 | kind | settled when | "nothing (more) wrong" answer (what it records) |
 |---|---|---|
 | compare (also fall-off, suspicion two_looks / moves_and_looks_alike) | no candidate left undecided: each is in the reference now, or a person's "not the same" is in force, or this user said not sure / skipped the pair; a fall-off / suspicion also when the machine withdrew it (its cause undone) | Same / Not the same / Not sure per card (belong / not_belong / asked); "None of the others is <name>" (Shift+X) marks every unmarked card Not the same |
-| change | the tracklet is no longer what was asked (cut, or changed: the id no longer resolves), or it is in no person, or "one person all the way" is in force on it | "One person all the way" (Y, or 5 in the split): `one_object` |
-| person | no longer a lone sizeable tracklet (joined, cut, not a person), or a person's `fine` verdict is in force on at least half of the images the prompt shows | "Yes, a person" (Y): `fine` on the images shown |
+| change | a person answered it ON THE TRACKLET with the suspected point in view (below), or nothing is left on one side of the point, or the point is gone / the tracklet is cut exactly there / it is in no person, or "one person all the way" is in force on it | "One person all the way" (Y, or 5 in the split): `one_object` |
+| person | no longer a lone sizeable tracklet (joined, cut, not a person), or a person's `fine` verdict is in force on at least half of the images the prompt shows, or "one person all the way" is in force on it | "Yes, a person" (Y): `fine` on the images shown |
 | purity | no suspect left that is still in the person and not vouched for (an active human `same` link from it to another tracklet of the person), or the suspects left the person together | "They are all <name>" (Y): `belong` (all_this) |
 
-A painted stretch (a range verdict) on a change prompt's tracklet does not settle it: "does it change person?" stays
-asked. Old `answered` asked rows (the old rule wrote one whenever an answer carried a prompt id) are ignored: such a
+**What settles a change prompt (2026-11-30, replaces "a painted stretch does not end it").** A change prompt asks about
+ONE suspected point `at` in one tracklet. It is settled by a person's statement ON THAT TRACKLET made with the point in
+view - the statement's detections (what it stores as what the person saw, or what it covers) lie on both sides of `at`
+(frames before and from `at`): a cut (`seen` + `at`), "one person all the way" (`seen`), a membership statement (each
+side of one is ONE object; its sides' `seen`), a range verdict (its covered detections: one painted stretch, whatever
+verdict) or "not a person" on the tracklet (`seen`). Whichever the person chose, they looked at the point and said what
+is there. Plain verdicts on listed images never count (they are about images, not the tracklet), nor does a statement
+whose detections lie on one side only, or on another tracklet. It is also settled when the question lost its
+substance: every detection on one side of `at` is out of every identity (flagged), so there is no before and after left.
+What the split session stores: a painted split's cut and memberships carry every image the session loaded (the strip
+around `at` - a change prompt opens it zoomed there - the parts' thumbnails, the tracklet's first and last image); a
+painted stretch is one range verdict (`seen` = its two ends, covered = the stretch); "one person" carries the loaded
+images. The owner's answer of 2026-11-30 (golden @refix, answer 763 on `change:103439,125851,103517`: the first 15 images
+"two people in one pose", the rest kept: ONE range verdict over 0..14, the point at 8) settles it both ways. Undo
+restores the state, so the same rule re-opens the prompt. A cut that did not answer it (its detections on one side of
+the point) re-forms it on the part that still holds the point - a new id, the same question; the part is a descendant of
+the asked tracklet through `cut:<parent>` origins. Review of the other kinds by the same principle: a person prompt now
+also ends with "one person all the way" said of its tracklet; a compare's lone-tracklet candidate said "not the same"
+is no longer offered again (the attach path skipped the check that `_undecided` makes); a purity prompt stays about the
+person the page shows (`people`), so a suspect that went to another person never turns it into a question about that
+person. Old `answered` asked rows (the old rule wrote one whenever an answer carried a prompt id) are ignored: such a
 prompt comes back while its condition holds (golden: `purity:217090`, "answered" by an edit of another tracklet, is
 open again); `answered` / `undone` rows are no longer written; not sure / skipped rows keep their meaning (per user).
+
+**An open prompt always shows what it asks (2026-11-30).** Every prompt carries `subject` ({identity, tracklets,
+candidates, at}: the tracklet holding the suspected point, the suspects still open, the candidates still undecided)
+and `remains` (the question still open, i18n), formed by the server from the state; `prompt/status` of an open prompt
+always returns both (tested per kind after a paint, a cut elsewhere, a move of one of several suspects, one candidate
+of several decided), and a prompt whose subject cannot be named is settled. The page takes its highlight from the
+prompt, never from a selection or a split session, which a commit clears: the lost highlight of the owner's report was
+the change prompt's refresh running INSIDE the commit (kit.commit awaits the change bus) while the confirming split
+session was still the pending edit, so it did not re-open it, and the bar's `done()` then closed the session and cleared
+the selection. Now the viewer has a `subject` ring (`.trk-row.subject`, "asked about") no commit takes away, and each
+prompt view's `subject()` re-applies it - after the status check and again after the edit bar's commit has finished
+(`onCommitted`); for a change prompt it re-opens the split session on the subject (unless one is open there or still
+committing). After a commit that leaves the prompt open, the answer bar (and, while the subject is selected, its edit
+bar) says "Saved: <the answer>. Still open: <remains>", the sentence is the server's, and a line above the buttons says
+what they are about. A page whose server predates `subject` falls back to the prompt's targets.
 
 **Rule 2 - one in-progress intention, one holder.** Outside the stored State a page holds exactly one pending edit per
 edit bar (plus view state: selection, folds, zoom). "Someone else" on an image starts a pending edit in the viewer that
@@ -407,8 +457,27 @@ images that scrolls sideways, so zooming never changes its height.
 
 **Rule 4 - one key map** (`keys.js`): one keydown listener at document level; the tools register layers; the "?"
 sheet is drawn from them. Routing by the image under the pointer and by the open tool, never by focus. Scope order:
-unsaved-edit question > person chooser > image under the pointer > split session > edit bar > prompt > viewer > page >
-global. Final table:
+unsaved-edit question > person chooser > image under the pointer > chain view > split session > edit bar > prompt >
+viewer > page > global. The decision is `tools/keyroute.js` (no DOM; `tests_de2/test_keys_route.py` runs it under node).
+Rules as built (2026-11-30, after the owner's "Pressing Enter for done doesn't work on a work page", twice: the Work
+page's prompt layer handed the open view only digits and letters, never Enter, and every Enter binding gave up when a
+button had the focus - after a mouse click the clicked button keeps the focus, so Enter pressed it again):
+* **Enter / Space and the focus.** A control (button, link, summary, checkbox) the person reached BY KEYBOARD (Tab /
+  Shift+Tab, or a tool's own arrow keys: `kit.focusByKeyboard`) is pressed by the browser, as everywhere on the web: no
+  scope sees the key. A control that has the focus because it was clicked, or because a redraw or a closing dialog put
+  the focus back (`kit.keyboardFocused` is false; keepPlace carries keyboard focus over a redraw), does NOT capture
+  Enter / Space: the scopes get the key as if nothing had the focus, and the control is not pressed again even when no
+  scope takes the key. No binding tests the focus itself.
+* **A layer's keys are what works now.** A binding may have `on()` (whether it applies here at all) and a layer's keys
+  may be a function (Work: ONE prompt layer - settled: Enter = Next question; otherwise the open view's own keys, Enter
+  = its primary answer, then Not sure and Skip; a compare's digits are the cards there are). The "?" sheet lists the
+  live layers' applicable bindings and leaves out a key that a higher scope's live binding takes.
+* **An unavailable action explains itself.** `why(e)` returns the sentence its button's state shows (Done: nothing
+  marked yet / the preview still coming / a link to pick first / the preview refused / being saved; a split session:
+  no marks - say "one person all the way" (5) / a part without a person; the edit bar: where to first / the preview
+  coming or refused; purity Y: no suspect selected; a disabled "Do it": its own text); keys.js shows it as one line
+  next to the binding's `at()` element. Enter never confirms a previous preview's request while a new one is coming.
+Final table:
 
 | keys | where | does |
 |---|---|---|
@@ -425,6 +494,7 @@ global. Final table:
 | 4 (Q outside a compare) · N | prompt | not sure (the whole prompt) · skip |
 | ↑ ↓ ← → Space A W E T I | viewer under the pointer | move · fold / unfold (also one-line rows) · select · all · track · lane · over time · more |
 | J R | Person page | same person as… · rename |
+| S / Shift+S, G, Shift+G, Esc | a chain view (12.8) | next / previous link · open / close it · this one is wrong · back one level |
 | Z / Ctrl+Z · ? | anywhere | undo the newest answer · this sheet |
 
 The X / N collision is resolved: X is "not the same" everywhere (compare card = identity `apart`); the identity
@@ -460,6 +530,51 @@ The flipped-answer note ("gone back and forth N times") and its counting rule ar
 are one answer, so in the owner's R9 flow (two people on an image, then fine, then a not-a-person stretch, all inside
 one session) no answer of that person supersedes another and the note does not appear; before, each of those keys
 outside a session committed its own answer and the later ones superseded the earlier.
+
+### 12.8 The chain view: every link judgeable, every tracklet inspectable (built 2026-11-30)
+
+Owner's report: the chain showed a small thumbnail per tracklet, no keypoints, no enlarging, no way to see the tracklet,
+so a link could not be judged. A chain (12.2) asks the person which earlier answer is wrong, so the view now shows, per
+LINK, what it was based on and, per TRACKLET, more than one image. Modules: `tools/chainview.js` (new: the view),
+`tools/chainlayout.js` (its DOM-free decisions: row layout, `chainKeep`, `stepLink`, `whoGivesWay`, `escLevel`,
+`pairCaption`), `preview.js` (calls it); server: `edits._against` adds per link `basis` and per tracklet `strip`.
+
+* **Overview**: the one-row diagram as before (long chains collapsed); clicking a tracklet opens its strip. Under it
+  **every link on one compact line** (however long the chain): the two tracklets (camera, time), who said what and when
+  (or "the machine: <rule in words> · strong / medium / weak link"), and the link's OWN choice: "This one is wrong" on a
+  person's answer (the only decision, as before: `give_way`), "gives way by default" / "stays" on a machine link. A
+  blocking (all-human) chain says plainly that one earlier answer of a person has to give way, and names who gave them.
+* **A link's evidence** (opened by its line or G; collapsed by default; images load only then, after one batch render
+  `POST crops`): a person's statement - who, when, where it was given (`origin`: a "same person?" compare, a purity /
+  change / person prompt, a split, the edit tools, an imported answer with its old task type), and the images that
+  person SAW, per side ("What X saw: these images… are / are not the same person as these"; those lying in the link's
+  two tracklets first and ringed); seen detections that can no longer be shown are counted by cause (retired,
+  replaced by a newer observation since the statement - `State.replaced_since` -, gone), and when none is left the
+  link says so in words. The edit's own link shows what is on the screen now (the request's seen). A machine link:
+  the rule in words, its strength (the score never reaches the page, not even an admin's), the rule's anchor pair with
+  a caption (the same moment from two cameras; two cameras / one camera a little apart; last seen - first seen for the
+  joins across time), the grouping's measurements where it kept them (`grouping/links.json`: the merging links of the
+  first grouping; else "the rule's measurements were not kept for this link"), and the same for every other machine
+  link between the same two tracklets.
+* **A tracklet in context**: "Show this tracklet" opens, inside the chain, the read-only strip of the viewer's "Over time"
+  (`session.lookStrip`, 12 spread images with camera and time, zoomable); a part the answer itself cuts off shows its
+  parent with a line saying which part. "Find it in the list" where an open viewer of the page lists it
+  (`registry.viewerHolding` over the hosts every viewer registers): the viewer reveals and scrolls to it, the pending
+  edit, its preview and the chain's state stay (the edit bar no longer re-fetches a preview when the same selection is
+  told again), and a "Back to your unsaved answer (Esc)" button at the bottom of the window returns to the chain. On a
+  page where no viewer lists it (a compare card about other people) the in-chain strip is the context. "Split this
+  tracklet instead" stays where the tracklet is in the edit bar's viewer.
+* **Images in the chain are for looking** (`imageCell(det, size, {look: true})`): skeleton K, room view C, magnifier L,
+  enlarge, , . work; no corner menu, no badge x, and the verdict keys F P M B U O and V say "for looking: save or
+  cancel this answer first" (also in the enlarged image) instead of acting. Decision: a verdict there would be a second
+  intention while an edit is pending; 12.7 allows one pending edit, and a verdict on a chain image would change the very
+  chain being decided (an image put out of identities can dissolve a link) under the person's open choice. Such images
+  are never counted as what an edit saw (no `data-row`; the viewer's rest skips them).
+* **Keys** (keys.js scope `chain`, after `image`, before `session` and `bar`): S / Shift+S next / previous link (stops
+  at the ends), G open / close the link in focus, Shift+G "this one is wrong" on it, Esc back one level - from the list
+  back to the chain, else the last strip opened, else the open link in focus, else every open link; when nothing is
+  open Esc goes on to the split session / edit bar (cancel). S and G are used by no other scope; digits and Enter stay
+  the session's and the bar's.
 
 ## 13. Suggested selections: neighbours, look-alikes, purity hints (built 2026-11-29)
 
@@ -529,6 +644,14 @@ confirm = ONE answer with ONE undo. Nothing happens to what stays unticked. Thre
 * "They are all <name>" RECORDS a statement (tracklet action `all_this`): one `belong` between the suspect tracklets
   and the rest of the person (seen = what was on screen of each side); membership does not change (the plan is a
   noop) but the human same links are stored and undo removes them. Its preview warns when the two sides look unlike.
+  Owner's decision 2026-11-30: it covers ONLY the SELECTED suspects (they arrive pre-selected, so by default all); the
+  request names the unselected ones in `left_open`: they are on neither side - the server leaves their images out of
+  side b even when sent as rest, and a target also left open is refused - so no human link reaches them and the prompt
+  stays open with them as its subject ("Saved: ... Still open: ..."). Side b's `seen` is the page's "rest" strip (an
+  image of each of the person's six largest other tracklets, shown above the buttons: the other rows are one line
+  without images) plus any other shown image of a non-suspect tracklet; b names exactly the tracklets holding them
+  (naming tracklets without a seen image is `edit.unseen_tracklet`). The button and the preview say how many it
+  covers ("These 2 are <name>"; "... the suspects you left unselected (1) are still open"); Enter does its "Do it".
 * Natively grouped recordings: the join decision (`de2/grouping/decide.py`) raises "same person?" comparisons itself
   (`questions.raise_suspicion`), with two reasons: `two_looks` (a person the machine joined whose appearance splits
   into two looks held together by at most `DECIDE_BRIDGE_MAX` machine links: that bridge is withdrawn and the halves

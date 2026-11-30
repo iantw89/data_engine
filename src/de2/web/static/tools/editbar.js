@@ -6,7 +6,7 @@
 // Rule 2 (one in-progress intention, one holder): outside the stored State this bar holds exactly one pending edit. A
 // new intention never silently replaces it: on the same tracklet it joins it (a mark in its split session, the same
 // "not this person"); on another target the person is asked, inline, to keep it or discard it (Enter keep · D discard).
-// createEditBar(V, {prompt, onCommitted, resultNote}) -> bar: bar.render(), bar.choose(action), bar.cancel(),
+// createEditBar(V, {prompt, onCommitted, resultNote, note}) -> bar (note() -> an element shown at the bar's top or null): bar.render(), bar.choose(action), bar.cancel(),
 // bar.openSession(tracklet, opts), bar.someoneElse(info, det), bar.pending, bar.selectionChanged(previous).
 import { action, commit, count, get, guardLeave, h, kbd, preview, say, sum, t, timings, toast } from './kit.js';
 import { suggestRows } from './suggest.js';
@@ -77,6 +77,8 @@ export function createEditBar(V, o = {}) {
             title: disabled ? t('tools.act.split_one') : null, onclick: () => choose(a.id) }, kbd(a.key), label);
         })),
         splitBlocked ? h('span', { class: 'muted small-text' }, t('tools.act.split_one')) : null));
+    const note = o.note ? o.note() : null; // the host's line about this selection (Work: what is still open)
+    if (note) bar.el.prepend(note);
     if (p && p.suggest) { const line = p.suggest.line(); if (line) bar.el.append(line); }
     if (p) bar.el.append(body(p, rows));
     const anchor = V.dockAnchor();
@@ -109,7 +111,10 @@ export function createEditBar(V, o = {}) {
       }
       drop(p);
     } else if (p && p.action === 'split_track') drop(p);
-    else if (p) { if (!now.size) drop(p); else { p.targets = [...now]; p.server = undefined; } }
+    else if (p) { // (the same selection told again - a reveal from the chain view - keeps the preview as it is)
+      if (!now.size) drop(p);
+      else if (!sameTargets(p, { targets: [...now] })) { p.targets = [...now]; p.server = undefined; }
+    }
     bar.sel = now;
     render();
   };
@@ -289,12 +294,15 @@ export function createEditBar(V, o = {}) {
   }
   async function fillPreview(slot, p, rows) {
     const body = request(p, rows);
+    p.commitNow = null; // (set again once THIS request's preview is shown)
     if (!body) {
+      p.why = t('tools.pv.choose_first');
       slot.replaceChildren(h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, t('tools.pv.choose_where', { count: rows.length, tracklets: count('tracklets', rows.length) })),
         previewButtons({ ready: false, chooseFirst: t('tools.pv.choose_first'), onCommit: () => {}, onCancel: cancel })));
       return;
     }
     if (p.server === undefined || p.server === null) {
+      p.why = t('keys.why.loading');
       slot.replaceChildren(h('div', { class: 'pv' }, h('p', { class: 'muted' }, t('tools.thinking'))));
       const key = JSON.stringify(body);
       if (p.server === undefined || p.fetchKey !== key) {
@@ -309,7 +317,8 @@ export function createEditBar(V, o = {}) {
     if (!got) return;
     const box = h('div', { class: 'pv', 'aria-live': 'polite' });
     if (got.error) {
-      box.append(h('p', { class: 'error' }, t(got.error.code, got.error.values)), previewButtons({ ready: false, onCommit: () => {}, onCancel: cancel }));
+      p.why = t(got.error.code, got.error.values);
+      box.append(h('p', { class: 'error' }, p.why), previewButtons({ ready: false, onCommit: () => {}, onCancel: cancel }));
       slot.replaceChildren(box);
       return;
     }
@@ -320,6 +329,7 @@ export function createEditBar(V, o = {}) {
     });
     const scale = rows.length > 12 ? h('p', { class: 'muted small-text' }, t('tools.pv.scale', { tracks: count('tracks', new Set(rows.map((r) => r.track)).size), cameras: count('cameras', new Set(rows.map((r) => r.camera)).size) })) : null;
     p.commitNow = v.ready ? () => doCommit(p, body, pv, v) : null;
+    p.why = v.ready ? null : t('tools.pv.pick_first');
     box.append(...[h('p', { class: 'pv-will' }, say(pv.sentence)), scale, v.el].filter(Boolean), previewButtons({
       ready: v.ready, commitText: v.commitText, splitFirst: v.splitFirst,
       onCommit: () => doCommit(p, body, pv, v), onCancel: cancel,
@@ -387,16 +397,15 @@ export function createEditBar(V, o = {}) {
     { keys: ['D'], label: 'tools.bar.discard', run: () => { discard(); return true; } },
   ] });
   layer({ scope: 'bar', el: V.el, when: () => V.sel.size > 0 || Boolean(bar.pending), keys: [
-    { keys: ['1'], label: 'edit.tracklet.not_this', run: () => { if (!V.sel.size) return false; choose('not_this'); return true; } },
-    { keys: ['2'], label: 'edit.tracklet.not_person', run: () => { if (!V.sel.size) return false; choose('not_person'); return true; } },
-    { keys: ['3'], label: 'edit.tracklet.split', run: () => { if (!V.sel.size) return false; choose('split'); return true; } },
-    { keys: ['4'], label: 'edit.tracklet.not_sure', run: () => { if (!o.prompt || !V.sel.size) return false; choose('not_sure'); return true; } },
-    { keys: ['Enter'], label: 'help.keys.enter', run: (e) => {
-      if (e.target.closest && e.target.closest('button, a')) return false;
-      const p = bar.pending;
-      if (p && p.commitNow) { p.commitNow(); return true; }
-      return false;
-    } },
+    { keys: ['1'], label: 'edit.tracklet.not_this', on: () => V.sel.size > 0, run: () => { choose('not_this'); return true; } },
+    { keys: ['2'], label: 'edit.tracklet.not_person', on: () => V.sel.size > 0, run: () => { choose('not_person'); return true; } },
+    { keys: ['3'], label: 'edit.tracklet.split', on: () => V.sel.size > 0, run: () => { choose('split'); return true; } },
+    { keys: ['4'], label: 'edit.tracklet.not_sure', on: () => Boolean(o.prompt) && V.sel.size > 0, run: () => { choose('not_sure'); return true; } },
+    // Enter does the pending edit; while it cannot (where to first, the preview still coming or refused, a link to pick,
+    // being saved) it says why next to the bar's buttons (p.why: the state the preview shows)
+    { keys: ['Enter'], label: 'help.keys.enter', on: () => Boolean(bar.pending && !['split', 'split_track'].includes(bar.pending.action)), // (a split session has its own Enter) at: () => (bar.el && (bar.el.querySelector('.pv-buttons') || bar.el)) || null,
+      why: () => { const p = bar.pending; return p.busy ? t('keys.why.saving') : p.commitNow ? null : p.why || t('keys.why.loading'); },
+      run: () => { bar.pending.commitNow(); return true; } },
     { keys: ['Escape'], label: 'help.keys.esc', run: () => cancel() },
   ] });
   return bar;

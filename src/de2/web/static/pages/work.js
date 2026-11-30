@@ -12,7 +12,7 @@
 // one detection (?det=<id>, for testing). A prompt by id: ?prompt=<id> (GET prompt/show).
 import { warmCrops } from '../crop.js';
 import {
-  clock, commit, count, ctx, fill, get, h, kbd, keepPlace, loadCatalogue, nameOf, onChanged, post, preview, say, setContext, span, t, timings, toast,
+  clock, commit, count, ctx, describe, failureBox, fill, get, h, kbd, keepPlace, loadCatalogue, nameOf, onChanged, post, preview, report, say, setContext, span, t, timings, toast,
 } from '../tools/kit.js';
 import { actOnImage, imageCell } from '../tools/detection.js';
 import { trackClass } from '../tools/viewer.js';
@@ -25,6 +25,16 @@ import { modal } from '../popup.js';
 
 const GUIDE_KEY = 'de2.work.guide.v2';
 let detach = null;
+
+// a prompt's subject: the server's `subject` (questions: every open prompt carries one); a server from before it
+// existed (not restarted yet) sends none - then the prompt's targets, as before
+function subjectOf(p) {
+  if (!p) return { identity: null, tracklets: [], candidates: [], at: null };
+  if (p.subject) return p.subject;
+  const tg = p.targets || {};
+  return { identity: tg.identity ?? null, tracklets: tg.tracklets || [], candidates: (tg.candidates || []).map((c) => c.identity),
+    at: p.focus && p.focus.at ? p.focus.at.det : null };
+}
 
 export async function render(main, context) {
   if (detach) detach();
@@ -46,7 +56,9 @@ export async function render(main, context) {
   const personData = (id) => get(`/edit/person/${id}?per=6`, { quiet: true });
 
   // ---------------------------------------------------------------- loading prompts
-  async function load(reply = null) {
+  // `after`: {saved: true} when this load follows an answer that was saved (a failure to show the next prompt then says
+  // so: the answer is safe, only the page failed)
+  async function load(reply = null, after = {}) {
     clearTimeout(W.timer);
     let data = reply;
     try {
@@ -57,7 +69,13 @@ export async function render(main, context) {
       } else if (!data) data = await get('/prompt/next', { quiet: true });
     } catch (err) {
       W.wanted = null;
-      data = await get('/prompt/next', { quiet: true }).catch(() => ({ ready: false, status: {} }));
+      // (a prompt asked for by id may be gone: the next one instead; when that fails too, it is said - never an
+      // endless "getting ready")
+      try { data = await get('/prompt/next', { quiet: true }); } catch (err2) {
+        drawHead();
+        fill(body, failureBox(err2, { saved: after.saved || W.justSaved ? true : null }));
+        return;
+      }
     }
     if (W.wanted || W.det) try { history.replaceState(null, '', location.pathname); } catch (_) { /* ignore */ }
     W.wanted = null;
@@ -69,21 +87,22 @@ export async function render(main, context) {
       W.timer = setTimeout(() => load(), 2000);
       return;
     }
-    show(data.prompt, data);
+    await show(data.prompt, data, after);
   }
-  async function show(p, data = {}) {
+  async function show(p, data = {}, after = {}) {
     W.seq += 1;
     W.prompt = p || null;
     ctx.prompt = p && p.kind !== 'detection' ? { id: p.id, kind: p.kind } : null;
     W.view = null;
     W.settled = null;
+    W.open = null;
     fill(banner);
     W.upcoming = data.upcoming || null;
     if (data.progress) W.progress = data.progress;
     drawHead();
     const started = performance.now();
     window.scrollTo(0, 0);
-    await draw();
+    await draw(after);
     timings.push({ what: `prompt ${p ? p.kind : 'none'}`, ms: Math.round(performance.now() - started) });
     preload(W.upcoming);
   }
@@ -101,7 +120,7 @@ export async function render(main, context) {
         h('button', { type: 'button', class: 'linkish', onclick: guide }, t('tools.work.how')),
         h('button', { type: 'button', class: 'linkish', onclick: () => helpSheet() }, t('help.keys.title'), kbd('?'))));
   }
-  async function draw() {
+  async function draw(after = {}) {
     const p = W.prompt;
     if (!p) {
       const pr = W.progress;
@@ -119,17 +138,28 @@ export async function render(main, context) {
       W.view = view;
     } catch (err) {
       if (seq !== W.seq) return;
-      fill(body, h('p', { class: 'error' }, t(err.code || 'error.internal', err.values || {})), bottom());
+      // truthful: a refusal says the server's sentence, an unreachable server says so, this page's own failure says the
+      // PAGE failed (reported to the server's error log) - and whether the answer just given was saved
+      report(err, `work.draw ${p.kind}`);
+      fill(body, failureBox(err, { saved: after.saved || W.justSaved ? true : null }), bottom());
     }
   }
 
   // ---------------------------------------------------------------- rule 1: is the prompt settled?
+  // RULE (12.7, B): an open prompt always shows what it asks. Its subject (the tracklet holding the suspected point, the
+  // suspects still open, the candidates still undecided) is the server's - `prompt.subject`, formed from the state after
+  // every commit - never the selection or a split session, which a commit clears. After a commit that leaves the prompt
+  // open the page re-presents it: the subject highlighted and in view, the sentence as the server says it now, one line
+  // with what was just saved and what is still open (`prompt.remains`), and the answer bar saying what it is about.
   let checking = null;
-  async function check(reply = null) {
+  async function check(info = null) {
     const p = W.prompt;
     if (!p || p.kind === 'detection' || W.settled) return;
+    const reply = info && info.reply;
     const seq = W.seq;
-    const people = p.kind === 'compare' ? [p.targets.identity, ...p.targets.candidates.map((c) => c.identity)].join(',') : '';
+    // the people the page shows: a compare's cards, a purity prompt's person (it stays about that person)
+    const people = p.kind === 'compare' ? [p.targets.identity, ...p.targets.candidates.map((c) => c.identity)].join(',')
+      : p.kind === 'purity' ? String(subjectOf(p).identity) : '';
     let got;
     try { got = await get(`/prompt/status?id=${encodeURIComponent(p.id)}${people ? `&people=${people}` : ''}`, { quiet: true }); } catch (_) { return; }
     if (seq !== W.seq) return;
@@ -137,6 +167,48 @@ export async function render(main, context) {
     W.prompt = got.prompt;
     ctx.prompt = { id: got.prompt.id, kind: got.prompt.kind };
     if (W.view && W.view.refresh) await keepPlace(() => W.view.refresh(got.prompt));
+    if (seq !== W.seq) return;
+    const done = reply && reply.result ? say(reply.result) : info && info.undo && info.undo.result ? say(info.undo.result) : '';
+    W.open = { done, what: say(got.prompt.remains || got.prompt.sentence) };
+    // in the answer bar (sticky at the bottom, right above the buttons it explains) and, while the subject is
+    // selected, at the top of its edit bar too (openLine)
+    fill(body.querySelector('.answer-open') || banner, openLine());
+    if (W.view && W.view.subject) W.view.subject();
+    redrawQuestion();
+  }
+  function openLine() {
+    if (!W.open) return null;
+    return h('div', { class: 'open-line', role: 'status' }, W.open.done ? h('span', {}, t('tools.work.just_done', { done: W.open.done })) : null,
+      h('span', { class: 'still' }, t('tools.work.still_open', { what: W.open.what })));
+  }
+  // the question sentence and the answer bar's "about" line, as the server says them now
+  function redrawQuestion() {
+    const q = body.querySelector('.question-text');
+    if (q && W.prompt) q.textContent = say(W.prompt.sentence);
+    drawAbout();
+  }
+  function drawAbout() {
+    const el = body.querySelector('.answer-about');
+    const p = W.prompt;
+    if (!el || !p) return;
+    const s = subjectOf(p);
+    const v = (p.remains && p.remains.values) || (p.sentence && p.sentence.values) || {};
+    const text = { change: () => t('tools.work.about.change', { camera: v.camera, time: v.time }),
+      person: () => t('tools.work.about.person'),
+      purity: () => t('tools.work.about.purity', { count: s.tracklets.length }),
+      compare: () => t('tools.work.about.compare', { count: s.candidates.length }) }[p.kind];
+    el.textContent = text ? text() : '';
+  }
+  // after an edit bar's commit (its pending edit dropped, the selection cleared): the prompt's subject shown again
+  function afterBar(V) {
+    if (!W.view || !W.view.viewers || !W.view.viewers().includes(V)) return;
+    if (W.settled) { // settled while its follow-up stays open: no subject any more; the viewer shows the state now
+      V.subject = new Set();
+      if (V.marks) V.marks.clear();
+      if (V.reread) V.reread();
+      return;
+    }
+    if (W.view.subject) W.view.subject();
   }
   // settled: the next prompt, unless the follow-up of the last answer ("Where do these go?") is still open on the page
   function settled(why, reply = null) {
@@ -145,13 +217,14 @@ export async function render(main, context) {
     // is still open
     const coming = Boolean(reply && (reply.follow_up_pending || (reply.follow_up || []).length));
     const open = coming || (W.view && W.view.viewers ? W.view.viewers() : []).some((V) => V.bar && V.bar.openFollowUps().length);
-    if (!open) { load(); return; }
+    if (!open) { load(null, { saved: Boolean(reply) }); return; }
     fill(banner, h('div', { class: 'settled-line' }, h('span', {}, '✓ ', t('tools.work.settled'), ' ', why ? h('span', { class: 'muted' }, t(why)) : null),
-      h('button', { type: 'button', class: 'button primary', onclick: () => load() }, t('tools.work.next'), kbd('Enter'))));
+      h('button', { type: 'button', class: 'button primary', onclick: () => load(null, { saved: true }) }, t('tools.work.next'), kbd('Enter'))));
     banner.scrollIntoView({ block: 'nearest' });
   }
   const off = onChanged(async (info) => {
     if (!root.isConnected) return;
+    W.justSaved = Boolean(info && info.reply); // a redraw failing from here on: the answer itself was saved
     if (info && info.undo) {
       const again = info.undo.prompt;
       if (again && (!W.prompt || again !== W.prompt.id)) { // the undone answer's prompt: back, if its question is open again
@@ -162,26 +235,31 @@ export async function render(main, context) {
       if (W.settled) { W.settled = null; fill(banner); }
     }
     if (checking) await checking;
-    checking = check(info && info.reply);
+    checking = check(info);
     await checking;
     checking = null;
   });
 
   // ---------------------------------------------------------------- shared parts
   async function notSure() {
-    const reply = await post('/prompt/unsure', { prompt: W.prompt.id }, { quiet: true }).catch((err) => { toast(t(err.code || 'error.internal', err.values || {}), 'error'); return null; });
+    W.justSaved = false;
+    const reply = await post('/prompt/unsure', { prompt: W.prompt.id }, { quiet: true }).catch((err) => { toast(t(describe(err).code, err.values || {}), 'error'); return null; });
     if (!reply) return;
     noteRecent({ code: 'tools.work.noted_unsure', values: { sentence: say(W.prompt.sentence) } });
     await load(reply);
   }
   async function skip() {
+    W.justSaved = false;
     if (W.prompt.kind === 'detection') { await load(); return; }
     const reply = await post('/prompt/skip', { prompt: W.prompt.id }, { quiet: true }).catch(() => null);
     noteRecent({ code: 'tools.work.noted_skip', values: { sentence: say(W.prompt.sentence) } });
     await load(reply);
   }
   function bottom(extra = [], { unsure = true } = {}) {
-    return h('div', { class: 'answer-bar' }, ...extra,
+    const p = W.prompt;
+    const about = p ? h('span', { class: 'answer-about' }) : null;
+    setTimeout(drawAbout, 0); // once the bar is on the page
+    return h('div', { class: 'answer-bar' }, h('div', { class: 'answer-open', 'aria-live': 'polite' }), about, ...extra,
       unsure ? h('button', { type: 'button', class: 'button', onclick: () => notSure() }, kbd('4'), t('edit.tracklet.not_sure')) : null,
       h('button', { type: 'button', class: 'button', onclick: skip }, kbd('N'), t('tools.work.skip')));
   }
@@ -201,7 +279,7 @@ export async function render(main, context) {
   }
   // a prompt's viewer: the Person page's viewer + edit bar; this page decides what a commit means (rule 1)
   function promptViewer(data, opts = {}) {
-    const V = viewerWithBar(data, { prompt: true, onCommitted: () => {}, ...opts });
+    const V = viewerWithBar(data, { prompt: true, onCommitted: () => afterBar(V), note: () => (W.settled ? null : openLine()), ...opts });
     host(V.el, { identity: () => V.person.id, viewer: () => V });
     return V;
   }
@@ -277,29 +355,44 @@ export async function render(main, context) {
       }
       return out;
     }
+    // Done's state, said where Done is: while it is disabled, `st.why` is the sentence the slot above it shows (nothing
+    // marked yet, the preview still coming, a link to pick first, the preview refused, the answer being saved); Enter
+    // says the same sentence in place (view.keys: why)
+    function off(why) { doneBtn.disabled = true; st.why = why; doneBtn.title = why; }
     async function drawPreview(slot) {
       const reqs = requests();
-      doneBtn.disabled = true;
       st.body = null;
-      if (!reqs.length) { fill(slot, h('p', { class: 'muted small-text' }, t('tools.work.mark_first', { count: p.targets.candidates.length }))); return; }
+      if (!reqs.length) {
+        off(t('tools.work.mark_first', { count: p.targets.candidates.length }));
+        fill(slot, h('p', { class: 'muted small-text' }, st.why));
+        return;
+      }
       const body2 = { requests: reqs };
-      if (!st.pv) st.pv = await preview({ ...body2, accept: false, give_way: [...(st.memo.picks || [])] });
+      if (!st.pv) {
+        off(t('keys.why.loading'));
+        fill(slot, h('p', { class: 'muted small-text' }, t('tools.thinking')));
+        const call = (st.pvCall = (st.pvCall || 0) + 1);
+        const got0 = await preview({ ...body2, accept: false, give_way: [...(st.memo.picks || [])] });
+        if (call !== st.pvCall) return; // the marks changed meanwhile: a newer preview is drawn
+        st.pv = got0;
+      }
       const got = st.pv;
       if (!slot.isConnected) return;
-      if (got.error) { fill(slot, h('p', { class: 'error' }, t(got.error.code, got.error.values))); return; }
+      if (got.error) { off(t(got.error.code, got.error.values)); fill(slot, h('p', { class: 'error' }, st.why)); return; }
       const v = againstView(got.preview, st.memo, { onChange: () => { st.pv = null; drawPreview(slot); } });
       fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el));
-      doneBtn.disabled = !v.ready;
+      if (v.ready) { doneBtn.disabled = false; st.why = null; doneBtn.title = ''; } else off(t('tools.pv.pick_first'));
       st.body = { ...body2, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay };
       if (v.commitText) doneBtn.firstChild.textContent = v.commitText;
     }
     async function doCompare() {
       if (!st.body || st.busy) return;
+      off(t('keys.why.saving'));
       st.busy = true;
       const reply = await commit(st.body);
       st.busy = false;
-      if (reply.refused) { st.pv = { preview: reply.refused }; paint(); return; }
-      if (reply.error) { st.pv = { error: reply.error }; paint(); }
+      if (reply.refused) { st.pvCall = (st.pvCall || 0) + 1; st.pv = { preview: reply.refused }; paint(); return; }
+      if (reply.error) { st.pvCall = (st.pvCall || 0) + 1; st.pv = { error: reply.error }; paint(); }
       // committed: the status check (onChanged) settles the prompt or refreshes it with what is left undecided
     }
     view.refresh = async (q) => {
@@ -318,11 +411,10 @@ export async function render(main, context) {
       await Promise.all([...st.open.values()].filter(Boolean).map((V) => reread(V)));
       await paint();
     };
-    view.keys = [
-      { keys: ['1', '2', '3', '4', '5', '6', '7', '8'], label: 'tools.work.k_card', run: (e) => {
-        const k = Number(e.key);
-        if (k > p.targets.candidates.length) return e.key === '4' ? false : true;
-        st.focus = k - 1;
+    // (a function: the digits are the cards there are)
+    view.keys = () => [
+      { keys: ['1', '2', '3', '4', '5', '6', '7', '8'].slice(0, p.targets.candidates.length), label: 'tools.work.k_card', run: (e) => {
+        st.focus = Number(e.key) - 1;
         paint();
         return true;
       } },
@@ -336,7 +428,8 @@ export async function render(main, context) {
         return true;
       } },
       { keys: ['Shift+X'], label: 'tools.work.k_rest', run: () => { restNot(); return true; } },
-      { keys: ['Enter'], label: 'tools.work.k_done', run: (e) => { if (e.target.closest && e.target.closest('button, a')) return false; if (doneBtn.disabled) return false; doCompare(); return true; } },
+      { keys: ['Enter'], label: 'tools.work.k_done', at: () => doneBtn, why: () => (doneBtn.disabled ? st.why || t('keys.why.loading') : null),
+        run: () => { doCompare(); return true; } },
     ];
     await paint();
     return view;
@@ -344,41 +437,61 @@ export async function render(main, context) {
 
   // ---------------------------------------------------------------- (b) change: the split session in the viewer
   async function changePrompt(p) {
-    const tl = p.targets.tracklets[0];
-    const data = await personData(p.targets.identity);
+    // the subject is the server's: the tracklet that holds the suspected point NOW (after a cut that did not answer the
+    // question, the part that still holds it - a new id)
+    const tl = () => subjectOf(W.prompt).tracklets[0];
+    const data = await personData(subjectOf(p).identity);
+    if (!data.tracks || !rowsHold(data, tl())) throw Object.assign(new Error('stale'), { code: 'edit.stale' });
     const V = promptViewer(data, { openTracks: [] });
-    const row = V.byId(tl);
-    if (!row) throw Object.assign(new Error('stale'), { code: 'edit.stale' });
-    V.open.add(row.track);
-    V.reveal(tl, false);
+    V.open.add(V.byId(tl()).track);
     const at = () => (W.prompt.focus && W.prompt.focus.at ? W.prompt.focus.at : null);
     const why = () => (W.prompt.focus && W.prompt.focus.reasons && W.prompt.focus.reasons.length ? W.prompt.focus.reasons.map((r) => say(r)).join(' ') : null);
-    const openIt = () => V.bar.openSession(tl, { zoomAt: at() ? at().det : null, why: why() });
-    const ctxBox = h('div', { class: 'context' }, h('span', { class: 'muted small-text' }, t('tools.work.context_change', { name: nameOf(data.person) })), mini(data, at() ? at().t : null));
+    const openIt = () => V.bar.openSession(tl(), { zoomAt: at() ? at().det : null, why: why() });
+    const ctxBox = h('div', { class: 'context' });
+    const drawContext = () => fill(ctxBox, h('span', { class: 'muted small-text' }, t('tools.work.context_change', { name: nameOf(V.person) })), mini(V.data, at() ? at().t : null));
+    drawContext();
     const yes = h('button', { type: 'button', class: 'button big', onclick: () => onePerson() }, kbd('Y'), t('tools.sp.no_change'));
     fill(body, sentence(p), ctxBox, V.el, bottom([yes]));
-    openIt();
+    // the subject shown: highlighted, and its split session open on it - unless a session there is open or being
+    // committed (its commit's end calls this again, afterBar)
+    function subject() {
+      if (!V.byId(tl())) return;
+      V.subject = new Set([tl()]);
+      V.paintSelection();
+      const pend = V.bar.pending;
+      if (pend && pend.session && !pend.session.closed && (pend.session.busy || pend.session.tracklet === tl())) return;
+      openIt();
+    }
+    subject();
     function onePerson() {
-      const S = sessionFor(tl);
+      const S = sessionFor(tl());
       if (S && S.onePerson()) return true;
       if (S) { toast(t('tools.work.y_session')); return true; }
-      const r = V.byId(tl); // no split open (it was discarded): the statement itself
+      const r = V.byId(tl()); // no split open (it was discarded): the statement itself
       if (!r) return false;
-      commit({ level: 'tracklet', action: 'one_person', targets: [tl], seen: { [tl]: r.samples.slice(0, 6) } }, { toastErrors: true });
+      commit({ level: 'tracklet', action: 'one_person', targets: [tl()], seen: { [tl()]: r.samples.slice(0, 6) } }, { toastErrors: true });
       return true;
     }
     return {
       viewers: () => [V],
-      refresh: async () => { await reread(V); if (!V.bar.pending && V.byId(tl)) openIt(); },
+      // the person read again (the subject's id may be new); the highlight and the session follow in subject()
+      refresh: async () => {
+        if (subjectOf(W.prompt).identity !== V.person.id) { await draw(); return; } // the tracklet is in another person now
+        await reread(V);
+        drawContext();
+      },
+      subject,
       keys: [{ keys: ['Y'], label: 'tools.work.k_one_person', run: () => onePerson() }],
     };
   }
+  function rowsHold(data, id) { return [...(data.tracks || []).flatMap((tr) => tr.cameras.flatMap((c) => c.tracklets)), ...(data.untimed || [])].some((x) => x.id === id); }
 
   // ---------------------------------------------------------------- (c) person
   async function personPrompt(p) {
     const tl = p.targets.tracklets[0];
     const data = await personData(p.targets.identity);
     const V = promptViewer(data, { openTracks: data.tracks.map((x) => x.k) });
+    V.subject = new Set([tl]);
     const seen = () => W.prompt.targets.seen.map((d) => d.det);
     const strip = h('div', { class: 'crops person-crops' });
     const drawStrip = () => fill(strip, seen().map((d) => imageCell(d, 'thumb', { row: tl })));
@@ -399,20 +512,40 @@ export async function render(main, context) {
       viewers: () => [V],
       refresh: async () => { drawStrip(); await reread(V); },
       keys: [{ keys: ['Y'], label: 'tools.work.is_person', run: () => { yes(); return true; } },
-        { keys: ['2'], label: 'edit.tracklet.not_person', run: () => { if (V.sel.size) return false; no(); return true; } }],
+        { keys: ['2'], label: 'edit.tracklet.not_person', on: () => !V.sel.size, run: () => { no(); return true; } }],
     };
   }
 
   // ---------------------------------------------------------------- (d) purity: some tracklets may be someone else
+  // "They are all <name>" covers exactly the suspects that are SELECTED (owner, 2026-11-30): one statement, side a = the
+  // selected suspects (their images on screen), side b = the rest of the person as the page shows it (the "rest" strip:
+  // images of its other tracklets, so the person sees what they vouch the suspects are like - the other rows are one
+  // line each, without images); the suspects left unselected are on neither side (`left_open`: the server leaves their
+  // images out of b too) and stay open: the prompt goes on with them. The button says how many it covers.
   async function purityPrompt(p) {
     const data = await personData(p.targets.identity);
-    const V = promptViewer(data, { openTracks: [] });
+    const restBox = h('div', { class: 'purity-rest' });
+    const restShown = () => [...restBox.querySelectorAll('.img-cell[data-det]')].map((c) => Number(c.dataset.det));
+    const V = promptViewer(data, { openTracks: [], extraRest: restShown, onSelection: () => drawAllBtn() });
     const name = nameOf(data.person);
     const how = h('p', { class: 'muted small-text' });
     const pv = h('div', { class: 'pv-slot' });
+    const allBtn = h('button', { type: 'button', class: 'button big primary', onclick: () => allThem() });
+    const chosen = () => [...V.sel].filter((x) => sus.includes(x));
+    function drawAllBtn() {
+      const n = chosen().length;
+      fill(allBtn, kbd('Y'), n && n < sus.length ? t('tools.work.these_are', { count: n, name: nameOf(V.person) }) : t('tools.work.all_them', { name: nameOf(V.person) }));
+    }
+    // the rest of the person: an image of each of its largest other tracklets
+    function drawRest() {
+      const rows = V.rows.filter((r) => !sus.includes(r.id) && r.samples && r.samples.length).sort((a, b) => b.n - a.n).slice(0, 6);
+      fill(restBox, rows.length ? [h('p', { class: 'muted small-text' }, t('tools.work.purity_rest', { name: nameOf(V.person) })),
+        h('div', { class: 'crops' }, rows.map((r) => imageCell(r.samples[Math.floor(r.samples.length / 2)], 'small', { row: r.id })))] : null);
+    }
     // the suspects pre-selected and unfolded, the rest one line each; with `data` (a refresh) ONE redraw of the viewer
     function select(q, data = null) {
-      const sus = q.targets.tracklets.filter((x) => V.byId(x));
+      const sus = subjectOf(q).tracklets.filter((x) => V.byId(x));
+      V.subject = new Set(sus);
       V.marks = new Map(sus.map((x) => [x, 'pre']));
       V.revealMany(sus, !data);
       V.sel = new Set(sus);
@@ -421,14 +554,18 @@ export async function render(main, context) {
       fill(how, t('tools.work.purity_how', { name, count: count('tracklets', sus.length) }));
       return sus;
     }
-    let sus = select(p);
+    let sus = [];
+    sus = select(p);
+    drawRest();
+    drawAllBtn();
     if (!sus.length) throw Object.assign(new Error('stale'), { code: 'edit.stale' });
     const allThem = async () => {
-      const ids = [...V.sel].filter((x) => sus.includes(x));
-      if (!ids.length) return;
+      const ids = chosen();
+      if (!ids.length) { fill(pv, h('p', { class: 'key-why', role: 'alert' }, '⚠ ', t('keys.why.select_suspects'))); return; }
+      const leftOpen = sus.filter((x) => !ids.includes(x));
       const seen = Object.fromEntries(ids.map((x) => [x, [...V.el.querySelectorAll(`.img-cell[data-row="${x}"]`)].map((c) => Number(c.dataset.det)).slice(0, 6)]));
       for (const x of ids) if (!seen[x].length) seen[x] = V.byId(x).samples.slice(0, 1);
-      const req = { level: 'tracklet', action: 'all_this', targets: ids, seen, identity: data.person.id, rest: V.restDets(ids) };
+      const req = { level: 'tracklet', action: 'all_this', targets: ids, seen, identity: data.person.id, rest: V.restDets(sus), left_open: leftOpen };
       const got = await preview({ ...req, accept: false });
       if (got.error) { fill(pv, h('p', { class: 'error' }, t(got.error.code, got.error.values))); return; }
       const v = againstView(got.preview, {}, { onChange: () => {} });
@@ -442,18 +579,40 @@ export async function render(main, context) {
           else fill(pv);
         }, onCancel: () => fill(pv) })));
     };
-    fill(body, sentence(p), how, pv,
-      bottom([h('button', { type: 'button', class: 'button big', onclick: () => V.bar.choose('not_this') }, kbd('1'), t('edit.tracklet.not_this')),
-        h('button', { type: 'button', class: 'button big primary', onclick: allThem }, kbd('Y'), t('tools.work.all_them', { name }))]),
+    fill(body, sentence(p), how, restBox, pv,
+      bottom([h('button', { type: 'button', class: 'button big', onclick: () => V.bar.choose('not_this') }, kbd('1'), t('edit.tracklet.not_this')), allBtn]),
       V.el);
     return {
       viewers: () => [V],
       refresh: async (q) => {
+        if (subjectOf(q).identity !== V.person.id) { await draw(); return; } // the suspects' person has another id now
         let data;
         try { data = await personData(V.person.id); } catch (_) { return; }
-        if (!V.bar.pending) sus = select(q, data); else { V.setData(data); sus = q.targets.tracklets; }
+        V.subject = new Set(subjectOf(q).tracklets);
+        if (!V.bar.pending) sus = select(q, data); else { V.setData(data); sus = subjectOf(q).tracklets; }
+        drawRest();
+        drawAllBtn();
       },
-      keys: [{ keys: ['Y'], label: 'tools.work.k_all_them', run: () => { allThem(); return true; } }],
+      // the suspects still open highlighted, pre-selected and in view again once nothing is pending (after the edit
+      // bar's commit cleared its selection and marks)
+      subject: () => {
+        sus = subjectOf(W.prompt).tracklets;
+        V.subject = new Set(sus);
+        if (!V.bar.pending) {
+          select(W.prompt);
+          // the suspects left in view; their edit bar, under them, carries the line of what is still open
+          V.el.querySelector(`.trk-row[data-row="${sus[0]}"]`)?.scrollIntoView({ block: 'center' });
+        } else V.paintSelection();
+        fill(how, t('tools.work.purity_how', { name: nameOf(V.person), count: count('tracklets', sus.length) }));
+        drawRest();
+        drawAllBtn();
+      },
+      keys: [{ keys: ['Y'], label: 'tools.work.k_all_them', at: () => allBtn,
+        why: () => (chosen().length ? null : t('keys.why.select_suspects')), run: () => { allThem(); return true; } },
+      // its preview's "Do it" (a disabled one says why: the text the button shows)
+      { keys: ['Enter'], label: 'help.keys.enter', on: () => Boolean(pv.querySelector('.pv-commit')), at: () => pv.querySelector('.pv-commit'),
+        why: () => { const go = pv.querySelector('.pv-commit'); return go.disabled ? go.textContent.trim() : null; },
+        run: () => { pv.querySelector('.pv-commit').click(); return true; } }],
     };
   }
 
@@ -493,26 +652,20 @@ export async function render(main, context) {
   try { if (!localStorage.getItem(GUIDE_KEY)) { localStorage.setItem(GUIDE_KEY, '1'); setTimeout(guide, 300); } } catch (_) { /* storage blocked */ }
 
   // ---------------------------------------------------------------- the prompt's keys (keys.js, scope prompt)
-  const keys = layer({ scope: 'prompt', el: root, when: () => Boolean(W.prompt) || Boolean(W.settled), keys: [
-    { keys: ['Enter'], label: 'tools.work.next', run: (e) => { if (!W.settled || (e.target.closest && e.target.closest('button, a'))) return false; load(); return true; } },
-    { keys: ['1', '2', '3', '4', '5', '6', '7', '8', 'Y', 'X', 'Q', 'Shift+X'], label: null, show: false, run: (e) => {
-      if (W.settled) return false;
-      for (const b of (W.view && W.view.keys) || []) {
-        if (b.keys.some((k) => (k.startsWith('Shift+') ? e.shiftKey && e.key.toUpperCase() === k.slice(6) : !e.shiftKey && e.key.toUpperCase() === k))) {
-          if (b.run(e) !== false) return true;
-        }
-      }
-      if ((e.key === '4' || (e.key.toUpperCase() === 'Q' && W.prompt && W.prompt.kind !== 'compare')) && W.prompt && W.prompt.kind !== 'detection') { notSure(); return true; }
-      return false;
-    } },
-    { keys: ['N'], label: 'tools.work.k_skip', run: () => { if (!W.prompt) return false; skip(); return true; } },
-    { keys: ['4'], label: 'tools.work.k_unsure', run: () => false },
-  ] });
-  // the sheet lists the current prompt's own keys too
-  const shown = layer({ scope: 'prompt', el: root, when: () => Boolean(W.view && W.view.keys && W.view.keys.length), keys: [] });
-  Object.defineProperty(shown.L, 'keys', { get: () => ((W.view && W.view.keys) || []).map((b) => ({ ...b, run: () => false })) });
+  // ONE layer whose keys are what works now (keys.js routes them and draws the "?" sheet from them): settled -> Enter is
+  // "Next question"; otherwise the open view's own keys (each view's `keys`, a list or a function of what it shows,
+  // Enter = its primary answer, explaining itself when unavailable), then Not sure (4; Q outside a compare) and Skip (N).
+  const promptKeys = () => {
+    if (W.settled) return [{ keys: ['Enter'], label: 'tools.work.next', run: () => { load(null, { saved: true }); return true; } }];
+    if (!W.prompt) return [];
+    const own = W.view ? (typeof W.view.keys === 'function' ? W.view.keys() : W.view.keys || []) : [];
+    const whole = W.prompt.kind !== 'detection'
+      ? [{ keys: W.prompt.kind === 'compare' ? ['4'] : ['4', 'Q'], label: 'tools.work.k_unsure', run: () => { notSure(); return true; } }] : [];
+    return [...own, ...whole, { keys: ['N'], label: 'tools.work.k_skip', run: () => { skip(); return true; } }];
+  };
+  const keys = layer({ scope: 'prompt', el: root, when: () => Boolean(W.prompt) || Boolean(W.settled), keys: promptKeys });
 
-  detach = () => { off(); keys.remove(); shown.remove(); clearTimeout(W.timer); ctx.prompt = null; detach = null; };
+  detach = () => { off(); keys.remove(); clearTimeout(W.timer); ctx.prompt = null; detach = null; };
   window.__de2 = { W, timings };
   await load();
 }

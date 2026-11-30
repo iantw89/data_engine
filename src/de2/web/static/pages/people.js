@@ -417,13 +417,10 @@ export async function render(main, context) {
   // the lists' bar keys (keys.js, scope bar: one key map for every page)
   layer({ scope: 'bar', el: root, when: () => Boolean(view.pending || view.selected.size || view.fragSel.size), keys: [
     { keys: ['Escape'], label: 'help.keys.esc', run: () => { if (view.pending) { view.pending = null; drawBar(); } else clearSel(); return true; } },
-    { keys: ['Enter'], label: 'help.keys.enter', run: (e) => {
-      if (e.target.closest && e.target.closest('button, a')) return false;
-      const go = bar.querySelector('.pv-commit:not([disabled])');
-      if (!go) return false;
-      go.click();
-      return true;
-    } },
+    // Enter does the bar's pending edit; a disabled one says why (the text the disabled button itself shows)
+    { keys: ['Enter'], label: 'help.keys.enter', on: () => Boolean(bar.querySelector('.pv-commit')), at: () => bar.querySelector('.pv-commit'),
+      why: () => { const go = bar.querySelector('.pv-commit'); return go && go.disabled ? go.textContent.trim() || t('keys.why.loading') : null; },
+      run: () => { bar.querySelector('.pv-commit').click(); return true; } },
     { keys: ['1', '2'], label: 'help.keys.list_acts', run: (e) => { const b = bar.querySelectorAll('.acts .button')[Number(e.key) - 1]; if (!b || b.disabled) return false; b.click(); return true; } },
   ] });
   window.addEventListener('scroll', onScroll, { passive: true });

@@ -474,7 +474,12 @@ def present_prompt(st, p: dict | None, admin: bool, lang: str = "en", user: str 
     sentence = dict(p["sentence"], values=dict(p["sentence"]["values"]))
     if sentence["values"].get("identity") is not None:
         sentence["values"]["identity_name"] = edits.person_name(st, sentence["values"]["identity"], lang)
+    # what the page highlights and the question still open (questions: every open prompt has both)
+    remains = dict(p["remains"], values=dict(p["remains"]["values"]))
+    if remains["values"].get("identity") is not None:
+        remains["values"]["identity_name"] = edits.person_name(st, remains["values"]["identity"], lang)
     out = {"id": p["id"], "kind": p["kind"], "tool": p["tool"], "sentence": sentence, "targets": t,
+           "subject": dict(p["subject"]), "remains": remains,
            "focus": focus, "cause": p.get("cause"), "said": questions.prompt_said(st, p["id"], user)}
     if p.get("reason"):  # the machine's suspicion: why it asks (the page says it beside the comparison)
         out["reason"] = p["reason"]
