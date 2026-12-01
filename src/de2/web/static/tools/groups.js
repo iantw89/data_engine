@@ -118,7 +118,10 @@ export function groupFrame(e, o) {
         t('groups.more_members', { count: strip.length - max })) : null),
       compareImages(e.suggestion));
   }
-  const frame = h('section', { class: `grp-frame${o.current ? ' current' : ''}${sel.length ? ' on' : ''}`, 'data-group': e.key,
+  // a crowded scene: the skeleton is what says which of the bodies in a small crop is meant, so it stays drawn there
+  // even when the person switched skeletons off (K); it still fades under the pointer (style.css .grp-crowded)
+  const crowded = Boolean(e.suggestion && e.suggestion.crowded);
+  const frame = h('section', { class: `grp-frame${o.current ? ' current' : ''}${sel.length ? ' on' : ''}${crowded ? ' grp-crowded' : ''}`, 'data-group': e.key,
     'aria-label': t('groups.head', { camera: e.cameras.join(', ') }) },
   head, why, body,
   suggestionBlock(e.suggestion, { group: true, onAccept: o.onAccept, onOther: o.onOther, onApart: o.onApart, onNotPerson: o.onNotPerson,

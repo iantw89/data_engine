@@ -72,6 +72,7 @@ de-crop .crop-frame, de-crop .crop-button { max-width: 100%; }
 svg.skel { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; overflow: visible; stroke-linecap: round; transition: opacity .15s; }
 svg.skel.hidden { opacity: 0; }
 .poses-off svg.skel { display: none; }
+.poses-off .grp-crowded svg.skel { display: block; } /* a crowded group: the skeleton says which body is meant (12.11) */
 .crop-dialog-stage { position: relative; line-height: 0; }
 .crop-missing { display: inline-flex; align-items: center; justify-content: center; min-height: var(--h, 6rem); min-width: calc(var(--h, 10rem) * .6); padding: .5rem;
   font-size: .85rem; line-height: 1.3; color: var(--muted); border: 1px dashed var(--line); border-radius: var(--radius);

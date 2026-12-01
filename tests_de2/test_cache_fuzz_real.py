@@ -80,7 +80,7 @@ def test_real_copy_every_cached_read_equals_a_reload(monkeypatch):
     try:
         for step in range(1, STEPS + 1):
             e0 = st.epoch()
-            _step(st, rng, answers)
+            _step(st, rng, answers, groups=True)
             touched |= st.changed_since(e0) or set()
             if step % CHECK:
                 continue

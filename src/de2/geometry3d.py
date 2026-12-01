@@ -1023,12 +1023,50 @@ def check(state: State, tracklets_a, tracklets_b) -> dict | None:
     g = Geometry.maybe(state)
     if g is None:
         return None
+    # both tests look only at the two groups' COMMON instants: a tracklet of one group that does not overlap the
+    # other group's span adds nothing to them - left out, the result is the same and a small group checked against a
+    # very large person reads only the person's tracklets of that time (docs/REDESIGN.md 12.11)
+    sa, sb = g._span(tracklets_a), g._span(tracklets_b)
+    if sa is None or sb is None or max(sa[0], sb[0]) > min(sa[1], sb[1]):
+        return None
+    tracklets_a, tracklets_b = _overlapping_part(g, tracklets_a, sb), _overlapping_part(g, tracklets_b, sa)
     return g.seen_apart(tracklets_a, tracklets_b) or g.inconsistent(tracklets_a, tracklets_b)
+
+
+def _overlapping_part(g: "Geometry", tracklets, span) -> list:
+    """The tracklets whose own span meets `span` (t0, t1)."""
+    out = []
+    for x in tracklets:
+        try:
+            s = g.st.tracklet_summary(int(x))
+        except KeyError:
+            continue
+        if s["t0"] >= 0 and s["t0"] <= span[1] and s["t1"] >= span[0]:
+            out.append(x)
+    return out
+
+
+check.local_in_time = True  # State may give it only the other group's tracklets that overlap this group's time
+
+
+def _enough_vectors(state: State, tracklets) -> bool:
+    """False when ``looks_different`` is None whatever the other group (this group has no mean, or fewer than
+    DECIDE_CHECK_MIN_VECTORS vectors: its own first test): State's batch then need not read the other group, a
+    10,000-tracklet person (docs/REDESIGN.md 12.11). Kept beside the registration, not in grouping/decide.py, whose
+    code is the group stage's fingerprint."""
+    from . import config
+    from .grouping.decide import looks_of
+    lk = looks_of(state)
+    if lk is None:
+        return False
+    m, n = lk.group("recording", tracklets)
+    return m is not None and n >= config.DECIDE_CHECK_MIN_VECTORS
 
 
 def register() -> None:
     State.register_check(check)
     from .grouping.decide import looks_different  # appearance: a warning to a person's join, never a machine refusal
+    looks_different.quiet_unless = _enough_vectors
     State.register_warning(looks_different)
 
 

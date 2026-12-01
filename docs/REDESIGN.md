@@ -829,14 +829,13 @@ mechanism's size floor (`UNATTACHED_MIN_CLEAR`, `QUESTION_MIN_CLEAR` 20, `ATTACH
 (BoT-SORT) that the tracklet partition cut (box jumps, gaps): presented together they are one decision. The cut rule is
 NOT changed (the version that removes most cuts mixes people 15 % of the time). Modules: `de2/groups.py` (new),
 `web/static/tools/groups.js` (new), `pages/people.js` (the Unassigned list), `api_edit.py` (`GET edit/unassigned`,
-`GET edit/unassigned-refresh`), `config.GROUPS_*`, `edits` (identity `same_as` / `apart` / `not_sure` over several
-people), `crop.js` (images loaded first).
+`GET edit/unassigned-refresh`), `config.GROUPS_*`, State `_apply_batch` (one answer of N statements with one
+destination, planned as one batch), `crop.js` (images loaded first).
 
 **Nothing here is a machine join.** A group and its suggested person are SUGGESTIONS a person confirms through the
-existing edit path; a confirmed suggestion is ONE membership statement: identity `same_as` with every chosen person as a
-target ("these people, seen as one object, are Person 4" - 12.1: one relation between two sides each seen as ONE object,
-never a bag of pairs), one answer, one undo. No new statement kind. The machine records nothing. The bar's "These belong
-to…" over any chosen boxes is the same single statement (it was one `same_as` per box before).
+existing edit path; a confirmed suggestion is one membership statement per chosen box (identity `same_as` of that
+person with Person 4: 12.1, each side seen as one object), all in one answer, one undo - the form the bar's "These
+belong to…" over chosen boxes always had. No new statement kind. The machine records nothing.
 
 **What the person sees** (People -> Unassigned, order "Suggested groups first", the new default):
 * A **group** is a frame around its boxes. Header: "One single-camera track · golden-2 · 7:05–7:08 · 19 unassigned
@@ -868,18 +867,40 @@ to…" over any chosen boxes is the same single statement (it was one `same_as` 
   clicked control (12.7 rule 4).
 
 **Decisions and why.**
-* *Accept and rejection are each ONE statement over the chosen people* ("These are Person 4" = identity `same_as`,
-  "Not Person 4" = identity `apart` = `not_belong`, with every chosen person as a target; side a = the seen images,
-  each person with at least one: `edit.unseen_person` otherwise). Why one and not one per member: (1) it is what the
-  person judged - the group, as one object (12.1, never a bag of pairs); (2) a later conflict shows it as ONE link
-  ("ian said these 19 are Person 4") instead of 19, and 12.9's equivalence has nothing to fold; (3) the State applies it
-  as one merge plan: on felix the 81-member accept went from 6.6-10 s (81 merges into the 10,000-tracklet Person 5,
-  each re-running the geometry and appearance checks over that person) to 0.21 s for preview and commit, the checks
-  unchanged (`edits.MAX_REQUESTS`, raised for the per-member form, is gone). The cost, stated: a statement gives way
-  WHOLE (12.2) - if one member later turns out to be someone else, the preview offers to supersede the group statement
-  and the others fall off (raised as "same person?" prompts by the falloff rule). Rejection rests on the same model:
-  a statement about the objects belongs in the evidence (like a compare card's "Not the same"); every person a member
-  was said not to be is left out of its suggestion, so it never comes back.
+* *What it records: one statement PER chosen box, all in ONE answer.* "These are Person 4" (Y, or the bar's "These
+  belong to…" over any selection) = one identity `same_as` (State `belong`) per chosen person, side a = that person's
+  images on the screen, side b = Person 4's comparison images; "Not Person 4" (X, or the bar's "Not …") = one identity
+  `apart` (`not_belong`) per chosen person; "Not sure" (Q) = one identity `not_sure` per member (asked pairs, nothing
+  stated). One answer, one Undo. Why per member: a statement gives way WHOLE (12.2), and the unit of the person's
+  judgement in a group accept is each ticked box - they untick what is someone else; if one member later turns out to
+  be someone else, only that member's statement gives way and the others stand (a statement over the group would take
+  all of them with it). The bar's existing "These belong to…" keeps exactly this form.
+* *How one answer of N statements with the same destination is planned* (State `_apply_batch`, inside the one
+  edit path `_apply_edit`, so for previews and commits alike): when every statement is a join (or every one a `not_belong`) to the same
+  side b, and each side a is one person, the N joins are made as ONE batch with ONE settle instead of N. The checks are
+  still run per statement k, against side b's person joined with the statements before it - exactly what the
+  sequential plan checks - and whatever fires is resolved in statement k's turn: the same warnings, the same `against`
+  items, a refused one blocks at k with the statements before it standing. A check marked `local_in_time` (the 3D check:
+  it reads only the two groups' common instants) is given only the tracklets of side b's person that overlap member
+  k's time - the same result, read from a few tracklets instead of all of a 10,000-tracklet person's (the 3D check
+  applies the same span filter itself); the appearance warning, marked `quiet_unless` (by geometry3d, where it is
+  registered: grouping/decide.py is the group stage's fingerprint and is not touched), is not run for a member with
+  too few vectors to be compared at all - it would say nothing whatever P is. Rows, edges and the machine `different` links that give way are made in the order
+  the sequential plan makes them (same evidence ids, edge ids, statuses, effect and undo). When equality cannot be
+  shown cheaply - a human `different` lies between a member and P, a side spans two people, an absorbed person is
+  labeled, or P would not keep its id - nothing has been touched and the answer goes the sequential way.
+  `tests_de2/test_batch_plan.py` proves the equality: two identical worlds get the same random answers (members that
+  conflict with P by geometry and by appearance, held apart from it by a human `different`, conflicting with each
+  other, already joined; `belong` and `not_belong`), one planned as a batch and one sequentially; every preview,
+  commit (blocked ones too), accepted commit, undo and the State after each must be identical (3 seeds x 150 rounds).
+* *The bound.* One answer holds at most `edits.MAX_REQUESTS` = 200 requests: the batch costs about 3 ms per joined
+  member on felix (its per-member checks), so 200 hold the State's lock under a second. Beyond it the page says "N are
+  chosen; one answer holds at most 200: untick some and answer the rest after" instead of the preview (felix's largest
+  group is 81). `edit.unseen_person` is gone: it existed for the one-statement form only; per statement, a member with
+  no image on the screen is caught by the page before any request ("N chosen boxes are not on the screen") and by the
+  server's existing `seen` validation.
+* *Rejection* rests on the same model: a statement about the objects belongs in the evidence (like a compare card's
+  "Not the same"); every person a member was said not to be is left out of its suggestion, so it never comes back.
 * *Not sure* ("Not sure: later", Q) is the existing not-sure answer: identity `not_sure` with the suggested person -
   the `same.pair` row a compare's Not sure / Skip writes (`questions.record_unsure`), nothing stated, per user. The
   entry sinks below every other one for this person (as a skipped prompt is not served again), stays in the list and
@@ -889,6 +910,11 @@ to…" over any chosen boxes is the same single statement (it was one `same_as` 
   over its members), no per-member suggestion, no automatic split; a member whose neighbours name another person makes
   the group's neighbour signal "between Person 1 and Person 4" (no suggestion); the person unticks what is someone
   else, and that member stays unassigned (alone, or in what is left of its chain) after the commit.
+* *Which body is meant.* Every image of a group (strip, comparison images) draws the detection's skeleton by default,
+  as every image does (crop.js; checked on golden's crowded 28-member bicycle-row group: the meant body is marked
+  without a key). In a crowded group (the crowding reason below) the skeleton stays drawn even when the person
+  switched skeletons off with K (`.grp-crowded`): in a small crop of several overlapping people it is the only mark
+  of who is meant; it still fades under the pointer to show the body.
 * *Which members are said to be seen.* A member of a collapsed group is "seen" by its strip image only; a member past
   the strip's 24 is not seen, so an action that includes it says "N chosen boxes are not on the screen: Show every box
   first"; "Not a person" needs an image of every tracklet as before ("Show every box", then "More images").
@@ -954,9 +980,10 @@ appearance (members' mean vector vs people seen within 10 s and not in the same 
 
 | state | action | next state |
 |---|---|---|
-| nothing chosen | Y / "These are P" on a group | its members chosen (all, or the ticked ones), bar: "→ P", preview (says so when P's comparison images have not loaded yet); Enter commits ONE answer, ONE statement |
+| nothing chosen | Y / "These are P" on a group | its members chosen (all, or the ticked ones), bar: "→ P", preview (says so when P's comparison images have not loaded yet); Enter commits ONE answer, one statement per member |
 | any | Q / "Not sure: later" | committed at once (a same.pair row, nothing stated); the entry sinks below the rest for this person and says "You were not sure" |
-| nothing chosen | X / "Not P" | members chosen, bar: "≠ P · Records that these N … will not be suggested as P again", preview; Enter: one answer (ONE identity apart over the members) |
+| nothing chosen | X / "Not P" | members chosen, bar: "≠ P · Records that these N … will not be suggested as P again", preview; Enter: one answer (one identity apart per member) |
+| more than 200 chosen | Y / X / the bar's destination | "N are chosen; one answer holds at most 200: untick some and answer the rest after" (no preview) |
 | some members of the group ticked | Y / X / Another / Not a person | acts on the ticked ones only |
 | boxes chosen elsewhere (no destination yet) | Y on a group | the selection becomes the group's members; the bar says "N boxes chosen elsewhere were let go" |
 | a pending edit with a destination on another selection | Y / X / … on a group | the bar asks: "You have an unsaved answer: … Discarding it starts the new one" - Enter keep / D discard |
@@ -991,7 +1018,8 @@ units, persons' appearance means without any unit's detections (no leakage).
 | chains per epoch / snapshot under the lock | 0.1 s / < 0.05 s | 0.4-0.9 s / ~0.1 s; peak ~140-200 MB while computing |
 | 3D per member tracklet (one thread) | 31 ms | ~75 ms once the people's positions are in memory; up to ~10 s each while they are not (a fresh process before the warm-up has read them: 350 ms average over a 1,488-tracklet sample) |
 | `edit/unassigned` page of 40 entries (warm, in process / on the server) | 0.2 s / 0.2 s | 0.17-0.5 s / 0.8-1.5 s (4.3 s first call) |
-| preview / commit of a group accept, ONE statement (in process; the State's lock is held for the whole preview and the whole commit) | | 81 members: 0.21 s / 0.21 s (was 6.6-10 s as 81 statements); undo 0.05 s |
+| preview / commit / undo of a group accept, 81 statements in one answer (in process; the State's lock is held for the whole of each; machine busy with other jobs) | | batch: 0.30 s / 0.26 s / 0.03 s with the CPU half busy; 0.9-1.0 s / 1.1 s / 0.1 s with it at 100 % (2026-12-01). Sequential, same moments: 9-11 s / 10-11 s. Of the batch's time ~80 % is the 81 per-member 3D checks (each member against P's tracklets of its own time) |
+| "Not P" over the same 81, one answer | | batch: 0.03-0.09 s / 0.03-0.15 s / 0.03-0.17 s (sequential: 0.9-2.4 s / 1.0-3.0 s) |
 
 Suggestion precision (entries: suggested person = the majority truth of the entry; members: per member with truth):
 

@@ -81,14 +81,15 @@ def _tracklet(st, rng, r, min_n=8):
     return int(rng.choice(tls)) if tls else None
 
 
-def random_edit(st, rng, kind=None):
-    """(actions, kind) of a random edit (actions None when the draw found nothing to do)."""
+def random_edit(st, rng, kind=None, groups=False):
+    """(actions, kind) of a random edit (actions None when the draw found nothing to do). groups: the draw includes
+    a group accept / 'Not P' (one statement per member in one answer: State._apply_batch)."""
     with st.lock:
         rs = _idents(st)
         if not rs:
             return None, "none"
         kind = kind or str(rng.choice(["cut_move", "cut_move", "range", "range", "badpose", "merge", "merge", "split",
-                                       "all", "fine", "one"]))
+                                       "all", "fine", "one"] + (["group", "notgroup"] if groups else [])))
         r = rs[int(rng.integers(len(rs)))]
         t = _tracklet(st, rng, r)
         if t is None:
@@ -134,6 +135,21 @@ def random_edit(st, rng, kind=None):
                      "b": {"tracklets": [to], "identity": o["id"], "seen": [int(_ok(st, to)[0])]}}], kind
         if kind == "one":
             return [{"action": "one_object", "tracklet": t, "seen": [int(d[0]), int(d[-1])]}], kind
+        if kind in ("group", "notgroup"):  # a group accept / 'Not P': one statement per member, one answer (a batch)
+            others = [x for x in rs if x["id"] != r["id"]]
+            if len(others) < 2:
+                return None, kind
+            pick = [others[int(i)] for i in rng.choice(len(others), size=min(len(others), int(rng.integers(2, 6))),
+                                                       replace=False)]
+            b = {"tracklets": [t], "identity": r["id"], "seen": [int(d[0])]}
+            acts = []
+            for o in pick:
+                to = _tracklet(st, rng, o, 3)
+                if to is not None:
+                    acts.append({"action": "belong" if kind == "group" else "not_belong",
+                                 "a": {"tracklets": [to], "identity": o["id"], "seen": [int(_ok(st, to)[0])]},
+                                 "b": dict(b)})
+            return (acts or None), kind
         tls = [x for x in st.tracklets_of(r["id"]) if x != t and len(_ok(st, x))]
         if not tls:
             return None, kind

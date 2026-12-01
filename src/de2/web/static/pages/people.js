@@ -33,6 +33,7 @@ const PAGE = 50;
 const FRAG_PAGE = 40; // entries (a group counts once) per request
 const STRIP_MAX = 24; // a collapsed group shows one image of each of its first 24 members; more: "Show every box"
 const PENDING_MS = 2500; // suggestions still being computed are asked again after this long
+const MAX_ANSWER = 200; // requests (statements) in one answer: edits.MAX_REQUESTS (docs/REDESIGN.md 12.11)
 let detach = null;
 
 export function progressText(progress) {
@@ -348,8 +349,10 @@ export async function render(main, context) {
     const seen = sel.flatMap((f) => fragSeen(f));
     if (!seen.length) return;
     view.after = nextKey(e.key);
-    await commit({ level: 'identity', action: 'not_sure', targets: sel.map((f) => f.identity), seen,
-      other: { identity: s.person.identity, tracklets: null, seen: (s.person.compare || []).map((c) => c.det).slice(0, 3) } }, { toastErrors: true });
+    const other = { identity: s.person.identity, tracklets: null, seen: (s.person.compare || []).map((c) => c.det).slice(0, 3) };
+    // (one answer holds at most MAX_ANSWER requests: a collapsed group shows only STRIP_MAX anyway)
+    await commit({ requests: sel.filter((f) => fragSeen(f).length).slice(0, MAX_ANSWER).map((f) => ({ level: 'identity', action: 'not_sure',
+      targets: [f.identity], seen: fragSeen(f), other })) }, { toastErrors: true });
   }
   // the suggested person's comparison images of the entry a pending edit came from: all loaded?
   function compareLoaded(key) {
@@ -562,11 +565,12 @@ export async function render(main, context) {
     }
     const c = p.choice;
     if (!c || c.kind === 'unknown') return null;
-    // "These are <name>" / "Not <name>" on the chosen boxes: ONE statement about them as one object (identity same_as /
-    // apart with every chosen person as a target - 12.1: never a bag of pairs; docs/REDESIGN.md 12.11)
+    // "These are <name>" / "Not <name>" on the chosen boxes: one statement PER chosen person (each box is its own
+    // judgement: a later answer about one of them gives way for that one only), all in ONE answer, one undo
+    // (docs/REDESIGN.md 12.11)
     if (p.action === 'apart') {
-      return { level: 'identity', action: 'apart', targets: sel.map((f) => f.identity), seen: sel.flatMap((f) => fragSeen(f)),
-        other: { identity: c.identity, tracklets: null, seen: (c.thumbs || []).slice(0, 3) } };
+      return { requests: sel.map((f) => ({ level: 'identity', action: 'apart', targets: [f.identity], seen: fragSeen(f),
+        other: { identity: c.identity, tracklets: null, seen: (c.thumbs || []).slice(0, 3) } })) };
     }
     if (c.kind === 'new') {
       if (sel.length < 2) return null;
@@ -574,13 +578,18 @@ export async function render(main, context) {
       return { requests: rest.map((f) => ({ level: 'identity', action: 'same_as', targets: [f.identity], seen: fragSeen(f),
         other: { identity: first.identity, tracklets: null, seen: fragSeen(first) } })) };
     }
-    return { level: 'identity', action: 'same_as', targets: sel.map((f) => f.identity), seen: sel.flatMap((f) => fragSeen(f)),
-      other: { identity: c.identity, tracklets: null, seen: (c.thumbs || []).slice(0, 3) } };
+    return { requests: sel.map((f) => ({ level: 'identity', action: 'same_as', targets: [f.identity], seen: fragSeen(f),
+      other: { identity: c.identity, tracklets: null, seen: (c.thumbs || []).slice(0, 3) } })) };
   }
   function pendingBody(p, sel, people) {
     const wrap = h('div', { class: 'pending' });
     if (!people && p.action === 'not_person' && sel.some((f) => !allSeen(f))) {
       wrap.append(h('p', { class: 'warn' }, t(sel.some((f) => !allSeen(f) && inCollapsedGroup(f)) ? 'groups.open_first' : 'tools.frag.open_first')));
+      return wrap;
+    }
+    // one statement per chosen box (per person after the first on the people list), one answer: at most MAX_ANSWER
+    if (p.action !== 'not_person' && (people ? sel.length - 1 : sel.length) > MAX_ANSWER) {
+      wrap.append(h('p', { class: 'warn' }, t('groups.too_many', { count: sel.length, max: people ? MAX_ANSWER + 1 : MAX_ANSWER })));
       return wrap;
     }
     // a member of a collapsed group beyond its strip was not on the screen: nothing may be said about it unseen

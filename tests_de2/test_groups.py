@@ -215,21 +215,22 @@ def test_group_accept_reject_and_refresh_over_http(rec):
     for r in s["reasons"]:
         assert r["code"] in CATALOG or f"{r['code']}.other" in CATALOG
     assert {f["identity"]: f["entry"] for f in got["people"]}[a] == first["key"]
-    # accept = the page's "These belong to..." request: ONE identity same_as over every member (one statement about
-    # the group as one object, one answer)
+    # accept = the page's "These belong to..." request: one identity same_as PER member (each box its own judgement),
+    # all in one answer (one undo)
     other = {"identity": x, "tracklets": None, "seen": [c_["det"] for c_ in s["person"]["compare"]]}
-    body = {"level": "identity", "action": "same_as", "targets": first["members"],
-            "seen": [m["det"] for m in first["strip"]], "other": other}
+
+    def per(action, seen):  # {member identity: [det]} -> the page's request
+        return {"requests": [{"level": "identity", "action": action, "targets": [m], "seen": v, "other": other}
+                             for m, v in seen.items()]}
+
+    body = per("same_as", {m["identity"]: [m["det"]] for m in first["strip"]})
     pv = _post(c, "edit/preview", {**body, "accept": False})
-    assert pv["effect"]["dets"] == len(d[3]) + len(d[4]) and pv["sentence"]["code"] == "edit.effect.same_as_group"
+    assert pv["effect"]["dets"] == len(d[3]) + len(d[4])
     reply = _post(c, "edit/commit", {**body, "accept": pv["accept"] or False})
-    assert st.identity_of(3) == st.identity_of(4) == st.identity_of(0) and len(reply["statements"]) == 1
-    # a member with no image on the screen is refused (nothing is said about what was not seen)
+    assert st.identity_of(3) == st.identity_of(4) == st.identity_of(0) and len(reply["statements"]) == 2
     _post(c, "edit/undo", {"answer": reply["answer"]})
     m3, m4 = st.identity_of(3), st.identity_of(4)
-    bad = _post(c, "edit/preview", {**body, "targets": [m3, m4], "seen": [d[3][0]], "accept": False}, status=422)
-    assert bad["code"] == "edit.unseen_person"
-    reply = _post(c, "edit/commit", {**body, "targets": [m3, m4], "seen": [d[3][0], d[4][0]], "accept": False})
+    reply = _post(c, "edit/commit", {**per("same_as", {m3: [d[3][0]], m4: [d[4][0]]}), "accept": False})
     after = _get(c, "edit/unassigned?sort=suggested")
     assert first["key"] not in [e["key"] for e in after["entries"]]
     # the page's refresh of the gone entry says so
@@ -238,11 +239,10 @@ def test_group_accept_reject_and_refresh_over_http(rec):
     _post(c, "edit/undo", {"answer": reply["answer"]})
     back = _get(c, "edit/unassigned?sort=suggested")["entries"][0]
     assert back["key"] == first["key"] and sorted(back["members"]) == sorted([st.identity_of(3), st.identity_of(4)])
-    # "Not X": ONE identity apart (not_belong) over the members; X is never suggested for them again
-    body = {"level": "identity", "action": "apart", "targets": [st.identity_of(3), st.identity_of(4)],
-            "seen": [d[3][0], d[4][0]], "other": other}
+    # "Not X": one identity apart (not_belong) per member, one answer; X is never suggested for them again
+    body = per("apart", {st.identity_of(3): [d[3][0]], st.identity_of(4): [d[4][0]]})
     reply = _post(c, "edit/commit", {**body, "accept": False})
-    assert reply["answer"] and len(reply["statements"]) == 1
+    assert reply["answer"] and len(reply["statements"]) == 2
     now = _get(c, "edit/unassigned?sort=suggested")
     e = [e for e in now["entries"] if e["key"] == first["key"]][0]
     assert e["suggestion"]["person"] is None and x in e["suggestion"]["said_not"]
@@ -256,10 +256,9 @@ def test_not_sure_sinks_an_entry_for_that_person_only(rec):
     c = client(data, "ana")
     first = _get(c, "edit/unassigned?sort=suggested")["entries"][0]
     s = first["suggestion"]
-    reply = _post(c, "edit/commit", {"level": "identity", "action": "not_sure", "targets": first["members"],
-                                     "seen": [m["det"] for m in first["strip"]],
-                                     "other": {"identity": s["person"]["identity"], "tracklets": None,
-                                               "seen": [x["det"] for x in s["person"]["compare"]]}})
+    other = {"identity": s["person"]["identity"], "tracklets": None, "seen": [x["det"] for x in s["person"]["compare"]]}
+    reply = _post(c, "edit/commit", {"requests": [{"level": "identity", "action": "not_sure", "targets": [m["identity"]],
+                                                   "seen": [m["det"]], "other": other} for m in first["strip"]]})
     assert reply["answer"] is None and reply["asked"]
     mine = _get(c, "edit/unassigned?sort=suggested")
     assert mine["entries"][-1]["key"] == first["key"] and mine["entries"][-1]["rank"] >= 10
@@ -324,6 +323,13 @@ def test_the_page_uses_the_one_edit_path_and_the_one_key_map():
     # no new edit route: the group's actions are the bar's pending edits (preview -> commit, one answer)
     assert "fetch(" not in grp and "post(" not in grp and "'/edit/commit'" not in people
     assert "action: 'apart'" in people and "action: 'same_as'" in people
+    # one statement per chosen box, one answer: never a statement over several people (12.11), and the page's bound
+    # on one answer is the server's
+    assert "targets: sel.map" not in people and "targets: [f.identity]" in people
+    assert f"const MAX_ANSWER = {edits.MAX_REQUESTS};" in people and "groups.too_many" in people
+    # a crowded group keeps its skeletons drawn even with K off: they say which body in a crop is meant
+    css = (STATIC / "style.css").read_text(encoding="utf-8")
+    assert "grp-crowded" in grp and ".poses-off .grp-crowded svg.skel { display: block; }" in css
     # keys through keys.js layers only: Y / X / N on the page scope, keep / discard on the question scope
     assert "addEventListener('keydown'" not in grp
     assert re.search(r"scope: 'page'.*?keys: \['Y'\]", people, re.S) and "keys: ['Shift+N']" in people

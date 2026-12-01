@@ -42,8 +42,16 @@ with sync_playwright() as p:
         n_sel = page.evaluate("document.querySelectorAll('.grp-frame.on .grp-member.on').length")
         res["accept_selects_the_group"] = {"ok": n_sel > 0, "selected": n_sel}
         page.screenshot(path=str(OUT / "preview.png"))
+        sent = []
+        page.on("request", lambda r: sent.append(r.post_data) if r.method == "POST" and r.url.endswith("/edit/commit") else None)
         page.keyboard.press("Enter")  # the scope's Enter: Do it
         page.wait_for_timeout(4000)
+        body = json.loads(sent[0]) if sent and sent[0] else {}
+        reqs = body.get("requests") or []
+        # one statement per chosen box (12.11): one identity same_as per member, each with ONE target, in one answer
+        res["commit_is_per_member"] = {"ok": len(sent) == 1 and len(reqs) == n_sel and all(
+            r.get("action") == "same_as" and len(r.get("targets") or []) == 1 for r in reqs), "commits": len(sent),
+            "requests": len(reqs), "selected": n_sel}
         gone = page.evaluate(TOP, key) is None
         after = page.evaluate(TOP, nxt) if nxt else None
         cur = page.evaluate("document.querySelector('.grp-frame.current, .frag-card.current')?.closest('.entry-slot')?.dataset.entry || null")

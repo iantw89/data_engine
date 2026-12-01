@@ -40,8 +40,8 @@ def _inline_follow_ups(monkeypatch):
     monkeypatch.setattr(edits.FollowUps, "background", False)
 
 
-def _step(st, rng, answers, mode=None):
-    """One random operation through the public API; returns its name."""
+def _step(st, rng, answers, mode=None, groups=False):
+    """One random operation through the public API; returns its name (groups: group answers among the edits)."""
     mode = rng.random() if mode is None else mode
     try:
         if mode < 0.08 and answers:
@@ -62,7 +62,7 @@ def _step(st, rng, answers, mode=None):
             if opts:
                 questions.prompt_skip(st, opts[0]["id"], USER)
             return "skip"
-        acts, kind = random_edit(st, rng)
+        acts, kind = random_edit(st, rng, groups=groups)
         if acts is None:
             return "none_" + kind
         if mode < 0.55:
@@ -173,7 +173,7 @@ def test_every_cached_read_equals_a_fresh_computation_from_a_reload(tmp_path, mo
         for step in range(1, 61):
             inside_wanted[0] = step % 3 == 0
             release.clear()
-            ops.append(_step(st, rng, answers))
+            ops.append(_step(st, rng, answers, groups=True))
             if step % 20 == 0:
                 inside_wanted[0] = False  # the forced interleaving is over for this step: the reader must not wait
                 release.set()             # in dets_of for an attempt that will not come while it is asked to pause
@@ -218,7 +218,7 @@ def test_any_content_change_moves_the_epoch_and_names_what_changed(tmp_path, mon
     answers = []
     for step in range(80):
         h0, s0, e0 = content_hash(st), identity_signatures(st), st.epoch()
-        what = _step(st, rng, answers)
+        what = _step(st, rng, answers, groups=True)
         _assert_epoch_covers(st, h0, s0, e0, what)
         if what.startswith(("preview", "undo_preview")) or what in ("refused", "needs_choice"):
             assert content_hash(st) == h0, f"{what} left memory changed"
@@ -828,7 +828,7 @@ def test_every_incremental_structure_equals_a_from_scratch_computation(tmp_path,
         elif step == 24:
             st.notify_reset("test")
         else:
-            _step(st, rng, answers)
+            _step(st, rng, answers, groups=True)
         ids = [r["id"] for r in st.identities()]
         refs = [r["id"] for r in st.identities(config.QUESTION_MIN_CLEAR)]
         # the page path while the refill may still run: values only (no confirmation), and a settled list is exact

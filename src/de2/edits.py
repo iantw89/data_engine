@@ -22,9 +22,8 @@ tracklet    not_this 1                           not_belong(targets | the rest o
                                                  earlier) [+ belong among the later pieces] [+ belong(later | other)]
             one_person 5 (via split)             one_object per target
             not_sure 4                           none (asked)
-identity    same_as J                            belong(identity | other); several targets: belong(the people shown as
-                                                 one object | other) - ONE statement (a suggested group, 12.11)
-            apart X                              not_belong(identity | other); several targets: one not_belong
+identity    same_as J                            belong(identity | other)
+            apart X                              not_belong(identity | other)
             rename R                             rename
             not_sure Q                           none (asked; with ``other``: a ``same.pair`` row)
 
@@ -178,11 +177,10 @@ CATALOGUE = {
         _a("tracklet", "all_this", None, needs=("identity", "rest"), via="purity"),
     ],
     "identity": [
-        # several targets: people shown as one object (a suggested group, docs/REDESIGN.md 12.11) - one statement
-        _a("identity", "same_as", "J", needs=("other",)),
-        _a("identity", "apart", "X", needs=("other",)),
+        _a("identity", "same_as", "J", needs=("other",), multi=False),
+        _a("identity", "apart", "X", needs=("other",), multi=False),
         _a("identity", "rename", "R", needs=("label",), multi=False),
-        _a("identity", "not_sure", "Q", records="asked"),  # several: a group's "Not sure" (one same.pair row)
+        _a("identity", "not_sure", "Q", multi=False, records="asked"),
     ],
 }
 
@@ -206,6 +204,11 @@ STATE_ACTIONS = {**{("detection", v): ("verdict", "verdict_range") for v in VERD
 RULE_REASONS = {"machine:import:assoc": "edit.reason.assoc", "machine:import:link": "edit.reason.link",
                 "machine:attach": "edit.reason.attach"}
 LABEL_MAX = 60
+# requests in one edit (one answer): a suggested group of unassigned people is accepted as one request per member, and
+# single-camera tracks hold up to 81 of them on felix 12-23. The bound keeps the State lock short: a batch of joins
+# costs about 3 ms per statement there (State._apply_batch), so 200 hold it under a second; beyond it the page asks
+# for fewer (groups.too_many). docs/REDESIGN.md 12.11
+MAX_REQUESTS = 200
 
 
 def catalogue() -> dict:
@@ -333,7 +336,7 @@ def parse(body) -> tuple[list[dict], dict]:
         raise EditError("edit.bad_request", field="request")
     if "requests" in body:
         items = body["requests"]
-        if not isinstance(items, list) or not items or len(items) > 50:
+        if not isinstance(items, list) or not items or len(items) > MAX_REQUESTS:
             raise EditError("edit.bad_request", field="requests")
         reqs = [_parse_one(r) for r in items]
     else:
@@ -630,44 +633,26 @@ def _one_person(st, r) -> list:
     return [{"action": "one_object", "tracklet": t, "seen": by[t]} for t in r["targets"]]
 
 
-def _identity_side(st, r) -> dict:
-    """Side a of an identity statement: one person, or SEVERAL people the page showed as one object (a suggested group
-    of unassigned people, docs/REDESIGN.md 12.11: "these are Person 4" is one statement about the group, 12.1 - never a
-    bag of pairs). Several: every seen detection lies in one of them now and each has one on the screen."""
-    seen = _need_seen(r)
-    if len(r["targets"]) == 1:
-        return {"tracklets": None, "identity": r["targets"][0], "seen": seen}
-    targets = set(r["targets"])
-    with st.lock:
-        covered = set()
-        for d in seen:
-            t = int(st.tracklet_of[d]) if 0 <= d < st.n_det else -1
-            i = st.identity_of(t) if t >= 0 else None
-            if i not in targets:
-                raise Stale(det=d)
-            covered.add(i)
-    if targets - covered:
-        raise EditError("edit.unseen_person", identities=sorted(targets - covered))
-    return {"tracklets": None, "identity": None, "seen": seen}
-
-
-def _identity_other(r) -> dict:
-    b = _other(r)
-    if r["other"]["identity"] is None:
-        raise EditError("edit.needs_other", action=r["action"])
-    if r["other"]["identity"] in r["targets"]:
-        raise EditError("edit.same_person", identity=r["other"]["identity"])
-    return b
+def _identity_side(r) -> dict:
+    return {"tracklets": None, "identity": r["targets"][0], "seen": _need_seen(r)}
 
 
 def _same_as(st, r) -> list:
-    b = _identity_other(r)
-    return [{"action": "belong", "a": _identity_side(st, r), "b": b}]
+    b = _other(r)
+    if r["other"]["identity"] is None:
+        raise EditError("edit.needs_other", action=r["action"])
+    if r["other"]["identity"] == r["targets"][0]:
+        raise EditError("edit.same_person", identity=r["targets"][0])
+    return [{"action": "belong", "a": _identity_side(r), "b": b}]
 
 
 def _apart(st, r) -> list:
-    b = _identity_other(r)
-    return [{"action": "not_belong", "a": _identity_side(st, r), "b": b}]
+    b = _other(r)
+    if r["other"]["identity"] is None:
+        raise EditError("edit.needs_other", action=r["action"])
+    if r["other"]["identity"] == r["targets"][0]:
+        raise EditError("edit.same_person", identity=r["targets"][0])
+    return [{"action": "not_belong", "a": _identity_side(r), "b": b}]
 
 
 def _rename(st, r) -> list:
@@ -853,9 +838,6 @@ def _sentence(st, reqs, plan, done: bool, moved: dict | None = None) -> tuple[di
                 code, v = f"{stem}split_track_to", {**v, "target": r["other"]["identity"]}
         elif a == "one_person":
             code = f"{stem}one_person"
-        elif a in ("same_as", "apart") and n > 1:  # several people shown as one object (a suggested group)
-            code = f"{stem}{a}_group"
-            v = {"count": n, "target": (r["other"] or {}).get("identity"), "dets": dets}
         elif a in ("same_as", "apart"):
             code = f"{stem}{a}"
             v = {"identity": r["targets"][0], "target": (r["other"] or {}).get("identity"), "dets": dets}

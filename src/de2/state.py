@@ -3965,6 +3965,8 @@ class State:
                     "verdict_range": self._do_verdict, "cut": self._do_cut,
                     "one_object": self._do_one_object, "belong": self._do_member, "not_belong": self._do_member,
                     "rename": self._do_rename}
+        if self.BATCH and self._apply_batch(acts, ctx):
+            return
         for k, raw in enumerate(acts):
             act = self._check_action(raw, ctx.get("stale", True), ctx)  # after the earlier actions of the edit
             ctx["cur_action"] = act["action"]
@@ -3979,6 +3981,151 @@ class State:
                     or any(e.cut_by == eid for e in (self._edges[i] for i in self._trk["active"])) else "noop"
             ctx["actions"].append({"action": act["action"], "evidence": eid, "status": status})
             ctx["rows"].append((eid, status, extra))
+
+    BATCH = True  # tests switch it off to compare with the sequential plan
+
+    def _apply_batch(self, acts, ctx) -> bool:
+        """One answer of N `belong` (or N `not_belong`) statements with the same side b, each side a inside one person
+        (a group accept, 'Not P' over a group, the bar over a selection): planned as ONE batch with ONE settle,
+        when the plan is provably the one the statements make one after the other. For joins: every check is run
+        per statement k against side b's person joined with the statements before it, as sequentially, and what
+        fires is resolved in statement k's turn (the same `against` items; a refused one blocks at k, the statements
+        before it standing). If a human `different` lies between, a side is not one person, an absorbed person is
+        labeled, or side b's person would not keep its id, nothing has been touched and False sends the answer down
+        the sequential path. A check marked ``local_in_time`` (it reads only the two groups' common instants) is
+        given only the tracklets of the other group that overlap the statement's own time - the same result, read
+        from a few tracklets instead of all of a large person's; one with ``quiet_unless`` (the appearance warning:
+        None when side a has too few vectors) is not run where that says it is None. Rows, edges and the machine `different` that give
+        way are made in the order the sequential path makes them (the same evidence ids, edge ids and undo); then one
+        settle, which provably meets no violation (tests_de2/test_batch_plan.py compares both). docs/REDESIGN.md
+        12.11"""
+        if len(acts) < 2 or any(not isinstance(a, dict) for a in acts):
+            return False
+        kind = acts[0].get("action")
+        if kind not in ("belong", "not_belong") or any(a.get("action") != kind for a in acts):
+            return False
+        norm = [self._check_action(a, ctx.get("stale", True), ctx) for a in acts]  # belongs never cut: all at once
+        tb = norm[0]["b"]["tracklets"]
+        if any(n["b"]["tracklets"] != tb for n in norm) or not tb:
+            return False
+        ident = self._ident
+        p = ident.get(tb[0])
+        if p is None or any(ident.get(t) != p or not self._eligible(t) for t in tb):
+            return False
+        sides = []
+        for n in norm:
+            ta = n["a"]["tracklets"]
+            x = ident.get(ta[0]) if ta else None
+            if x is None or any(ident.get(t) != x or not self._eligible(t) for t in ta):
+                return False
+            sides.append(x)
+        mdiffs: dict = {}
+        moved = set()  # the statements that join a person (the others find it joined already: noop, as one by one)
+        fired: dict = {}  # statement -> what a check says against it (resolved in its turn, as one by one)
+        if kind == "belong":
+            if self._identities[p].label is None and any(self._identities[x].label for x in sides if x != p):
+                return False
+            weight = {}
+            for x in set(sides) | {p}:
+                weight[x] = sum(self._tracklets[t].n_ok for t in self._members[x])
+            m = _Merger(self)
+            rp = m.find(tb[0])
+            def spans(tls):  # (ids, t0, t1) with t0 = -1 for a tracklet without an instant
+                r = [self._tracklets[t] for t in tls]
+                return (np.asarray(tls, np.int64), np.asarray([x.t0 if x.t0 is not None else -1 for x in r]),
+                        np.asarray([x.t1 if x.t1 is not None else -1 for x in r]))
+
+            bt, b0, b1 = spans(m.members(rp))  # side b's person joined with the statements so far, sorted
+            for k, x in enumerate(sides):
+                if x == p or m.find(norm[k]["a"]["tracklets"][0]) == rp:
+                    continue  # already one: no check, no change (the sequential path's noop)
+                if (weight[x], -x) >= (weight[p], -p):
+                    return False
+                rk = m.find(norm[k]["a"]["tracklets"][0])
+                a_t, b_t = m.members(rk), bt.tolist()
+                _, a0, a1 = spans(a_t)
+                timed = a0 >= 0
+                lo, hi = (int(a0[timed].min()), int(a1[timed].max())) if timed.any() else (1, 0)
+                near = bt[(b0 >= 0) & (b0 <= hi) & (b1 >= lo)].tolist()
+                for check in list(self.checks) + list(self.warnings):  # _run_checks, one statement at a time
+                    quiet = getattr(check, "quiet_unless", None)  # says None from side a alone: not run
+                    if quiet is not None and not quiet(self, a_t):
+                        continue
+                    c = check(self, a_t, near if getattr(check, "local_in_time", False) else b_t)
+                    if c:
+                        c = _conflict(c.get("kind", "seen_apart"), c.get("evidence", ()), c.get("detail"))
+                        fired[k] = {"kind": "geometry", "check": c["kind"], "detail": c.get("detail") or {}}
+                        break
+                for e in m.differents(rk, rp):
+                    if e.source == "human":
+                        return False
+                    mdiffs.setdefault(e.id, (k, e))
+                rp = m.union(rk, rp)
+                moved.add(k)
+                ids, t0s, t1s = spans(a_t)
+                order = np.argsort(np.concatenate([bt, ids]), kind="stable")
+                bt, b0, b1 = (np.concatenate(v)[order] for v in ((bt, ids), (b0, t0s), (b1, t1s)))
+        elif any(x == p for x in sides):
+            return False
+        # the plan is the sequential one: make it
+        eids, seeds, keeps, blocked = [], set(), [], None
+        for k, act in enumerate(norm):
+            sa, sb = act["a"], act["b"]
+            rel = "same" if kind == "belong" else "different"
+            ctx["cur_action"], ctx["cur_seen"] = kind, sa["seen"] + sb["seen"]
+            eid = self._new_row(ctx, "member", {"relation": rel, "a": sa, "b": sb, "action": act,
+                                                "version": ctx["version"], "context": ctx["context"]})
+            if k in fired and self._resolve(ctx, fired[k], []) is None:
+                blocked = (k, eid)  # stops here, as one by one: the statements before it stand
+                break
+            eids.append(eid)
+            fa, fb = {}, {}
+            for d in sa["seen"]:
+                fa.setdefault(int(self._tl_of[d]), d)
+            for d in sb["seen"]:
+                fb.setdefault(int(self._tl_of[d]), d)
+            if kind == "belong":
+                anchors = {**fb, **fa}
+                tls = list(dict.fromkeys(list(fa) + list(fb)))
+                gave = [e for j, e in mdiffs.values() if j == k]
+                for e in gave:
+                    self._set_active(e, False, eid)
+                for t in tls[1:]:
+                    self._add_edge("same", anchors[tls[0]], anchors[t], ctx["source"], None, eid)
+                seeds |= set(tls) | {x for e in gave for x in (e.ta, e.tb)}
+            else:
+                for x, dx in fa.items():
+                    for y, dy in fb.items():
+                        self._add_edge("different", dx, dy, ctx["source"], None, eid)
+                seeds |= set(fa) | set(fb)
+                before = {t: ident.get(t) for t in list(fa) + list(fb)}
+                keeps.append((eid, fa, fb, before))
+            self._jk(self._member_st, eid)
+            self._member_st[eid] = (rel, np.asarray(sa["seen"], np.int64), np.asarray(sb["seen"], np.int64))
+        moved &= set(range(len(eids)))
+        tl0 = {k: norm[k]["a"]["tracklets"][0] for k in moved}
+        was = {k: ident.get(t) for k, t in tl0.items()}
+        if eids and (not self._settle(ctx, eids[-1], seeds) or ctx["blocked"]):
+            raise RuntimeError("a batch that settles one by one did not settle at once")
+        for eid, fa, fb, before in keeps:  # nothing moved: who keeps which id is what it was (as one by one)
+            for x in sorted({i for i in before.values() if i is not None}):
+                if x in self._identities:
+                    side = "a" if any(ident.get(t) == x for t in fa) else \
+                        "b" if any(ident.get(t) == x for t in fb) else None
+                    ctx["keeps"].append({"evidence": None if ctx["mode"] == "preview" else eid,
+                                         "identity": x, "label": self._identities[x].label, "side": side})
+        active = [self._edges[i] for i in self._trk["active"]]
+        for k, eid in enumerate(eids):
+            changed = k in moved and ident.get(tl0[k]) != was[k]
+            status = "applied" if changed or any(x[2] == eid for x in ctx["superseded"]) \
+                or any(e.cut_by == eid for e in active) else "noop"
+            ctx["actions"].append({"action": kind, "evidence": eid, "status": status})
+            ctx["rows"].append((eid, status, {}))
+        if blocked:
+            ctx["blocked"] = True
+            ctx["actions"].append({"action": kind, "evidence": blocked[1], "status": "blocked"})
+            ctx["blocked_at"] = blocked[0]
+        return True
 
     def _answer_changes(self, ctx) -> dict:
         """The effect of the attempt so far, from what each tracklet and detection belonged to when it began."""
