@@ -32,14 +32,11 @@ Candidates are the one recording-wide input: ranking them from nothing is the qu
 lone tracklet, the proposers' index: minutes on a natively grouped recording of 25,000 tracklets). The blocking calls
 (the CLI, publish) rank whatever is missing; a page calls ``of_identity(wait=False)``, which never does: it takes the
 engine's candidates as known and says ``pending`` until they are settled (see ``questions.Engine.candidates_known``).
-Invalidation: every per-identity entry here is dropped for each identity an operation names (its changes, and the
-identities its statements' detections are in now), everything on a reset; a page's candidates are not cached here at
-all - the engine marks what an edit made stale and its refill ranks it again, and ``pending`` says so meanwhile.
+Kept: the per-identity suspicions and timeline in the State's registry (de2.derived), valid while the identity is not in
+``State.changed_since`` (what the State recorded as changed in memory); candidates are not kept here at all - the
+engine's entries are exact or stale, its refill asks again, and ``pending`` says so meanwhile.
 """
 from __future__ import annotations
-
-import threading
-import weakref
 
 import numpy as np
 
@@ -94,77 +91,23 @@ def _ident(st: State, det: int) -> int | None:
     return st.identity_of(tl)
 
 
-def _outcome_dets(st: State, evidence_id: int) -> list[int]:
-    """The detections an operation's statements name: every row of an answer (State.commit: the seen detections of
-    its membership statements, verdicts, cuts) or the one row of an old operation (its sides, at, machine edges)."""
-    from .edits import seen_of
-    rows = [st._row_to_evidence(r) for r in st._conn.execute(
-        "SELECT * FROM evidence WHERE id=? OR answer=? ORDER BY id", (int(evidence_id), int(evidence_id)))]
-    dets: list = []
-    for row in rows:
-        p = row.get("payload") or {}
-        dets += seen_of(row)
-        if row["kind"] == "verdict":
-            dets += list(p.get("dets") or [])[:10000]
-        dets += [x for e in (p.get("edges") or [])[:10000] if isinstance(e, (list, tuple)) for x in e[:2]]
-    return [int(d) for d in dict.fromkeys(dets)]
+# --------------------------------------------------------------------------- kept per identity (de2.derived)
+def _kept(st: State, name: str):
+    """The registry's per-identity cache `name`: a value is kept while its identity is not in State.changed_since."""
+    return st.derived.identity_cache(name, config.IDENTITY_CACHE_KEPT)
 
 
-# --------------------------------------------------------------------------- per-state cache
-class _Cache:
-    """Per identity: the suspicions inside it (geometry); dropped for the identities each operation touches."""
-
-    _by_state: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
-    _lock_of = threading.Lock()
-
-    def __init__(self, st: State):
-        self.st = st
-        self._lock = threading.Lock()
-        self.suspicions: dict[int, list] = {}
-        self.static: dict[int, dict] = {}       # identity -> its own timeline (tracks, tracklet pieces, n_clear)
-        self.candidates: dict[int, list] = {}   # identity -> undecided candidates (questions' engine)
-        self.span: tuple | None = None
-        self._unsubscribe = st.subscribe(self._on_outcome)
-
-    @classmethod
-    def of(cls, st: State) -> "_Cache":
-        with cls._lock_of:
-            c = cls._by_state.get(st)
-            if c is None:
-                c = cls._by_state[st] = cls(st)
-            return c
-
-    def _on_outcome(self, outcome) -> None:
-        ch = outcome.changes or {}
-        touched = set(ch.get("identities", ())) | {int(i) for i, _, _ in ch.get("ranges", ())}
-        touched |= {int(x) for pair in ch.get("merged", ()) + ch.get("split", ()) for x in pair}
-        if outcome.evidence_id and outcome.status != "reset":
-            # statements that change no identity (a "different" between two people, a noop) still decide candidates:
-            # the identities their detections are in now
-            st = self.st
-            with st.lock:
-                touched |= {i for i in (_ident(st, d) for d in _outcome_dets(st, outcome.evidence_id))
-                            if i is not None}
-        with self._lock:
-            if outcome.status == "reset" or ch.get("detections") or ch.get("reset"):
-                self.suspicions.clear(), self.static.clear(), self.candidates.clear()
-                self.span = None
-                return
-            for i in touched:
-                self.suspicions.pop(int(i), None)
-                self.static.pop(int(i), None)
-                self.candidates.pop(int(i), None)
-            # an identity whose candidates changed (the questions' engine marks its links the same way)
-            for i in [i for i, cs in self.candidates.items() if any(int(c["identity"]) in touched for c in cs)]:
-                self.candidates.pop(i, None)
-
-    def recording_span(self) -> tuple[int, int]:
-        """(first, last) sync instant of the recording's detections (fixed for a workspace)."""
-        if self.span is None:
-            t = self.st.det["t"]
-            ok = t[t >= 0]
-            self.span = (int(ok.min()), int(ok.max())) if len(ok) else (0, 0)
-        return self.span
+def recording_span(st: State) -> tuple[int, int]:
+    """(first, last) sync instant of the recording's detections (kept per detection table)."""
+    cache = st.derived.content_cache("done.span", 4)
+    key = st.det_epoch()
+    span = cache.get(key)
+    if span is None:
+        t = st.det["t"]
+        ok = t[t >= 0]
+        span = (int(ok.min()), int(ok.max())) if len(ok) else (0, 0)
+        cache.put(key, span)
+    return span
 
 
 # --------------------------------------------------------------------------- open questions, read fresh
@@ -190,11 +133,11 @@ def _open_questions(st: State) -> tuple[dict, dict, dict]:
 def _suspicions(st: State, identity: int) -> list[dict]:
     """Pairs of the identity's tracklets in one camera that show two objects at the same instants (the view test of
     ``Geometry.seen_apart``, inside one identity)."""
-    cache = _Cache.of(st)
-    with cache._lock:
-        held = cache.suspicions.get(identity)
+    cache = _kept(st, "done.suspicions")
+    held = cache.get(identity)
     if held is not None:
         return held
+    epoch = st.epoch()
     out: list[dict] = []
     g = _geometry(st)
     if g is not None:
@@ -227,8 +170,7 @@ def _suspicions(st: State, identity: int) -> list[dict]:
                         if n >= config.APART_MIN_INSTANTS and float(np.median(gap[~double])) > config.VIEW_APART_HEIGHTS:
                             out.append({"kind": "two_poses_inside", "camera": camera, "tracklets": [a["id"], b["id"]],
                                         "instants": n, "example": [int(x[~double][0]), int(y[~double][0])]})
-    with cache._lock:
-        cache.suspicions[identity] = out
+    cache.put(identity, out, epoch)
     return out
 
 
@@ -282,30 +224,17 @@ def _ranges(pieces: list[tuple], gap: float) -> tuple[list[dict], list[dict]]:
 
 def _static(st: State, identity: int) -> dict:
     """What depends on the identity's own members only (cached; dropped when an operation touches it)."""
-    cache = _Cache.of(st)
-    with cache._lock:
-        held = cache.static.get(identity)
+    cache = _kept(st, "done.static")
+    held = cache.get(identity)
     if held is not None:
         return held
+    epoch = st.epoch()
     members = st.tracklets_of(identity)
     summaries = {t: st.tracklet_summary(t) for t in members}
     out = {"members": members, "clear_of": {t: s["n_clear"] for t, s in summaries.items()},
            "pieces": [(t, int(s["t0"]), int(s["t1"])) for t, s in summaries.items() if s["t0"] >= 0],
            "spans": [(tr["t0"], tr["t1"]) for tr in st.tracks_of(identity)]}
-    with cache._lock:
-        cache.static[identity] = out
-    return out
-
-
-def _cached_candidates(st: State, identity: int) -> list[dict]:
-    cache = _Cache.of(st)
-    with cache._lock:
-        held = cache.candidates.get(identity)
-    if held is not None:
-        return held
-    out = [dict(c) for c in _candidates(st, identity)]
-    with cache._lock:
-        cache.candidates[identity] = out
+    cache.put(identity, out, epoch)
     return out
 
 
@@ -316,13 +245,13 @@ def _entry(st: State, identity: int, who: dict, inside: dict, issues: dict, unsu
     summary = st.identity_summary(identity)
     head = int(summary["n_clear"])
     gap = config.DONE_GAP_S * config.SYNC_HZ
-    rec_first, rec_last = _Cache.of(st).recording_span()
+    rec_first, rec_last = recording_span(st)
     static = _static(st, identity)
     checks: dict[str, dict] = {}
 
     # complete
     undecided, missing = [], 0.0
-    for c in (_cached_candidates(st, identity) if candidates is None else candidates):
+    for c in ([dict(c) for c in _candidates(st, identity)] if candidates is None else candidates):
         p = float(c.get("p") or 0.0)
         if p < config.DONE_MIN_P or int(c["identity"]) == identity:
             continue
@@ -443,7 +372,7 @@ def assess(state: State, min_clear: int | None = None, ranges: bool = True) -> d
 
     det = state.det
     clear_all = int((det["clear"] & (state.tracklet_of >= 0) & ((state.flags & OUT) == 0)).sum())
-    first, last = _Cache.of(state).recording_span()
+    first, last = recording_span(state)
     summary = {"min_clear": min_clear, "assessed": len(entries),
                "done": sum(1 for e in entries.values() if e["status"] == "done"),
                "settled_in_span": sum(1 for e in entries.values() if e["status"] == "settled_in_span"),

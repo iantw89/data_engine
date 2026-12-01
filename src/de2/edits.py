@@ -122,7 +122,6 @@ import queue
 import threading
 import time
 import uuid
-import weakref
 from collections import OrderedDict, defaultdict, deque
 
 import numpy as np
@@ -1594,7 +1593,7 @@ def follow_up_of(st: State, answer_id, admin: bool = False) -> dict:
 
 def _refill(st) -> None:
     from .questions import Engine
-    eng = Engine._by_state.get(st)
+    eng = st.derived.peek("questions.engine")
     if eng is not None:
         eng._refill()
 
@@ -1683,11 +1682,7 @@ def recent(st: State, user: str, limit: int = 8) -> dict:
 # --------------------------------------------------------------------------- the follow-up (detached groups)
 def _geometry(st):
     """The recording's Geometry when it is built (seam; never builds it: nothing waits for the warm-up)."""
-    from .geometry3d import Geometry
-    if getattr(st, "_de2_no_geometry", False):
-        return None
-    with Geometry._lock_of:
-        return Geometry._by_state.get(st)
+    return st.derived.peek("geometry")
 
 
 def _attach(st, tracklet: int, exclude=()) -> list[dict]:
@@ -1834,38 +1829,26 @@ class FollowUps:
     False`` computes inline (tests)."""
 
     background = True
-    _by_state: "weakref.WeakKeyDictionary" = None  # set below
-    _lock_of = threading.Lock()
 
     def __init__(self, st: State):
         self.st = st
         self._lock = threading.Lock()
-        self._results: "OrderedDict[int, dict]" = OrderedDict()
-        self._log: deque = deque(maxlen=4096)  # (evidence id, identities touched) of the outcomes
+        self._results: "OrderedDict[int, dict]" = OrderedDict()  # the answers' follow-ups (results, not derived state)
         self._queue: "queue.Queue" = queue.Queue()
         self._thread: threading.Thread | None = None
         self.timings: deque = deque(maxlen=2000)  # seconds from commit to suggestion
-        self._unsubscribe = st.subscribe(self._on_outcome)
 
     @classmethod
     def of(cls, st: State) -> "FollowUps":
-        with cls._lock_of:
-            f = cls._by_state.get(st)
-            if f is None:
-                f = cls._by_state[st] = cls(st)
-            return f
+        return st.derived.object("edits.followups", lambda: cls(st))
 
-    def _on_outcome(self, outcome) -> None:
-        ch = outcome.changes or {}
-        ids = set(ch.get("identities", ())) | {int(i) for i, _, _ in ch.get("ranges", ())}
-        ids |= {int(x) for pair in ch.get("merged", ()) + ch.get("split", ()) for x in pair}
-        with self._lock:
-            self._log.append((int(outcome.evidence_id or 0), ids, bool(ch.get("reset") or ch.get("detections"))))
+    def close(self) -> None:
+        pass
 
-    def _touched_after(self, version: int) -> tuple[set, bool]:
-        with self._lock:
-            rows = [x for x in self._log if x[0] > version]
-        return set().union(*[x[1] for x in rows]) if rows else set(), any(x[2] for x in rows)
+    def _touched_after(self, epoch: int) -> tuple[set, bool]:
+        """(identities the State recorded as changed since `epoch`, everything changed) - under the State's lock."""
+        changed = self.st.changed_since(epoch)
+        return (set(), True) if changed is None else (changed, False)
 
     def submit(self, answer: int, user: str, groups: list[dict], items: list[dict]) -> dict:
         res = {"answer": int(answer), "user": user, "pending": bool(groups), "groups": items, "delivered": False,
@@ -1927,7 +1910,7 @@ class FollowUps:
         for attempt in range(config.EDIT_FOLLOWUP_RETRIES + 1):
             if res["cancelled"] or not todo:
                 break
-            v0 = st.version()
+            v0 = st.epoch()
             computed = []
             for g in todo:
                 item = dict(items[g["identity"]])
@@ -2008,9 +1991,6 @@ class FollowUps:
                     return True
             time.sleep(0.01)
         return False
-
-
-FollowUps._by_state = weakref.WeakKeyDictionary()
 
 
 def _install_pause() -> None:

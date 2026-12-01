@@ -199,9 +199,10 @@ def test_check_after_merges_triangulates_nothing(sc):
     c = g.seen_apart(st.tracklets_of(merged), st.tracklets_of(p1))
     assert c and c["kind"] == "seen_apart"
     assert g.stats["triangulated"] == before and g.stats["triangulated_torso"] > 0  # the torso of the union only
+    torso = g._compute_torso(st.tracklets_of(merged), None, None)  # torso-only rows (no full row memoised yet)
+    assert g.stats["triangulated"] == before
     full = g.positions(merged)  # the union itself on first real use
     assert (full.n_views == 4).all() and g.stats["triangulated"] > before
-    torso = g._tpos[merged]
     np.testing.assert_array_equal(torso.root, full.root)  # the same roots, exactly
 
 

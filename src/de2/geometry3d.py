@@ -13,9 +13,10 @@ Caching. A triangulated instant depends only on which detection each camera cont
 by that row of detection ids (``bad_pose`` encoded): merges, cuts and retractions re-use every instant whose
 members did not change, and a merge of identities that do not overlap in time triangulates nothing. The memo is
 seeded from the old round's ``tracks3d.npz`` (an old row whose detections are exactly the identity's members at
-that instant is the same computation) and new rows are written to ``cache/positions/memo_*.npz``. Per identity
-the assembled ``Positions`` are kept in memory and spliced over each operation's ``Outcome.changes['ranges']``
-(``State.subscribe``).
+that instant is the same computation) and new rows are written to ``cache/positions/memo_*.npz``. The assembled
+``Positions`` of a group of tracklets are kept by CONTENT (its usable detections, their bad_pose bits, the detection
+table's epoch: the registry's ``geometry.positions``), never by identity: nothing follows the State's operations, and a
+check inside an edit attempt computes from the State as it is (docs/REDESIGN.md 5a, 6).
 
 ``seen_apart(state, tracklets_a, tracklets_b)`` is registered with ``State.register_check``, followed by
 ``inconsistent``: the pooled two-view test of the old association (``two_view``: the residual of the body joints of
@@ -30,8 +31,8 @@ import atexit
 import json
 import logging
 import os
+import hashlib
 import threading
-import weakref
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -211,10 +212,12 @@ class _Memo:
 
 class Geometry:
     """3D geometry of one State. ``cams[c]``: ``data_engine.geometry.Cam`` of camera index c or None;
-    ``boxes`` (N, 5) and ``keypoints`` (N, 17, 3) native pixels per detection id (arrays or memory maps)."""
+    ``boxes`` (N, 5) and ``keypoints`` (N, 17, 3) native pixels per detection id (arrays or memory maps).
 
-    _by_state: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
-    _lock_of = threading.Lock()
+    Every value here is keyed by CONTENT (docs/REDESIGN.md 5a, 6): the memo by each instant's member detections, the
+    positions of a group of tracklets by its usable detections, their bad_pose bits and the detection table's epoch.
+    Nothing is keyed by an identity or tracklet id, so a check inside an edit attempt (a preview, a refused commit, whose
+    ids later attempts make again for other things) computes from the State as it is and can alias nothing."""
 
     def __init__(self, state: State, cams: list, boxes: np.ndarray, keypoints: np.ndarray,
                  cache_dir: Path | None = None, seed: Path | None = None, ray_cache: "RayCache | None" = None):
@@ -222,71 +225,58 @@ class Geometry:
         self.cams = list(cams)
         self.C = len(self.cams)
         self.ray_cache = ray_cache  # rays per detection computed once (de2.grouping); dropped on a detection change
+        self._ray_epoch = state.det_epoch()
         from .detstore import Column
         self.boxes = boxes if isinstance(boxes, (Column, _Given)) else _Given(state, boxes, "boxes")
         self.kp = keypoints if isinstance(keypoints, (Column, _Given)) else _Given(state, keypoints, "kp")
-        self._lock = threading.RLock()
+        self._lock = threading.RLock()  # the memo's (never held while calling into the State)
         self.memo = _Memo(self.C, cache_dir)
         self.memo_torso = _Memo(self.C, None)  # torso-only rows of the checks (memory only)
         self.stats = {"memo_loaded": self.memo.load(), "seeded": 0, "triangulated": 0, "triangulated_torso": 0}
         if seed is not None and Path(seed).is_file():
             self.stats["seeded"] = self._seed(Path(seed))
-        self._pos: dict[int, Positions] = {}
-        self._dirty: dict[int, list] = {}  # identity -> time ranges to re-assemble on next use
-        self._followers: list = []
-        self._lut, self._lut_pending, self._lut_full = None, set(), True  # seen_apart's look-up tables
-        self._tpos: dict[int, Positions] = {}  # identity -> torso-only positions made for the checks
-        self._summary: dict[int, dict] = {}
-        self.version = 0  # bumped on every operation that changes an identity (proposers' caches)
-        self._unsubscribe = state.subscribe(self._on_outcome)
+        # positions of groups by content key (de2.derived: content-keyed, so valid inside an attempt too)
+        self._groups = state.derived.content_cache("geometry.positions", config.POSITIONS_CACHE_ROWS,
+                                                   weigh=lambda p: max(1, len(p)))
         atexit.register(self.flush)
 
     # ------------------------------------------------------------------ construction
     @classmethod
     def of(cls, state: State) -> "Geometry":
         """The Geometry of `state` (built on first use from the workspace's source.json)."""
-        with cls._lock_of:
-            g = cls._by_state.get(state)
+        g = state.derived.peek("geometry")
         if g is None:
-            # building reads the State and subscribes to it: under the State's lock (taken first, as every
-            # operation does), so that two first uses build once and nobody waits for _lock_of holding the State's
+            # building reads the State: under the State's lock (taken first, as every operation does), so that two
+            # first uses build once
             with state.lock:
-                with cls._lock_of:
-                    g = cls._by_state.get(state)
-                if g is None:
-                    g = cls._from_source(state)
-                    with cls._lock_of:
-                        cls._by_state[state] = g
+                g = state.derived.object("geometry", lambda: cls._from_source(state))
         register()
         return g
 
     @classmethod
     def install(cls, state: State, geometry: "Geometry") -> "Geometry":
         """Use `geometry` for `state` (tests, or a Geometry built from other inputs)."""
-        with cls._lock_of:
-            cls._by_state[state] = geometry
+        state.derived.put("geometry", geometry)
         register()
         return geometry
 
     @classmethod
     def maybe(cls, state: State) -> "Geometry | None":
         """The Geometry of `state`, or None when its inputs are not available (no calibration, no store)."""
-        with cls._lock_of:
-            g = cls._by_state.get(state)
-            if g is not None or getattr(state, "_de2_no_geometry", False):
-                return g
+        g = state.derived.peek("geometry")
+        if g is not None or state.derived.failed("geometry"):
+            return g
         try:
             return cls.of(state)
         except (FileNotFoundError, KeyError, ValueError, TypeError) as error:
             log.warning("no geometry for %s: %r", state.ws.root, error)
-            state._de2_no_geometry = True
+            state.derived.set_failed("geometry")
             return None
 
     @classmethod
     def _from_source(cls, state: State) -> "Geometry":
         from data_engine.dataset import Dataset
         from data_engine.geometry import load_calibration
-        from data_engine.store import load_camera
 
         ws = state.ws
         src = ws.source()
@@ -365,70 +355,77 @@ class Geometry:
         return self.memo.n - before
 
     def close(self) -> None:
-        """Write pending memo rows, stop listening and release the memory-mapped detection arrays."""
+        """Write pending memo rows and release the memory-mapped detection arrays (the State's registry forgets it)."""
         if self.kp is None:
             return
-        from .state import Outcome
-        self._forward(Outcome(0, "reset", {"reset": "closed"}))  # the proposers' index of this State goes too
         self.flush()
-        self._unsubscribe()
         atexit.unregister(self.flush)
-        with Geometry._lock_of:
-            if Geometry._by_state.get(self.st) is self:
-                del Geometry._by_state[self.st]
         self.kp = self.boxes = None
-        self._pos.clear()
+        if self.st.derived.peek("geometry") is self:
+            self.st.derived.drop("geometry")
 
     def flush(self) -> None:
         with self._lock:
             self.memo.flush(force=True)
 
     # ------------------------------------------------------------------ member tables and triangulation
-    def _members(self, tracklets, t0=None, t1=None):
-        """Member detections of `tracklets` with a sync instant in [t0, t1]: one per (camera, instant), highest
-        person score. Returns (t (n,), table (n, C) det ids)."""
+    def _read(self, tracklets):
+        """One read of a group's detections, under the State's lock (one consistent state; inside an attempt, its
+        thread's): (det epoch, dets with an instant and no OUT flag (tracklets in id order, each in time order), their
+        instants, their bad_pose bits, content key computed from exactly what is returned)."""
         st = self.st
-        t_all, flags = st.det["t"], st.flags
-        parts = []
-        for tl in tracklets:
-            d = st.dets_of(int(tl))
-            if len(d):
-                parts.append(d)
-        if not parts:
-            return np.zeros(0, np.int32), np.zeros((0, self.C), np.int64)
-        d = np.concatenate(parts).astype(np.int64)
-        tt = t_all[d]
-        keep = (tt >= 0) & ((flags[d] & OUT) == 0)
+        with st.lock:  # one consistent read (the State as it is: an attempt's own thread sees its memory); a tracklet
+            e0 = st.det_epoch()  # gone since the caller listed it (a reader without the lock) is skipped
+            d = st._dets_of_many(tracklets)
+            if not len(d):
+                return e0, np.zeros(0, np.int64), np.zeros(0, np.int32), np.zeros(0, np.uint8), (e0, b"")
+            tt = st._t[d]
+            fl = st._flags[d]
+        keep = (tt >= 0) & ((fl & OUT) == 0)
+        d, tt = d[keep], tt[keep]
+        bad = (fl[keep] & BAD_POSE).astype(np.uint8)
+        h = hashlib.blake2b(d.tobytes(), digest_size=16)
+        h.update(bad.tobytes())
+        return e0, d, tt, bad, (e0, h.digest())
+
+    def _table(self, d, tt, bad, t0=None, t1=None):
+        """Member table of usable detections d (instants tt, bad_pose bits bad) with an instant in [t0, t1]: one per
+        (camera, instant), highest person score. Returns (t (n,), table (n, C) det ids, memo keys (n, C))."""
+        keep = np.ones(len(d), bool)
         if t0 is not None:
             keep &= tt >= t0
         if t1 is not None:
             keep &= tt <= t1
-        d, tt = d[keep], tt[keep]
+        d, tt, bad = d[keep], tt[keep], bad[keep]
         if not len(d):
-            return np.zeros(0, np.int32), np.zeros((0, self.C), np.int64)
-        cam = st.det["cam"][d].astype(np.int64)
+            return np.zeros(0, np.int32), np.zeros((0, self.C), np.int64), np.zeros((0, self.C), np.int64)
+        cam = self.st.det["cam"][d].astype(np.int64)
         score = np.asarray(self.boxes[d], np.float32)[:, 4]
         order = np.lexsort((-score, cam, tt))
-        d, tt, cam = d[order], tt[order], cam[order]
+        d, tt, cam, bad = d[order], tt[order], cam[order], bad[order]
         first = np.r_[True, (tt[1:] != tt[:-1]) | (cam[1:] != cam[:-1])]
-        d, tt, cam = d[first], tt[first], cam[first]
+        d, tt, cam, bad = d[first], tt[first], cam[first], bad[first]
         new_t = np.r_[True, tt[1:] != tt[:-1]]
         row = np.cumsum(new_t) - 1
-        table = np.full((int(row[-1]) + 1, self.C), -1, np.int64)
+        n = int(row[-1]) + 1
+        table = np.full((n, self.C), -1, np.int64)
         table[row, cam] = d
-        return tt[new_t].astype(np.int32), table
+        key = np.full((n, self.C), -1, np.int64)
+        ck = _content_key(self.st.det, d)
+        key[row, cam] = np.where(bad != 0, -(ck + 2), ck)  # a bad_pose detection keeps its slot, gives no rays
+        return tt[new_t].astype(np.int32), table, key
 
-    def _key(self, table: np.ndarray) -> np.ndarray:
-        """Memo keys of a member table: each detection's content key (de2.detstore.content_key), -(key + 2) for a
-        bad_pose detection (it keeps its slot, gives no rays), -1 where the camera has none."""
-        present = table >= 0
-        key = np.full(table.shape, -1, np.int64)
-        if present.any():
-            d = table[present]
-            ck = _content_key(self.st.det, d)
-            bad = (self.st.flags[d] & BAD_POSE) != 0
-            key[present] = np.where(bad, -(ck + 2), ck)
-        return key
+    def _members(self, tracklets, t0=None, t1=None):
+        """(t (n,), table (n, C) det ids) of a group's member detections in [t0, t1] (see _table)."""
+        _, d, tt, bad, _ = self._read(tracklets)
+        t, table, _ = self._table(d, tt, bad, t0, t1)
+        return t, table
+
+    def _rays(self):
+        """The ray cache, dropped when the detection table changed since it was made (it is keyed by detection id)."""
+        if self.ray_cache is not None and self.st.det_epoch() != self._ray_epoch:
+            self.ray_cache = None
+        return self.ray_cache
 
     def _triangulate(self, key: np.ndarray, table: np.ndarray, joints=None):
         """Triangulate member tables (n, C) of det ids with their memo keys -> xyz (n, 17, 3) metres, views (n,).
@@ -447,6 +444,7 @@ class Geometry:
         good = key[:, calibrated] >= 0
         multi = np.flatnonzero(good.sum(axis=1) >= 2)
         cams = [self.cams[c] for c in calibrated]
+        rays_cache = self._rays()
         for start in range(0, len(multi), 2000):
             block = multi[start:start + 2000]
             m = len(block)
@@ -459,8 +457,8 @@ class Geometry:
                 if not present.any():
                     continue
                 pts = np.asarray(self.kp[dets[present]], np.float64)[:, J]
-                if self.ray_cache is not None:  # the same values, computed once per detection
-                    r = self.ray_cache.get(dets[present])[:, J]
+                if rays_cache is not None:  # the same values, computed once per detection
+                    r = rays_cache.get(dets[present])[:, J]
                 else:
                     r = self.cams[c].rays(pts[:, :, :2]).astype(np.float32)  # float32 like the old scene's rays
                 ok = np.isfinite(r).all(axis=-1) & (pts[:, :, 2] >= config.JOINT_PEAK)
@@ -480,13 +478,28 @@ class Geometry:
         self.stats["triangulated" if joints is None else "triangulated_torso"] += int(len(multi))
         return xyz, views
 
-    def _compute_torso(self, tracklets, t0, t1) -> Positions:
-        """Like _compute over [t0, t1], but where no full triangulation is memoised only the torso joints are
-        triangulated (what the root - all seen_apart's 3D test uses - is made of); not memoised on disk."""
-        t, table = self._members(tracklets, t0, t1)
-        if not len(t):
-            return Positions.empty(self.C)
-        key = self._key(table)
+    # Lock order. State operations hold the State's lock while they run the checks (seen_apart). This Geometry's lock
+    # (self._lock) is only ever held around the memo - never while calling into the State and never while
+    # triangulating; State reads happen first, without it.
+    def _full(self, t, table, key) -> Positions:
+        """Positions of member rows from the memo, triangulating (and memoising) what is missing."""
+        with self._lock:
+            idx = self.memo.lookup(key)
+        miss = np.flatnonzero(idx < 0)
+        if len(miss):
+            xyz_m, views_m = self._triangulate(key[miss], table[miss])  # no lock held
+            with self._lock:
+                self.memo.add(key[miss], xyz_m, views_m)
+                self.memo.flush()
+                idx[miss] = self.memo.lookup(key[miss])
+        with self._lock:
+            joints, views = self.memo.values(idx)
+        return Positions(t, root_of(joints), joints, views, table)
+
+    def _torso(self, t, table, key) -> Positions:
+        """Like _full, but where no full triangulation is memoised only the torso joints are triangulated (what the
+        root - all seen_apart's 3D test uses - is made of; each joint is triangulated on its own, so the root is
+        exactly the full one's); kept in memory only."""
         with self._lock:
             idx = self.memo.lookup(key)
         joints = np.full((len(t), 17, 3), np.nan, np.float32)
@@ -503,85 +516,54 @@ class Geometry:
             if len(new):
                 xyz_m, views_m = self._triangulate(key[new], table[new], joints=HIPS + SHOULDERS)
                 with self._lock:
+                    if self.memo_torso.n + len(new) > config.TORSO_MEMO_ROWS:  # bounded: dropped whole
+                        self.memo_torso = _Memo(self.C, None)
                     self.memo_torso.add(key[new], xyz_m, views_m, persist=False)
                     tidx = self.memo_torso.lookup(key[miss])
             with self._lock:
                 joints[miss], views[miss] = self.memo_torso.values(tidx)
         return Positions(t, root_of(joints), joints, views, table)
 
-    # Lock order. State operations hold the State's lock while they run the checks (seen_apart) and may hold it
-    # while the listeners run. So this Geometry's lock (self._lock) is only ever held around its own dictionaries
-    # and the memo - never while calling into the State and never while triangulating; State reads happen first,
-    # without it. A result computed from State reads is cached only if no operation was processed in between
-    # (self.version).
     def _compute(self, tracklets, t0=None, t1=None) -> Positions:
-        t, table = self._members(tracklets, t0, t1)  # State reads
-        if not len(t):
-            return Positions.empty(self.C)
-        key = self._key(table)
-        with self._lock:
-            idx = self.memo.lookup(key)
-        miss = np.flatnonzero(idx < 0)
-        if len(miss):
-            xyz_m, views_m = self._triangulate(key[miss], table[miss])  # no lock held
-            with self._lock:
-                self.memo.add(key[miss], xyz_m, views_m)
-                self.memo.flush()
-                idx[miss] = self.memo.lookup(key[miss])
-        with self._lock:
-            joints, views = self.memo.values(idx)
-        return Positions(t, root_of(joints), joints, views, table)
+        """Positions of a group computed now (memo only; no group cache)."""
+        _, d, tt, bad, _ = self._read(tracklets)
+        t, table, key = self._table(d, tt, bad, t0, t1)
+        return Positions.empty(self.C) if not len(t) else self._full(t, table, key)
+
+    def _compute_torso(self, tracklets, t0, t1) -> Positions:
+        _, d, tt, bad, _ = self._read(tracklets)
+        t, table, key = self._table(d, tt, bad, t0, t1)
+        return Positions.empty(self.C) if not len(t) else self._torso(t, table, key)
 
     # ------------------------------------------------------------------ public API
-    def positions(self, identity: int, t0=None, t1=None) -> Positions:
-        """3D positions of an identity per sync instant at which it has a member detection (cached)."""
-        attempt = self.st.attempt_identities()
-        if attempt is not None and int(identity) in attempt:  # as an edit attempt has it: computed, never kept
-            return self._compute(self.st.tracklets_of(identity), t0, t1)
-        while True:
-            with self._lock:
-                version = self.version
-                p = self._pos.get(identity)
-                if p is not None and identity not in self._dirty:
-                    return p.window(t0, t1)
-                spans = list(self._dirty.get(identity, ()))
-            members = self.st.tracklets_of(identity)
-            q = self._compute(members) if p is None else self._refresh(p, members, spans)
-            with self._lock:
-                if self.version == version:  # no outcome was processed meanwhile: `spans` is all that is dirty
-                    self._pos[identity] = q
-                    self._dirty.pop(identity, None)
-                    return q.window(t0, t1)
+    def group_positions(self, tracklets, t0=None, t1=None, torso: bool = False) -> Positions:
+        """3D positions of a group of tracklets per sync instant at which it has a member detection, cached by the
+        group's content (its usable detections and their bad_pose bits; the detection table's epoch). ``torso``: the
+        full rows where memoised, else torso-only rows (the roots are exactly the full ones'; grouping, checks)."""
+        _, d, tt, bad, ck = self._read(tracklets)
+        if ck is not None:
+            p = self._groups.get(ck + ("full",))
+            if p is None and torso:
+                p = self._groups.get(ck + ("torso",))
+            if p is not None:
+                return p.window(t0, t1)
+        t, table, key = self._table(d, tt, bad)
+        if not len(t):
+            p = Positions.empty(self.C)
+        else:
+            p = self._torso(t, table, key) if torso else self._full(t, table, key)
+        if ck is not None:
+            self._groups.put(ck + (("torso",) if torso else ("full",)), p)
+        return p.window(t0, t1)
 
-    def group_positions(self, tracklets, t0=None, t1=None) -> Positions:
-        """Positions of a group of tracklets (an identity's members use the identity's cache)."""
-        tracklets = sorted({int(x) for x in tracklets})
-        if tracklets:
-            i = self.st.identity_of(tracklets[0])
-            if i is not None and self.st.tracklets_of(i) == tracklets:
-                return self.positions(i, t0, t1)
-        return self._compute(tracklets, t0, t1)
+    def positions(self, identity: int, t0=None, t1=None) -> Positions:
+        """3D positions of an identity per sync instant at which it has a member detection (the identity's tracklets
+        as the State has them now: group_positions)."""
+        return self.group_positions(self.st.tracklets_of(identity), t0, t1)
 
     def summary(self, identity: int) -> dict:
         """First / last measured instant and position (median of the first / last 3 measured), measured count."""
-        attempt = self.st.attempt_identities()
-        keep = attempt is None or int(identity) not in attempt
-        s = self._summary.get(identity) if keep else None
-        if s is not None:
-            return s
-        version = self.version
-        p = self.positions(identity)
-        m = np.flatnonzero(p.measured)
-        if len(m):
-            s = {"t_first": int(p.t[m[0]]), "t_last": int(p.t[m[-1]]),
-                 "first": np.median(p.root[m[:3]], axis=0), "last": np.median(p.root[m[-3:]], axis=0),
-                 "n_measured": int(len(m))}
-        else:
-            s = {"t_first": None, "t_last": None, "first": None, "last": None, "n_measured": 0}
-        with self._lock:
-            if keep and self.version == version:
-                self._summary[identity] = s
-        return s
+        return summary_of(self.positions(identity))
 
     def where(self, identity: int, t: int):
         """(instant, root) of the measured position of `identity` nearest to instant t, or None."""
@@ -611,121 +593,18 @@ class Geometry:
                 "reachable": bool(dist <= config.LINK_MAX_SPEED_MPS * gap_s + config.LINK_SLACK_M)}
 
     # ------------------------------------------------------------------ groups of tracklets (the check's inputs)
-    def _tables(self):
-        """(identity of each tracklet, tracklets / t0 / t1 of each identity) as look-up arrays, kept current from
-        the outcomes: the identities an outcome names are read again on next use (all after a detection change or
-        a reset). Taken under the State's lock (lock order: State first). Never used inside an edit attempt (``_group``
-        reads the State there): the tables hold the committed state only - an attempt is rolled back without an
-        outcome, and ids it makes (identities, tracklets) are made again by later attempts for other things."""
-        st = self.st
-        with st.lock:
-            with self._lock:
-                pending, full, lut = self._lut_pending, self._lut_full, self._lut
-                self._lut_pending, self._lut_full = set(), False
-            if full or lut is None:
-                rows = st.identities()
-                members = {r["id"]: st.tracklets_of(r["id"]) for r in rows}
-                n_tl = 1 + max((max(m) for m in members.values() if m), default=0)
-                n_id = 1 + max(members, default=0)
-                lut = {"tl": np.full(n_tl, -1, np.int64), "n": np.zeros(n_id, np.int64),
-                       "t0": np.zeros(n_id, np.int64), "t1": np.full(n_id, -1, np.int64)}
-                for r in rows:
-                    m = members[r["id"]]
-                    lut["tl"][m] = r["id"]
-                    lut["n"][r["id"]], lut["t0"][r["id"]], lut["t1"][r["id"]] = len(m), r["t0"], r["t1"]
-            elif pending:
-                for i in sorted(pending):
-                    if i < len(lut["n"]) and lut["n"][i]:
-                        lut["tl"][lut["tl"] == i] = -1
-                        lut["n"][i] = 0
-                    try:
-                        r = st.identity_summary(i)
-                    except KeyError:
-                        continue
-                    m = st.tracklets_of(i)
-                    need_tl = 1 + max(m, default=0)
-                    if need_tl > len(lut["tl"]):
-                        lut["tl"] = np.concatenate([lut["tl"], np.full(need_tl - len(lut["tl"]) + 1024, -1)])
-                    if i >= len(lut["n"]):
-                        grow = i + 1 - len(lut["n"]) + 1024
-                        lut["n"] = np.concatenate([lut["n"], np.zeros(grow, np.int64)])
-                        lut["t0"] = np.concatenate([lut["t0"], np.zeros(grow, np.int64)])
-                        lut["t1"] = np.concatenate([lut["t1"], np.full(grow, -1, np.int64)])
-                    lut["tl"][m] = i
-                    lut["n"][i], lut["t0"][i], lut["t1"][i] = len(m), r["t0"], r["t1"]
-            with self._lock:
-                self._lut = lut
-            return lut
-
-    def _group(self, tracklets):
-        """(whole identities, other tracklets, t0, t1, (t0, t1) of each whole identity) of a group of tracklets; None
-        when it has no instant. A whole identity is answered from its cached positions, so inside an edit attempt
-        only an identity the attempt has not changed is taken whole (read from the State, not the tables)."""
-        tl = np.unique(np.fromiter((int(x) for x in tracklets), np.int64))
-        if not len(tl):
-            return None
-        attempt = self.st.attempt_identities()
-        if attempt is not None:
-            st = self.st
-            by: dict = {}
-            for t in tl.tolist():
-                by.setdefault(st.identity_of(t), []).append(t)
-            whole = [i for i, ts in by.items()
-                     if i is not None and i not in attempt and len(ts) == len(st.tracklets_of(i))]
-            summ = [st.identity_summary(i) for i in whole]
-            whole = np.asarray(whole, np.int64)
-            w0 = np.asarray([s["t0"] for s in summ], np.int64)
-            w1 = np.asarray([s["t1"] for s in summ], np.int64)
-        else:
-            lut = self._tables()
-            ids = np.where(tl < len(lut["tl"]), lut["tl"][np.minimum(tl, len(lut["tl"]) - 1)], -1)
-            u, cnt = np.unique(ids[ids >= 0], return_counts=True)
-            whole = u[cnt == lut["n"][u]]
-            w0, w1 = lut["t0"][whole], lut["t1"][whole]
-        if attempt is not None:
-            rest = tl[~np.isin(tl, [t for i in whole.tolist() for t in by[i]])]
-        else:
-            rest = tl[~np.isin(ids, whole)]
+    def _span(self, tracklets):
+        """(t0, t1) over a group's tracklets (their detections with an instant), or None."""
         lo, hi = [], []
-        if len(whole):
-            ok = w1 >= 0
-            if ok.any():
-                lo.append(int(w0[ok].min()))
-                hi.append(int(w1[ok].max()))
-        for x in rest.tolist():
-            s = self.st.tracklet_summary(x)
+        for x in {int(t) for t in tracklets}:
+            try:
+                s = self.st.tracklet_summary(x)
+            except KeyError:  # gone since the caller listed it
+                continue
             if s["t0"] >= 0:
                 lo.append(s["t0"])
                 hi.append(s["t1"])
-        if not lo:
-            return None
-        return whole, rest, min(lo), max(hi), (w0, w1)
-
-    def _assemble(self, group, t0, t1) -> Positions:
-        """Positions rows of a group over [t0, t1]: its whole identities' cached rows (those alive then) plus one
-        computed piece for the other tracklets (an instant can then appear more than once)."""
-        whole, rest, _, _, (w0, w1) = group
-        alive = whole[(w0 <= t1) & (w1 >= t0)] if len(whole) else whole
-        parts = []
-        for i in alive.tolist():
-            with self._lock:
-                ready = i in self._pos and i not in self._dirty
-                tp, version = self._tpos.get(i), self.version
-            if ready:
-                parts.append(self.positions(int(i), t0, t1))
-                continue
-            # not assembled now (e.g. while reconcile re-adds thousands of joins, each chunk making new unions): the
-            # torso is all the test needs, and each joint is triangulated on its own, so the torso-only rows are
-            # exactly the full ones' (self._tpos; dropped with the identity's positions)
-            if tp is None:
-                tp = self._compute_torso(self.st.tracklets_of(int(i)), None, None)
-                with self._lock:
-                    if self.version == version:
-                        self._tpos[i] = tp
-            parts.append(tp.window(t0, t1))
-        if len(rest):
-            parts.append(self._compute_torso(rest.tolist(), t0, t1))
-        return Positions.concat(parts, self.C)
+        return (min(lo), max(hi)) if lo else None
 
     def view_gap(self, x: np.ndarray, y: np.ndarray):
         """Pairs of detections of one camera at one instant: (double detection: bool, hip-centre gap in body
@@ -747,15 +626,15 @@ class Geometry:
         """None, or {kind: 'seen_apart' | 'two_poses', detail} when the two groups cannot be one object:
         measured at >= APART_MIN_INSTANTS common instants with a median distance above APART_M; or one camera shows
         a detection of each at >= APART_MIN_INSTANTS instants that are not double detections, with a median
-        hip-centre gap above VIEW_APART_HEIGHTS body heights."""
+        hip-centre gap above VIEW_APART_HEIGHTS body heights. Computed from the State as it is (the memo only)."""
         st = self.st
-        ga, gb = self._group(tracklets_a), self._group(tracklets_b)
-        if ga is None or gb is None:
+        sa, sb = self._span(tracklets_a), self._span(tracklets_b)
+        if sa is None or sb is None:
             return None
-        t0, t1 = max(ga[2], gb[2]), min(ga[3], gb[3])
+        t0, t1 = max(sa[0], sb[0]), min(sa[1], sb[1])
         if t0 > t1:  # never at the same time: nothing to compare (most pairs of a reconcile)
             return None
-        pa, pb = self._assemble(ga, t0, t1), self._assemble(gb, t0, t1)
+        pa, pb = self._compute_torso(tracklets_a, t0, t1), self._compute_torso(tracklets_b, t0, t1)
         # measured apart in 3D
         ma, mb = np.flatnonzero(pa.measured), np.flatnonzero(pb.measured)
         ia, ib = _join(pa.t[ma], pb.t[mb])
@@ -807,7 +686,7 @@ class Geometry:
         """(rays (n, 12, 3), ok (n, 12)) of the body joints of detections of camera c (body_rays; the ray cache when
         there is one)."""
         dets = np.asarray(dets, np.int64)
-        cache = self.ray_cache
+        cache = self._rays()
         if cache is None:
             return body_rays(self.cams[c], np.asarray(self.kp[dets]))
         r = cache.get(dets)[:, BODY]
@@ -819,87 +698,26 @@ class Geometry:
         common instants contradict each other in two-view geometry (the module function ``_consistency``)."""
         return _consistency(self, tracklets_a, tracklets_b)
 
-    # ------------------------------------------------------------------ invalidation
-    def _on_outcome(self, outcome) -> None:
-        ch = outcome.changes or {}
-        if ch.get("reset") == "closed":
-            self._forward(outcome)
-            self.close()
-            return
-        if outcome.status == "reset" or "detections" in ch:
-            # observations changed (a new generation, recovered detections, their retract) or a reset: the
-            # positions are assembled again on next use; memo rows are keyed by content, so unchanged instants are
-            # not triangulated again
-            with self._lock:
-                self.ray_cache = None  # keyed by detection id: computed again from the store
-                self.version += 1
-                self._pos.clear()
-                self._dirty.clear()
-                self._summary.clear()
-                self._tpos.clear()
-                self._lut_full = True
-            self._forward(outcome)
-            return
-        touched = set(ch.get("identities", ())) | {i for i, _, _ in ch.get("ranges", ())}
-        if not touched:
-            return
-        with self._lock:  # bookkeeping only: no State call here (this may run under the State's lock)
-            self.version += 1
-            for i in touched:
-                self._tpos.pop(i, None)
-            self._lut_pending |= {int(i) for i in touched}
-            ranged = {int(i) for i, _, _ in ch.get("ranges", ())}
-            for i in touched:
-                self._summary.pop(i, None)
-                if i not in ranged:  # e.g. removed: assembled again from scratch on next use
-                    self._pos.pop(i, None)
-                    self._dirty.pop(i, None)
-            for i, t0, t1 in ch.get("ranges", ()):
-                if int(i) in self._pos:
-                    self._dirty.setdefault(int(i), []).append((int(t0), int(t1)))
-        self._forward(outcome)
-
-    def _forward(self, outcome) -> None:
-        with self._lock:
-            followers = list(self._followers)
-        for fn in followers:
-            fn(outcome)
-
-    def follow(self, fn) -> None:
-        """Call fn(outcome) after this Geometry has taken an outcome in (its caches are then already invalidated).
-        fn must not call into the State or wait for a lock whose holder may (see the lock order above)."""
-        with self._lock:
-            self._followers.append(fn)
-
-    def _refresh(self, p: Positions, members: list, spans: list) -> Positions:
-        """Re-assemble the dirty time ranges of a cached identity (instants outside them are unchanged)."""
-        if not members:
-            return Positions.empty(self.C)
-        merged: list = []
-        for t0, t1 in sorted(spans):
-            if merged and t0 <= merged[-1][1] + 1:
-                merged[-1][1] = max(merged[-1][1], t1)
-            else:
-                merged.append([t0, t1])
-        parts, lo_from = [], 0
-        for t0, t1 in merged:
-            parts.append(_slice(p, lo_from, int(np.searchsorted(p.t, t0, "left"))))
-            parts.append(self._compute([x for x in members if self._overlaps(x, t0, t1)], t0, t1))
-            lo_from = int(np.searchsorted(p.t, t1, "right"))
-        parts.append(_slice(p, lo_from, len(p)))
-        return Positions.concat(parts, self.C)
-
-    def _overlaps(self, tracklet, t0, t1) -> bool:
-        r = self.st.tracklet_summary(tracklet)
-        return r["t0"] <= t1 and r["t1"] >= t0
-
     def warm(self, identities=None) -> int:
         """Compute (or load) the positions of every identity (or the given ones); returns how many."""
         ids = [r["id"] for r in self.st.identities()] if identities is None else list(identities)
         for i in ids:
-            self.positions(i)
+            try:
+                self.positions(i)
+            except KeyError:  # merged away meanwhile
+                pass
         self.flush()
         return len(ids)
+
+
+def summary_of(p: Positions) -> dict:
+    """First / last measured instant and position (median of the first / last 3 measured), measured count."""
+    m = np.flatnonzero(p.measured)
+    if len(m):
+        return {"t_first": int(p.t[m[0]]), "t_last": int(p.t[m[-1]]),
+                "first": np.median(p.root[m[:3]], axis=0), "last": np.median(p.root[m[-3:]], axis=0),
+                "n_measured": int(len(m))}
+    return {"t_first": None, "t_last": None, "first": None, "last": None, "n_measured": 0}
 
 
 def room_bounds(cams: list) -> dict | None:
@@ -1048,10 +866,10 @@ def _consistency(g: "Geometry", tracklets_a, tracklets_b) -> dict | None:
     within 4 accept units and plausible, the two groups are two objects. This is what seen_apart cannot see when one
     side is measured by one camera only (no 3D position of its own): its rays miss the other group's body."""
     st = g.st
-    ga, gb = g._group(tracklets_a), g._group(tracklets_b)
-    if ga is None or gb is None:
+    sa, sb = g._span(tracklets_a), g._span(tracklets_b)
+    if sa is None or sb is None:
         return None
-    t0, t1 = max(ga[2], gb[2]), min(ga[3], gb[3])
+    t0, t1 = max(sa[0], sb[0]), min(sa[1], sb[1])
     if t0 > t1:
         return None
     ta, tab_a = g._members(sorted({int(x) for x in tracklets_a}), t0, t1)
@@ -1172,16 +990,8 @@ def _import_count(state: State) -> int:
                    (state.det["gen"] == 0).all() else 0)
 
 
-def _exists(state: State, identity: int) -> bool:
-    try:
-        state.identity_summary(identity)
-        return True
-    except KeyError:
-        return False
 
 
-def _slice(p: Positions, lo: int, hi: int) -> Positions:
-    return Positions(p.t[lo:hi], p.root[lo:hi], p.joints[lo:hi], p.n_views[lo:hi], p.dets[lo:hi])
 
 
 def check(state: State, tracklets_a, tracklets_b) -> dict | None:

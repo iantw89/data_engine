@@ -532,6 +532,15 @@ GROUP_ALIGN_FLAG = 0.8
 # propose: the proposers' index is first built in batches of PROPOSE_BUILD_BATCH identities, each under the State's
 # lock (the pages and answers wait at most one batch; felix 2026-11-28: the whole build under one lock took minutes).
 PROPOSE_BUILD_BATCH = 200
+# derived state (de2.derived, docs/REDESIGN.md 5a): how many epochs' change records the State keeps (a cache stamped
+# earlier is recomputed), and the bounds of the caches (entries, or rows of positions).
+STATE_CHANGE_LOG = 20000
+POSITIONS_CACHE_ROWS = 1_000_000  # content-keyed positions of groups (~290 B a row: <= ~0.3 GB)
+TORSO_MEMO_ROWS = 2_000_000  # torso-only triangulations of the checks (memory only): dropped whole beyond this
+LINKS_CACHE_KEPT = 20000  # propose.links_cached entries (identities)
+ATTACH_CACHE_KEPT = 50000  # the questions' attach candidates of lone tracklets
+IDENTITY_CACHE_KEPT = 20000  # per-identity values (done, change pools, purity, prompts' crops)
+TRACKLET_CACHE_KEPT = 200000  # per-tracklet content-keyed values (appearance sums, change ranks)
 
 # ---------------------------------------------------------------------------------------------------------------
 # pipeline/ (a new recording from its videos to a workspace a labeler can open; appended by the pipeline builder,

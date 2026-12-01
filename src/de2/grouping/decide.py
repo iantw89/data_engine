@@ -41,8 +41,7 @@ warning that ``accept`` passes, like the geometry warnings; machine merges never
 """
 from __future__ import annotations
 
-import threading
-import weakref
+import hashlib
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -90,20 +89,25 @@ def decide(kind: str, against: str | None = None, split: bool = False, alike: bo
 # --------------------------------------------------------------------------- appearance per tracklet / group
 class Looks:
     """Mean appearance vectors of tracklets (both models; dets in no identity's flags OUT left out), computed per
-    tracklet on demand and cached by the tracklet's content (its detections), so a cut or a verdict recomputes only
-    what changed. One per State and vector set."""
+    tracklet on demand and kept by CONTENT (docs/REDESIGN.md 5a): the tracklet's usable detections, hashed - never
+    counts or flag sums - so a cut or a verdict recomputes only what changed and nothing aliases inside an edit attempt
+    (looks_different runs there). One per State, detection table and vector set (``looks_of``)."""
 
     def __init__(self, state, vectors: dict):
         self.st = state
         self.models = {}
+        n = state.n_det
         for m, (det, vec) in vectors.items():
             det = np.asarray(det, np.int64)
-            pos = np.full(state.n_det, -1, np.int64)
-            ok = det < state.n_det
+            pos = np.full(n, -1, np.int64)
+            ok = det < n
             pos[det[ok]] = np.flatnonzero(ok)
             self.models[m] = (pos, vec)
-        self._cache: dict = {}
-        self._lock = threading.Lock()
+        self._cache = state.derived.content_cache("decide.looks", config.TRACKLET_CACHE_KEPT)
+        self._token = object()  # this table's vectors (an equal key in another table is another computation)
+
+    def close(self) -> None:
+        pass
 
     def tracklet(self, model: str, t: int):
         """(sum (D,) float64, count) of the tracklet's vectors; (None, 0) without any."""
@@ -111,14 +115,13 @@ class Looks:
         if model not in self.models:
             return None, 0
         d = np.asarray(self.st.dets_of(int(t)), np.int64)
-        key = (model, int(t), len(d), int(d[0]) if len(d) else -1, int(d[-1]) if len(d) else -1,
-               int(self.st.flags[d].sum()) if len(d) else 0)
-        with self._lock:
-            hit = self._cache.get(key)
-        if hit is not None:
-            return hit
         pos, vec = self.models[model]
         d = d[(self.st.flags[d] & OUT) == 0] if len(d) else d
+        d = d[d < len(pos)]  # a detection appended since this table was made: looks_of makes a new one
+        key = (self._token, model, hashlib.blake2b(d.tobytes(), digest_size=16).digest())
+        hit = self._cache.get(key)
+        if hit is not None:
+            return hit
         p = pos[d] if len(d) else d
         p = np.sort(p[p >= 0])
         if not len(p):
@@ -127,8 +130,7 @@ class Looks:
             x = np.asarray(vec[p], np.float32)
             x /= np.maximum(np.linalg.norm(x, axis=1, keepdims=True), 1e-9)
             out = (x.sum(axis=0).astype(np.float64), int(len(p)))
-        with self._lock:
-            self._cache[key] = out
+        self._cache.put(key, out)
         return out
 
     def group(self, model: str, tracklets):
@@ -153,6 +155,7 @@ class Looks:
         for t in tracklets:
             d = np.asarray(self.st.dets_of(int(t)), np.int64)
             d = d[(self.st.flags[d] & OUT) == 0]
+            d = d[d < len(pos)]
             p = pos[d]
             keep = p >= 0
             if not keep.any():
@@ -170,10 +173,6 @@ class Looks:
         return got[0] if got else None
 
 
-_looks: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
-_looks_lock = threading.Lock()
-
-
 def _vectors_key(state):
     """What identifies the vector set on disk (the dense manifest's and the sparse cache's modification times)."""
     from pathlib import Path
@@ -189,10 +188,10 @@ def _vectors_key(state):
 
 def looks_of(state, vectors: dict | None = None) -> Looks | None:
     """The Looks of a State (vectors from ``appearance.load`` unless given), None when the recording's model has no
-    vectors. Rebuilt when the vector files change."""
-    with _looks_lock:
-        held = _looks.get(state)
-    key = _vectors_key(state)
+    vectors; kept in the registry (``decide.looks``) for the detection table's epoch and the vector files (a replaced
+    or appended detection, or new vectors: made again)."""
+    held = state.derived.peek("decide.looks")
+    key = (state.det_epoch(), _vectors_key(state))
     if vectors is None and held is not None and held[0] == key:
         return held[1]
     if vectors is None:
@@ -202,16 +201,14 @@ def looks_of(state, vectors: dict | None = None) -> Looks | None:
         except Exception:  # vectors are optional evidence; without them the decision runs on geometry alone
             vectors = {}
     lk = Looks(state, vectors) if "recording" in vectors else None
-    with _looks_lock:
-        _looks[state] = (key, lk)
+    state.derived.put("decide.looks", (key, lk))
     return lk
 
 
 def install(state, vectors: dict | None) -> Looks | None:
     """Use these vectors for `state` (tests, measurements on copies); None removes them."""
     lk = Looks(state, vectors) if vectors and "recording" in vectors else None
-    with _looks_lock:
-        _looks[state] = (_vectors_key(state), lk)
+    state.derived.put("decide.looks", ((state.det_epoch(), _vectors_key(state)), lk))
     return lk
 
 

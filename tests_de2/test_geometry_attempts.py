@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
@@ -114,12 +115,10 @@ def test_a_preview_leaves_nothing_behind_for_the_next_check(rec):
     # false "one camera shows both at once" with person 0's image as this side's)
     p2 = preview(c, move_part(sc, "q1", 5, "p1c0"))
     assert geometry_items(p2) == [], geometry_items(p2)
-    # every cached value is the committed state's
-    for i, pos in list(g._tpos.items()) + [(i, q) for i, q in g._pos.items() if i not in g._dirty]:
-        mine = set()
-        for t in (st.tracklets_of(i) if st.has_identity(i) else []):
-            mine |= set(int(x) for x in st.dets_of(t))
-        assert set(int(x) for x in pos.dets[pos.dets >= 0]) <= mine, i
+    # every position the geometry answers is the committed state's (nothing kept by identity can alias)
+    for r in st.identities():
+        p, q = g.positions(r["id"]), g._compute(st.tracklets_of(r["id"]))
+        assert np.array_equal(p.dets, q.dets) and np.array_equal(p.t, q.t), r["id"]
     st.verify()
 
 
@@ -153,29 +152,3 @@ def test_examples_always_belong_to_the_sides_they_are_shown_for(rec):
                             "other": {"identity": ib, "seen": [sc.dets[b][0]]}})
             check(p, st.tracklets_of(ia), st.tracklets_of(ib))
     assert seen  # the scene does have people seen apart
-
-
-def test_attempt_identities_names_what_the_dry_run_changed(rec):
-    _, sc = rec
-    st = sc.state
-    assert st.attempt_identities() is None
-    seen = {}
-    i1 = st.identity_of(sc.tracklets["p1c0"])
-
-    def spy(state, ta, tb):
-        seen.setdefault("changed", state.attempt_identities())
-        return None
-
-    st.checks.insert(0, spy)
-    try:
-        d = sc.dets["p1c0"]
-        nt = st.next_tracklet_id()
-        st.preview([{"action": "cut", "tracklet": sc.tracklets["p1c0"], "at": [d[10]]},
-                    {"action": "not_belong", "a": {"tracklets": [nt], "seen": [d[10]]},
-                     "b": {"tracklets": [sc.tracklets["p1c0"]], "seen": [d[0]]}},
-                    {"action": "belong", "a": {"tracklets": [nt], "seen": [d[10]]},
-                     "b": {"tracklets": [sc.tracklets["p2c0"]], "seen": [sc.dets["p2c0"][0]]}}], "boss")
-    finally:
-        st.checks.remove(spy)
-    assert i1 in seen["changed"] and len(seen["changed"]) >= 2  # person 1 and the part's new identity
-    assert st.attempt_identities() is None

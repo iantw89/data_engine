@@ -5,12 +5,13 @@ sorted by detection id); nothing here writes.
 * ``thumbs(st, identity, k)`` - the person's face on a card: clear detections nearest the person's MEAN appearance
   vector, per camera, spread over time; detections in the farthest ``1 - LOOK_THUMB_KEEP`` of their camera are never
   picked (a thumbnail must look like the person the name stands for). Without vectors: clear views spread over time
-  and cameras (``questions._spread``). Cached per identity until its membership or flags change.
+  and cameras (``questions._spread``). Kept by the identity's content key (``identity_key``: its tracklets, their
+  detections and flags, the detection table's epoch, the vector set loaded; docs/REDESIGN.md 5a).
 * ``agreement(st, identity)`` - how little each tracklet agrees with the rest of its person: the cosine distance between
   the tracklet's mean vector and the mean of the rest of the person; the tracklets far above the person's own spread
   (median + LOOK_FIRST_MAD x MAD, at least LOOK_FIRST_MIN_DIST, at most LOOK_FIRST_SHARE of them) are "Look at these
   first", and for those the 3D check of ``propose.attach`` (the person measured without the tracklet) adds whether the
-  pose agrees, when the recording's geometry is built. Cached like thumbs.
+  pose agrees, when the recording's geometry is built. Kept like thumbs.
 * ``suggest(st, tracklets, exclude)`` - where a set of tracklets may go: ``propose.attach`` (3D, measured) over the
   largest of them when the geometry is built, and appearance (the set's mean against every sizeable person's mean).
 * ``people(st, ...)`` - the person chooser's pool: identities with thumbnails, filtered by name or number, by time
@@ -28,9 +29,9 @@ Every result for a labeler is free of scores; ``admin=True`` adds ``details``.
 """
 from __future__ import annotations
 
+import hashlib
 import math
 import threading
-import weakref
 from collections import defaultdict
 
 import numpy as np
@@ -38,59 +39,61 @@ import numpy as np
 from . import config
 from .state import OUT, State
 
-_caches: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 _lock = threading.Lock()
 
 
-def _cache(st: State, name: str) -> dict:
-    with _lock:
-        per = _caches.get(st)
-        if per is None:
-            per = _caches[st] = {}
-        return per.setdefault(name, {})
-
-
-def _members_key(st: State, identity: int) -> tuple:
-    r = st.identity_summary(int(identity))
-    return tuple(sorted(st.tracklets_of(int(identity)))), r["n"], r["n_clear"]
+def identity_key(st: State, identity: int) -> tuple:
+    """The CONTENT key of an identity for the values here (docs/REDESIGN.md 5a): its tracklets, each one's detections
+    and their flags, the detection table's epoch and the vector set loaded (suspects.token) - never counts or sums.
+    Under the State's lock."""
+    from . import suspects
+    h = hashlib.blake2b(digest_size=16)
+    for t in sorted(st.tracklets_of(int(identity))):
+        d = np.asarray(st.dets_of(t), np.int64)
+        h.update(np.int64(t).tobytes())
+        h.update(d.tobytes())
+        h.update(np.asarray(st.flags[d], np.uint8).tobytes())
+    return (st.det_epoch(), suspects.token(st), h.digest())
 
 
 def _cached(st: State, name: str, identity: int, compute):
-    """compute() cached per identity until its membership or flags change."""
+    """compute() kept by the identity's content key (the registry's ``looks.<name>``); a value computed while the
+    vectors load, or while the State changed meanwhile, is not kept."""
     with st.lock:
-        key = _members_key(st, identity)
-    c = _cache(st, name)
-    held = c.get(int(identity))
-    if held is not None and held[0] == key:
-        return held[1]
+        epoch = st.epoch()
+        key = identity_key(st, identity)
+    c = st.derived.content_cache("looks." + name, config.LOOK_CACHE_KEPT)
+    held = c.get(key)
+    if held is not None:
+        return held[0]
     ready = vectors_ready(st)
     value = compute()
-    if not ready:  # computed without the appearance vectors (still loading): not kept
-        return value
-    with _lock:
-        c[int(identity)] = (key, value)
-        if len(c) > config.LOOK_CACHE_KEPT:
-            for k in list(c)[: len(c) - config.LOOK_CACHE_KEPT]:
-                c.pop(k, None)
+    if ready and st.epoch() == epoch:  # computed from the content the key names
+        c.put(key, (value,))
     return value
 
 
 # --------------------------------------------------------------------------- vectors
-_loading: "weakref.WeakSet" = weakref.WeakSet()
-
-
 def vectors_ready(st: State) -> bool:
-    """Are the appearance vectors loaded? If not, they start loading in a background thread (felix: 2.1 M rows read
-    from disk once) and the reads answer without them meanwhile - a page never waits for them."""
+    """Are the appearance vectors loaded (for the detection table and vector files as they are now)? If not, they
+    start loading in a background thread (felix: 2.1 M rows read from disk once) and the reads answer without them
+    meanwhile - a page never waits for them."""
     from . import suspects
-    with suspects._lock:
-        if st in suspects._vectors:
-            return True
+    if suspects.loaded(st):
+        return True
+    flags = st.derived.object("looks.loading", dict)  # loading in progress (thread bookkeeping, not derived state)
     with _lock:
-        if st in _loading:
+        if flags.get("loading"):
             return False
-        _loading.add(st)
-    threading.Thread(target=suspects._vecs, args=(st,), name="de2-vectors", daemon=True).start()
+        flags["loading"] = True
+
+    def load():
+        try:
+            suspects._vecs(st)
+        finally:
+            with _lock:
+                flags["loading"] = False
+    threading.Thread(target=load, name="de2-vectors", daemon=True).start()
     return False
 
 
@@ -404,20 +407,18 @@ def people(st: State, q: str | None = None, t0: int | None = None, t1: int | Non
 
 # --------------------------------------------------------------------------- gaps of a person
 def _identity_table(st: State) -> dict:
-    """Per state version: {identity: (cameras, tracklets)} of every identity (cheap to rebuild, read often)."""
-    c = _cache(st, "table")
-    v = st.version()
-    held = c.get("v")
-    gen = getattr(st, "_gen", None)
-    if held is not None and held[0] == (v, gen, len(st.identities(0))):
-        return held[1]
+    """Per epoch: {identity: (cameras, tracklets)} of every identity (cheap to rebuild, read often)."""
+    c = st.derived.epoch_cache("looks.table", 2)
+    held = c.get("table")
+    if held is not None:
+        return held
     with st.lock:
+        epoch = st.epoch()
         out = {}
         for r in st.identities(0):
             tls = st.tracklets_of(r["id"])
             out[r["id"]] = (tuple(sorted({st.tracklet_summary(t)["camera"] for t in tls})), tuple(tls))
-    with _lock:
-        c["v"] = ((v, gen, len(out)), out)
+    c.put("table", out, epoch)
     return out
 
 
@@ -790,16 +791,14 @@ def _identity_sums(st: State, identity: int) -> dict:
     return _cached(st, "identity_sums", identity, compute)
 
 
-_warming: set = set()
-
-
 def warm_person(st: State, identity: int) -> None:
     """Start computing a person's tracklet appearance sums in the background (the person's view just opened): the
     first "Not this person" then finds its look-alikes from memory (felix: 2-5 s cold for a big person, ~50 ms warm).
     Only once the vectors are loaded; one thread per person at a time."""
     if not vectors_ready(st):
         return
-    key = (id(st), int(identity))
+    key = int(identity)
+    _warming = st.derived.object("looks.warming", set)  # threads running (bookkeeping, not derived state)
     with _lock:
         if key in _warming:
             return

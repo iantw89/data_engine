@@ -228,8 +228,7 @@ def vectors(monkeypatch, st, groups: dict):
     vec /= np.linalg.norm(vec, axis=1, keepdims=True)
     held = (np.arange(st.n_det, dtype=np.int64), vec, None)
     monkeypatch.setattr(suspects, "_vecs", lambda s: held)
-    suspects._vectors[st] = held
-    looks._caches.pop(st, None)
+    suspects.install(st, held)
 
 
 def test_change_shows_its_tracklet_after_a_paint_and_after_a_cut_elsewhere(change):

@@ -54,8 +54,7 @@ def vectors(monkeypatch, st, groups: dict, without=()):
     vec /= np.linalg.norm(vec, axis=1, keepdims=True)
     held = (np.asarray(keep, np.int64), vec, None)
     monkeypatch.setattr(suspects, "_vecs", lambda s: held)
-    suspects._vectors[st] = held
-    looks._caches.pop(st, None)
+    suspects.install(st, held)
 
 
 # --------------------------------------------------------------------------- B: look-alikes
@@ -69,7 +68,6 @@ def test_lookalikes_strict_rule_caps_and_no_vectors(rec, monkeypatch):
     assert {r["tracklet"] for r in got["listed"]}.isdisjoint({3, 4, 5})   # the other look is not even listed
     # over the cap: only the most similar are pre-ticked; the rest are listed unticked, counted
     monkeypatch.setattr(config, "LOOKALIKE_PRE_MAX", 1)
-    looks._caches.pop(st, None)
     got = read(c, "edit/lookalikes?tracklet=0")
     assert len(got["pre"]) == 1 and len(got["more"]) == 1 and got["strict_total"] == 2
     assert got["caps"]["tracklets"] == 1
@@ -78,7 +76,6 @@ def test_lookalikes_strict_rule_caps_and_no_vectors(rec, monkeypatch):
     brief = looks._row_brief
     monkeypatch.setattr(looks, "_row_brief", lambda s, t: {**brief(s, t), "n": 1000} if int(t) == 1 else brief(s, t))
     monkeypatch.setattr(config, "LOOKALIKE_PRE_MAX_DETS", 500)
-    looks._caches.pop(st, None)
     got = read(c, "edit/lookalikes?tracklet=0")
     assert [r["tracklet"] for r in got["pre"]] == [2] and [r["tracklet"] for r in got["more"]] == [1]
     monkeypatch.setattr(looks, "_row_brief", brief)

@@ -48,8 +48,7 @@ def vectors(monkeypatch, st, groups: dict):
     vec /= np.linalg.norm(vec, axis=1, keepdims=True)
     held = (np.asarray(keep, np.int64), vec, None)
     monkeypatch.setattr(suspects, "_vecs", lambda s: held)
-    suspects._vectors[st] = held
-    looks._caches.pop(st, None)
+    suspects.install(st, held)
 
 
 def status(st, pid, people=None):

@@ -105,21 +105,20 @@ class DetStore:
             if DetStore._by_root.get(key) is self:
                 del DetStore._by_root[key]
 
-    def _on_outcome(self, outcome) -> None:  # bookkeeping only (may run under the State's lock)
+    def _on_outcome(self, outcome) -> None:  # the State closing (its lifecycle; nothing derived follows outcomes)
         ch = outcome.changes or {}
         if ch.get("reset") == "closed":
             threading.Thread(target=self.close, daemon=True).start()  # unsubscribing takes the State's lock
-            return
-        if "detections" in ch or outcome.status == "reset":
-            with self._lock:
-                self._check = True
-                self._frame_index = None
 
     # ------------------------------------------------------------------ the table
     def columns(self) -> tuple[dict, np.ndarray]:
         """(det columns, flags) as they are now."""
         st = self._state() if self._state is not None else None
         if st is not None:
+            e = st.det_epoch()
+            if e != getattr(self, "_seen_epoch", None):  # the detection table changed (or was loaded) since: the base
+                with self._lock:                          # table is compared again, the frame index made again
+                    self._check, self._frame_index, self._seen_epoch = True, None, e
             det = st.det
             if "store" not in det:
                 det["store"] = np.zeros(len(det["cam"]), np.int8)

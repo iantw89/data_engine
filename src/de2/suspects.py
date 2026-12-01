@@ -19,23 +19,50 @@ before vs after a time inside the tracklet is not done here (expensive; left for
 """
 from __future__ import annotations
 
-import threading
-import weakref
-
 import numpy as np
 
 from . import config
 from .state import OUT, State
 
-_vectors: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
-_lock = threading.Lock()
+
+def _key(st: State) -> tuple:
+    """What the loaded vectors depend on: the detection table (a replaced or appended detection changes which vectors
+    apply) and the vector files."""
+    from .grouping.decide import _vectors_key
+    return (st.det_epoch(), _vectors_key(st))
+
+
+def loaded(st: State) -> bool:
+    """Are the vectors loaded for the detection table and the files as they are now?"""
+    held = st.derived.peek("suspects.vectors")
+    return held is not None and held[0] == _key(st)
+
+
+def token(st: State) -> int | None:
+    """A number naming the vector set loaded now (a new one for every load or install): part of the content keys of
+    what is computed from them (looks, change ranks)."""
+    held = st.derived.peek("suspects.vectors")
+    return held[2] if held is not None and held[0] == _key(st) else None
+
+
+def _store(st: State, key, found) -> None:
+    counter = st.derived.object("suspects.loads", lambda: [0])  # how many vector sets were loaded (a counter)
+    counter[0] += 1
+    st.derived.put("suspects.vectors", (key, found, counter[0]))
+
+
+def install(st: State, found) -> None:
+    """Use these vectors ((det sorted, vectors, order) or None) for the State as it is now (tests)."""
+    _store(st, _key(st), found)
 
 
 def _vecs(st: State):
-    """(det sorted, vectors) of the preferred appearance model, or None."""
-    with _lock:
-        if st in _vectors:
-            return _vectors[st]
+    """(det sorted, vectors, order) of the preferred appearance model, or None; kept in the registry
+    (``suspects.vectors``) for the detection table's epoch and the vector files."""
+    key = _key(st)
+    held = st.derived.peek("suspects.vectors")
+    if held is not None and held[0] == key:
+        return held[1]
     found = None
     try:
         from . import appearance
@@ -49,8 +76,7 @@ def _vecs(st: State):
                 break
     except Exception:  # no vectors: the other signals still rank
         found = None
-    with _lock:
-        _vectors[st] = found
+    _store(st, key, found)
     return found
 
 

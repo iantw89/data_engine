@@ -107,7 +107,9 @@ The old key string `"<camera>/<frame>/<idx>"` maps to `det` and back through `St
 Boxes and keypoints are read from the shared store by (cam, frame, idx).
 Replacing detections with better ones (later milestone): a new observation that matches an old one in the
 same frame inherits its `det` and bumps `gen`; unmatched old ones are retired (flag), new ones get new ids.
-Design everything so that only `det` ids are durable.
+Design everything so that only `det` ids are durable. Anything derived from observations is keyed by the
+detections' content key (`detstore.content_key`: det, gen, store, idx, frame) or by `State.det_epoch()` (5a): a
+replaced, retimed or appended detection reaches every cache (geometry, appearance tables, the proposers' index).
 
 Flags (`flags.npy`, uint8 bitmask per det): 1 `not_object` (not a person: reflection, poster, equipment),
 2 `mixed` (pose takes joints from two objects), 4 `bad_pose` (right object, keypoints wrong: gives no rays),
@@ -187,26 +189,66 @@ is `conflict`) = `{kind, evidence: [ids of the statements it contradicts], detai
 * `rebuild()` - recompute identities from tracklets + active edges from scratch; `verify()` asserts the
   incremental state equals it and that the invariants hold (no active human `different` inside an identity, no
   flagged det in an identity, caches consistent). Used by tests and by the CLI.
-* Listeners: `State.subscribe(fn)`; after every operation `fn(outcome)` is called (the positions cache and the
-  web layer use it).
+* Listeners: `State.subscribe(fn)`; after every operation `fn(outcome)` is called (the web layer, lifecycle events
+  such as `closed`). NO cache follows outcomes: derived state is validated against the epoch (5a).
 
 Scale to design for: 2.1 M detections, 26 k tracklets, 14 k identities (most tiny), 3 k evidence rows.
 Target: any single operation under 100 ms on felix, `State.open` under 5 s.
+
+### 5a. Derived state: one registry, one epoch (2026-11-30; replaces every earlier per-cache rule)
+
+Why: an audit found every cache with its own rules - keyed by ids that edit attempts make again for other things,
+invalidated only by the identities each operation chose to list in its outcome (a bad_pose verdict listed none),
+readers on other threads reading the flags of an attempt in progress, an appearance cache keyed by a sum of flags, a
+proposers' index whose first build differed from its updates. The owner: one discipline, enforced by tests, the old
+mechanisms deleted. As built (`de2/derived.py`, `state.py`):
+
+* **The epoch.** `State.epoch()`: an in-memory counter moved in ONE place, `State._bump`, wherever committed memory
+  changes - after the COMMIT of every operation (answers, undos, old-path statements, machine commits, detection
+  changes; a bad_pose verdict like any other), on every (re)load of memory (open, the reload after a failed operation
+  in `_run`, after a failed rollback in `_abort`, after a failure that follows COMMIT in an answer's array publish),
+  `rebuild()` and `notify_reset`. Never an evidence id: `version()` (the largest evidence id) is what a page saw, never a
+  cache key - read inside an attempt it is the id the next commit takes again. A rolled-back attempt (a preview, a
+  refused commit, an undo preview) moves nothing: its journal puts memory back exactly. `det_epoch()`: the epoch of the
+  last detection-table change (or load).
+* **What changed.** With each epoch `_bump` records the identities (old and new ids) the commit changed, read from the
+  operation's JOURNAL of memory changes - members, identity rows (labels), tracklets (parts, statistics, identity),
+  detection flags and tracklet membership, edges at tracklets - never from an outcome's lists; every operation, old
+  path included, runs with a journal. A reload, a rebuild, a detection change or a reset records "everything".
+  `changed_since(epoch)` -> the union since, or None (everything, or older than `config.STATE_CHANGE_LOG` epochs).
+* **Readers.** Under the State's lock a reader sees the State as it is (inside an attempt, that thread's own memory: the
+  checks). Without it, `State.flags`, `tracklet_of`, `det`, `n_det`, `tracklet_of_det`, `key_of_det` return the
+  COMMITTED arrays, copied at `_bump` when an operation rewrote them; every other read (`dets_of`, summaries, edges,
+  SQL) takes the lock. So no reader on another thread ever observes an attempt; there is no other unlocked path.
+* **One registry.** Everything derived lives in `state.derived` (closed with the State), bounded: content caches
+  (keyed by what the value is computed from, hashed - valid forever, inside attempts too), identity caches (stamped
+  with the epoch the computation began at and the identities the value depends on; valid while none of them is in
+  `changed_since(stamp)`, or by an exact rule a cache states), epoch caches (valid at one epoch), and the per-State
+  objects (geometry, proposers' index, questions' engine, follow-ups, appearance tables). Epoch- and identity-stamped
+  caches describe committed states only: inside an attempt they are neither read nor written (`Registry.strict` makes
+  that raise in tests). Advisory values only propose: every machine merge (attach, follow-up attach, grouping, recover,
+  reconcile) goes through `add_machine_edges` with the State's checks computed fresh under the lock.
+* **Enforced** (`tests_de2/test_cache_discipline.py`, `test_cache_regressions.py`, `test_cache_fuzz_real.py` on
+  demand): every cached read equals a fresh computation from a reload after random edit sequences with background
+  threads and forced interleavings; any content change moves the epoch and is named by `changed_since` (failure paths
+  included); no container of derived state outside the registry (an AST scan with a justified allow-list of
+  content-keyed / immutable-input ones); checks inside attempts never touch stamped caches; the audit's reproductions.
 
 ## 6. Geometry  (`de2/geometry3d.py`)
 
 Reuses `data_engine.geometry` and `data_engine.solve.tracks3d` (gated N-view triangulation; nothing
 interpolated) with the calibration and sync table named in `source.json`.
-`positions(identity, t0=None, t1=None)` -> per sync instant the root position and the joints, cached per
-identity and invalidated by the `ranges` of each outcome. `seen_apart(tracklets_a, tracklets_b)` -> the two
-groups are measured at >= `config.APART_MIN_INSTANTS` common instants more than `config.APART_M` apart (0.5 m),
-or a camera shows both at the same instants with different poses (not a double detection). Registers itself in
-`State.checks`.
-Caches hold the COMMITTED state only (2026-11-30, after a false warning showing a third person's image): a check runs
-inside an edit attempt (a preview's dry run, a refused commit), which is rolled back without any outcome and whose new
-tracklet / identity ids later attempts make again for other things. Inside an attempt (`State.attempt_identities()`
-is not None) the look-up tables are not used or refreshed (the State is read), and no cached value is used or kept
-for an identity the attempt has changed.
+`positions(identity, t0=None, t1=None)` -> per sync instant the root position and the joints.
+`seen_apart(tracklets_a, tracklets_b)` -> the two groups are measured at >= `config.APART_MIN_INSTANTS` common instants
+more than `config.APART_M` apart (0.5 m), or a camera shows both at the same instants with different poses (not a double
+detection). Registers itself in `State.checks`.
+Everything here is keyed by CONTENT (5a; 2026-11-30, replacing per-identity positions, summaries, torso rows and
+look-up tables that an edit attempt could alias): the memo by each instant's member detections (content key, bad_pose
+encoded; on disk), the torso-only memo of the checks (memory, bounded), and the positions of a GROUP of tracklets by a
+hash of its usable detections, their bad_pose bits and `det_epoch()` (registry `geometry.positions`, bounded by rows).
+A group is read in one locked read, so its key and its value come from one state. The checks compute from the State
+as it is, inside an attempt or not, from the memos alone (`seen_apart` / `inconsistent` over the groups' common
+span). The ray cache (per detection id) is dropped when `det_epoch()` moves.
 
 ## 7. Proposers  (`de2/propose.py`)
 
@@ -217,6 +259,19 @@ could be the same object at another time: not overlapping while seen apart, no h
 a probability. `auto_attach(tracklets)` commits an attach through `add_machine_edges` (rule `attach`) only when
 the best candidate is unique and above `config.ATTACH_*`; used after a cut on the `detached` tracklets.
 No other machine joins in this milestone.
+Kept (5a): the proposers' index (registry `propose.index`: per identity span, clear count, first / last measured
+position, appearance rows and pooled mean) - every row ONE function of the identity's content (`_Index._read`; the
+pooled sum is every usable vector of the identity in row order, in float64), brought up to date from
+`changed_since(index epoch)` (everything after a reload / detection change), so an updated index equals one built from
+scratch (2026-11-30: the first build had counted a tracklet again for each member without vectors before it).
+`links_cached` (registry `propose.links`): a list stamped at epoch e is used while the identity, every identity the
+ranking examined, and no identity changed since whose new pair would now rank before the last listed one (or at all
+when the list is short) - a pair's features depend on its two rows only, so the rule misses nothing; it replaces "dirty
+only if a listed candidate was touched", which could not see someone else becoming a better candidate. `attach_cached`
+(registry `propose.attach`): valid while none of the identities it measured (and the tracklet's own) changed and no
+changed identity is alive during the tracklet's span. The questions' engine keeps what these gave per epoch and uses
+an older entry only when they confirm it is still exact (else it is stale: pages say `pending`, the background refill
+asks again).
 
 ## 8. Questions  (`de2/questions.py`)
 

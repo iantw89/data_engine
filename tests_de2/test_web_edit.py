@@ -431,7 +431,7 @@ def test_getting_ready_does_not_block(prompts, monkeypatch):
     data, st, truth = prompts
     import threading
     gate = threading.Event()
-    Engine._by_state.pop(st, None)
+    st.derived.drop("questions.engine")
     monkeypatch.setattr(questions, "_warm_geometry", lambda s: gate.wait(10))
     monkeypatch.setattr(Engine, "background", True)
     try:

@@ -80,20 +80,8 @@ def tracks3d(state, g, want_joints: bool = True) -> rules.Tracks3D:
 
     def torso(i):
         # the root is made of the torso joints, each triangulated on its own: torso-only rows are exactly the full
-        # ones' roots (geometry3d._assemble keeps them per identity in _tpos, dropped on any change)
-        with g._lock:
-            if i in g._pos and i not in g._dirty:
-                full = True
-            else:
-                full, tp, version = False, g._tpos.get(i), g.version
-        if full:
-            return g.positions(i)
-        if tp is None:
-            tp = g._compute_torso(state.tracklets_of(i), None, None)
-            with g._lock:
-                if g.version == version:
-                    g._tpos[i] = tp
-        return tp
+        # ones' roots (Geometry.group_positions(torso=True), kept by content)
+        return g.group_positions(state.tracklets_of(i), torso=True)
 
     fn = (lambda r: g.positions(r["id"])) if want_joints else (lambda r: torso(r["id"]))
     with ThreadPoolExecutor(max_workers=config.GROUP_THREADS) as pool:  # triangulation releases the GIL in parts

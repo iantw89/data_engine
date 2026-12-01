@@ -1,7 +1,7 @@
 """Prompts to a person (docs/REDESIGN.md 12.4), generated on demand from the state; every answer is an ordinary edit
 (``de2.edits``, ``POST edit/commit`` with ``prompt`` = the prompt's id). Nothing is rebuilt in bulk.
 
-``Engine.of(state)`` holds, per State, the proposers' caches (attach candidates of lone tracklets, ``propose.links`` of
+``Engine.of(state)`` keeps, in the State's registry (docs/REDESIGN.md 5a), what the proposers gave (attach candidates of lone tracklets, ``propose.links`` of
 the people), the ``asked`` memory and the sticky reference of each user; ``Engine.start()`` warms them in a background
 thread (``status``: stage, done / total; ``ready`` once prompts can be made without waiting). The warm-up never holds
 the State's lock for long: page reads never wait for it.
@@ -28,7 +28,6 @@ from __future__ import annotations
 import logging
 import threading
 import time
-import weakref
 from datetime import datetime, timezone
 
 import numpy as np
@@ -39,6 +38,7 @@ from .state import OUT, State
 log = logging.getLogger(__name__)
 
 SHAPES = ("same", "object")  # the question ids a compare / person prompt is made from
+_MISSING = object()
 
 
 class Stale(Exception):
@@ -70,25 +70,46 @@ def _geometry(st: State):
 
 def _links(st: State, identity: int) -> list[dict]:
     # The proposers are called WITHOUT the state's lock: they take it themselves for their short consistent reads
-    # (propose._Index.refresh, propose.links' ranking) and triangulate outside it (the Geometry never holds its own
-    # lock while calling into the State), so a background refill never holds up an answer for seconds.
+    # (propose._Index.refresh, the ranking) and triangulate outside it (the Geometry never holds its own lock while
+    # calling into the State), so a background refill never holds up an answer for seconds. propose.links_cached keeps
+    # each list while it is exactly what a ranking now would give.
     if _geometry(st) is None:
         return []
     from . import propose
-    return propose.links(st, identity, limit=2 * config.QUESTION_MAX_CANDIDATES)
+    return propose.links_cached(st, identity, limit=LINKS_LIMIT)
 
 
 def _attach(st: State, tracklet: int) -> list[dict]:
     if _geometry(st) is None:
         return []
     from . import propose
-    return propose.attach(st, tracklet)
+    return propose.attach_cached(st, tracklet)
+
+
+LINKS_LIMIT = 2 * config.QUESTION_MAX_CANDIDATES
+_LINKS_SEAM, _ATTACH_SEAM = _links, _attach
+
+
+def _links_known(st: State, identity: int):
+    """(links as kept, still exact now?) without ranking anything (the seam replaced by a test: (None, False))."""
+    if _links is not _LINKS_SEAM or st.derived.peek("geometry") is None:
+        return None, False
+    from . import propose
+    return propose.links_cached(st, identity, limit=LINKS_LIMIT, stale_ok=True)
+
+
+def _attach_known(st: State, tracklet: int):
+    """(attach candidates as kept, still exact now?) without measuring anything."""
+    if _attach is not _ATTACH_SEAM or st.derived.peek("geometry") is None:
+        return None, False
+    from . import propose
+    return propose.attach_cached(st, tracklet, stale_ok=True)
 
 
 def _warm_geometry(st: State) -> None:
     """Every identity's 3D positions, then the proposers' index (propose.warm, quick once the positions are cached).
-    Neither holds the State's lock: Geometry.positions reads the State first and caches a result only when no
-    operation came in meanwhile, and the proposers' index warms without locks and applies its update under the lock
+    Neither holds the State's lock for long: Geometry.positions reads a group in one short locked read and keeps the
+    result by its content, and the proposers' index warms without locks and applies its update under the lock
     briefly. (Holding the State's lock here kept every page read waiting for minutes on felix: the whole index build,
     2.1 M appearance vectors read from disk, ran under it.)"""
     g = _geometry(st)
@@ -160,39 +181,37 @@ _STALE = threading.local()  # .ok: this thread takes the cached rankings as they
 
 
 class Engine:
-    """Caches and warm-up of one State's questions. ``Engine.of(state)``."""
+    """Warm-up and refill of one State's questions, its ``asked`` memory and sticky references. ``Engine.of(state)``.
 
-    _by_state: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
-    _lock_of = threading.Lock()
+    The proposers' results are kept in the State's registry (de2.derived, docs/REDESIGN.md 5a): what the seams gave,
+    stamped with the epoch it was asked at (``questions.links`` per identity, ``questions.attach`` per lone tracklet).
+    An entry of an earlier epoch is used again only when the proposers' own exact caches say it is still what they would
+    give now (``_links_known`` / ``_attach_known``); otherwise it is stale: a page that must answer at once uses it and
+    says ``pending`` while the refill asks again."""
+
     background = True  # refill after an answer in a background thread (tests: inline)
 
     def __init__(self, st: State):
         self.st = st
         self._lock = threading.RLock()
-        self._attach: dict[int, list] = {}   # lone tracklet -> attach candidates (computed for it while lone)
-        self._links: dict[int, list] = {}    # identity -> links()
-        self._sticky: dict[str, int] = {}    # user -> a detection of the reference they are building
-        self._asked: list[dict] = []
+        self._sticky: dict[str, int] = {}    # user -> a detection of the reference they are building (user state)
+        self._asked: list[dict] = []         # the asked table as this process wrote and read it (rows are appended)
         self._thread: threading.Thread | None = None
         self._refill_thread: threading.Thread | None = None
         self.status = {"stage": "waiting", "ready": False, "done": 0, "total": 0, "seconds": None}
         self.timings: dict = {}
-        self._version = 0                    # bumped on every operation (memos below)
-        self._memo: dict = {}
-        self._dirty_links: set = set()
-        self._dirty_attach: set = set()
-        self._attach_gen = 0                 # bumped whenever an attach entry is (re)computed (_attach_best)
-        self._same_memo: dict = {}           # (reference, candidates) -> same question: kept until one is touched
+        self._settled = -1                   # the epoch at which every lone tracklet's attach was known and exact
+        self._links_c = st.derived.identity_cache("questions.links", config.LINKS_CACHE_KEPT)
+        self._attach_c = st.derived.identity_cache("questions.attach", config.ATTACH_CACHE_KEPT)
+        self._memo = st.derived.epoch_cache("questions.memo", 64)
         self._load_asked()
-        self._unsubscribe = st.subscribe(self._on_outcome)
 
     @classmethod
     def of(cls, st: State) -> "Engine":
-        with cls._lock_of:
-            e = cls._by_state.get(st)
-            if e is None:
-                e = cls._by_state[st] = cls(st)
-            return e
+        return st.derived.object("questions.engine", lambda: cls(st))
+
+    def close(self) -> None:
+        pass
 
     # ------------------------------------------------------------------ warm-up
     @property
@@ -222,57 +241,55 @@ class Engine:
             self.timings["geometry_s"] = round(time.perf_counter() - t0, 2)
             lone = self._lone()
             self.status.update(stage="attach", done=0, total=len(lone))
+            e0 = self.st.epoch()
             for k, (tl, _i, _n) in enumerate(lone):
-                self._attach_of(tl)
+                self._attach_of(tl, stale_ok=False)
                 self.status["done"] = k + 1
+            with self._lock:
+                if self.st.epoch() == e0:
+                    self._settled = e0
             self.timings["attach_s"] = round(time.perf_counter() - t0 - self.timings["geometry_s"], 2)
             self.status.update(ready=True, stage="links", seconds=round(time.perf_counter() - t0, 2))
             refs = self.st.identities(config.QUESTION_MIN_CLEAR)
             self.status.update(done=0, total=len(refs))
             for k, r in enumerate(refs):
-                self._links_of(r["id"])
+                self._links_of(r["id"], stale_ok=False)
                 self.status["done"] = k + 1
             self.status.update(stage="done", seconds=round(time.perf_counter() - t0, 2))
         except Exception:  # never leave the page waiting forever: questions are generated without the caches
             log.exception("warm-up of %s failed", self.st.ws.dataset)
             self.status.update(ready=True, stage="failed")
+        if not self._fresh():
+            self._refill()
 
     def _refilling(self) -> bool:
         t = self._refill_thread
         return t is not None and t.is_alive()
 
+    def _fresh(self) -> bool:
+        """Is everything the questions use known at the State's epoch (no refill needed)?"""
+        return self._settled == self.st.epoch()
+
     def _refill(self) -> None:
-        """After an answer: recompute, in the background, what the operations made stale. Until it is done the
-        questions use the stale entries (checked against the state when used) and skip what is not known yet, so the
-        reply to an answer never waits for the proposers' indexes."""
+        """After an answer: ask the proposers again, in the background, for whatever is not exact any more (each
+        entry is checked by the proposers' own rules: most come back unchanged at once). Until it is done the
+        questions use the stale entries and say so, so the reply to an answer never waits for the proposers."""
         def run():
             try:
-                while True:
-                    with self._lock:
-                        links = sorted(self._dirty_links)
-                        attach = sorted(self._dirty_attach)
-                    known = {r["id"] for r in self.st.identities(config.QUESTION_MIN_CLEAR)}
-                    todo = [i for i in links if i in known]
-                    lone = [tl for tl, _i, _n in self._lone()]
-                    todo_attach = [tl for tl in lone if tl in attach or tl not in self._attach]
-                    if not todo and not todo_attach and not [i for i in known if i not in self._links]:
-                        with self._lock:
-                            self._dirty_links -= set(links)
-                            self._dirty_attach -= set(attach)
-                        return
+                for _ in range(100):
+                    e0 = self.st.epoch()
                     from .edits import pause_for_answers  # an answer being applied goes first
-                    for i in todo:
-                        pause_for_answers()
-                        self._links_of(i, stale_ok=False)
-                    for tl in todo_attach:
+                    for tl, _i, _n in self._lone():
                         pause_for_answers()
                         self._attach_of(tl, stale_ok=False)
                     with self._lock:
-                        self._dirty_links -= set(links) - set(todo)
-                        self._dirty_attach -= set(attach) - set(todo_attach)
+                        if self.st.epoch() == e0:
+                            self._settled = e0
                     for r in self.st.identities(config.QUESTION_MIN_CLEAR):
-                        if r["id"] not in self._links:
-                            self._links_of(r["id"], stale_ok=False)
+                        pause_for_answers()
+                        self._links_of(r["id"], stale_ok=False)
+                    if self.st.epoch() == e0:
+                        return
             except Exception:
                 log.exception("refill failed")
         if not self.background:
@@ -284,53 +301,15 @@ class Engine:
             self._refill_thread = threading.Thread(target=run, name="de2-refill", daemon=True)
             self._refill_thread.start()
 
-    def _on_outcome(self, outcome) -> None:
-        """Mark what an operation made stale (entries are kept until recomputed)."""
-        ch = outcome.changes or {}
-        touched = set(ch.get("identities", ())) | {int(i) for i, _, _ in ch.get("ranges", ())}
-        spans = [(int(a), int(b)) for _, a, b in ch.get("ranges", ())]
-        cut = {int(x) for pair in ch.get("cut", ()) for x in pair}
-        with self.st.lock, self._lock:  # the state's lock first (see the lock order above)
-            self._version += 1
-            self._memo = {}
-            if ch.get("reset") or ch.get("detections"):
-                self._same_memo.clear()
-            gone = touched | {int(x) for pair in ch.get("merged", ()) + ch.get("split", ()) for x in pair}
-            for key in [k for k, held in self._same_memo.items() if held[0] & gone]:
-                del self._same_memo[key]
-            pools = self.__dict__.get("_change_pool")
-            if pools is not None:
-                if ch.get("reset") or ch.get("detections"):
-                    pools.clear()
-                for i in gone:
-                    pools.pop(int(i), None)
-            if not touched and not cut:
-                return
-            for i in list(self._links):
-                if i in touched or any(c["identity"] in touched for c in self._links[i]):
-                    self._dirty_links.add(i)
-            for tl in list(self._attach):
-                if tl in cut:
-                    self._dirty_attach.add(tl)
-                    continue
-                try:
-                    s = self.st.tracklet_summary(tl)
-                except KeyError:
-                    del self._attach[tl]
-                    continue
-                if any(s["t0"] <= b and s["t1"] >= a for a, b in spans) or                         any(c["identity"] in touched for c in self._attach[tl]):
-                    self._dirty_attach.add(tl)
-
-    # ------------------------------------------------------------------ proposer caches
+    # ------------------------------------------------------------------ proposer results
     def _memoised(self, name, fn):
-        with self._lock:
-            version = self._version
-            if name in self._memo:
-                return self._memo[name]
+        """fn() kept for the epoch it was computed at."""
+        e = self.st.epoch()
+        held = self._memo.get(name, _MISSING)
+        if held is not _MISSING:
+            return held
         value = fn()
-        with self._lock:
-            if self._version == version:
-                self._memo[name] = value
+        self._memo.put(name, value, e)
         return value
 
     def _lone(self) -> list[tuple]:
@@ -345,51 +324,75 @@ class Engine:
         out.sort(key=lambda x: (-x[2], x[0]))
         return out
 
+    def _kept(self, cache, key, known):
+        """(value, exact now?) of a kept proposer result: exact at the epoch it was asked at, or confirmed by the
+        proposers' own rules (known(key) -> (value, exact))."""
+        now = self.st.epoch()
+        e = cache.entry(key, lambda en, ch: False)
+        if e is not None:
+            return e.value, True
+        old = cache.stale_value(key, _MISSING)
+        if old is _MISSING:
+            return None, False
+        v, exact = known(key)
+        if exact and v == old:
+            cache.put(key, old, now)
+            return old, True
+        return old, False
+
     def _attach_of(self, tl: int, stale_ok: bool | None = None) -> list | None:
         """Attach candidates of a lone tracklet; None when not known yet (only while a refill runs, or for a
         prompt: it never waits for one)."""
         stale_ok = (self._refilling() or getattr(_STALE, "ok", False)) if stale_ok is None else stale_ok
-        with self._lock:
-            v = self._attach.get(tl)
-            dirty = tl in self._dirty_attach
-        if v is not None and (stale_ok or not dirty):
+        v, exact = self._kept(self._attach_c, tl, lambda t: self._attach_filtered(t, known=True))
+        if exact or (stale_ok and v is not None):
             return v
         if stale_ok:
             return None
-        try:
-            own = self.st.identity_of(tl)
-            v = [c for c in _attach(self.st, tl) if c["identity"] != own and c.get("n_match", 0) > 0
-                 and c["score"] >= config.QUESTION_MIN_P]
-        except Exception:
-            log.exception("attach failed for tracklet %s", tl)
-            v = []
-        with self._lock:
-            self._attach[tl] = v
-            self._dirty_attach.discard(tl)
-            # _attach_best is built from these entries: one built while this one was unknown or stale (a prompt during
-            # a refill) is not used once it is known
-            self._attach_gen += 1
+        e = self.st.epoch()
+        v = self._attach_filtered(tl)
+        self._attach_c.put(tl, v, e)
         return v
 
+    def _attach_filtered(self, tl: int, known: bool = False):
+        """The attach candidates a question uses (not its own identity, matching at some instant, score >=
+        QUESTION_MIN_P); known: (value, exact) as the proposers keep them, without measuring."""
+        try:
+            own = self.st.identity_of(tl)
+        except KeyError:
+            return (None, False) if known else []
+        if known:
+            got, exact = _attach_known(self.st, tl)
+            if got is None:
+                return None, False
+        else:
+            try:
+                got = _attach(self.st, tl)
+            except Exception:
+                log.exception("attach failed for tracklet %s", tl)
+                got = []
+        v = [c for c in got if c["identity"] != own and c.get("n_match", 0) > 0 and c["score"] >= config.QUESTION_MIN_P]
+        return (v, exact) if known else v
+
     def _links_of(self, identity: int, stale_ok: bool | None = None) -> list:
-        """propose.links of an identity ([] when not known yet, only while a refill runs, or for a prompt)."""
+        """The links of an identity ([] when not known yet, only while a refill runs, or for a prompt)."""
         stale_ok = (self._refilling() or getattr(_STALE, "ok", False)) if stale_ok is None else stale_ok
-        with self._lock:
-            v = self._links.get(identity)
-            dirty = identity in self._dirty_links
-        if v is not None and (stale_ok or not dirty):
+        v, exact = self._kept(self._links_c, identity, lambda i: _links_known(self.st, i))
+        if exact or (stale_ok and v is not None):
             return v
         if stale_ok:
             return []
+        e = self.st.epoch()
         try:
             v = _links(self.st, identity)
         except Exception:
             log.exception("links failed for identity %s", identity)
             v = []
-        with self._lock:
-            self._links[identity] = v
-            self._dirty_links.discard(identity)
+        self._links_c.put(identity, v, e)
         return v
+
+    def _links_exact(self, identity: int) -> bool:
+        return self._kept(self._links_c, identity, lambda i: _links_known(self.st, i))[1]
 
     # ------------------------------------------------------------------ asked
     def _load_asked(self) -> None:
@@ -481,33 +484,29 @@ class Engine:
         """``candidates`` as far as the caches know them now, for a page that must answer at once: ``(candidates,
         settled)``. Nothing recording-wide is computed here: the warm-up (the attach of every lone tracklet and the
         proposers' index, minutes on a large recording) is started in the background, and what an edit made stale is
-        recomputed by the refill. Only the reference's own links are computed when missing or stale once the warm-up
+        asked again by the refill. Only the reference's own links are computed when missing or stale once the warm-up
         is over (one identity, outside the State's lock). ``settled``: the list is exactly what ``candidates`` returns
-        (the warm-up is over, nothing the list depends on is stale or unknown); otherwise the stale entries were used
-        and a later call will know more."""
+        (the warm-up is over, every entry it depends on is exact at the State's epoch); otherwise the stale entries were
+        used and a later call will know more."""
         self.start()
         with self._lock:
-            dirty = bool(self._dirty_links or self._dirty_attach)
             warm = self.status["stage"] in ("done", "failed")
-        if dirty:
+        if warm and not self._fresh():  # after an answer: asked again in the background (never during the warm-up)
             self._refill()
         if warm:
-            self._links_of(ref, stale_ok=False)  # cached unless missing or stale: the reference's own, at once
+            self._links_of(ref, stale_ok=False)  # kept unless missing or stale: the reference's own, at once
         prior = getattr(_STALE, "ok", False)
         _STALE.ok = True
         try:
             out = self.candidates(ref, user)
         finally:
             _STALE.ok = prior
-        with self._lock:
-            settled = warm and ref in self._links and ref not in self._dirty_links and not self._dirty_attach
-            known = set(self._attach)
-        settled = settled and all(tl in known for tl, _i, _n in self._lone())
+        settled = warm and self._fresh() and self._links_exact(ref)
         return out, settled
 
     def _attach_best(self) -> dict:
         """identity -> [(tracklet, its identity, n_clear, best attach candidate)] of lone tracklets whose best attach
-        candidate it is."""
+        candidate it is (kept for the epoch; built again while entries are stale)."""
         def build():
             out: dict = {}
             for tl, i, n in self._lone():
@@ -515,13 +514,9 @@ class Engine:
                 if cands and _exists(self.st, cands[0]["identity"]):
                     out.setdefault(cands[0]["identity"], []).append((tl, i, n, cands[0]))
             return out
-        with self._lock:
-            gen = self._attach_gen
-        held = self._memoised(("attach_best", gen), build)
-        with self._lock:
-            if self._attach_gen != gen:  # entries computed meanwhile: built again on the next call, not kept
-                self._memo.pop(("attach_best", gen), None)
-        return held
+        if not self._fresh():
+            return build()
+        return self._memoised("attach_best", build)
 
     # ------------------------------------------------------------------ question builders
     def _identity_dets(self, identity: int) -> np.ndarray:
@@ -618,20 +613,17 @@ class Engine:
         return found, sticky
 
     def _same_cached(self, ref: int, cands: list[dict]) -> dict:
-        """_same, kept while neither the reference nor a candidate is touched by an operation (prompt/next does not
-        pick the crops of people untouched since the last call again: the slow part of a call)."""
+        """_same, kept while neither the reference nor a candidate changed (prompt/next does not pick the crops of
+        people unchanged since the last call again: the slow part of a call). The registry's ``questions.same``: valid
+        while none of them is in State.changed_since."""
         key = (ref, tuple((c["kind"], c["identity"], c.get("tracklet"), round(float(c["p"]), 4)) for c in cands))
-        with self._lock:
-            held = self._same_memo.get(key)
-            version = self._version
+        cache = self.st.derived.identity_cache("questions.same", 4096)
+        held = cache.get(key)
         if held is not None:
-            return held[1]
+            return held
+        e = self.st.epoch()
         q = self._same(ref, cands)
-        with self._lock:
-            if self._version == version:
-                if len(self._same_memo) > 4096:
-                    self._same_memo.clear()
-                self._same_memo[key] = ({ref} | {c["identity"] for c in cands}, q)
+        cache.put(key, q, e, deps={ref} | {c["identity"] for c in cands})
         return q
 
 
@@ -681,12 +673,10 @@ class Engine:
         big = [r for r in ids if r["n_clear"] >= config.PEOPLE_MIN_CLEAR]
         det = st.det
         clear_total = int((det["clear"] & (st.tracklet_of >= 0) & ((st.flags & OUT) == 0)).sum())
-        with self._lock:
-            cached = dict(self._links)
         excluded = set()
         open_refs, checked, settled = 0, 0, 0
         for r in big:
-            if r["id"] not in cached:
+            if self._links_c.stale_value(r["id"]) is None:
                 continue
             checked += 1
             if self.candidates(r["id"], None, excluded):
@@ -694,9 +684,9 @@ class Engine:
             else:
                 settled += r["n_clear"]
         lone = self._lone()
-        with self._lock:
-            known = [tl for tl, _, _ in lone if tl in self._attach]
-            objects = sum(1 for tl in known if not self._attach[tl])
+        held = {tl: self._attach_c.stale_value(tl) for tl, _, _ in lone}
+        known = [tl for tl, v in held.items() if v is not None]
+        objects = sum(1 for tl in known if not held[tl])
         aside = self._set_aside_keys(None)
         objects -= sum(1 for k in aside if k.startswith("object:"))
         return {"people": len(big), "min_clear": config.PEOPLE_MIN_CLEAR, "clear_total": clear_total,
@@ -818,7 +808,7 @@ def _change_prompt(eng: Engine, tl: int, at: int, rank: dict, source: dict | Non
 # tracklets may be someone else"); the answers are the tracklet tool's ("Not this person") or "They are all <name>"
 # (tracklet ``all_this``: a statement). Only on IMPORTED recordings (the old links); on natively grouped recordings the
 # grouping's join decision raises its own "same person?" suspicions. The scores are computed in a background thread
-# (looks caches them per person until it changes); prompt/next uses what is ready and never waits. A compare prompt
+# (looks keeps them by the person's content); prompt/next uses what is ready and never waits. A compare prompt
 # that would use a person with an open purity hint is held until the hint is answered, said not sure or skipped.
 # id ``purity:<det>,...``: the first detection of each suspect tracklet (the person is the one they are in now).
 def _imported(st: State) -> bool:
@@ -845,22 +835,26 @@ def _purity_prompt(eng: Engine, identity: int, suspects: list, similar) -> dict:
 
 
 def _purity_scan(eng: Engine) -> None:
-    """Background: the purity score of every sizeable person (looks.purity caches each until the person changes)."""
+    """Background: the purity score of every sizeable person not known at the State's epoch (looks.purity keeps each by
+    the person's content; the registry's ``questions.purity`` by identity, valid while it is not in changed_since)."""
     from . import looks
     st = eng.st
+    cache = st.derived.identity_cache("questions.purity", config.IDENTITY_CACHE_KEPT)
     try:
         with st.lock:
             ids = [r["id"] for r in st.identities(config.PURITY_MIN_CLEAR)]
         for i in ids:
+            if cache.entry(i) is not None:
+                continue
+            e = st.epoch()
             try:
                 got = looks.purity(st, i, admin=True)
             except KeyError:
                 continue
-            with eng._lock:
-                eng.__dict__.setdefault("_purity", {})[i] = got
+            cache.put(i, got, e)
     finally:
         with eng._lock:
-            eng.__dict__["_purity_running"] = False
+            eng._purity_running = False
 
 
 def _purity_options(eng: Engine, user, aside: set) -> list[dict]:
@@ -868,24 +862,26 @@ def _purity_options(eng: Engine, user, aside: set) -> list[dict]:
     st = eng.st
     if not _imported(st) or not looks.vectors_ready(st):
         return []
+    cache = st.derived.identity_cache("questions.purity", config.IDENTITY_CACHE_KEPT)
+    with st.lock:
+        ids = [r["id"] for r in st.identities(config.PURITY_MIN_CLEAR)]
+    known = {i: cache.stale_value(i) for i in ids}
+    stale = any(cache.entry(i) is None for i in ids)
     with eng._lock:
-        running = eng.__dict__.get("_purity_running")
-        known = dict(eng.__dict__.get("_purity", {}))
-        stamp = eng.__dict__.get("_purity_version")
-    version = st.version()
-    if not running and (stamp != version or not known):
-        with eng._lock:
-            eng.__dict__["_purity_running"] = True
-            eng.__dict__["_purity_version"] = version
+        start = stale and not getattr(eng, "_purity_running", False)
+        if start:
+            eng._purity_running = True
+    if start:
         if Engine.background:
             threading.Thread(target=_purity_scan, args=(eng,), name="de2-purity", daemon=True).start()
         else:
             _purity_scan(eng)
-            with eng._lock:
-                known = dict(eng.__dict__.get("_purity", {}))
+            known = {i: cache.stale_value(i) for i in ids}
     out = []
     with st.lock:
         for i, got in known.items():
+            if got is None:
+                continue
             sus = _unvouched(st, i, [t for t in got.get("suspects") or [] if st.has_tracklet(t)])
             if not sus or not _exists(st, i):
                 continue  # settled: every suspect left the person or a person said it is this person
@@ -902,28 +898,39 @@ def _change_options(eng: Engine, user, aside: set, scan: bool = True) -> list[di
     prompts: the change prompts found so far, without the ranking work of a Work call)."""
     from . import edits, suspects
     st = eng.st
-    cache = eng.__dict__.setdefault("_change_rank", {})
+    ranks = st.derived.content_cache("questions.change_rank", config.TRACKLET_CACHE_KEPT)
+    made = st.derived.content_cache("questions.change_prompt", config.TRACKLET_CACHE_KEPT)
+    raised = st.derived.content_cache("questions.change_raised", config.TRACKLET_CACHE_KEPT)
+    pools = st.derived.identity_cache("questions.change_pool", config.IDENTITY_CACHE_KEPT)
     out, seen = [], set()
     with st.lock:
         one = edits._one_object_tracklets(st)
-        pools = eng.__dict__.setdefault("_change_pool", {})  # identity -> its long tracklets (dropped when touched)
+        e = st.epoch()
         pool = []
         for r in st.identities(config.QUESTION_MIN_CLEAR)[:config.PROMPT_CHANGE_IDENTITIES]:
-            mine = pools.get(r["id"])
+            mine = pools.get(r["id"])  # the identity's long tracklets, kept while it is unchanged
             if mine is None:
                 mine = []
                 for tl in st.tracklets_of(r["id"]):
                     s = st.tracklet_summary(tl)
                     if s["n"] >= config.PROMPT_CHANGE_MIN_DETS:
-                        d = st.dets_of(tl)
-                        mine.append((s["n_clear"], tl, (tl, int(d[0]), int(d[-1]), len(d))))
-                pools[r["id"]] = mine
+                        mine.append((s["n_clear"], tl))
+                pools.put(r["id"], mine, e)
             pool += [x for x in mine if x[1] not in one and x[1] not in seen]
         pool.sort(key=lambda x: (-x[0], x[1]))
         budget = config.PROMPT_CHANGE_SCAN if scan else 0
-        made = eng.__dict__.setdefault("_change_made", {})  # (tracklet key, at) -> the prompt
-        for _n, tl, key in pool:
-            rank = cache.get(key)
+        token = suspects.token(st)  # the vector set (read once: it stats files)
+        ckeys = st.derived.identity_cache("questions.change_key", config.TRACKLET_CACHE_KEPT)
+        for _n, tl in pool:
+            # by content: its detections, their flags, the vectors (switch_rank's inputs); the key itself kept per
+            # tracklet while its identity is not in changed_since (the journal names a tracklet's flag changes)
+            held = ckeys.get(tl)
+            if held is not None and held[0] == token:
+                ck = held[1]
+            else:
+                ck = change_key(st, tl, token)
+                ckeys.put(tl, (token, ck), e, deps={st.identity_of(tl)})
+            rank = ranks.get(ck)
             if rank is None:
                 if budget <= 0:
                     continue
@@ -933,13 +940,18 @@ def _change_options(eng: Engine, user, aside: set, scan: bool = True) -> list[di
                 except Exception:  # a ranking failing never blocks the prompts
                     log.exception("switch_rank failed for tracklet %s", tl)
                     rank = {"reasons": [], "at": None, "score": 0.0}
-                cache[key] = rank
-            if not rank["reasons"] or rank["at"] is None or rank["at"] <= 0 or rank["at"] >= key[3] \
+                ranks.put(ck, rank)
+                token = suspects.token(st) if token is None else token  # loaded by the ranking
+            n = len(st.dets_of(tl))
+            if not rank["reasons"] or rank["at"] is None or rank["at"] <= 0 or rank["at"] >= n \
                     or float(rank.get("score") or 0.0) < config.PROMPT_CHANGE_MIN_SCORE:
                 continue
-            q = made.get((key, rank["at"]))
+            mk = (ck, st.identity_of(tl), rank["at"])
+            q = made.get(mk)
             if q is None:
-                q = made[(key, rank["at"])] = _change_prompt(eng, tl, int(st.dets_of(tl)[rank["at"]]), rank)
+                q = _change_prompt(eng, tl, int(st.dets_of(tl)[rank["at"]]), rank)
+                made.put(mk, q)
+            raised.put(q["id"], rank)  # what it is raised with (keyed by the prompt's own id: its detections)
             # one person all the way (one_object) is left out of the pool above; a question a person answered on the
             # tracklet, or one with nothing left on a side of its point, is settled (_change_settled)
             if q["id"] not in aside and not _change_settled(eng, tl, int(q["subject"]["at"])):
@@ -947,14 +959,24 @@ def _change_options(eng: Engine, user, aside: set, scan: bool = True) -> list[di
     return out
 
 
+def change_key(st: State, tl: int, vectors=None) -> tuple:
+    """The content key of a tracklet for its change ranking and prompt: its detections, their flags, the detection
+    table's epoch and the vector set loaded (what switch_rank reads)."""
+    import hashlib
+    from . import suspects
+    d = np.asarray(st.dets_of(tl), np.int64)
+    h = hashlib.blake2b(d.tobytes(), digest_size=16)
+    h.update(np.asarray(st.flags[d], np.uint8).tobytes())
+    return (st.det_epoch(), suspects.token(st) if vectors is None else vectors, h.digest())
+
+
 def prompt_options(state: State, user: str | None, scan: bool = True) -> list[dict]:
     """Every prompt considered now, the one to put first first (leverage; the sticky reference kept first). ``scan``:
     see _change_options."""
     eng = Engine.of(state)
     t0 = time.perf_counter()
-    with eng._lock:
-        dirty = bool(eng._dirty_links or eng._dirty_attach)
-    if dirty:  # what an answer made stale is ranked again in the background; this call uses what is known
+    if eng.status["stage"] in ("done", "failed") and not eng._fresh():  # what an answer made stale is ranked
+        # again in the background; this call uses what is known
         eng._refill()
     _STALE.ok = True
     try:
@@ -1660,8 +1682,8 @@ def _current(state: State, prompt_id: str, user, people=None) -> tuple[dict | No
         if why:
             return None, why
         p = _change_prompt(eng, tl, at, {"reasons": [], "score": 0.0})
-    d = state.dets_of(tl)
-    rank = (eng.__dict__.get("_change_rank") or {}).get((tl, int(d[0]), int(d[-1]), len(d)))
+    raised = state.derived.content_cache("questions.change_raised", config.TRACKLET_CACHE_KEPT)
+    rank = raised.get(prompt_id) or raised.get(p["id"])
     if rank and rank.get("reasons"):  # the reasons it was raised with (resolve alone does not rank)
         from . import edits
         p["focus"]["reasons"] = edits.timed_reasons(rank["reasons"])

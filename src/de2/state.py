@@ -31,6 +31,9 @@ Public API (all methods thread-safe; one RLock per State)
 (``fn(state, tracklets_a, tracklets_b) -> {'kind', 'detail', 'evidence'?} | None``; every merge meets them),
 ``State.warnings`` / ``State.register_warning(fn)`` (same signature; only a HUMAN merge meets them, as a warning that
 ``accept`` / ``force`` passes; a machine merge never does), ``subscribe(fn) -> unsubscribe``.
+Derived state (docs/REDESIGN.md 5a): ``epoch()`` (moves wherever committed memory changes), ``det_epoch()``,
+``changed_since(epoch) -> identities | None``, ``in_attempt()``, ``derived`` (the registry every cache lives in).
+Without the lock, ``flags`` / ``tracklet_of`` / ``det`` / ``n_det`` are the last committed arrays.
 Reads: ``identity_of(tracklet)``, ``tracklets_of(identity)``, ``tracklet_of_det(det)``, ``dets_of(tracklet)``,
 ``tracklet_summary(tracklet)``, ``identity_summary(identity)``, ``identities(min_clear=0)``, ``tracks_of(identity)``,
 ``edges_between(identity_a, identity_b, kind=None)``, ``edges_of_evidence(evidence_id)``, ``det_of_key(key)``,
@@ -657,10 +660,17 @@ class State:
         self._conn = sqlite3.connect(str(workspace.db), isolation_level=None, check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=FULL")
-        self._j: _Journal | None = None  # set while an edit attempt runs (preview / commit / undo)
+        self._j: _Journal | None = None  # set while an operation runs (an edit attempt or an old-path operation)
         self._trk: dict | None = None
         self._followed: list | None = None
         self._dirty: set = set()
+        # the epoch (docs/REDESIGN.md 5a): moved by _bump wherever committed memory changes; with it the identities
+        # each commit changed (None: everything), for the registry's caches (de2.derived)
+        self._epoch = 0
+        self._det_epoch = 0
+        self._changes_log: deque = deque(maxlen=config.STATE_CHANGE_LOG)
+        from .derived import Registry
+        self.derived = Registry(self)
         self._migrate()
         self._load()
 
@@ -727,8 +737,10 @@ class State:
 
     def notify_reset(self, reason: str, **detail) -> None:
         """Tell every subscriber that what it derived from this State must be dropped: fn(Outcome(0, 'reset',
-        {'reset': reason, **detail, ...the usual empty changes})). Sent by close() with reason 'closed'."""
+        {'reset': reason, **detail, ...the usual empty changes})). Sent by close() with reason 'closed'. The epoch
+        moves (everything changed)."""
         with self._lock:
+            self._bump(None)
             listeners = list(self._listeners)
         outcome = Outcome(0, "reset", _empty_changes() | {"retried": [], "reset": reason, **detail})
         for fn in listeners:
@@ -739,6 +751,7 @@ class State:
 
     def close(self) -> None:
         self.notify_reset("closed")
+        self.derived.close()  # the geometry writes its memo, every cache goes
         with self._lock:
             key = str(Path(self.ws.root).resolve())
             with State._instances_lock:
@@ -944,7 +957,7 @@ class State:
         self._source_text = None
         self._tl_of = np.load(self.ws.tracklet_of_npy).astype(np.int32)
         self._flags = np.load(self.ws.flags_npy).astype(np.uint8)
-        self.n_det = len(self._tl_of)
+        self._n_det = len(self._tl_of)
         self._cam_index = {name: i for i, name in enumerate(self.cameras)}
         self._key_sorted = None
         self._dirty: set = set()
@@ -1006,6 +1019,100 @@ class State:
                                         np.asarray(p["b"]["seen"], np.int64))
             else:
                 self._one_obj[eid] = np.asarray(p["seen"], np.int64)
+        self._bump(None, dirty={"det", "tracklet_of", "flags"})  # memory (re)loaded: everything is new
+
+    # ------------------------------------------------------------------ the epoch (docs/REDESIGN.md 5a)
+    def epoch(self) -> int:
+        """The in-memory epoch: moves whenever committed memory changes (never derived from an evidence id)."""
+        return self._epoch
+
+    def det_epoch(self) -> int:
+        """The epoch at which the detection table (columns, count) last changed or memory was last loaded."""
+        return self._det_epoch
+
+    def changed_since(self, epoch: int) -> set | None:
+        """The identities (old and new ids) whose content a commit after `epoch` changed, or None when that is not
+        known as a set (a reload, rebuild, detection change or reset since, or `epoch` older than the log)."""
+        with self._lock:
+            now = self._epoch
+            epoch = int(epoch)
+            if epoch >= now:
+                return set()
+            log_ = self._changes_log
+            if not log_ or log_[0][0] > epoch + 1:
+                return None
+            out: set = set()
+            for e, ids in reversed(log_):
+                if e <= epoch:
+                    break
+                if ids is None:
+                    return None
+                out |= ids
+            return out
+
+    def in_attempt(self) -> bool:
+        """Is this thread inside an operation whose memory is not committed yet (an edit attempt, an old-path
+        operation)? Only that thread can be: it holds the lock."""
+        return self._j is not None and self._lock._is_owned()
+
+    def _bump(self, touched, dirty=(), det: bool = False) -> None:
+        """THE place where the epoch moves (under the lock, after committed memory changed): `touched` - the
+        identities the commit changed, None for everything; `dirty` - the arrays it rewrote (their committed copies,
+        which readers without the lock see, are swapped in here); det - the detection table changed."""
+        dirty = set(dirty)
+        if "det" in dirty or det:
+            self._cols_c = {k: v.copy() for k, v in self._cols.items()}
+            self._n_det_c = self._n_det
+            dirty |= {"tracklet_of", "flags"}
+            touched = None
+        if "tracklet_of" in dirty:
+            self._tl_of_c = self._tl_of.copy()
+        if "flags" in dirty:
+            self._flags_c = self._flags.copy()
+        self._epoch += 1
+        if touched is None and ("det" in dirty or det):
+            self._det_epoch = self._epoch
+        self._changes_log.append((self._epoch, None if touched is None else frozenset(int(i) for i in touched)))
+
+    def _journal_touched(self, j: "_Journal") -> set:
+        """The identities (ids before and after) whose content the journal's changes touched: members, identity rows
+        (labels), tracklets (their parts, statistics, identity), detections' flags and tracklet membership, edges."""
+        ident = self._ident
+        out: set = set()
+        tls: set = set()
+        for d, k, old in j.keys.values():
+            if d is self._members or d is self._identities:
+                out.add(k)
+            elif d is ident:
+                tls.add(k)
+                if old is not _MISSING:
+                    out.add(old)
+            elif d is self._adj or d is self._override or d is self._tracklets or d is self._seg:
+                tls.add(k)
+            elif d is self._edges:
+                e = self._edges.get(k)
+                if e is not None:
+                    tls |= {e.ta, e.tb}
+                if old is not _MISSING and old is not None:
+                    tls |= {old.ta, old.tb}
+        for o, vals in j.objs.values():
+            if isinstance(o, _Tracklet):
+                out.add(vals.get("identity"))
+                tls.add(o.id)
+            elif isinstance(o, _Identity):
+                out.add(o.id)
+            elif isinstance(o, _Edge):
+                tls |= {o.ta, o.tb, vals.get("ta"), vals.get("tb")}
+        for a, idx, old in j.arrs:
+            if a is self._flags or a is self._tl_of:
+                tls |= set(np.unique(self._tl_of[idx]).tolist())
+                if a is self._tl_of:
+                    tls |= set(np.unique(old).tolist())
+        for t in tls:
+            if t is not None and t >= 0:
+                out.add(ident.get(int(t)))
+        out.discard(None)
+        return {int(i) for i in out}
 
     def _bind_cols(self) -> None:
         c = self._cols
@@ -1025,29 +1132,6 @@ class State:
         if self._j is not None:
             self._j.arr(a, idx)
 
-    def attempt_identities(self) -> set | None:
-        """None outside an edit attempt; inside one (a preview, a commit or an undo while it runs - the State's lock
-        is held by its thread), the identities the attempt has changed so far: whose members, summary or detections'
-        flags it touched, under the ids they had before and have now (an identity the attempt made is among them).
-        Nothing read about these identities during the attempt may be cached for later: the attempt can be rolled
-        back without any outcome (geometry3d). Another thread waits for the attempt to end and gets None."""
-        if self._j is None:  # the common case, without the lock (another thread's attempt: its reads wait anyway)
-            return None
-        with self._lock:
-            j = self._j
-            if j is None:
-                return None
-            out = {k for d, k, _ in j.keys.values() if d is self._members or d is self._identities}
-            for o, vals in j.objs.values():
-                if isinstance(o, _Tracklet):
-                    out.update((o.identity, vals.get("identity")))
-            for a, idx, _ in j.arrs:
-                if a is self._flags or a is self._tl_of:
-                    tl = np.unique(self._tl_of[idx])
-                    out.update(self._ident.get(int(t)) for t in tl if t >= 0)
-            out.discard(None)
-            return {int(i) for i in out}
-
     def _index_edge(self, e: _Edge) -> None:
         if self._j is not None:
             for d, k in ((self._edges, e.id), (self._adj, e.ta), (self._adj, e.tb), (self._by_ev, e.evidence),
@@ -1061,11 +1145,14 @@ class State:
             self._by_cut[e.cut_by].add(e.id)
 
     # ------------------------------------------------------------------ reads
+    # Reads of the arrays (docs/REDESIGN.md 5a): a thread holding the lock sees the State as it is (inside an attempt
+    # that thread runs: the attempt's memory); any other thread sees the arrays as last committed (copies swapped in
+    # by _bump), so a reader on another thread never sees an attempt in progress.
     @property
     def det(self) -> dict:
         """Read-only views of the detection table columns, plus 'cameras'."""
         out = {}
-        for k, a in self._cols.items():
+        for k, a in (self._cols if self._lock._is_owned() else self._cols_c).items():
             v = a.view()
             v.flags.writeable = False
             out[k] = v
@@ -1074,15 +1161,19 @@ class State:
 
     @property
     def tracklet_of(self) -> np.ndarray:
-        v = self._tl_of.view()
+        v = (self._tl_of if self._lock._is_owned() else self._tl_of_c).view()
         v.flags.writeable = False
         return v
 
     @property
     def flags(self) -> np.ndarray:
-        v = self._flags.view()
+        v = (self._flags if self._lock._is_owned() else self._flags_c).view()
         v.flags.writeable = False
         return v
+
+    @property
+    def n_det(self) -> int:
+        return self._n_det if self._lock._is_owned() else self._n_det_c
 
     def identity_of(self, tracklet: int) -> int | None:
         with self._lock:
@@ -1093,7 +1184,7 @@ class State:
             return sorted(self._members.get(identity, ()))
 
     def tracklet_of_det(self, det: int) -> int:
-        return int(self._tl_of[det])
+        return int(self.tracklet_of[det])
 
     def dets_of(self, tracklet: int) -> np.ndarray:
         """Detection ids of a tracklet in time order (read-only)."""
@@ -1113,12 +1204,34 @@ class State:
         v.flags.writeable = False
         return v
 
+    def _dets_of_many(self, tracklets) -> np.ndarray:
+        """The detections of several tracklets (each in time order; tracklets in id order, the ones a cut changed
+        last), in one vectorised read (under the lock; a tracklet that does not exist is skipped)."""
+        seg, over = self._seg, self._override
+        plain, cut = [], []
+        for t in sorted({int(x) for x in tracklets}):
+            if t in over:
+                cut.append(over[t])
+            else:
+                s = seg.get(t)
+                if s is not None:
+                    plain.append(s)
+        parts = []
+        if plain:
+            starts, counts = np.asarray(plain, np.int64).T
+            n = int(counts.sum())
+            if n:
+                offs = np.repeat(starts - np.r_[0, np.cumsum(counts)[:-1]], counts)
+                parts.append(self._order[offs + np.arange(n)])
+        parts += [c for c in cut if len(c)]
+        return np.concatenate(parts).astype(np.int64) if parts else np.zeros(0, np.int64)
+
     def tracklet_summary(self, tracklet: int) -> dict:
-        with self._lock:
+        with self._lock:  # the fields too: an attempt changes the object in place
             r = self._tracklets[tracklet]
-        return {"id": r.id, "camera": r.camera, "t0": r.t0, "t1": r.t1, "f0": r.f0, "f1": r.f1, "n": r.n,
-                "n_clear": r.n_clear, "identity": r.identity, "rejected": r.rejected, "origin": r.origin,
-                "n_ok": r.n_ok}
+            return {"id": r.id, "camera": r.camera, "t0": r.t0, "t1": r.t1, "f0": r.f0, "f1": r.f1, "n": r.n,
+                    "n_clear": r.n_clear, "identity": r.identity, "rejected": r.rejected, "origin": r.origin,
+                    "n_ok": r.n_ok}
 
     def identity_summary(self, identity: int) -> dict:
         with self._lock:
@@ -1173,7 +1286,8 @@ class State:
             return [self._edges[i].as_dict() for i in self._by_ev.get(evidence_id, ())]
 
     def key_of_det(self, det: int) -> str:
-        return f"{self.cameras[self._cam[det]]}/{int(self._frame[det])}/{int(self._idx[det])}"
+        c = self._cols if self._lock._is_owned() else self._cols_c
+        return f"{self.cameras[c['cam'][det]]}/{int(c['frame'][det])}/{int(c['idx'][det])}"
 
     def _det_keys(self, cam, frame, idx):
         return (np.asarray(cam, np.int64) << 40) | (np.asarray(frame, np.int64) << 16) | np.asarray(idx, np.int64)
@@ -1213,7 +1327,9 @@ class State:
 
     # ------------------------------------------------------------------ small public reads (for edits / web)
     def version(self) -> int:
-        """The state version: the largest evidence id (every statement, answer, undo or machine commit raises it)."""
+        """The largest evidence id (every statement, answer, undo or machine commit raises it): what a page saw, in its
+        statements' context. NEVER a cache key: read inside an attempt it is the id the next commit will take again
+        (rolled-back ids are reused); caches use ``epoch()``."""
         with self._lock:
             return int(self._conn.execute("SELECT COALESCE(MAX(id), 0) FROM evidence").fetchone()[0])
 
@@ -1230,16 +1346,20 @@ class State:
         with self._lock:
             ids = [int(r[0]) for r in self._conn.execute(
                 "SELECT id FROM evidence WHERE kind='detections' AND status='applied' AND id>?", (int(evidence_id),))]
-            cache = self.__dict__.setdefault("_replaced_cache", {})
+            # a committed detection change's history file never changes: kept by its evidence id (only committed rows
+            # are asked for, so a rolled-back attempt's reused id is never read)
+            cache = self.derived.content_cache("state.replaced", 4096)
             out = []
             for eid in ids:
-                if eid not in cache:
+                got = cache.get(eid)
+                if got is None:
                     try:
                         with np.load(self._history_path(eid), allow_pickle=False) as z:
-                            cache[eid] = np.asarray(z["upd_ids"], np.int64)
+                            got = np.asarray(z["upd_ids"], np.int64)
                     except (OSError, KeyError, ValueError):
-                        cache[eid] = np.zeros(0, np.int64)
-                out.append(cache[eid])
+                        got = np.zeros(0, np.int64)
+                    cache.put(eid, got)
+                out.append(got)
         return np.unique(np.concatenate(out)) if out else np.zeros(0, np.int64)
 
     def has_tracklet(self, tracklet) -> bool:
@@ -1660,24 +1780,30 @@ class State:
                 else:
                     eid = existing["id"]
                 self._dirty = set()
+                self._j = _Journal(self)  # what this operation changes in memory: the epoch's record of it
                 self._op_ts = (retry or {}).get("ts") or ts or _now()  # time of what re-applies inside this op
                 status, changes, conflict, extra = plan(eid)
                 changes.setdefault("retried", [])
                 if status == "applied" and retry_held:  # old path; a follow-up never retries held statements
                     self._retry_freed(eid, kind, payload or {}, changes)
                 self._finish_row(eid, status, changes, conflict, extra, existing, retry)
+                dirty = set(self._dirty)
+                touched = None if "det" in dirty else self._journal_touched(self._j)
                 staged = self._stage_arrays()
                 conn.execute("COMMIT")
                 published = True
+                self._j = None
                 self._publish_arrays(staged)
+                self._bump(touched, dirty)
             except BaseException:
+                self._j = None
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
                 if not published:
                     for p in self._next_paths().values():
                         if p.exists():
                             p.unlink()
-                self._load()
+                self._load()  # moves the epoch (everything)
                 raise
             outcome = Outcome(eid, status, changes, conflict)
             listeners = list(self._listeners)
@@ -2341,6 +2467,7 @@ class State:
             return "noop", _empty_changes(), None, {}
         special = d[ch]
         old_sid = self._det_identity(special)
+        self._ja(self._flags, special)
         self._flags[special] = new[ch]
         self._dirty.add("flags")
         tls = np.unique(self._tl_of[special])
@@ -2610,7 +2737,7 @@ class State:
             self._flags = np.concatenate([self._flags, np.zeros(m, np.uint8)])
         self._bind_cols()
         self._flags[rids] |= np.uint8(RETIRED)
-        self.n_det = n0 + m
+        self._n_det = n0 + m
         self._reindex()
         for t, origin in sorted(made.items()):
             r = _Tracklet()
@@ -2678,7 +2805,7 @@ class State:
         self._flags = self._flags[:n0].copy()
         self._flags[rids] = (self._flags[rids] & np.uint8(~RETIRED & 0xFF)) | \
             np.where(hist["ret_prev"], np.uint8(RETIRED), np.uint8(0)).astype(np.uint8)
-        self.n_det = n0
+        self._n_det = n0
         self._reindex()
         # edges anchored on removed detections (only inactive ones are left: see _detections_blockers) go with them
         dead = [e for e in self._edges.values() if e.a >= n0 or e.b >= n0]
@@ -2943,6 +3070,7 @@ class State:
         gone, credit = (), ()
         if row["kind"] == "reject":
             self._rejects.pop(target, None)
+            self._ja(self._flags, d)
             self._flags[d] = new_flags
             self._dirty.add("flags")
             for t in elig_after:
@@ -3179,9 +3307,9 @@ class State:
                 if p.exists():
                     p.unlink()
             if j is not None:
-                j.restore(self)
+                j.restore(self)  # memory exactly as committed: the epoch does not move (checked by the tests)
         except BaseException:
-            self._load()
+            self._load()  # moves the epoch (everything)
             raise
 
     def _new_row(self, ctx, kind, payload) -> int:
@@ -3835,17 +3963,20 @@ class State:
                          (status, json.dumps(res, default=_jsonable), eid))
         published = False
         try:
+            dirty = set(self._dirty)
+            touched = self._journal_touched(self._j)
             staged = self._stage_arrays()
             conn.execute("COMMIT")
             published = True
             self._j, self._trk = None, None
             self._publish_arrays(staged)
+            self._bump(touched, dirty)
         except BaseException:
             if not published:
                 self._abort()
             else:
                 self._j, self._trk = None, None
-                self._load()
+                self._load()  # moves the epoch (everything)
             raise
         eff = plan["effect"]
         changes = {k: eff[k] for k in ("merged", "split", "cut", "identities", "dets", "ranges")}
@@ -4282,8 +4413,9 @@ class State:
             except BaseException:
                 if self._conn.in_transaction:
                     self._conn.execute("ROLLBACK")
-                self._load()
+                self._load()  # moves the epoch (everything)
                 raise
+            self._bump(None)
             return len(changed)
 
     def verify(self) -> bool:

@@ -15,13 +15,13 @@ from __future__ import annotations
 import json
 import math
 import threading
-import weakref
+import time
 from pathlib import Path
 
 import numpy as np
 
 from . import config
-from .geometry3d import BODY, INCH, Geometry
+from .geometry3d import BODY, INCH, Geometry, Positions, summary_of
 from .state import BAD_POSE, OUT, State
 
 
@@ -54,7 +54,7 @@ def _human_different(state: State, tracklet: int, own: int | None, other: int) -
 
 
 def _overlapping(state: State, g: Geometry, t0: int, t1: int) -> list[int]:
-    idx = _index(state, g, geometry=False)  # time spans only: no identity's positions are triangulated for this
+    idx = _index(state, g)
     with state.lock:  # the index's updates are applied under the State's lock
         sel = idx.valid & (idx.t0 <= t1) & (idx.t1 >= t0) & (idx.n_tracklets >= 2)
         return idx.ids[sel].tolist()
@@ -88,19 +88,59 @@ def attach(state: State, tracklet: int, limit: int = 5, candidates=None, exclude
     an active human ``different`` to the tracklet. ``exclude``: identities not to measure at all (de2.edits: the
     group's own identity and those a person said it is not - measuring the own one triangulates the identity without
     the tracklet, the slow part of an attach)."""
+    return _attach(state, tracklet, limit, candidates, exclude)[0]
+
+
+def attach_cached(state: State, tracklet: int, stale_ok: bool = False):
+    """``attach(state, tracklet)`` kept per tracklet (the registry's ``propose.attach``), exactly what it gives now: an
+    entry stamped at epoch e is used while none of the identities it measured (and the tracklet's own) changed since,
+    and no identity that changed since is alive during the tracklet's span now (it could be a candidate: candidates
+    are the identities alive then). stale_ok: (entry value | None, exact now?) without measuring."""
+    cache = state.derived.identity_cache("propose.attach", config.ATTACH_CACHE_KEPT)
+    key = int(tracklet)
+
+    def still(entry, changed):
+        if entry.deps & changed:
+            return False
+        t0, t1 = entry.extra
+        for j in changed:
+            try:
+                s = state.identity_summary(j)
+            except KeyError:
+                continue
+            if s["t0"] <= t1 and s["t1"] >= t0:
+                return False
+        return True
+
+    with state.lock:
+        e = cache.entry(key, still)
+        if stale_ok:
+            return (e.value, True) if e is not None else (cache.stale_value(key), False)
+        if e is not None:
+            return e.value
+        epoch = state.epoch()
+    out, measured, span, own = _attach(state, key, 5)
+    if own is not None and span is not None:
+        cache.put(key, out, epoch, deps={own} | measured, extra=span)
+    return out
+
+
+def _attach(state: State, tracklet: int, limit: int = 5, candidates=None, exclude=()):
+    """(attach candidates, identities measured, the tracklet's span (t0, t1) or None, its identity)."""
     g = Geometry.of(state)
     tracklet = int(tracklet)
     summary = state.tracklet_summary(tracklet)
+    own = state.identity_of(tracklet)
     c = state.cameras.index(summary["camera"])
     if g.cams[c] is None:
-        return []
+        return [], set(), None, own
     d, t = _tracklet_obs(state, tracklet)
     if not len(d):
-        return []
+        return [], set(), None, own
     t0, t1 = int(t[0]), int(t[-1])
-    own = state.identity_of(tracklet)
     cands = _overlapping(state, g, t0, t1) if candidates is None else list(candidates)
     skip = {int(x) for x in exclude}
+    measured = {int(i) for i in cands if int(i) not in skip}
     out = []
     for i in cands:
         if int(i) in skip:
@@ -147,7 +187,7 @@ def attach(state: State, tracklet: int, limit: int = 5, candidates=None, exclude
         out.append({"identity": int(i), "score": round(n_match / n_compared, 4), "n_compared": n_compared,
                     "n_match": n_match, "n_overlap": n_overlap, "anchor": anchor})
     out.sort(key=lambda x: (-x["n_match"], -x["score"], x["identity"]))
-    return out[:limit] if limit else out
+    return (out[:limit] if limit else out), measured, (t0, t1), own
 
 
 def decisive(cands: list[dict]) -> bool:
@@ -217,28 +257,32 @@ def unattached(state: State, min_clear: int = config.UNATTACHED_MIN_CLEAR, limit
 # --------------------------------------------------------------------------- links
 
 class _Index:
-    """Per-identity summaries for the proposers: time span, first / last measured position, and which appearance
-    vectors (de2.appearance, per model) each identity holds. Built once, then updated for the identities each
-    operation names (the Geometry forwards its outcomes: ``Geometry.follow``).
+    """Per-identity rows for the proposers: time span, clear count, number of tracklets, first / last measured position,
+    and the appearance vectors (de2.appearance, per model) of each identity with their unit pooled mean.
 
-    Lock order: the listener only queues identity ids (under self._lock, which is never held while calling out).
-    ``refresh`` warms the Geometry summaries it needs without any lock, then applies the update holding the State's
-    lock (``State.lock``, taken first as every operation does) and then self._lock."""
+    One discipline (docs/REDESIGN.md 5a, 7): every row is ONE function of the identity's content (``_row``: the State
+    and the content-keyed geometry); ``refresh`` re-reads the identities the State recorded as changed since the epoch
+    the index was last brought to (``State.changed_since``), or every identity when that is not a set (the first build,
+    a reload, a detection change). The first build and every update run the same function, so an index kept up to date
+    equals one built from scratch (tests: test_cache_discipline). Rows are applied under the State's lock; readers
+    (pair_features) hold it too."""
 
     def __init__(self, state: State, g: Geometry):
         self.st, self.g = state, g
-        self._lock = threading.Lock()
-        self._pending: set = set()
-        self._geo_pending: set = set()  # identities whose 3D summary is still to be read again (refresh)
-        self._built = False
-        self.vectors = _load_vectors(state)  # model -> (det, vec (k, D), cam, t)
+        self._refreshing = threading.Lock()  # one refresh at a time (taken before the State's lock)
+        self.epoch = -1  # the State's epoch the rows describe (-1: never built)
+        self._gen = 0  # bumped when the rows are dropped (vectors read again)
+        self._vec_key = None
+        self.vectors: dict = {}
         self._groups: dict = {}  # model -> (tracklet of each vector, order by tracklet, sorted tracklets)
-        self._presums: dict = {}  # model -> (tracklets of the vectors, usable, tracklets, sums) read before the lock
-        self.app: dict[str, dict] = {m: {} for m in self.vectors}  # model -> identity -> vector indices (time order)
-        self._pooled_vec: dict[str, dict] = {m: {} for m in self.vectors}  # model -> identity -> unit pooled mean
+        self.app: dict[str, dict] = {}  # model -> identity -> vector indices (time order)
+        self._pooled_vec: dict[str, dict] = {}  # model -> identity -> unit pooled mean
         self._pooled_cache: dict = {}
+        self.tracks: dict = {}  # identity -> (instants, roots) where it was measured in 3D
         self._alloc(0)
-        g.follow(self._on_outcome)
+
+    def close(self) -> None:
+        pass
 
     # ------------------------------------------------------------------ storage
     def _alloc(self, n: int) -> None:
@@ -255,7 +299,7 @@ class _Index:
         self.pos_of: dict[int, int] = {}
         self._size = 0
 
-    def _row(self, identity: int) -> int:
+    def _slot(self, identity: int) -> int:
         k = self.pos_of.get(identity)
         if k is not None:
             return k
@@ -277,125 +321,150 @@ class _Index:
 
     @property
     def pooled(self) -> dict:
-        """model -> (positions k, unit pooled mean vectors) of every identity with vectors."""
+        """model -> (positions k, unit pooled mean vectors) of every identity with vectors (rows in identity order)."""
         out = {}
         for model, vecs in self._pooled_vec.items():
             c = self._pooled_cache.get(model)
             if c is None:
-                ks = [self.pos_of[i] for i in vecs if i in self.pos_of]
-                mat = np.array([vecs[i] for i in vecs if i in self.pos_of], np.float32).reshape(len(ks), -1)
-                c = self._pooled_cache[model] = (np.array(ks, np.int64), mat)
+                ids = sorted(i for i in vecs if i in self.pos_of)
+                ks = np.array([self.pos_of[i] for i in ids], np.int64)
+                mat = np.array([vecs[i] for i in ids], np.float32).reshape(len(ids), -1)
+                c = self._pooled_cache[model] = (ks, mat)
             out[model] = c
         return out
 
     # ------------------------------------------------------------------ updates
-    def _on_outcome(self, outcome) -> None:
-        ch = outcome.changes or {}
-        if ch.get("reset") == "closed":
-            with _indexes_lock:
-                if _indexes.get(self.st) is self:
-                    del _indexes[self.st]
+    def refresh(self) -> None:
+        """Bring the rows up to the State's epoch (see the class docstring). Without the State's lock the slow part
+        (positions of the identities to read, from the memo) is done first, then the rows are read and applied under
+        it in batches; identities changed while a batch was waiting are read again."""
+        st = self.st
+        if self.epoch == st.epoch():
             return
-        if outcome.status == "reset" or "detections" in ch:  # rebuilt (vectors re-read) on next use
-            with self._lock:
-                self._built = False
-                self._reload_vectors = True
+        if st.lock._is_owned():  # a caller holding the State's lock never waits for another refresher (lock order:
+            self._refresh()      # _refreshing, then the State's); two refreshers only repeat each other's reads
             return
-        ids = set(ch.get("identities", ())) | {i for i, _, _ in ch.get("ranges", ())}
-        if ids:
-            with self._lock:
-                self._pending |= {int(i) for i in ids}
+        with self._refreshing:
+            self._refresh()
 
-    def refresh(self, geometry: bool = True) -> None:
-        """Bring the index up to date with the operations since. ``geometry=False`` (propose.attach: it needs only
-        the identities' time spans) updates the spans now and leaves the 3D summaries of the identities touched -
-        the slow part: their positions triangulated again - for the next full refresh (propose.links)."""
-        with self._lock:
-            pending, built = set(self._pending), self._built
-            geo = set(self._geo_pending) if geometry else set()
-        if built and not pending and not geo:
-            return
-        # the Geometry summaries (positions) first, without any lock: the slow part on first use
-        for i in ((pending | geo) if built and geometry else [] if built else [r["id"] for r in self.st.identities()]):
-            try:
-                self.g.summary(int(i))
-            except KeyError:
-                pass
-        if getattr(self, "_reload_vectors", False):
-            self._reload_vectors = False
-            vectors = _load_vectors(self.st)
-            with self._lock:
-                self.vectors = vectors
-                self._groups = {}
-                self.app = {m: {} for m in vectors}
-                self._pooled_vec = {m: {} for m in vectors}
-                self._pooled_cache = {}
-        if not built:  # every vector read once, per tracklet, without any lock (checked again under the lock)
-            for m in list(self.vectors):
-                tl = self._grouping(m)[0].copy()
-                usable = self._usable(m)
-                self._presums[m] = (tl, usable) + self._tracklet_sums(m, usable)
-        with self.st.lock:
-            with self._lock:
-                pending, built = self._pending, self._built
-                self._pending, self._built = set(), True
-                if geometry or not built:
-                    pending |= self._geo_pending
-                    self._geo_pending = set()
-                else:
-                    self._geo_pending |= pending
-            if built:
-                self._update(pending, initial=False, geometry=geometry)
-                return
-            self._alloc(0)
-            for m in self.vectors:
-                self.app[m], self._pooled_vec[m] = {}, {}
-            every = sorted({r["id"] for r in self.st.identities()} | pending)
-        # The first build reads every identity: in batches, each under the State's lock, so that page reads and
-        # answers are never held up for long (felix: 13,900 identities took minutes under one lock). An identity an
-        # operation touches after its batch is queued by _on_outcome and read again by the next refresh.
-        import time
-        for k in range(0, len(every), config.PROPOSE_BUILD_BATCH):
-            a = time.perf_counter()
-            with self.st.lock:
-                self._update(set(every[k:k + config.PROPOSE_BUILD_BATCH]), initial=True, geometry=True)
-            # threading.RLock is not fair and a woken waiter still needs the GIL: a short sleep let this thread take
-            # the lock back before the waiter ran (felix: a page read waited 122 s). Rest as long as the batch held it.
-            time.sleep(max(0.02, time.perf_counter() - a))
-        self._presums.clear()
+    def _refresh(self) -> None:
+        st = self.st
+        while self.epoch != st.epoch():
+            key = (st.det_epoch(), _vectors_key(st))
+            if key != self._vec_key:  # the vectors or the detection table changed: read again, every row new
+                vectors = _load_vectors(st)  # outside the State's lock (felix: 2 M rows)
+                with st.lock:
+                    if key == (st.det_epoch(), _vectors_key(st)):
+                        self.vectors, self._vec_key = vectors, key
+                        self._groups = {}
+                        self.app = {m: {} for m in vectors}
+                        self._pooled_vec = {m: {} for m in vectors}
+                        self._pooled_cache = {}
+                        self.tracks = {}
+                        self._alloc(0)
+                        self.epoch = -1
+                        self._gen += 1
+                continue
+            with st.lock:
+                start, gen, target = self.epoch, self._gen, st.epoch()
+                changed = None if start < 0 else st.changed_since(start)
+                ids = sorted({r["id"] for r in st.identities()} | set(self.pos_of)) if changed is None \
+                    else sorted(changed)
+            batch = config.PROPOSE_BUILD_BATCH
+            for k in range(0, len(ids), batch):
+                part = ids[k:k + batch]
+                for i in part:  # positions first, without the State's lock (content-keyed: the read under the lock
+                    if len(st.tracklets_of(i)) >= 2:  # below finds them unless the identity changed meanwhile)
+                        self.g.positions(i)
+                a = time.perf_counter()
+                with st.lock:
+                    if self._gen != gen:
+                        break
+                    self._read(part)
+                # threading.RLock is not fair: rest as long as the batch held the lock, so a waiting page or answer
+                # gets it (felix: a page read once waited 122 s behind a build under one lock)
+                if len(ids) > batch and not st.lock._is_owned():
+                    time.sleep(max(0.005, time.perf_counter() - a))
+            with st.lock:
+                # every change up to `target` is read (an identity changed after its batch is in changed_since(target),
+                # read on the next turn); another refresher that got further first is not set back
+                if self._gen == gen and self.epoch == start:
+                    self.epoch = target
 
-    def positions(self, identity: int, t0=None, t1=None):
-        return self.g.positions(int(identity), t0, t1)
+    def measured(self, key: int, t0=None, t1=None):
+        """(instants, roots (n, 3) float32) where the identity was measured in 3D, within [t0, t1] (part of its row)."""
+        got = self.tracks.get(int(key))
+        if got is None:
+            return np.zeros(0, np.int32), np.zeros((0, 3), np.float32)
+        tt, rr = got
+        lo = 0 if t0 is None else int(np.searchsorted(tt, t0, "left"))
+        hi = len(tt) if t1 is None else int(np.searchsorted(tt, t1, "right"))
+        return tt[lo:hi], rr[lo:hi]
 
-    def _update(self, ids: set, initial: bool = False, geometry: bool = True) -> None:
-        """Re-read the given identities (holding the State's lock); without ``geometry`` their first / last measured
-        positions are left as they were (refresh keeps them pending)."""
+    def _track(self, k: int, key: int, p) -> None:
+        """Row k's measured track, first and last measured position from positions p."""
+        m = p.measured
+        self.first_t[k] = self.last_t[k] = -1
+        self.first[k] = self.last[k] = np.nan
+        if m.any():
+            self.tracks[key] = (p.t[m].copy(), p.root[m].copy())
+            s = summary_of(p)
+            self.first_t[k], self.last_t[k] = s["t_first"], s["t_last"]
+            self.first[k], self.last[k] = s["first"], s["last"]
+        else:
+            self.tracks.pop(key, None)
+
+    def _read(self, ids) -> None:
+        """Read the given identities' rows from the State as it is (holding its lock): one function for the first
+        build and every update."""
         st, g = self.st, self.g
         members = {}
-        for i in sorted(ids):
+        for i in ids:
             try:
                 r = st.identity_summary(i)
             except KeyError:
                 k = self.pos_of.pop(i, None)
                 if k is not None:
                     self.valid[k] = False
+                self.tracks.pop(i, None)
+                for m in self.vectors:
+                    self.app[m].pop(i, None)
+                    self._pooled_vec[m].pop(i, None)
                 continue
-            k = self._row(i)
+            k = self._slot(i)
             self.valid[k] = True
             self.t0[k], self.t1[k], self.n_clear[k], self.n_tracklets[k] = r["t0"], r["t1"], r["n_clear"], \
                 r["n_tracklets"]
             members[i] = st.tracklets_of(i)
-            if not geometry:
-                continue
-            self.first_t[k] = self.last_t[k] = -1
-            self.first[k] = self.last[k] = np.nan
             if r["n_tracklets"] >= 2:  # one tracklet = one camera: never measured in 3D
-                s = g.summary(i)
-                if s["n_measured"]:
-                    self.first_t[k], self.last_t[k] = s["t_first"], s["t_last"]
-                    self.first[k], self.last[k] = s["first"], s["last"]
+                self._track(k, i, g.positions(i))
+            else:
+                self._track(k, i, Positions.empty(g.C))
+        self._set_appearance(members)
+
+    def _set_appearance(self, members: dict) -> None:
+        """Vector rows (time order) and unit pooled mean of each identity in `members` ({identity: tracklets})."""
         for model in self.vectors:
-            self._appearance(model, ids, members, initial)
+            self._grouping(model)
+            usable = self._usable(model)
+            _, vec, _, t = self.vectors[model]
+            for i, tls in members.items():
+                rows = self._rows_of(model, tls)
+                rows = np.sort(rows[usable[rows]])
+                if not len(rows):
+                    self.app[model].pop(i, None)
+                    self._pooled_vec[model].pop(i, None)
+                    continue
+                # the pooled sum: every usable vector of the identity, in row order, in float64 - the same
+                # arithmetic in the first build and in every update
+                s = np.asarray(vec[rows], np.float64).sum(axis=0)
+                self.app[model][i] = rows[np.argsort(t[rows], kind="stable")]
+                norm = float(np.linalg.norm(s))
+                if norm > 1e-9:
+                    self._pooled_vec[model][i] = s / norm
+                else:
+                    self._pooled_vec[model].pop(i, None)
+            self._pooled_cache.pop(model, None)
 
     def _grouping(self, model: str):
         """The model's vectors grouped by the tracklet their detection is in now (regrouped when a cut moved one)."""
@@ -425,61 +494,6 @@ class _Index:
         safe = np.minimum(det, max(len(fl) - 1, 0))
         return (t >= 0) & (det < len(fl)) & ((fl[safe] & OUT) == 0)
 
-    def _tracklet_sums(self, model: str, usable: np.ndarray) -> tuple:
-        """(tracklets, sums (n, D) float32) of the usable vectors, streamed in row order (the dense vectors are a
-        memory map: read once, in blocks)."""
-        _, vec, _, _ = self.vectors[model]
-        tl = self._groups[model][0]
-        keys = np.unique(tl[usable & (tl >= 0)])
-        sums = np.zeros((len(keys), vec.shape[1]), np.float32)
-        for s in range(0, len(tl), 65536):
-            rows = np.arange(s, min(s + 65536, len(tl)))
-            rows = rows[usable[rows] & (tl[rows] >= 0)]
-            if not len(rows):
-                continue
-            pos = np.searchsorted(keys, tl[rows])
-            order = np.argsort(pos, kind="stable")
-            v = np.asarray(vec[rows[order]], np.float32)
-            p = pos[order]
-            first = np.flatnonzero(np.r_[True, p[1:] != p[:-1]])
-            sums[p[first]] += np.add.reduceat(v, first, axis=0)
-        return keys, sums
-
-    def _appearance(self, model: str, ids: set, members: dict, initial: bool = False) -> None:
-        """Vector indices (time order) and the unit pooled mean of each given identity (gone ones dropped)."""
-        _, vec, _, t = self.vectors[model]
-        tl = self._grouping(model)[0]
-        usable = self._usable(model)
-        sums = None
-        if initial:
-            pre = self._presums.get(model)  # kept for every batch of the first build (refresh clears it)
-            sums = pre[2:] if pre is not None and np.array_equal(pre[0], tl) and np.array_equal(pre[1], usable) \
-                else self._tracklet_sums(model, usable)
-        for i in ids:
-            tls = members.get(i)
-            rows = self._rows_of(model, tls) if tls else np.zeros(0, np.int64)
-            rows = rows[usable[rows]]
-            if not len(rows):
-                self.app[model].pop(i, None)
-                self._pooled_vec[model].pop(i, None)
-                continue
-            rows = rows[np.argsort(t[rows], kind="stable")]
-            self.app[model][i] = rows
-            if sums is not None:
-                keys, table = sums
-                k = np.searchsorted(keys, np.asarray(sorted(tls), np.int64))
-                k = k[(k < len(keys))]
-                k = k[np.isin(keys[k], tls)]
-                s = table[k].sum(axis=0)
-            else:
-                s = np.asarray(vec[rows], np.float32).sum(axis=0)
-            norm = float(np.linalg.norm(s))
-            if norm > 1e-9:
-                self._pooled_vec[model][i] = s / norm
-            else:
-                self._pooled_vec[model].pop(i, None)
-        self._pooled_cache.pop(model, None)
-
     def descriptors(self, model: str, identity: int, t0: int, t1: int) -> dict:
         """{camera index: unit mean vector} of the identity's vectors with instant in [t0, t1]
         (data_engine.solve.link_ranking.descriptors over its window)."""
@@ -498,6 +512,11 @@ class _Index:
             if norm > 1e-9:
                 out[c] = s / norm
         return out
+
+
+def _vectors_key(state: State):
+    from .grouping.decide import _vectors_key as vk
+    return vk(state)
 
 
 def _load_vectors(state: State) -> dict:
@@ -521,16 +540,13 @@ def _load_vectors(state: State) -> dict:
     return out
 
 
-_indexes: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
-_indexes_lock = threading.Lock()
-
-
-def _index(state: State, g: Geometry, geometry: bool = True) -> _Index:
-    with _indexes_lock:
-        idx = _indexes.get(state)
-        if idx is None or idx.g is not g:
-            idx = _indexes[state] = _Index(state, g)
-    idx.refresh(geometry)
+def _index(state: State, g: Geometry) -> _Index:
+    """The proposers' index of `state` (the registry's ``propose.index``), brought up to the State's epoch."""
+    idx = state.derived.peek("propose.index")
+    if idx is None or idx.g is not g:
+        idx = _Index(state, g)
+        state.derived.put("propose.index", idx)
+    idx.refresh()
     return idx
 
 
@@ -568,14 +584,21 @@ FEATURES = ["motion", "motion_known", "same_time", "log_gap", "sim_recording", "
             "samecam_recording", "sim_generic", "known_generic", "samecam_generic"]
 
 
-def pair_features(state: State, identity: int, idx=None) -> tuple:
+def pair_features(state: State, identity: int, idx=None, only=None) -> tuple:
     """(Index, query position q, dict of arrays over every identity of the index): relation (``same``, ``after``,
     ``before``), ``gap_s``, ``dist`` (m, NaN unknown), ``reach_bad``, ``apart`` and the model FEATURES. ``idx``: an
-    index over other groups of tracklets (``_Groups``, fit_links) in place of the identities'."""
+    index over other groups of tracklets (``_Groups``, fit_links) in place of the identities'. Every feature of a
+    candidate row depends on the query's row and that row only. ``only``: candidate rows whose features are wanted
+    (the per-pair loops - positions at common instants, appearance next to the gap - run for those alone; every other
+    value is computed as for all, so a row's features are exactly the full computation's)."""
     from data_engine.solve.link_ranking import similarity
 
     if idx is None:
         idx = _index(state, Geometry.of(state))
+    sel = None
+    if only is not None:
+        sel = np.zeros(len(idx.ids), bool)
+        sel[np.asarray(only, np.int64)] = True
     q = idx.pos_of.get(int(identity))
     if q is None:
         return idx, None, None
@@ -611,17 +634,16 @@ def pair_features(state: State, identity: int, idx=None) -> tuple:
             known[near] = 1.0
     # same time: median distance at common measured instants (one object tracked twice is within LINK_TWICE_M)
     same_ids = np.flatnonzero(same & (idx.first_t >= 0)) if idx.first_t[q] >= 0 else np.zeros(0, np.int64)
+    if sel is not None:
+        same_ids = same_ids[sel[same_ids]]
     apart = np.zeros(n, bool)
     if len(same_ids):
-        pq = idx.positions(int(identity))
-        mq = pq.measured
-        tq, rq = pq.t[mq], pq.root[mq]
+        tq, rq = idx.measured(int(identity))
         for k in same_ids.tolist():
-            pk = idx.positions(int(idx.ids[k]), int(q_t0), int(q_t1))
-            mk = pk.measured
-            common, ia, ib = np.intersect1d(tq, pk.t[mk], assume_unique=True, return_indices=True)
+            tk, rk = idx.measured(int(idx.ids[k]), int(q_t0), int(q_t1))
+            common, ia, ib = np.intersect1d(tq, tk, assume_unique=True, return_indices=True)
             if len(common) >= config.APART_MIN_INSTANTS:
-                med = float(np.median(np.linalg.norm(rq[ia] - pk.root[mk][ib], axis=1)))
+                med = float(np.median(np.linalg.norm(rq[ia] - rk[ib], axis=1)))
                 dist[k] = med
                 if med > config.LINK_TWICE_M:
                     apart[k] = True
@@ -642,6 +664,8 @@ def pair_features(state: State, identity: int, idx=None) -> tuple:
                 sim[ks] = mat @ mat[row[0]]
                 kn[ks] = 1.0
                 near = ks[~same[ks] & (gap_s[ks] <= config.LINK_MOTION_MAX_GAP_S) & others[ks]]
+                if sel is not None:
+                    near = near[sel[near]]
                 mine_end = idx.descriptors(model, identity, q_t1 - w, q_t1)
                 mine_start = idx.descriptors(model, identity, q_t0, q_t0 + w)
                 for k in near.tolist():
@@ -673,32 +697,74 @@ def links(state: State, identity: int, limit: int = 8) -> list[dict]:
     an active human ``different`` between the two, seen apart (``Geometry.seen_apart``), and not reachable (more
     than LINK_MAX_SPEED_MPS x gap + LINK_SLACK_M between where one ends and the other begins). ``p``: the logistic
     model config.LINK_MODEL over motion, gap and the two appearance models' similarities (pairs as people judge
-    them, not a share of all candidates)."""
-    g = Geometry.of(state)
-    _index(state, g)  # brought up to date outside the State's lock (its slow part)
-    with state.lock:  # a consistent index: its updates are applied under the State's lock
-        return _links(state, identity, limit)
+    them, not a share of all candidates). Computed now (links_cached keeps them)."""
+    idx = _fresh_index(state)
+    with state.lock:
+        if idx.epoch != state.epoch():
+            idx.refresh()
+        return _rank(state, idx, identity, limit)[0]
 
 
-def _links(state: State, identity: int, limit: int) -> list[dict]:
-    idx, q, F = pair_features(state, identity)
+def links_cached(state: State, identity: int, limit: int = 8, stale_ok: bool = False):
+    """``links`` kept per identity (the registry's ``propose.links``), exactly what ``links`` gives now: an entry
+    stamped at epoch e is used when nothing changed since that could change it - ``_still_ranked``: the identity
+    itself, every identity the ranking examined (the listed ones and those passed over before the last listed one), and
+    no identity changed since whose new pair with it would now rank before the last listed one (or be listed at all
+    when the list is short). The pair features of two identities depend on those two rows only, so this misses
+    nothing; anything else (or a log that does not reach back) computes it again.
+
+    stale_ok (a page that must answer at once): the entry as it is without bringing the index up to date ((list,
+    valid)); else the list (computed when needed)."""
+    cache = state.derived.identity_cache("propose.links", config.LINKS_CACHE_KEPT)
+    key = (int(identity), int(limit))
+    if stale_ok:
+        idx = state.derived.peek("propose.index")
+        with state.lock:
+            if idx is not None and idx.epoch == state.epoch():
+                e = cache.entry(key, lambda en, ch: _still_ranked(state, idx, int(identity), en, ch))
+                if e is not None:
+                    return e.value, True
+        return cache.stale_value(key, None), False
+    idx = _fresh_index(state)
+    with state.lock:
+        if idx.epoch != state.epoch():
+            idx.refresh()
+        e = cache.entry(key, lambda en, ch: _still_ranked(state, idx, int(identity), en, ch))
+        if e is not None:
+            return e.value
+        epoch = state.epoch()
+        out, examined, last, full = _rank(state, idx, int(identity), int(limit))
+        cache.put(key, out, epoch, deps={int(identity)} | examined, extra=(last, full))
+        return out
+
+
+def _fresh_index(state: State) -> "_Index":
+    """The proposers' index brought up to date outside the State's lock (its slow part)."""
+    return _index(state, Geometry.of(state))
+
+
+def _rank(state: State, idx, identity: int, limit: int):
+    """(links, identities examined, sort key of the last listed (None: none), the list is full) - under the lock."""
+    _, q, F = pair_features(state, identity, idx)
     if q is None:
-        return []
+        return [], set(), None, False
     g = idx.g
     z = link_logit(F)
     ok = F["others"] & ~F["reach_bad"] & ~F["apart"]
     order = np.flatnonzero(ok)
     order = order[np.lexsort((-idx.n_clear[order], F["gap_s"][order], -z[order]))]
-    out = []
+    out, examined, last = [], set(), None
     for k in order.tolist():
         if len(out) >= limit:
             break
         other = int(idx.ids[k])
+        examined.add(other)
         if any(e["source"] == "human" for e in state.edges_between(int(identity), other, "different")):
             continue
         is_same = bool(F["same"][k])
         if is_same and g.seen_apart(state.tracklets_of(int(identity)), state.tracklets_of(other)):
             continue
+        last = _sort_key(z, F, idx, k)
         app = F["sim_recording"][k] if F["known_recording"][k] else \
             F["sim_generic"][k] if F["known_generic"][k] else None
         out.append({"identity": other, "p": round(float(1.0 / (1.0 + np.exp(-z[k]))), 4),
@@ -706,7 +772,34 @@ def _links(state: State, identity: int, limit: int) -> list[dict]:
                             "distance_m": None if not np.isfinite(F["dist"][k]) else round(float(F["dist"][k]), 3),
                             "appearance": None if app is None else round(float(app), 4), "same_time": is_same},
                     "n_clear": int(idx.n_clear[k])})
-    return out
+    return out, examined, last, len(out) >= limit
+
+
+def _sort_key(z, F, idx, k) -> tuple:
+    """The ranking's order of candidate row k (lexsort by -z, gap, -n_clear, then the row: stable)."""
+    return (-float(z[k]), float(F["gap_s"][k]), -int(idx.n_clear[k]), int(k))
+
+
+def _still_ranked(state: State, idx, identity: int, entry, changed: set) -> bool:
+    """Is a links entry (``links_cached``) still exactly what a ranking now would give? Under the lock, the index at
+    the State's epoch."""
+    if identity in changed or entry.deps & changed:
+        return False
+    last, full = entry.extra
+    rows = [idx.pos_of[j] for j in changed if j in idx.pos_of and idx.valid[idx.pos_of[j]]]
+    if not rows:
+        return True
+    _, q, F = pair_features(state, identity, idx, only=np.asarray(rows, np.int64))
+    if q is None:
+        return False
+    z = link_logit(F)
+    ok = F["others"] & ~F["reach_bad"] & ~F["apart"]
+    for k in rows:
+        if not ok[k]:
+            continue
+        if not full or last is None or _sort_key(z, F, idx, k) < last:
+            return False  # it would now be listed (or examined before the last listed one)
+    return True
 
 
 # --------------------------------------------------------------------------- refitting the link model (CPU)
@@ -717,18 +810,18 @@ class _Groups(_Index):
 
     def __init__(self, state: State, g: Geometry, groups: dict, vectors: dict):
         self.st, self.g = state, g
-        self._lock = threading.Lock()
-        self._pending, self._built = set(), True
-        self.vectors, self._groups, self._presums = vectors, {}, {}
+        self.epoch = state.epoch()
+        self.vectors, self._groups = vectors, {}
         self.app = {m: {} for m in vectors}
         self._pooled_vec = {m: {} for m in vectors}
         self._pooled_cache: dict = {}
+        self.tracks: dict = {}
         self.members = {int(k): sorted(int(t) for t in v) for k, v in groups.items()}
         self._alloc(0)
         with state.lock:
             trs = {t: state._tracklets[t] for tls in self.members.values() for t in tls}
         for key, tls in self.members.items():
-            k = self._row(key)
+            k = self._slot(key)
             rs = [trs[t] for t in tls if trs[t].n_ok > 0 and trs[t].t0_ok >= 0]
             if not rs:
                 continue
@@ -736,19 +829,13 @@ class _Groups(_Index):
             self.t0[k], self.t1[k] = min(r.t0_ok for r in rs), max(r.t1_ok for r in rs)
             self.n_clear[k], self.n_tracklets[k] = sum(r.nc_ok for r in rs), len(rs)
             if len(rs) >= 2:
-                p = g.group_positions([r.id for r in rs])
-                m = np.flatnonzero(p.measured)
-                if len(m):
-                    self.first_t[k], self.last_t[k] = p.t[m[0]], p.t[m[-1]]
-                    self.first[k], self.last[k] = np.median(p.root[m[:3]], axis=0), np.median(p.root[m[-3:]], axis=0)
-        for model in vectors:
-            self._appearance(model, set(self.members), self.members, initial=True)
+                self._track(k, key, g.group_positions([r.id for r in rs]))
+        with state.lock:
+            self._set_appearance(self.members)
 
-    def refresh(self, geometry: bool = True) -> None:
+    def refresh(self) -> None:
         pass
 
-    def positions(self, key: int, t0=None, t1=None):
-        return self.g.group_positions(self.members[int(key)], t0, t1)
 
 
 def base_groups(state: State) -> dict:

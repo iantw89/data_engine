@@ -95,8 +95,7 @@ def fake_vectors(monkeypatch, st, outlier: int | None = None, groups: dict | Non
     vec /= np.linalg.norm(vec, axis=1, keepdims=True)
     held = (np.arange(n, dtype=np.int64), vec, None)
     monkeypatch.setattr(suspects, "_vecs", lambda s: held)
-    suspects._vectors[st] = held  # loaded: looks.vectors_ready
-    looks._caches.pop(st, None)
+    suspects.install(st, held)  # loaded: looks.vectors_ready
     return vec
 
 

@@ -140,10 +140,7 @@ def rebase(p: Pipeline, author: str, log=print) -> dict:
     outcome = st.change_detections(update=update or None, source_update=source_update, author=f"generation:{author}",
                                    source="machine:generation",
                                    context={"generation_change": {k: (v or {}).get("generation") for k, v in pend.items()}})
-    with Geometry._lock_of:  # cameras or instants changed: the geometry is built again from source.json
-        old = Geometry._by_state.pop(st, None)
-    if old is not None:
-        old.close()
+    st.derived.drop("geometry")  # cameras or instants changed: the geometry is built again from source.json
     Geometry.of(st)
     log(f"retimed {len(update.get('ids', []))} detections ({outcome.status}) in {time.time() - started:.1f} s")
     rplan = reconcile.plan(st, None, progress=None)
