@@ -535,6 +535,7 @@ export async function render(main, context) {
     const allBtn = h('button', { type: 'button', class: 'button big primary', onclick: () => allThem() });
     const chosen = () => [...V.sel].filter((x) => sus.includes(x));
     function drawAllBtn() {
+      if (measured()) { fill(allBtn, kbd('Y'), t('tools.work.same')); return; }
       const n = chosen().length;
       fill(allBtn, kbd('Y'), n && n < sus.length ? t('tools.work.these_are', { count: n, name: nameOf(V.person) }) : t('tools.work.all_them', { name: nameOf(V.person) }));
     }
@@ -596,9 +597,35 @@ export async function render(main, context) {
           else fill(pv);
         }, onCancel: () => fill(pv) })));
     };
-    fill(body, sentence(p), how, restBox, pv,
-      bottom([h('button', { type: 'button', class: 'button big', onclick: () => V.bar.choose('not_this') }, kbd('1'), t('edit.tracklet.not_this')), allBtn]),
-      V.el);
+    // a same-time prompt shows a PAIR, so its answers are the comparison's (docs/REDESIGN.md 14.4): X "Not the same" =
+    // a not_belong between exactly the two tracklets shown (it moves nothing: the preview says how the person divides
+    // by the cameras' measurement, and shows the earlier answer(s) that held them, one of which the person marks wrong);
+    // Y "Same" = "they are all" across the measurement (the geometry item, accepted)
+    const notSame = async () => {
+      const m = measured();
+      if (!m) return;
+      const [da, db] = m.measure.dets;
+      const req = { level: 'tracklet', action: 'not_this', targets: [sus[0]], seen: { [sus[0]]: [da] }, identity: data.person.id, rest: [db] };
+      const memo = {}; // the chain view's picks (which earlier answer is wrong) survive each new preview
+      const show = async () => {
+        const give = [...(memo.picks || [])];
+        const got = await preview({ ...req, accept: false, give_way: give });
+        if (got.error) { fill(pv, h('p', { class: 'error' }, t(got.error.code, got.error.values))); return; }
+        const v = againstView(got.preview, memo, { onChange: () => show() });
+        fill(pv, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el,
+          previewButtons({ ready: v.ready, pickText: v.pickText, onCommit: async () => {
+            const reply = await commit({ ...req, accept: got.preview.accept.length ? got.preview.accept : true, give_way: v.giveWay });
+            if (reply.error) fill(pv, h('p', { class: 'error' }, t(reply.error.code, reply.error.values)));
+            else fill(pv);
+          }, onCancel: () => fill(pv) })));
+      };
+      await show();
+    };
+    const sameTime = Boolean(measured());
+    const notBtn = sameTime ? h('button', { type: 'button', class: 'button big', onclick: () => notSame() }, kbd('X'), t('tools.work.not_same'))
+      : h('button', { type: 'button', class: 'button big', onclick: () => V.bar.choose('not_this') }, kbd('1'), t('edit.tracklet.not_this'));
+    if (sameTime) fill(allBtn, kbd('Y'), t('tools.work.same'));
+    fill(body, sentence(p), how, restBox, pv, bottom([notBtn, allBtn]), V.el);
     return {
       viewers: () => [V],
       refresh: async (q) => {
@@ -624,7 +651,8 @@ export async function render(main, context) {
         drawRest();
         drawAllBtn();
       },
-      keys: [{ keys: ['Y'], label: 'tools.work.k_all_them', at: () => allBtn,
+      keys: [...(sameTime ? [{ keys: ['X'], label: 'tools.work.not_same', at: () => notBtn, run: () => { notSame(); return true; } }] : []),
+        { keys: ['Y'], label: sameTime ? 'tools.work.same' : 'tools.work.k_all_them', at: () => allBtn,
         why: () => (chosen().length ? null : t('keys.why.select_suspects')), run: () => { allThem(); return true; } },
       // its preview's "Do it" (a disabled one says why: the text the button shows)
       { keys: ['Enter'], label: 'help.keys.enter', on: () => Boolean(pv.querySelector('.pv-commit')), at: () => pv.querySelector('.pv-commit'),

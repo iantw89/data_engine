@@ -324,6 +324,50 @@ def _classify(identity, pairs, nodes, links, weight, acc_tl) -> dict:
     return out
 
 
+def _separate(identity, pairs, nodes, links, weight, S, T) -> dict | None:
+    """Pure: what a person's `different` between tracklets S and T inside one identity leads to when it lies across the
+    identity's measured pairs (docs/REDESIGN.md 14.4, the negative answer): None when it does not (no measured pair
+    shares a tracklet with it - the State's ordinary not_belong settle applies); {kind: 'held', pair} when a human path
+    still joins two tracklets of a measured pair (that pair's answers are asked next: nothing is cut); {kind: 'cut',
+    edges, sides} = R2's ONE cut between the measured sides with the person's different as one more pair (it is
+    already one of them when they judged a measured pair); None when the sides cannot be formed (odd)."""
+    on = {t for p in pairs for t in p["tracklets"]}
+    if not pairs or not (set(S) | set(T)) & on:
+        return None
+    comp = _components(nodes, links)
+    held = [p for p in pairs if comp[p["tracklets"][0]] == comp[p["tracklets"][1]]]
+    if held:
+        best = min(held, key=lambda p: (len(_statement_path(links, *p["tracklets"])), -p["instants"],
+                                        p["tracklets"]))
+        return {"kind": "held", "pair": best}
+    pseudo = [{"tracklets": [a, b], "instants": 0, "camera": None, "heights": 0.0, "t": 0, "example": [0, 0]}
+              for a in S for b in T if (a, b) not in {tuple(p["tracklets"]) for p in pairs}
+              and (b, a) not in {tuple(p["tracklets"]) for p in pairs}]
+    s = _classify(identity, list(pairs) + pseudo, nodes, links, weight, set())
+    if s["status"] != "cut":
+        return None
+    return {"kind": "cut", "edges": s["cut"]["edges"], "sides": s["cut"]["sides"]}
+
+
+def separation(state: State, ctx, identity: int, S, T) -> dict | None:
+    """State.separations: the negative answer on a held person (see _separate), inside the attempt (content caches
+    only). For 'held' the path of the fewest statements joining the pair, as State._obstacle takes it."""
+    g = state.derived.peek("geometry")
+    if g is None:
+        return None
+    members = state.tracklets_of(int(identity))
+    pairs = pairs_among(state, g, members)
+    if not pairs:
+        return None
+    nodes, links, weight = state.identity_links(int(identity))
+    got = _separate(identity, pairs, nodes, links, weight, list(S), list(T))
+    if got and got["kind"] == "held":
+        _n, edges = state._identity_graph(int(identity))
+        a, b = got["pair"]["tracklets"]
+        got["path"] = state._statement_path(edges, [a], [b])
+    return got
+
+
 def _read(st: State, identity: int) -> tuple:
     """One locked read: (epoch, pairs, nodes, links, weights, accepted tracklet pairs)."""
     with st.lock:
@@ -454,7 +498,7 @@ def standing(state: State, ctx) -> dict | None:
     if not ids:
         return None
     acc = _accepted(state, accepts(state))
-    crossed = []
+    crossed, covered = [], []
     for i in sorted(ids):
         members = state.tracklets_of(i)
         pairs = pairs_among(state, g, members)
@@ -463,12 +507,20 @@ def standing(state: State, ctx) -> dict | None:
         nodes, links, _w = state.identity_links(i)
         after = _components(nodes, links)
         before = _components(nodes, [x for x in links if not (x[3] == "human" and x[5] in own)])
+        mine = []
         for p in pairs:
             a, b = p["tracklets"]
             if after[a] != after[b] or (a, b) in acc:
                 continue
             if before[a] != before[b] or a in named or b in named:
-                crossed.append(p)
+                mine.append(p)
+        if not mine:
+            continue
+        crossed += mine
+        # what the person affirms is "the two parts this person is measured into are one person": the accept covers
+        # every pair of the identity at the time of the answer (each lies between its measured sides); pairs that
+        # arise later (new detections, a later join) are new measurements and are asked anew
+        covered += pairs
     if not crossed:
         return None
     crossed.sort(key=lambda p: (-p["instants"], p["tracklets"]))
@@ -476,8 +528,8 @@ def standing(state: State, ctx) -> dict | None:
     return {"item": {"kind": "geometry", "check": "two_poses",
                      "detail": {"instants": p["instants"], "heights": p["heights"], "camera": p["camera"], "t": p["t"],
                                 "example": {"a": [p["example"][0]], "b": [p["example"][1]]}, "pair": True,
-                                "pairs": len(crossed)}},
-            "accepted": [list(x["example"]) for x in crossed]}
+                                "pairs": len(covered), "cameras": len({x["camera"] for x in covered})}},
+            "accepted": [list(x["example"]) for x in covered]}
 
 
 # --------------------------------------------------------------------------- R1 / R2 / R3: the one pass
@@ -722,3 +774,4 @@ def admin_apply(st: State, fingerprint: str, by: str, backup_root=None) -> dict:
 
 def register() -> None:
     State.register_standing(standing)
+    State.register_separation(separation)

@@ -530,6 +530,15 @@ def unpack_dets(s: str) -> np.ndarray:
     return np.cumsum(np.frombuffer(zlib.decompress(base64.b64decode(s)), "<i8")).astype(np.int64)
 
 
+def pack_ints(x) -> str:
+    """An ordered list of ints (pairs kept in place, unlike pack_dets): little-endian int64, zlib, base64."""
+    return base64.b64encode(zlib.compress(np.asarray(x, "<i8").tobytes(), 9)).decode("ascii")
+
+
+def unpack_ints(s: str) -> np.ndarray:
+    return np.frombuffer(zlib.decompress(base64.b64decode(s)), "<i8").astype(np.int64)
+
+
 def statement_dets(payload: dict) -> np.ndarray:
     """The detections a verdict / reject row covers: its ``dets`` list, or the packed ``dets_z`` of a range verdict
     or whole-tracklet verdict (sorted ids)."""
@@ -695,6 +704,9 @@ class State:
     # all its actions, whichever identities its links join (inside one identity too); `accept` 'geometry' passes it and
     # the answer records `accepted` (result.answer.accepted_conflicts)
     standing: list = []
+    # how a person's `different` inside one identity separates when it lies across a standing measurement (14.4):
+    # fn(state, ctx, identity, S, T) -> None (the ordinary settle) | {'kind': 'held', 'path'} | {'kind': 'cut', 'edges'}
+    separations: list = []
     _instances: dict = {}
     _instances_lock = threading.Lock()
 
@@ -827,6 +839,13 @@ class State:
         return fn
 
     @classmethod
+    def register_separation(cls, fn):
+        """Register how a person's `different` across a standing measurement separates (see ``State.separations``)."""
+        if fn not in cls.separations:
+            cls.separations.append(fn)
+        return fn
+
+    @classmethod
     def register_standing(cls, fn):
         """Register a standing measurement an answer's human `same` links meet (see ``State.standing``)."""
         if fn not in cls.standing:
@@ -850,8 +869,9 @@ class State:
             for (res,) in self._conn.execute(
                     "SELECT result FROM evidence WHERE answer=id AND status IN ('applied','noop') "
                     "AND result LIKE '%accepted_conflicts%'"):
-                got = ((json.loads(res or "{}").get("answer") or {}).get("accepted_conflicts")) or []
-                out += [[int(a), int(b)] for a, b in got]
+                ans = json.loads(res or "{}").get("answer") or {}
+                flat = unpack_ints(ans["accepted_conflicts_z"]).tolist() if ans.get("accepted_conflicts_z") else []
+                out += [[int(flat[k]), int(flat[k + 1])] for k in range(0, len(flat) - 1, 2)]
             return out
 
     def subscribe(self, fn):
@@ -3766,6 +3786,35 @@ class State:
             S, T = sorted({e.ta for e in grp}), sorted({e.tb for e in grp})
             nodes, edges = self._identity_graph(i)
             path = self._statement_path(edges, S, T)
+            if path is None and e0.source == "human" and e0.evidence in ctx["own"] and self.separations \
+                    and ctx.get("cur_action") == "not_belong" and ctx["mode"] != "undo":
+                # across a standing measurement (14.4): not a per-pair cut and nothing carried along - the separation
+                # is the standing rule's ONE cut between the measured sides; an answer that still holds a measured
+                # pair is asked first (nothing is cut while a human path joins the sides)
+                sep = next((x for x in (fn(self, ctx, i, S, T) for fn in list(self.separations)) if x), None)
+                if sep is not None and sep["kind"] == "held" and sep.get("path"):
+                    item, others = self._obstacle(ctx, sep["path"], e0)
+                    give = self._resolve(ctx, item, others)
+                    if give is None:
+                        ctx["blocked"] = True
+                        return False
+                    sd = set()
+                    for s in give:
+                        sd |= self._supersede(s, eid, ctx)
+                    if not sd:
+                        raise RuntimeError(f"nothing gave way to statement {eid}")
+                    recompute(sd)
+                    continue
+                if sep is not None and sep["kind"] == "cut":
+                    ids = set(sep["edges"])
+                    cut = [e for _u, _v, e in edges if e.id in ids and e.source != "human"]
+                    if not cut:
+                        raise RuntimeError(f"no link to cut inside identity {i}")
+                    ctx["measured_cut"] = sorted(ids)
+                    for e in cut:
+                        self._set_active(e, False, eid)
+                    recompute({x for e in cut for x in (e.ta, e.tb)})
+                    continue
             if path is None:
                 cut = self._min_separation(nodes, edges, S, T, odd if e0.evidence in ctx["own"] else None)
                 if isolate and e0.evidence == eid and set(S) <= isolate:
@@ -4172,8 +4221,11 @@ class State:
                                  "flipped": plan["flipped"], "against": [
                                      {k: v for k, v in i.items() if k in ("kind", "evidence", "relation", "check")}
                                      for i in plan["against"]]}
-                if ctx.get("accepted_conflicts"):  # measured conflicts this answer was accepted across (14, R4)
-                    res["answer"]["accepted_conflicts"] = ctx["accepted_conflicts"]
+                if ctx.get("accepted_conflicts"):  # measured conflicts this answer was accepted across (14, R4):
+                    # per pair the two detections of its strongest instant, packed like a range verdict's ids
+                    flat = [int(x) for pair in ctx["accepted_conflicts"] for x in pair]
+                    res["answer"]["accepted_conflicts_z"] = pack_ints(flat)
+                    res["answer"]["accepted_conflicts_n"] = len(flat) // 2
                 if undo_extra:
                     res.update(undo_extra)
                 if ctx["labels"] or any(lb is not None for lb, _ in self._trk["labels"].values()):  # for undo

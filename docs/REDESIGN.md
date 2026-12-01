@@ -944,11 +944,17 @@ only through the existing prompt kinds, actions, views and keys.
   `import:human`, any statement status in force) partition its tracklets into human-link components. A pair is
   **held** when both its tracklets are in one component: a chain of people's answers says they are one. The answers
   that hold it are the FEWEST statements whose links join them (`_statement_path`, the chain search of 12.2).
-* **Accepted**: an answer committed with `accept: ['geometry']` while its own human links crossed pairs (14.3) records
-  them (`result.answer.accepted_conflicts`: per pair the two detections of its strongest instant). A pair is accepted
-  while such an answer is in force and its two tracklets hold those detections (`State.answer_accepts`). An accepted pair
-  is still a pair (it holds its identity as `held`) but is never asked again and does not make the person impure. A
-  re-import's replay records no accept (it never saw the measurement).
+* **Accepted** (orchestrator's decision B, 2026-11-30): what a person affirms with `accept: ['geometry']` across a
+  measured pair is "the two parts this person is measured into are one person", so the answer records EVERY pair of
+  the identity at the time of the answer (each lies between its measured sides), not only the one shown:
+  `result.answer.accepted_conflicts_z` (per pair the two detections of its strongest instant, as an ordered int64 list,
+  zlib + base64 - `state.pack_ints`; `accepted_conflicts_n` the count). A pair is accepted while such an answer is in
+  force and its two tracklets hold those detections (`State.answer_accepts`); undoing the answer un-accepts them. Pairs
+  that arise later (new detections, a later join) are new measurements and are asked anew. An accepted pair is still a
+  pair (it holds its identity as `held`) but is never asked again and does not make the person impure. A re-import's
+  replay records no accept (it never saw the measurement). The geometry item says the claim: "One camera shows both
+  at once, as two people, at N moments; between these two parts there are P such overlaps in K cameras. One person
+  anyway? Your answer covers all of them." (`edit.geometry.two_poses_sides`).
 * **Status of one identity** (`sametime.status`): `clear` (no pair) - `held` (some pair is held: the machine cuts
   NOTHING in that identity; R2's "if any human path joins the two sides") - `odd` (no pair held, but the pairs cannot be
   split into two sides: an odd cycle over tracklets, or over human-link components; three or more people at once;
@@ -960,8 +966,10 @@ only through the existing prompt kinds, actions, views and keys.
   on each side of the cut, so no pair is left inside any identity. A pair can only stand inside an identity when (a) it
   is held - asked through its answers (14.4) - (b) it is in a `held` identity without being held itself - it waits on
   that identity's prompt (counted there: "N more overlaps of this person wait on this answer"), or (c) the identity is
-  `odd` - asked as the pair itself (14.4, no statement). Accepted pairs are settled. Between an operation's commit and
-  the pass that follows it (milliseconds) a `cut` identity can be seen with its pair.
+  `odd` - asked as the pair itself (14.4, no statement). Accepted pairs are settled. Between an answer's commit and
+  the pass that follows it a `cut` identity can be seen with its pair: then nothing reports it settled or pure -
+  `done.of_identity(wait=False)` marks it `pending` (and `checks.pure.pending`), the Person page shows "still being
+  worked out", never Pure ✓ (decision D).
 
 ### 14.2 The one pass (R1, R2, R3) and where it runs
 
@@ -985,8 +993,12 @@ pass outside the State's lock.
   identity, after the replay; a re-import after its own statements), every answer and undo (`edits.commit` / `undo`:
   the identities `State.changed_since(epoch before)` names - the journal's record, so a verdict or a noop belong counts),
   `reconcile.apply` (what it changed), the change path (`pipeline/change.py`: every identity, instants moved),
-  `redetect` (every identity), and the admin's pass over every person (14.6). The minimum cut (2.9 s on felix's Person
-  5) is computed outside the State's lock on what one locked read returned (`State.identity_links`) and applied only
+  `redetect` (every identity), and the admin's pass over every person (14.6). After an answer or undo the pass is the
+  FIRST step of the answer's follow-up job (`FollowUps`, the existing "where do these go?" worker): the reply returns at
+  once with `same_time_pending`, and the Recent answers panel adds the pass's line ("Then the machine separated ...") to
+  that answer's row when `GET edit/follow-up?answer=` carries it (`same_time: {pending, notes, raised, withdrawn}`),
+  then re-reads the page (decision C; the mechanism fits: one worker per recording, answers in order, guarded). The
+  minimum cut (2.9 s on felix's Person 5) is computed outside the State's lock on what one locked read returned (`State.identity_links`) and applied only
   while the identity is unchanged since that read (`State.changed_any`; else read and computed again, at most 3 times):
   5a's discipline. It lives outside `grouping/` so the group stage's fingerprint (`grouping/*.py`) does not change and
   `run_group` refuses nothing new on workspaces with statements; native grouping needs no pass of its own (its every
@@ -1031,16 +1043,32 @@ side and crosses no measurement: its rest is unchanged.
   held by the FEWEST answers (ties: the strongest), its strongest pair; for an odd person its strongest pair. The purity
   view shows the suspect pre-selected and, as its "rest", the two images at that instant side by side (C: the whole
   camera view with BOTH boxes, `GET room?det=&also=`), the line "Camera X shows the selected tracklet and the one below
-  as two people at the same moments ... Two people: 1 Not this person (the preview shows any earlier answer that joined
-  them, and you say which one was wrong). One person anyway: Y.", and "N more overlaps of this person wait on this
+  as two people at the same moments ... Two people: X Not the same (the preview shows how this person divides and any
+  earlier answer that joined them; you say which one was wrong). One person anyway: Y Same.", and "N more overlaps of this person wait on this
   answer". The sentence names the holding answer ("... but an earlier answer (ian, 2026-11-30) keeps them together").
-  - "1 Not this person" = the existing `not_this` = `not_belong(suspect | the other tracklet)`: its preview shows what
-    stands against it - one answer (a statement item: who, when, what they saw), or the existing chain view when several
-    answers hold it (equivalent statements one link, 12.9) - and the person marks the wrong one there; then the machine
-    links between them are cut as for any not_belong, and the pass after the commit cuts what else the person holds. The
-    machine never pre-picks which answer gives way.
-  - "Y They are all" = the existing `all_this` across the measurement: the geometry item, accepted (R4), recorded:
-    "it stands" - settled, never asked again.
+  The view shows a PAIR, so its answers carry the comparison's words and keys: **X "Not the same"** and **Y "Same"**
+  (`tools.work.not_same` / `tools.work.same`, the compare card's).
+  - **X "Not the same"** (decision A) = the existing `not_this` request with exactly the two tracklets shown
+    (`not_belong(suspect | the other tracklet)`, seen = the two detections of the measured instant; no chooser, no
+    look-alikes). The person says "these are two people" and MOVES nothing. Its preview shows the answer(s) holding
+    them - one statement item (who, when, what they saw), or the existing chain view when several hold it (equivalent
+    statements one link, 12.9) - and the person marks the wrong one there; never pre-picked. Then the separation is
+    the standing rule's own (`State.separations`, registered by `sametime.separation`; `State._settle` asks it for a
+    person's `different` of a not_belong that lies across the identity's measured pairs): if a human path still joins
+    two tracklets of a measured pair, that pair's answers are the next obstacle in the same answer (nothing is cut while
+    one holds); else R2's ONE cut between the measured sides, with the person's `different` as one more pair (it is
+    one of them already when they judged the measured pair). NOT a per-pair minimum cut of the two named tracklets and
+    NOT `_carried_along` - the owner's 2026-11-29 rule governs moves made with the tracklet tool; here the machine's
+    rule acts on its measurement exactly as it would have without the holding answer. Every other not_belong keeps
+    the ordinary settle. Invariant: after the holding answer gives way, the state is exactly what the standing rule
+    makes of that identity plus the person's `different`, which its cut satisfies (tested on random mixtures:
+    `test_negative_answer_equals_undo_then_pass_then_different_on_held_mixtures`). The preview says it in the unit of
+    the decision: "Person 5 becomes two people: N tracklets (M detections) stay, n tracklets (m detections) become a new
+    person, as the cameras measured them. Machine links withdrawn: k." (`edit.effect.same_time_apart`; the result
+    `edit.result.same_time_apart`), with the earlier answer's item and the room view of the pair above the buttons; no
+    fall-off list, no fall-off prompt, no "where do these go?" card (`edits.same_time_negative`).
+  - **Y "Same"** = the existing `all_this` across the measurement: the geometry item (the two-parts claim, 14.1
+    Accepted), accepted (R4), recorded: "it stands" - settled, never asked again for any pair between the parts.
   - Not sure / Skip as for any prompt. Settled (`prompt/status`, `prompt.settled.same_time`) when the two tracklets
     are no longer in one person, the measurement no longer holds, or an answer in force accepted it; `subject` = the
     suspect, `remains` = "is the highlighted tracklet {name}, although camera {camera} shows it apart from the other one
@@ -1054,8 +1082,10 @@ side and crosses no measurement: its rest is unchanged.
   test pairs revealing only `tracklets[0]` is gone.
 * `questions._unvouched` (R7; `_vouched` is gone): a suspect is vouched for when people's `same` links join it - a path,
   since "they are all" is a star over the suspects and the rest - to a tracklet of the person that is NOT a suspect;
-  links among the suspects alone vouch for none of them (the audit's 49 of 464 hidden suspects), and where an
-  unaccepted measured pair still stands on a suspect nothing vouches.
+  links among the suspects alone vouch for none of them, and where an unaccepted measured pair still stands on a
+  suspect nothing vouches. Measured on felix 12-23 as it stands (decision E): suspects hidden by a person's link,
+  Person 5: 49 of 464 before, 5 now; all 24 people with appearance suspects: 73 of 639 before, 29 now (the 29 are joined
+  by people's links to tracklets that are not suspects).
 * The Log words the withdrawal: "the machine took away N links: camera X shows two people at the same moments (m:ss)".
   An answer's reply says "Then the machine separated {name}: ..." (`edit.note.same_time`) when the pass after it cut.
 
@@ -1078,8 +1108,8 @@ side and crosses no measurement: its rest is unchanged.
 | person held by an answer | an edit creates a new pair (a "fine" verdict) | still held: cut nothing; the prompt is about the pair held by the fewest answers |
 | comparison (R3) open | Same | join with the geometry item; accept -> one person, accepted pairs |
 | comparison open | Not the same / Not sure / Skip | a human different / set aside for this user / skipped (compare rules) |
-| purity same_time open | 1 Not this person | statement / chain view; the person picks the wrong answer; superseded; the machine links cut; then the pass |
-| purity same_time open | Y They are all | geometry item accepted; settled ("it stands") |
+| purity same_time open | X Not the same | statement / chain view; the person marks the wrong answer; it is superseded and R2's one cut between the measured sides follows in the same answer (another holding answer: asked next, nothing cut); one answer, one undo |
+| purity same_time open | Y Same | geometry item (every pair between the two parts) accepted; settled ("it stands") for all of them |
 | purity same_time open | Not sure / Skip | set aside for this user |
 | a superseding answer | undo | the held answer is in force again; the prompt open again |
 | two authors | either answers | the existing other_author item / `overrides()`; prompts are per state, not per author |
@@ -1133,15 +1163,21 @@ next read show the new state; an edit prepared on the old state is refused as st
   recording plan: 2.8 s cold, 0.01 s warm. When the pass must compute a cut on a big person (P5: the greedy
   orientation's cuts plus the final one, 4-5 s) the reply waits for it outside the lock.
 
-### 14.8 Open: "Not this person" on a held pair of a big person (reported, not decided)
+### 14.8 The negative answer on a held person: decided (orchestrator, 2026-11-30)
 
-On felix 12-23 as it stands, the purity prompt's "1 Not this person" on P5 is `not_belong(suspect | the other
-tracklet)`: its preview shows answer 1671 against it (as it must), and then the existing not_belong settle - a minimum
-cut of that pair and the owner's rule of 2026-11-29 that what the person did not touch never goes with what they moved
-(`_carried_along`) - would cut 186 machine links and break P5 into 19 people with 232 tracklets falling off: the
-per-pair cut the owner said never to do. P4 (316 / 915, one pair) shows a sensible preview (2 earlier answers, "both may
-be right: split it first", 34 small tracklets falling off). Nothing is committed without that preview, but the carrier
-is wrong for a big held person. Options: (a) a not_belong whose own `different` lies across the identity's measured
-pairs is settled by the same-time sides (R2's one cut) and is exempt from `_carried_along` for the tracklets the
-measurement places on the suspect's side; (b) an action that only supersedes the holding answer ("this answer is wrong",
-as the chain view's choice), after which R1/R2 run - a new action; (c) keep it as is and rely on the preview.
+Before decision A, "Not this person" on felix 12-23's Person 5 ran the ordinary not_belong settle: its preview showed
+answer 1671 and then 186 machine links cut, Person 5 broken into 19 people, 232 tracklets falling off. Now (14.4 X "Not
+the same") on the same copy as it stands: the preview (3.1-4.5 s under the lock: R2's orientation cuts) says "Person 5
+becomes two people: 2,294 tracklets (150,992 detections) stay, 1,034 tracklets (119,072 detections) become a new person,
+as the cameras measured them. Machine links withdrawn: 2." with answer 1671 as the one statement item; the commit
+supersedes 1671 and withdraws exactly the 2 `import:assoc` links of the as-imported repair (12502, 22184): the same two
+people as the repair of the `sim` copy (2,294 / 1,034 tracklets, no fall-off), `verify` ok, ONE answer; its undo restores
+1671 (status as before) and Person 5 whole (3,328 tracklets), `verify` ok. What differs from the as-imported repair:
+answer 1670's own cut and its `not_belong` (1672) stay in force (the repair's copy had 1670 undone, so that cut was
+re-joined there); 1671 is superseded (it comes back on undo) instead of undone; no `same_time` comparison is raised
+(the person has just said "not the same"); the withdrawal is the answer's (cut_by = the answer), not a machine row.
+The reply is not held for the follow-up pass (4.7 s state, the pass after it pending). Person 4 (316 / 915 equivalent,
+one link): preview 0.2 s, "Person 4 becomes two people: 1,410 tracklets (124,895 detections) stay, 13 tracklets (801
+detections) become a new person. Machine links withdrawn: 2." with "2 earlier answers would be replaced" (reviewer: 2,
+both may be right: split it first); commit supersedes 316 and 915 together, withdraws links 3247 and 22604, 0.07 s;
+undo restores both, `verify` ok (before: 34 tracklets falling off, 523 detections).

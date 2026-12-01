@@ -18,6 +18,7 @@ DUP = ("dup", 0, 1, 0, 59, 400.0)
 @pytest.fixture
 def sc(tmp_path, monkeypatch):
     monkeypatch.setattr(done, "_candidates", lambda st, identity: [])
+    monkeypatch.setattr(edits.FollowUps, "background", False)  # the pass after an answer runs inline here
     questions.Engine.background = False
     s = build_scene(tmp_path, extra=[DUP])
     yield s
@@ -99,8 +100,7 @@ def test_a_human_join_across_the_measurement_needs_the_accept_and_records_it(sc)
     with pytest.raises(NeedsAccept):
         edits.commit(st, req, "ana")
     out = edits.commit(st, dict(req, accept=["geometry"]), "ana")
-    row = st.evidence(out["answer"])
-    assert row["result"]["answer"]["accepted_conflicts"]
+    assert st.answer_accepts()
     i = ident(sc, "dup")
     assert i == ident(sc, "p1c0")
     s = sametime.status(st, i)
@@ -116,7 +116,7 @@ def _held_by_an_old_answer(sc):
     """A person's earlier answer (the old path: as imported answers are replayed) joins dup and p1c0."""
     st = sc.state
     o = st.say_same(_seen(sc, "dup"), _seen(sc, "p1c0"), "old", source="import:human", force=True)
-    assert o.status == "applied"
+    assert o.status in ("applied", "noop")  # noop: already one person through machine links (an import replay)
     return o.evidence_id
 
 
@@ -161,7 +161,7 @@ def test_they_are_all_on_the_prompt_is_the_join_against_geometry(sc):
     with pytest.raises(NeedsAccept):  # the measured pair is not a sample of the rest: it meets the accept (R4)
         edits.commit(st, req, "ana")
     out = edits.commit(st, dict(req, accept=["geometry"]), "ana")
-    assert st.evidence(out["answer"])["result"]["answer"]["accepted_conflicts"]
+    assert st.answer_accepts()
     assert questions.prompt_status(st, p["id"], "ana")["settled"]  # it stands: never asked again
 
 
@@ -209,3 +209,105 @@ def test_the_admin_plan_and_apply_are_the_same_pass_and_refuse_a_stale_plan(sc, 
     with pytest.raises(sametime.NoPlan):  # applied once: the plan is gone
         sametime.admin_apply(st, shown["fingerprint"], "boss", backup_root=tmp_path / "bk")
     assert sametime.admin_plan(st, "boss")["counts"] == {}  # idempotent
+
+
+def test_not_the_same_on_a_held_person_is_the_rules_one_cut_and_one_undo(sc):
+    """14.4: the holding answer gives way, and the separation is the standing rule's one cut (the machine link), in ONE
+    answer - not a per-pair cut, nothing carried along; undo restores the answer and the link."""
+    st = sc.state
+    _join_dup(sc)
+    sid = _held_by_an_old_answer(sc)
+    i = ident(sc, "dup")
+    p = [p for p in questions.prompt_options(st, "ana") if p.get("reason") == "same_time"][0]
+    sus, other = p["targets"]["tracklets"][0], p["targets"]["rest"]["tracklets"][0]
+    da, db = p["targets"]["measure"]["dets"]
+    req = {"level": "tracklet", "action": "not_this", "targets": [sus], "seen": [da], "identity": i, "rest": [db],
+           "prompt": p["id"]}
+    pv = edits.preview(st, req, "ana")
+    assert [x["evidence"] for x in pv["against"] if x["kind"] == "statement"] == [sid]
+    assert pv["sentence"]["code"].startswith("edit.effect.same_time_apart") and not pv["falloff"]
+    out = edits.commit(st, dict(req, accept=pv["accept"]), "ana")
+    assert ident(sc, "dup") != ident(sc, "p1c0") and out["follow_up"] == [] and not out["raised"]
+    link = [e for e in st.edges_of_tracklet(sc.tracklets["dup"], active=False) if e["source"] == "machine:import:assoc"]
+    assert link and link[0]["cut_by"] == out["answer"]  # the machine link went IN the answer
+    assert sametime.status(st, ident(sc, "dup"))["status"] == "clear"
+    st.verify()
+    edits.undo(st, out["answer"], "ana")
+    assert st.evidence(sid)["status"] in ("applied", "noop") and ident(sc, "dup") == ident(sc, "p1c0")
+    st.verify()
+
+
+def test_the_accept_covers_every_overlap_between_the_two_parts(tmp_path, monkeypatch):
+    monkeypatch.setattr(done, "_candidates", lambda st, identity: [])
+    monkeypatch.setattr(edits.FollowUps, "background", False)
+    questions.Engine.background = False
+    s = build_scene(tmp_path, extra=[DUP, ("dupb", 1, 1, 0, 59, 400.0)])
+    st = s.state
+    try:
+        st.add_machine_edges("x", [(s.dets["dup"][0], s.dets["dupb"][0], 0.9)], checks=False)
+        st.say_same([s.dets["dup"][0]], [s.dets["p1c0"][0]], "old", source="import:human", force=True)
+        i = ident(s, "dup")
+        assert len(sametime.conflicts(st, i)) == 2  # cam0: p1c0 / dup, cam1: p1c1 / dupb
+        p = [p for p in questions.prompt_options(st, "ana") if p.get("reason") == "same_time"][0]
+        req = {"level": "tracklet", "action": "all_this", "targets": p["targets"]["tracklets"],
+               "seen": [p["targets"]["seen"][0]], "identity": i, "rest": p["targets"]["rest"]["seen"], "prompt": p["id"]}
+        pv = edits.preview(st, req, "ana")
+        geo = [x for x in pv["against"] if x["kind"] == "geometry"][0]
+        assert geo["sentence"]["code"] == "edit.geometry.two_poses_sides" and geo["sentence"]["values"]["pairs"] == 2
+        edits.commit(st, dict(req, accept=["geometry"]), "ana")
+        assert len(st.answer_accepts()) == 2
+        assert sametime.status(st, i)["accepted"] == 2 and done.of_identity(st, i)["checks"]["pure"]["ok"]
+        assert not [q for q in questions.prompt_options(st, "ana") if q.get("reason") == "same_time"]
+    finally:
+        s.geometry.close()
+        st.close()
+
+
+def test_nothing_is_pure_or_settled_while_the_pass_is_due(sc):
+    st = sc.state
+    _join_dup(sc)  # machine links now hold a pair; the pass has not run
+    e = done.of_identity(st, ident(sc, "p1c0"), wait=False)
+    assert e["pending"] and e["checks"]["pure"].get("pending") and not e["checks"]["pure"]["ok"]
+    sametime.enforce(st, None)
+    assert not done.of_identity(st, ident(sc, "p1c0"), wait=False)["checks"]["pure"].get("pending")
+
+
+def test_negative_answer_equals_undo_then_pass_then_different_on_held_mixtures():
+    """The invariant of 14.4 on the pure functions, on random mixtures: the separation of a negative answer (after
+    the holding answer gave way) is exactly the pass's cut of the identity without that answer."""
+    import random
+    rnd = random.Random(7)
+    for trial in range(200):
+        n = rnd.randint(6, 18)
+        nodes = list(range(n))
+        side = {t: (t % 2) for t in nodes}
+        links = []
+        eid = 0
+        for t in nodes:  # machine links mostly within a side, a few across (the bridges)
+            for u in nodes:
+                if u <= t or rnd.random() > 0.35:
+                    continue
+                if side[t] != side[u] and rnd.random() > 0.15:
+                    continue
+                eid += 1
+                links.append((t, u, eid, "machine:x", round(rnd.uniform(0.2, 1.0), 2), None))
+        pairs = []
+        for t in nodes:
+            for u in nodes:
+                if u > t and side[t] != side[u] and rnd.random() < 0.15:
+                    pairs.append({"tracklets": [t, u], "instants": rnd.randint(5, 99), "camera": "c", "heights": 2.0,
+                                  "t": 0, "example": [0, 0]})
+        if not pairs:
+            continue
+        weight = {t: rnd.randint(1, 50) for t in nodes}
+        a, b = pairs[0]["tracklets"]
+        holding = (a, b, 10 ** 6, "human", None, 999)  # the answer that held them, given way: not in the links
+        r2 = sametime._classify(1, sorted(pairs, key=lambda p: (-p["instants"], p["tracklets"])), nodes, links, weight,
+                                set())
+        sep = sametime._separate(1, sorted(pairs, key=lambda p: (-p["instants"], p["tracklets"])), nodes, links,
+                                 weight, [a], [b])
+        assert holding not in links
+        if r2["status"] != "cut":
+            assert sep is None or sep["kind"] != "cut"
+            continue
+        assert sep["kind"] == "cut" and sep["edges"] == r2["cut"]["edges"], trial

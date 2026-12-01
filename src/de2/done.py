@@ -314,6 +314,17 @@ def of_identity(state: State, identity: int, wait: bool = True) -> dict:
         # settled only when the candidates and every other check describe one state: nothing committed since before
         # the candidates were asked for
         settled = settled and state.epoch() == e0
+    # between an answer and the same-time pass that follows it (docs/REDESIGN.md 14): machine links still hold a pair
+    # the pass is about to cut - never "pure" nor settled meanwhile
+    if entry["checks"]["pure"]["suspicions"]:
+        from . import sametime
+        try:
+            cutting = sametime.status(state, identity, cut=False)["status"] == "cut"
+        except KeyError:
+            cutting = False
+        if cutting:
+            entry["checks"]["pure"]["pending"] = True
+            settled = False
     entry["pending"] = not settled
     return entry
 

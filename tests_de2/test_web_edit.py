@@ -346,7 +346,8 @@ def test_reads_of_the_folded_layer(rec):
     r = c.get("/api/r/tiny/edit/reasons?tracklet=1").json()
     assert r["machine"] and r["people"]["code"] == "edit.reason.people"
     f = c.get(f"/api/r/tiny/edit/follow-up?answer={a['answer']}").json()
-    assert f == {"answer": a["answer"], "pending": False, "groups": [], "seconds": None}
+    assert {k: f[k] for k in ("answer", "pending", "groups")} == {"answer": a["answer"], "pending": False, "groups": []}
+    assert f["same_time"]["pending"] is False  # the same-time pass after the answer (docs/REDESIGN.md 14) is part of it
     assert c.get("/api/r/tiny/edit/follow-up?answer=999999").json()["code"] == "edit.unknown_answer"
     se = c.get(f"/api/r/tiny/edit/someone-else?det={d[2][3]}").json()
     assert se["tracklet"] == 2 and se["split_first"] is False
