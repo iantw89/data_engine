@@ -232,6 +232,9 @@ def test_equivalent_answers_are_one_link_and_give_way_together(rec):
     r = c.get(f"/api/r/tiny/edit/undo-preview?answers={out['answer']}")
     [pv] = r.json()["previews"]
     assert pv["possible"] and pv["restored"] == 1 and pv["sentence"]["values"]["restored"] == 1
+    # said with the plural mechanism: "1 earlier answer", never "1 earlier answers"
+    assert pv["sentence"]["values"]["count"] == 1 and "edit.undo_would.one" in CATALOG
+    assert "answers" not in CATALOG["edit.undo_would.one"]["en"] and "answers" in CATALOG["edit.undo_would.other"]["en"]
     u = call(c, "edit/undo", {"answer": out["answer"]})
-    assert u["result"]["values"]["restored"] == 1 and len(u["restored"]) == 2
+    assert u["result"]["values"]["restored"] == 1 and u["result"]["values"]["count"] == 1 and len(u["restored"]) == 2
     assert all(st.evidence(x)["status"] in ("applied", "noop") for x in dup)

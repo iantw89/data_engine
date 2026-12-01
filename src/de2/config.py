@@ -368,10 +368,11 @@ LOOK_GAP_CAMERA = 0.05
 LOOK_GAP_CLASH = 3
 LOOK_GAP_LIMIT = 12
 # Fragment cards (docs/REDESIGN.md 12.10) list their first LOOK_FRAGMENT_TRACKLETS tracklets and show
-# LOOK_FRAGMENT_IMAGES images (one row in a card: shown at half the small image height), "More images" LOOK_MORE_IMAGES: one per
-# tracklet (spread over them when there are more), the rest spread over time and cameras (looks._images).
+# LOOK_FRAGMENT_IMAGES images (one row at three quarters of the small image height: 5 at half height were too small to
+# tell who it is), "More images" LOOK_MORE_IMAGES: one per tracklet (spread over them when there are more), the rest
+# spread over time and cameras (looks._images).
 LOOK_FRAGMENT_TRACKLETS = 4
-LOOK_FRAGMENT_IMAGES = 5
+LOOK_FRAGMENT_IMAGES = 4
 LOOK_MORE_IMAGES = 16
 # Split parts whose mean vectors are within cosine LOOK_PARTS_SAME get the same label; the 3D check measures at most
 # LOOK_PARTS_CANDIDATES identities per label.

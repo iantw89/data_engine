@@ -338,7 +338,7 @@ export function chainView(item, memo, { onChange, onNode, place = null } = {}) {
     if (folded && !memo.unfold) { box.classList.add('folded'); drawFolded(); return; }
     box.classList.remove('folded');
     fill(box,
-      h('h4', {}, machine ? '⛓ ' : '⛔ ', title()),
+      h('h4', {}, machine ? '⛓ ' : ready ? '✓ ' : '⛔ ', title()), // (✓: a link is chosen in it)
       folded ? h('p', {}, h('button', { type: 'button', class: 'linkish', onclick: () => { memo.unfold = false; draw(); } }, t('tools.pv.conflict_fold'))) : null,
       differs(),
       h('p', {}, how()),

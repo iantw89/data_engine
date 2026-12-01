@@ -410,8 +410,8 @@ body.has-recent.recent-folded { padding-right: 2.6rem; }
   .ts-thumbs { grid-column: 1; }
 }
 /* fragment cards stay compact: many fit on the first screen */
-.frag-crops de-crop { --h: calc(var(--img-small, 100px) * .5); }
-.frag-more-crops de-crop { --h: calc(var(--img-small, 100px) * .65); }
+.frag-crops de-crop { --h: calc(var(--img-small, 100px) * .75); }
+.frag-more-crops de-crop { --h: calc(var(--img-small, 100px) * .75); }
 
 /* the Work page: one prompt at a time */
 .work-top { display: flex; flex-wrap: wrap; gap: .4rem 1rem; align-items: center; justify-content: space-between; margin: .2rem 0 .4rem; }

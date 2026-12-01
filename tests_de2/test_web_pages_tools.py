@@ -233,6 +233,13 @@ def test_unassigned_listing_filters_sorts_pages_and_hides_single_images(rec):
     no_internals(got)
 
 
+def test_no_piece_in_what_a_person_reads():
+    """The owner's terminology: tracklet / track / person (identity), never "piece" (nor "pieza") in any language."""
+    bad = {k: v for k, v in CATALOG.items() if re.search(r"(piece|pieces|pieza|piezas)", json.dumps(v, ensure_ascii=False), re.I)}
+    assert not bad, sorted(bad)
+    assert "unassigned people" in CATALOG["tools.frag.selected.other"]["en"]
+
+
 def test_card_images_and_more_images_follow_one_rule(rec, monkeypatch):
     """A card's images and its "More images" (docs/REDESIGN.md 12.10) are ONE rule (looks._images): one image per
     tracklet first (all of them when they fit), the rest spread over time and cameras, in time order, at most the cap,

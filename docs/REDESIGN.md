@@ -592,7 +592,8 @@ surviving neighbour takes its place.
   belongs to, is focused again with `preventScroll`, keyboard focus staying keyboard focus and click focus staying click
   focus (rule 4: it never makes a control capture Enter / Space). The aids K C L change how every image is drawn
   without a redraw: they run inside `kit.keepView` (the window's place by `notePlace` / `restorePlace` plus every
-  scroller, again while the images arrive). The window's own place on change-bus redraws stays `kit.keepPlace`'s.
+  scroller, again while the images arrive; the window by the image under the pointer when there is one). The window's
+  own place on change-bus redraws stays `kit.keepPlace`'s.
 * The scrollers the pages create (and what redrew them): the split session's strip `.ss-strip` (`session:` - its own
   draw on every paint / mark / zoom, and the viewer's redraw after a commit); the "Over time" strip and the chain view's
   tracklet strip `.ss-strip` (`look:` - the viewer's redraw after a commit, the preview's redraw on every pick); the
@@ -600,11 +601,13 @@ surviving neighbour takes its place.
   answers panel `.recent` (vertical); the window (vertical; `keepPlace`). Not scrollers: `.tl-crops` / `.filmstrip`
   (clipped, `overflow: hidden`). `tests_de2/test_scroll_rule.py` keeps it so: every CSS class that scrolls is created
   with `data-scroll`, and no page or tool replaces children of a part of the page except through `fill`.
-* Measured in a browser on golden @refix (scratch copy): before, a verdict key (B) in the "Over time" strip scrolled to
-  the right sent it back to the start; after, the image looked at stays at the same pixel for B F K C L, and in the
-  split session for K C L P M U B F (P opening another stretch: the nearest neighbour took the place), the page did
-  not move, the Recent panel kept its scroll through a repaint, and an Unassigned box stays in place when it expands or
-  folds.
+* Measured in a browser on golden @refix (scratch copy; `tests_de2/test_scroll_browser.py`, on demand): before, a
+  verdict key (B) in the "Over time" strip scrolled to the right sent it back to the start; after, the image looked at
+  stays at the same pixel for B F K C L, in the split session for K C L P M U B F (P opening another stretch: the
+  nearest neighbour took the place), in the Work page's neighbour strip (`work?det=`) for B F K C, and in the track
+  split's lanes when the moment moves (▶, ◀◀ 1 s) and for K; the page did not move under the image looked at (the aids:
+  `keepView` keeps the image under the pointer in place, `.img-cell.hot`), the Recent panel kept its scroll through a
+  repaint, and an Unassigned box stays in place when it expands or folds.
 
 **One-line folds.** While a pre-selection is shown (purity, look-alikes) every other track, lane and tracklet row is one
 line of 28 px (time range, camera, count, a fold icon) until unfolded by click or →.
@@ -708,7 +711,13 @@ that say the same thing about the same things are ONE link.
   choice"), and the later one says what differs ("Your choice in conflict 1 stays. This is another contradiction that
   is still left: tracklets not in the earlier conflict: ... Links not in the earlier conflict: 3."), tagging those
   tracklets and links "new here" (`chainlayout.conflictDiff`). The button says "Pick the answer that is wrong in
-  conflict 2 of 2 first". A folded chain takes no keys (keys.js `when`): S / G act on the one still to answer.
+  conflict 2 of 2 first". A folded chain takes no keys (keys.js `when`): S / G act on the one still to answer. A chain
+  with a chosen link is titled ✓, one still to answer ⛔. Checked in a browser on a scratch copy of golden with four
+  statements made for it (A = B, B ≠ D, A = C, C ≠ D, then D joined to A): one chain first (Enter does nothing, "Pick the
+  answer that is wrong first"); S S S + Shift+G marks its link 3; conflict 1 folds, conflict 2 appears with C's tracklet
+  and links 1, 3 "new here" and Enter still does nothing; "Show it / change the choice" reopens conflict 1; taking link 3
+  back leaves one chain again; choosing link 1 there and link 3 of conflict 2 by keys enables "Do it", and Enter commits
+  ONE answer superseding exactly those two (`gave_way` [[A = B], [C ≠ D]]).
 * **What the person reads afterwards.** The commit's notes: "It replaces 1 earlier answer that had been recorded 2 times
   (...)" (`edit.note.replaced_repeated`; `edit.note.replaced` when nothing was repeated), shown in Recent answers with
   the result; the commit reply carries `gave_way`. Undo and its preview count earlier ANSWERS back per set ("earlier
@@ -731,10 +740,25 @@ few more images per chip". As built (`tools/identity.js fragmentCard`, `pages/pe
 * **One image rule** (`looks._images`): one image per tracklet (the card's old rule, `_det_middle`: a clear view near its
   middle; spread evenly over the tracklets in time order when there are more than the slots), the slots left spread over
   time and cameras among the person's other detections (`questions._spread`, the thumbnails' rule without vectors), in
-  time order, each with camera and time. The collapsed box shows `LOOK_FRAGMENT_IMAGES` = 5, at half the small image height so they stay one row (was: one per tracklet of the
-  first 4, i.e. one image for most boxes, which have one tracklet); "More images" shows `LOOK_MORE_IMAGES` = 16 and says
-  "16 of 340 images · from 12 of 40 tracklets · the rest on the person's page". A box of one tracklet with 3 detections
-  shows those 3, also expanded.
+  time order, each with camera and time. The collapsed box shows `LOOK_FRAGMENT_IMAGES` = 4 at three quarters of the
+  small image height (was: one per tracklet of the first 4, i.e. one image for most boxes, which have one tracklet).
+  Compared side by side at 1400x900: 5 at half height kept ~10 boxes on a screen but were too small to tell who it is
+  (the skeleton covers the person); 4 at three quarters show clothing and build, ~8 boxes on a screen. "More images"
+  shows `LOOK_MORE_IMAGES` = 16 at the same height and says "16 of 340 images · from 12 of 40 tracklets · the rest on
+  the person's page". A box of one tracklet with 3 detections shows those 3, also expanded.
+* **Images load near the window, a few at a time** (`crop.js loadNear`, ONE loader for every `de-crop` and `thumbImg`
+  of the tools): an image gets its `src` only within `LOAD_MARGIN` of the window, at most `LOAD_MAX` = 4 crops are on
+  their way at once (the server decodes crops with few threads, and a burst slowed every other request), and an image
+  that leaves the window before its turn waits again - one already on its way is cancelled (its `src` taken away) - so
+  scrolling fast past boxes queues nothing. Measured on a scratch copy of golden, Unassigned, 1400x900 (before: native
+  `loading=lazy`, 5 images per box; after: the loader, 4 per box):
+
+  | | first screen complete | crop requests in the first 5 s | an edit preview while images load | requests started by a fast scroll past the page |
+  |---|---|---|---|---|
+  | before, cold crops | 6.8 s | 229 | 2.52 s | 312 |
+  | before, warm | 1.0 s | 229 | 0.16 s | 312 |
+  | after, cold crops | 2.7 s | 14 | 0.22 s | 48 (cancelled as they leave) |
+  | after, warm | 0.8 s | 20 | 0.02 s | 90 (most land at once) |
 * **More images ▸ / Fewer images ▾** expands the box IN ITS OWN GRID CELL (the grid aligns cells at the top: the other
   boxes keep their places, what is above does not move; boxes below the row move down). The expansion's images are for
   LOOKING (`imageCell(..., {look: 'tools.frag.look_only'})`: K C L, enlarge, , . through the one key map; the verdict

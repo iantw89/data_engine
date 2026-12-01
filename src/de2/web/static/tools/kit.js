@@ -8,7 +8,7 @@
 // * leave guards: a tool holding an unsaved edit registers one (guardLeave); a navigation inside the app asks first.
 import { api, h, recordingPath, toast } from '../api.js';
 import { language, t } from '../i18n.js';
-import { cropSource, requestHeight } from '../crop.js';
+import { cropSource, loadNear, requestHeight } from '../crop.js';
 import { describe, failureBox, noteSaved, report, reportContext } from '../report.js';
 
 export { h, t, toast, describe, failureBox, report };
@@ -64,7 +64,7 @@ function scrollersIn(node) {
 }
 function itemsIn(s) { // the outermost images of a scroller (a split slot holds an image cell: the slot is the item)
   const slots = s.querySelectorAll('[data-slot]');
-  return [...(slots.length ? slots : s.querySelectorAll('.img-cell[data-det]'))];
+  return [...(slots.length ? slots : s.querySelectorAll('.img-cell[data-det], img.thumb-img[data-det]'))];
 }
 const itemKey = (el) => (el.dataset.slot ? `s:${el.dataset.slot}` : `d:${el.dataset.orig || el.dataset.det}`);
 function noteOf(s) {
@@ -290,15 +290,22 @@ export async function keepPlace(fn) {
 // window and every scroller of the page on what they showed (12.7 rule 6) - now, and again while the redrawn images
 // arrive, until the person scrolls themselves
 export function keepView(fn) {
+  // what the person looks at: the image under the pointer when there is one (detection.js marks it .hot), else the
+  // window's place (notePlace)
+  const hot = document.querySelector('.img-cell.hot');
+  const hotTop = hot ? hot.getBoundingClientRect().top : null;
   const place = notePlace();
   const notes = scrollersIn(document.body).filter((s) => s.scrollLeft || s.scrollTop).map((s) => [s, noteOf(s)]);
   const out = fn();
   for (const [s, note] of notes) keepPlaceOf(s, note);
-  restorePlace(place);
+  const again = () => {
+    if (hot && hot.isConnected) { const dy = hot.getBoundingClientRect().top - hotTop; if (Math.abs(dy) >= 1) window.scrollBy(0, dy); } else restorePlace(place);
+  };
+  again();
   let mine = true;
   const stop = () => { mine = false; };
   for (const ev of ['wheel', 'pointerdown', 'touchstart']) window.addEventListener(ev, stop, { once: true, passive: true, capture: true });
-  for (const ms of [150, 500, 1200, 2500]) setTimeout(() => { if (mine) restorePlace(place); }, ms);
+  for (const ms of [150, 500, 1200, 2500]) setTimeout(() => { if (mine) again(); }, ms);
   return out;
 }
 
@@ -408,8 +415,9 @@ export async function undo(answerId) {
 }
 
 // a plain image (inside buttons and cards: no nested controls)
-export function thumbImg(det, cls = '') {
-  const img = h('img', { class: `thumb-img ${cls}`.trim(), alt: t('crop.alt', { det }), loading: 'lazy', decoding: 'async', src: cropSource(ctx.recording, det, requestHeight('small')) });
-  img.addEventListener('error', () => img.replaceWith(h('span', { class: 'crop-missing small' }, t('crop.missing'))));
+export function thumbImg(det, cls = '') { // (loaded near the window, a few at a time: crop.js loadNear)
+  const img = h('img', { class: `thumb-img ${cls}`.trim(), alt: t('crop.alt', { det }), decoding: 'async', 'data-det': String(det) });
+  loadNear(img, cropSource(ctx.recording, det, requestHeight('small')));
+  img.addEventListener('error', () => { if (!img.aborting && img.getAttribute('src')) img.replaceWith(h('span', { class: 'crop-missing small' }, t('crop.missing'))); });
   return img;
 }

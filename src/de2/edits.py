@@ -1655,7 +1655,8 @@ def undo(st: State, answer_id, user: str, admin: bool = False, lang: str = "en")
                  "prompt": ((row.get("payload") or {}).get("context") or {}).get("prompt"),
                  "result": {"code": "edit.result.undone" if a.plan["effect"]["dets"] or restored
                             else "edit.result.undone_plain", "values": {"dets": int(a.plan["effect"]["dets"]),
-                                                                        "restored": _answers_back(row, restored)}},
+                                                                        "restored": _answers_back(row, restored),
+                                                                        "count": _answers_back(row, restored)}},
                  "restored": [_statement_item(st, r, user) for r in (st.evidence(x) for x in restored) if r],
                  "rejoined": len(extra.get("rejoined") or []), "machine_undone": int(extra.get("followup_edges") or 0),
                  "version": _version(st)}
@@ -1687,7 +1688,7 @@ def undo_preview(st: State, answer_id, user: str, admin: bool = False) -> dict:
         dets = int(plan["effect"].get("dets") or 0)
         back = _answers_back(row, plan.get("restored") or [])
         out.update(possible=True, restored=back, machine_undone=len(plan.get("followups") or []),
-                   sentence={"code": "edit.undo_would", "values": {"dets": dets, "restored": back}})
+                   sentence={"code": "edit.undo_would", "values": {"dets": dets, "restored": back, "count": back}})
     return out
 
 

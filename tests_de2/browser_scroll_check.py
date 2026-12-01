@@ -29,6 +29,33 @@ AT = """([sel, seen]) => { const s = document.querySelector(sel); const r = s.ge
   return best ? ['nearest ' + best.c.dataset.slot, x0, Math.round(best.c.getBoundingClientRect().left - r.left)] : null; }"""
 
 
+SEEN = """([sel, items]) => { const s = document.querySelector(sel); if (!s) return null; const r = s.getBoundingClientRect();
+  const keyOf = (c) => c.dataset.slot || c.dataset.det;
+  const seen = [...s.querySelectorAll(items)].filter(c => { const b = c.getBoundingClientRect(); return b.width > 0 && b.left >= r.left - 1 && b.right <= r.right + 1; })
+    .map(c => [keyOf(c), Math.round(c.getBoundingClientRect().left - r.left)]);
+  return { left: s.scrollLeft, max: s.scrollWidth - s.clientWidth, top: Math.round(r.top), seen }; }"""
+WHERE = """([sel, items, seen]) => { const s = document.querySelector(sel); if (!s) return null; const r = s.getBoundingClientRect();
+  const all = [...s.querySelectorAll(items)];
+  for (const [k, x] of seen) { const c = all.find(c => (c.dataset.slot || c.dataset.det) === k); if (c) return [k, x, Math.round(c.getBoundingClientRect().left - r.left)]; }
+  return null; }"""
+
+
+def check_generic(page, sel, items, act, name):
+    """act(page, before) causes the redraw; the first image that was in view (still there) must stay at its pixel, the
+    scroller at its place on the page (or, the content being shorter, at its end)."""
+    before = page.evaluate(SEEN, [sel, items])
+    act(page, before)
+    page.wait_for_timeout(2000)
+    after = page.evaluate(SEEN, [sel, items])
+    got = page.evaluate(WHERE, [sel, items, before["seen"]]) if after else None
+    ok = bool(after and got and abs(got[1] - got[2]) <= 1 and abs(after["top"] - before["top"]) <= 2)
+    clamped = bool(after and got and not ok and after["left"] >= after["max"] - 1 and got[2] < got[1])
+    n = name
+    while n in res:
+        n += "'"
+    res[n] = {"ok": ok, "clamped_at_end": clamped, "before": before, "after": after, "first_kept": got}
+
+
 def check(page, sel, key, name):
     before = page.evaluate(STATE, sel)
     cell = page.locator(f'{sel} [data-slot="{before["anchor"]}"] .img-cell').first
@@ -116,23 +143,60 @@ with sync_playwright() as p:
     for key in ["b", "f", "k", "c", "c", "l", "l"]:
         check(page, sel2, key, "over-time strip")
     page.screenshot(path=str(OUT / "s5_overtime_after_keys.png"))
+    # ---- the Work page's neighbour strip of an image (work?det=): a verdict key commits, the view is read again
+    det = json.loads(urllib.request.urlopen(urllib.request.Request(f"{_api}/edit/thumbs?identities={BIG}&k=3", headers={"X-Requested-With": "de2"})).read())["people"][str(BIG)]["thumbs"][1]
+    page.set_viewport_size({"width": 760, "height": 900})
+    page.goto(f"{BASE}/work?det={det}")
+    page.wait_for_selector(".ring-strip .img-cell", timeout=30000)
+    page.wait_for_timeout(1500)
+    if page.locator("dialog.guide[open]").count():  # the first visit's "How Work goes"
+        page.locator("dialog.guide[open] button").last.click()
+    page.wait_for_timeout(1000)
+    ring = ".ring-strip"
+    res["ring strip overflows"] = page.evaluate("(sel) => { const s = document.querySelector(sel); return s.scrollWidth > s.clientWidth; }", ring)
+    page.evaluate("(sel) => { const s = document.querySelector(sel); s.scrollLeft = s.scrollWidth; }", ring)
+    page.wait_for_timeout(500)
+
+    def key_over(k):
+        def act(pg, before):
+            pg.locator(f'{ring} .img-cell[data-det="{before["seen"][0][0]}"]').first.hover()
+            pg.keyboard.press(k)
+        return act
+    for k in ["b", "f", "k", "c", "c", "k"]:
+        check_generic(page, ring, ".img-cell[data-det]", key_over(k), f"ring strip {k}")
+        page.mouse.move(2, 2)
+    page.screenshot(path=str(OUT / "s6_ring_strip.png"))
+    # ---- the track split's camera lanes (a whole track selected, Split): moving the moment redraws the lanes
+    page.set_viewport_size({"width": 1000, "height": 900})
+    page.goto(f"{BASE}/people/{BIG}")
+    page.wait_for_selector(".tl-toolbar")
+    page.wait_for_timeout(2000)
+    page.locator(".track-head").first.click(position={"x": 160, "y": 10})  # (selects the track: its tracklets)
+    page.wait_for_timeout(500)
+    page.keyboard.press("3")
+    page.wait_for_selector(".ts-thumbs img", timeout=30000)
+    page.wait_for_timeout(2500)
+    lane = page.evaluate("() => { const s = [...document.querySelectorAll('.ts-thumbs')].find(x => x.scrollWidth > x.clientWidth + 50); return s ? `.ts-thumbs[data-scroll='${s.dataset.scroll}']` : null; }")
+    res["track lane overflows"] = lane is not None
+    if lane:
+        page.evaluate("(sel) => { const s = document.querySelector(sel); s.scrollLeft = s.scrollWidth / 2; }", lane)
+        page.locator(lane).scroll_into_view_if_needed()
+        page.wait_for_timeout(1500)
+        for label, act in [("nudge ▶", lambda pg, b: pg.locator(".ts-controls button").nth(2).click()),
+                           ("nudge ◀◀ 1 s", lambda pg, b: pg.locator(".ts-controls button").nth(0).click()),
+                           ("K", lambda pg, b: pg.keyboard.press("k")), ("K again", lambda pg, b: pg.keyboard.press("k"))]:
+            check_generic(page, lane, "img.thumb-img[data-det]", act, f"track lane {label}")
+        page.screenshot(path=str(OUT / "s7_track_lanes.png"))
     # ---- the Recent answers panel keeps its scroll when it repaints (an undo-preview answer)
     page.set_viewport_size({"width": 1400, "height": 500})
     page.wait_for_timeout(800)
-    rc = page.locator(".recent")
-    if rc.count():
-        page.evaluate("() => { const s = document.querySelector('.recent'); s.scrollTop = 120; }")
-        t0 = page.evaluate("() => document.querySelector('.recent').scrollTop")
-        page.evaluate("() => window.dispatchEvent(new Event('resize'))")
-        page.locator(".frag-card, .trk-row").first.hover()
-        page.keyboard.press("k")  # an aid; then a redraw of the panel through an undo of nothing: re-route to the page
-        page.goto(f"{BASE}/people/{BIG}")  # (fresh) - the panel repaints when its previews arrive
-        page.wait_for_selector(".recent .rc-row")
-        page.evaluate("() => { const s = document.querySelector('.recent'); s.scrollTop = 120; }")
-        t0 = page.evaluate("() => document.querySelector('.recent').scrollTop")
-        page.wait_for_timeout(2500)  # the undo previews arrive and the panel is painted again
-        t1 = page.evaluate("() => document.querySelector('.recent').scrollTop")
-        res["recent panel repaint"] = {"ok": t0 == t1 and t0 > 0, "before": t0, "after": t1}
+    page.goto(f"{BASE}/people/{BIG}")  # (fresh) - the panel repaints when its previews arrive
+    page.wait_for_selector(".recent .rc-row")
+    page.evaluate("() => { const s = document.querySelector('.recent'); s.scrollTop = 120; }")
+    t0 = page.evaluate("() => document.querySelector('.recent').scrollTop")
+    page.wait_for_timeout(2500)  # the undo previews arrive and the panel is painted again
+    t1 = page.evaluate("() => document.querySelector('.recent').scrollTop")
+    res["recent panel repaint"] = {"ok": t0 == t1 and t0 > 0, "before": t0, "after": t1}
     # ---- Unassigned: expanding a box above keeps the box being looked at in place
     page.set_viewport_size({"width": 1400, "height": 900})
     page.goto(f"{BASE}/people?view=unassigned")

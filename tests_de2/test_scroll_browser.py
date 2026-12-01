@@ -1,8 +1,8 @@
 """Rule 6 of docs/REDESIGN.md 12.7 in a real browser, per container (on demand: needs Playwright and a running server on
 a SCRATCH copy of a recording - it commits and undoes nothing, but a verdict key commits: never point it at real state):
 DE2_BROWSER_URL=http://127.0.0.1:8632/r/<recording> (dev mode) pytest tests_de2/test_scroll_browser.py
-The split session's strip and the viewer's "Over time" strip scrolled to the right, then each detection key and K C L
-over an image in view: the first image that was in view stays at the same pixel (or, the strip being shorter now, it is
+The split session's strip, the viewer's "Over time" strip, the Work page's neighbour strip (work?det=) and the track
+split's camera lanes (the moment moved) scrolled to the right, then each detection key and K C L over an image in view: the first image that was in view stays at the same pixel (or, the strip being shorter now, it is
 at its end), the strip does not move on the page; a zoom in the split strip keeps the page; the Recent answers panel keeps
 its scroll through a repaint; an Unassigned box stays in place when it expands and folds; no console error. Measured
 2026-11-30 on golden @refix: before the mechanism a B in the "Over time" strip sent it back to the start."""
