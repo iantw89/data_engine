@@ -19,7 +19,7 @@
 //   pressed by the browser only when the control was reached by keyboard (Tab); focus a click left behind never
 //   captures them (kit.js keyboardFocused). A binding may say why it cannot act now: why(e) -> a sentence, shown in
 //   place next to the binding's `at()` element (explain()).
-import { ctx, h, keyboardFocused, noteTab, t, toast, typing } from './kit.js';
+import { ctx, h, keepView, keyboardFocused, noteTab, t, toast, typing } from './kit.js';
 import { actOnImage, openMenuAt, stepImage, targetImage } from './detection.js';
 import { modal } from '../popup.js';
 import { lensOn, roomAll, setLens, setRoomAll, setSkeleton, skeletonOn } from '../crop.js';
@@ -51,8 +51,9 @@ function live(L) {
 // the image keys: the catalogue's detection verdicts (F P M B U O), V (its menu), , and . (step along its tracklet)
 // (over a split session's part button the letters paint that part: the session's own keys)
 const overPart = () => Boolean(pointer && pointer.closest && pointer.closest('.part'));
-// an image for looking only (the chain view while its edit is pending): the verdict letters and V say why, act on nothing
-const lookOnly = (x) => { if (!x.look) return false; toast(t('tools.chain.look_only')); return true; };
+// an image for looking only (the chain view while its edit is pending, a card's "More images"): the verdict letters and
+// V say why (its own sentence), act on nothing
+const lookOnly = (x) => { if (!x.look) return false; toast(t(x.why || 'tools.chain.look_only')); return true; };
 function imageLayer() {
   const acts = (ctx.catalogue ? ctx.catalogue.actions.detection : []);
   return {
@@ -126,11 +127,12 @@ export function helpSheet() {
 }
 global({ keys: ['?'], label: 'help.keys.help', run: () => { helpSheet(); return true; } });
 // the crops' views (crop.js keeps the state; the keys are here, with the others)
-global({ keys: ['K'], label: 'help.keys.k', run: () => {
+// (each keeps what the person is looking at where it is: kit.keepView, 12.7 rule 6)
+global({ keys: ['K'], label: 'help.keys.k', run: () => keepView(() => {
   setSkeleton(!skeletonOn());
   const box = document.querySelector('dialog.crop-dialog[open] .skeleton-toggle input');
   if (box) box.checked = skeletonOn();
   return true;
-} });
-global({ keys: ['C'], label: 'help.keys.c', run: () => { setRoomAll(!roomAll()); return true; } });
-global({ keys: ['L'], label: 'help.keys.l', run: () => { setLens(!lensOn()); return true; } });
+}) });
+global({ keys: ['C'], label: 'help.keys.c', run: () => keepView(() => { setRoomAll(!roomAll()); return true; }) });
+global({ keys: ['L'], label: 'help.keys.l', run: () => keepView(() => { setLens(!lensOn()); return true; }) });

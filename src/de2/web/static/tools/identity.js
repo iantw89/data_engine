@@ -1,16 +1,16 @@
 // The identity tool (docs/REDESIGN.md 12.5): the person's header - name, facts, "Same person as…" (J), "Rename" (R),
 // a few views that look most like the person (GET edit/thumbs) and the TRACKS on the recording's timeline (a click
 // opens that track and folds the others, Shift adds). The GAPS between tracks are clickable too: "What might be
-// missing here?" lists the fragments seen then, ranked by how well they fit (GET edit/gap), as cards that open in place
-// into the same viewer; "This is <person>" joins (identity same_as, with preview), "Not the same" records it (apart).
+// missing here?" lists the fragments seen then, ranked by how well they fit (GET edit/gap), as cards (fragmentCard:
+// "More images" to look closer, the name opens that person's page in a new tab); "This is <person>" joins (identity
+// same_as, with preview), "Not the same" records it (apart).
 // identityTool(V, {onMerged}) -> {el, startSame, startRename, openGap, refresh()}; fragmentCard(f, opts) is shared
-// with the People page's Unassigned list.
+// with the People page's Unassigned list (its "More images" expansion; its name opens the Person page in a new tab).
 import { clock, commit, count, ctx, fill, get, h, kbd, nameOf, preview, say, span, t, thumbImg } from './kit.js';
 import { imageCell } from './detection.js';
 import { chooser } from './chooser.js';
 import { againstView, previewButtons } from './preview.js';
 import { trackClass } from './viewer.js';
-import { host, viewerWithBar } from './someone.js';
 import { layer } from './keys.js';
 
 export function identityTool(V, o = {}) {
@@ -140,7 +140,7 @@ export function identityTool(V, o = {}) {
       const out = h('div', { class: 'pv', 'aria-live': 'polite' });
       if (got.error) { out.append(h('p', { class: 'error' }, t(got.error.code, got.error.values))); box.replaceWith(out); return; }
       const v = againstView(got.preview, p.memo, { onChange: () => { p.server = undefined; paint(); } });
-      out.append(h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText,
+      out.append(h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText,
         onCommit: async () => {
           const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay });
           if (reply.refused) { p.server = { preview: reply.refused }; paint(); return; }
@@ -187,7 +187,8 @@ export function identityTool(V, o = {}) {
         ],
       }))) : h('p', { class: 'muted' }, t('tools.gap.none')));
   }
-  function fragSeen(card) { return [...card.querySelectorAll('.img-cell[data-det]:not([data-look])')].map((c) => Number(c.dataset.det)); }
+  // what the person saw of a card: its own images and, when expanded, its "More images" (they show this very person)
+  function fragSeen(card) { return [...card.querySelectorAll('.frag-crops .img-cell[data-det], .frag-more:not([hidden]) .img-cell[data-det]')].map((c) => Number(c.dataset.det)); }
   async function joinFragment(f, card) {
     const slot = card.querySelector('.frag-pv') || card.appendChild(h('div', { class: 'frag-pv' }));
     const body = { level: 'identity', action: 'same_as', targets: [f.identity], seen: fragSeen(card).slice(0, 8),
@@ -198,7 +199,7 @@ export function identityTool(V, o = {}) {
       const got = await preview({ ...body, accept: false, give_way: give || [] });
       if (got.error) { fill(slot, h('p', { class: 'error' }, t(got.error.code, got.error.values))); return; }
       const v = againstView(got.preview, memo, { onChange: () => draw([...memo.picks]) });
-      fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText,
+      fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText,
         onCommit: async () => {
           const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay });
           if (reply.answer && T.gap && T.gap.data) { T.gap.data.candidates = T.gap.data.candidates.filter((x) => x.identity !== f.identity); o.onMerged && o.onMerged(reply, null); }
@@ -228,42 +229,70 @@ export function identityTool(V, o = {}) {
   return T;
 }
 
-// A fragment (a small identity) as a card: one image per tracklet, its time and size, the reasons it is listed; "Open"
-// unfolds it in place into the viewer (GET edit/person/{id}). opts: {selectable, selected, onToggle, actions(card),
-// reasons}.
+// A fragment (a small identity) as a card (docs/REDESIGN.md 12.10): a few images (LOOK_FRAGMENT_IMAGES, one per
+// tracklet first, the rest spread over time and cameras), its time and size, the reasons it is listed. Its name links to the full Person page in a NEW tab (the list, its selection, scroll and
+// expanded cards stay as they are: a pending multi-selection is never lost by looking closer). "More images" expands
+// the card in place with more images of that person (GET edit/more-images: one per tracklet, the rest spread over time
+// and cameras, at most LOOK_MORE_IMAGES, the number not shown said) for LOOKING - skeleton, room view, magnifier,
+// enlarge and , . through the one key map; no verdict there (an edit of one person's tracklets is the Person page's;
+// "someone else" on one of the card's own images opens that person's viewer in a dialog: the card is no host).
+// opts: {selectable, selected, onToggle, actions(card), reasons, looks: {open: Set, data: Map} - which cards are
+// expanded and what they loaded, kept by the page across redraws and commits; onLooks(f): its images arrived}.
+// the collapsed card's images (looks._images: one per tracklet, the rest spread over time and cameras), each with its
+// tracklet; a server that predates them sends one per listed tracklet
+export function cardImages(f) {
+  return f.images || f.tracklets.filter((x) => x.det !== null).map((x) => ({ det: x.det, tracklet: x.id }));
+}
 export function fragmentCard(f, opts = {}) {
+  const looks = opts.looks || { open: new Set(), data: new Map() };
   const card = h('div', { class: `frag-card${opts.selected ? ' on' : ''}`, 'data-identity': String(f.identity) });
-  let V = null;
-  const slot = () => card.querySelector('.frag-open');
-  // unfolded in place into the viewer with its edit bar; also how "Someone else" on one of its images opens it
-  async function unfold() {
-    if (slot() && V) return V;
-    open.textContent = t('tools.frag.close');
-    const box = slot() || card.appendChild(h('div', { class: 'frag-open', onclick: (e) => e.stopPropagation() }, h('p', { class: 'muted' }, t('app.loading'))));
-    let data;
-    try { data = await get(`/edit/person/${f.identity}?per=6`, { quiet: true }); } catch (_) { fill(box, h('p', { class: 'error' }, t('person.gone'))); return null; }
-    V = viewerWithBar(data, { onCommitted: opts.onCommitted });
-    fill(box, V.el);
-    return V;
+  const more = h('button', { type: 'button', class: 'linkish frag-more-btn', 'aria-expanded': 'false', onclick: (e) => { e.stopPropagation(); toggle(); } });
+  const slot = h('div', { class: 'frag-more', hidden: true, onclick: (e) => e.stopPropagation() });
+  function label() {
+    const on = looks.open.has(f.identity);
+    more.textContent = on ? t('tools.frag.fewer') : t('tools.frag.more');
+    more.setAttribute('aria-expanded', String(on));
+    slot.hidden = !on;
   }
-  const open = h('button', { type: 'button', class: 'linkish', onclick: async (e) => {
-    e.stopPropagation();
-    if (slot()) { slot().remove(); V = null; open.textContent = t('tools.frag.open'); return; }
-    await unfold();
-  } }, t('tools.frag.open'));
-  host(card, { identity: f.identity, viewer: () => (slot() ? V : null), unfold });
+  function draw() {
+    const data = looks.data.get(f.identity);
+    if (!data) { fill(slot, h('p', { class: 'muted small-text' }, t('app.loading'))); return; }
+    if (data.error) { fill(slot, h('p', { class: 'error small-text' }, t(data.error))); return; }
+    const tl = data.tracklets_shown < data.n_tracklets ? t('tools.frag.more_tracklets_line', { shown: data.tracklets_shown, count: data.n_tracklets }) : null;
+    fill(slot,
+      h('p', { class: 'muted small-text' }, t('tools.frag.more_line', { shown: data.images.length, count: data.n }), tl ? ` · ${tl}` : '',
+        data.more || tl ? h('span', {}, ' · ', t('tools.frag.more_rest')) : null),
+      h('div', { class: 'frag-more-crops' }, data.images.map((x) => imageCell(x.det, 'small', { look: 'tools.frag.look_only' }))));
+  }
+  async function load() {
+    try { looks.data.set(f.identity, await get(`/edit/more-images?identity=${f.identity}`, { quiet: true })); } catch (_) { looks.data.set(f.identity, { error: 'person.gone' }); }
+    if (looks.open.has(f.identity) && card.isConnected) draw();
+    if (opts.onLooks) opts.onLooks(f);
+  }
+  function toggle() {
+    if (looks.open.has(f.identity)) looks.open.delete(f.identity); else looks.open.add(f.identity);
+    label();
+    if (!looks.open.has(f.identity)) return;
+    draw();
+    if (!looks.data.has(f.identity)) load();
+  }
   const check = opts.selectable ? h('input', { type: 'checkbox', checked: Boolean(opts.selected), 'aria-label': t('tools.frag.select', { name: nameOf(f) }),
     onclick: (e) => e.stopPropagation(), onchange: (e) => opts.onToggle && opts.onToggle(f, e.target.checked) }) : null;
+  const name = h('a', { class: 'frag-name', href: `/r/${encodeURIComponent(ctx.recording)}/people/${f.identity}`, target: '_blank', rel: 'noopener',
+    title: t('tools.frag.open_page'), onclick: (e) => e.stopPropagation() }, nameOf(f), ' ↗');
   card.append(...[
     h('div', { class: 'frag-head' }, check,
-      h('strong', {}, nameOf(f)),
+      h('strong', {}, name),
       h('span', { class: 'muted small-text' }, `${span(f.t0, f.t1)} · ${count('dets', f.n)} · ${f.cameras.join(', ')}`),
       f.n_tracklets > 1 ? h('span', { class: 'muted small-text' }, count('tracklets', f.n_tracklets)) : null,
-      open),
-    h('div', { class: 'frag-crops' }, f.tracklets.map((x) => (x.det !== null ? imageCell(x.det, 'small', { row: x.id }) : null)),
-      f.all_shown ? null : h('span', { class: 'muted small-text' }, t('tools.frag.more_tracklets', { count: f.n_tracklets - f.tracklets.length }))),
+      more),
+    h('div', { class: 'frag-crops' }, cardImages(f).map((x) => imageCell(x.det, 'small', { row: x.tracklet })),
+      f.all_shown ? null : h('span', { class: 'muted small-text' }, t('tools.frag.more_tracklets', { count: f.n_tracklets - new Set(cardImages(f).map((x) => x.tracklet)).size }))),
+    slot,
     opts.reasons && f.reasons ? h('p', { class: 'frag-why' }, f.reasons.map((r) => say(r)).join(' · ')) : null,
     opts.actions ? h('div', { class: 'frag-actions' }, opts.actions(card)) : null].filter(Boolean));
+  label();
+  if (looks.open.has(f.identity)) { draw(); if (!looks.data.has(f.identity)) load(); }
   if (opts.selectable) card.addEventListener('click', () => { check.checked = !check.checked; opts.onToggle && opts.onToggle(f, check.checked); });
   return card;
 }

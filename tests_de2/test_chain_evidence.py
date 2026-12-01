@@ -195,3 +195,43 @@ def test_every_reason_and_rule_has_words():
     for key, v in CATALOG.items():
         if key.startswith("tools.chain."):
             assert v.get("en") and v.get("es"), key
+
+
+def test_equivalent_answers_are_one_link_and_give_way_together(rec):
+    """The owner's report (golden, answer 905): two byte-identical imported "not the same" answers made a second,
+    identical conflict box. Equivalent statements (12.9) are ONE link: each author and time listed, the other one's
+    evidence in the basis, any id accepted in give_way, all of them superseded, counted as one earlier answer."""
+    data, st, d = rec
+    c = client(data)
+    ab = call(c, "edit/commit", same_as(st, d, 0, 4))
+    dup = []
+    for _ in range(2):
+        with st.lock:
+            a = st.commit([{"action": "not_belong", "a": {"tracklets": [4], "identity": st.identity_of(4),
+                                                           "seen": [d[4][1]]},
+                            "b": {"tracklets": [3], "identity": st.identity_of(3), "seen": [d[3][1]]}}], "ian",
+                          source="import:human", context={"task_type": "cluster"})
+        dup.append(a.answer)
+    call(c, "edit/commit", same_as(st, d, 3, 5))
+    p = call(c, "edit/preview", same_as(st, d, 0, 5))
+    [chain] = chain_ends_resolve(st, p)
+    every_link_explained(st, chain)
+    [link] = [x for x in chain["links"] if x["evidence"] in dup]
+    assert link["evidence"] == dup[0] and [x["evidence"] for x in link["equivalent"]] == dup
+    assert [x["author"] for x in link["equivalent"]] == ["ian", "ian"] and all(x["ts"] for x in link["equivalent"])
+    assert link["other_author"] and all(x["other_author"] for x in link["equivalent"])
+    [other] = link["basis"]["others"]
+    assert other["origin"] == "import" and other["author"] == "ian" and other["available"]
+    assert sum(1 for x in chain["links"] if x["evidence"] == ab["answer"]) == 1
+    p2 = call(c, "edit/preview", same_as(st, d, 0, 5, give_way=[dup[1]]))  # the page may send any of them
+    assert not p2["needs_choice"] and len([i for i in p2["against"] if i["kind"] == "chain"]) == 1
+    out = call(c, "edit/commit", same_as(st, d, 0, 5, give_way=[dup[1]]))
+    assert sorted(x["evidence"] for x in out["superseded"]) == dup and out["gave_way"] == [dup]
+    assert {"code": "edit.note.replaced_repeated", "values": {"count": 1, "statements": 2}} in out["notes"]
+    assert all(known(n["code"]) for n in out["notes"])
+    r = c.get(f"/api/r/tiny/edit/undo-preview?answers={out['answer']}")
+    [pv] = r.json()["previews"]
+    assert pv["possible"] and pv["restored"] == 1 and pv["sentence"]["values"]["restored"] == 1
+    u = call(c, "edit/undo", {"answer": out["answer"]})
+    assert u["result"]["values"]["restored"] == 1 and len(u["restored"]) == 2
+    assert all(st.evidence(x)["status"] in ("applied", "noop") for x in dup)

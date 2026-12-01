@@ -33,9 +33,134 @@ export function action(level, id) {
 }
 
 // ------------------------------------------------------------------ small helpers
+// A redraw never moves what the person is looking at (docs/REDESIGN.md 12.7, rule 6) - ONE mechanism here:
+// * every scroller of the tools is marked data-scroll="<what it shows>" (a tracklet's strip: "session:12", "look:12";
+//   the Recent panel: "recent", ...); while it scrolls, its place is noted: its offsets and the images in view by what
+//   they show (data-slot, else data-det; whole images first - one cut by the edge may change size);
+// * whenever such a scroller is taken out of the page and one with the same key comes back within PLACE_MS - a strip
+//   drawn anew, the same element taken out and put back by a redraw (which loses its scroll offset), a "thinking..."
+//   line in between - it is scrolled so that the first of those images still there is where it was (images arriving
+//   late or changing size are placed again as they load and at a few moments up to 3 s, until the person scrolls it);
+//   none left: its nearest surviving neighbour along the tracklet (a slot's key is "<tracklet>:<index>"), else the old
+//   offsets. A MutationObserver sees every insertion, whatever redrew it, so no call site saves or restores anything;
+// * fill(node, ...kids), THE redraw of a part of a page, notes the places of the scrollers in it just before (their
+//   images may have arrived since the last scroll) and keeps the keyboard cursor on the same image or control: focused
+//   again with preventScroll, keyboard focus staying keyboard focus and click focus click focus (rule 4: it never makes
+//   a control capture Enter / Space);
+// * keepView(fn) (below) does the same for a change of how every image is drawn (the aids K C L), and the window.
 export function fill(node, ...kids) {
+  for (const s of scrollersIn(node)) notePlaceOf(s);
+  const focus = noteFocus(node);
   node.replaceChildren(...kids.flat(Infinity).filter((x) => x !== null && x !== undefined && x !== false));
+  if (focus) restoreFocus(node, focus);
   return node;
+}
+const SCROLLER = '[data-scroll]';
+const PLACE_MS = 5000;
+const places = new Map(); // data-scroll -> {note, gone: time it left the page | null}
+function scrollersIn(node) {
+  if (!node || node.nodeType !== 1) return [];
+  return [...(node.matches(SCROLLER) ? [node] : []), ...node.querySelectorAll(SCROLLER)];
+}
+function itemsIn(s) { // the outermost images of a scroller (a split slot holds an image cell: the slot is the item)
+  const slots = s.querySelectorAll('[data-slot]');
+  return [...(slots.length ? slots : s.querySelectorAll('.img-cell[data-det]'))];
+}
+const itemKey = (el) => (el.dataset.slot ? `s:${el.dataset.slot}` : `d:${el.dataset.orig || el.dataset.det}`);
+function noteOf(s) {
+  const r = s.getBoundingClientRect();
+  const whole = [];
+  const part = [];
+  for (const it of itemsIn(s)) {
+    const b = it.getBoundingClientRect();
+    if (!(b.right > r.left && b.left < r.right && b.bottom > r.top && b.top < r.bottom)) continue;
+    (b.left >= r.left - 1 && b.top >= r.top - 1 ? whole : part).push({ key: itemKey(it), dx: b.left - r.left, dy: b.top - r.top });
+    if (whole.length >= 12) break;
+  }
+  return { key: s.dataset.scroll, left: s.scrollLeft, top: s.scrollTop, anchors: [...whole, ...part] };
+}
+function notePlaceOf(s) {
+  if (!s.isConnected || !s.dataset.scroll) return;
+  if (!s.scrollLeft && !s.scrollTop) { places.delete(s.dataset.scroll); return; } // at its start: nothing to keep
+  places.set(s.dataset.scroll, { note: noteOf(s), gone: null });
+}
+let noting = null;
+document.addEventListener('scroll', (e) => { // (scroll does not bubble: seen while capturing)
+  const s = e.target;
+  if (!s || s.nodeType !== 1 || !s.dataset.scroll || s.dataset.placing) return;
+  if (!noting) noting = new Set();
+  noting.add(s);
+  if (noting.size === 1) requestAnimationFrame(() => { const list = noting; noting = null; for (const x of list) notePlaceOf(x); });
+}, true);
+function placeScroller(s, note) {
+  s.dataset.placing = '1'; // our own scrolling is not the person's
+  s.scrollLeft = note.left;
+  s.scrollTop = note.top;
+  const r = s.getBoundingClientRect();
+  const items = new Map(itemsIn(s).map((it) => [itemKey(it), it]));
+  const put = (it, a) => {
+    const b = it.getBoundingClientRect();
+    s.scrollLeft += (b.left - r.left) - a.dx;
+    s.scrollTop += (b.top - r.top) - a.dy;
+  };
+  const found = note.anchors.find((a) => items.has(a.key)); // the first image that was in view and is still there
+  if (found) put(items.get(found.key), found);
+  else { // none is left (the strip shows another stretch): its nearest surviving neighbour along the tracklet
+    const a = note.anchors[0];
+    const m = a && /^s:(.*):(\d+)$/.exec(a.key);
+    let best = null;
+    if (m) {
+      for (const [k, it] of items) {
+        const n = /^s:(.*):(\d+)$/.exec(k);
+        if (n && n[1] === m[1] && (!best || Math.abs(n[2] - m[2]) < best.d)) best = { it, d: Math.abs(n[2] - m[2]) };
+      }
+    }
+    if (best) put(best.it, a);
+  }
+  requestAnimationFrame(() => { delete s.dataset.placing; });
+}
+function keepPlaceOf(s, note) { // placed now, and again while its images arrive, until the person moves it
+  placeScroller(s, note);
+  let mine = true;
+  const stop = () => { mine = false; };
+  const again = () => { if (mine && s.isConnected) placeScroller(s, note); };
+  for (const ev of ['wheel', 'pointerdown', 'keydown', 'touchstart']) s.addEventListener(ev, stop, { once: true, passive: true });
+  s.addEventListener('load', again, true);
+  for (const ms of [100, 400, 1000, 2000]) setTimeout(again, ms); // (sizes that change without a load event)
+  setTimeout(() => { mine = false; s.removeEventListener('load', again, true); if (s.isConnected) notePlaceOf(s); }, 3000);
+}
+new MutationObserver((records) => {
+  const now = performance.now();
+  for (const rec of records) {
+    for (const n of rec.removedNodes) {
+      for (const s of scrollersIn(n)) { const p = places.get(s.dataset.scroll); if (p) p.gone = now; } // (moved back already: still)
+    }
+  }
+  for (const rec of records) {
+    for (const n of rec.addedNodes) {
+      for (const s of scrollersIn(n)) {
+        const p = places.get(s.dataset.scroll);
+        if (!p || !s.isConnected) continue;
+        if (p.gone !== null && now - p.gone <= PLACE_MS) { p.gone = null; keepPlaceOf(s, p.note); } else if (p.gone !== null) places.delete(s.dataset.scroll);
+      }
+    }
+  }
+}).observe(document.documentElement, { childList: true, subtree: true });
+function noteFocus(node) {
+  const a = document.activeElement;
+  if (!a || a === document.body || !node || !node.contains(a)) return null;
+  const item = a.closest('[data-slot], [data-det], [data-row], [data-identity], [data-link]');
+  if (!item || !node.contains(item)) return null;
+  const attr = ['data-slot', 'data-det', 'data-row', 'data-identity', 'data-link'].find((k) => item.hasAttribute(k));
+  const focusables = [...item.querySelectorAll('button, a[href], input, select, textarea, [tabindex]')];
+  return { el: a, sel: `[${attr}="${CSS.escape(item.getAttribute(attr))}"]`, i: item === a ? -1 : focusables.indexOf(a), keyboard: keyboardFocused(a) };
+}
+function restoreFocus(node, f) {
+  if (f.el.isConnected || (document.activeElement && document.activeElement !== document.body)) return;
+  const item = node.querySelector(f.sel);
+  const target = item && (f.i < 0 ? item : item.querySelectorAll('button, a[href], input, select, textarea, [tabindex]')[f.i] || null);
+  if (!target || !target.focus) return;
+  if (f.keyboard) focusByKeyboard(target, { preventScroll: true }); else target.focus({ preventScroll: true });
 }
 export function kbd(k) { return k ? h('kbd', { class: 'kbd', 'aria-hidden': 'true' }, k) : null; }
 export function clock(instant) {
@@ -160,6 +285,21 @@ export function restorePlace(place) {
 export async function keepPlace(fn) {
   const place = notePlace();
   try { return await fn(); } finally { restorePlace(place); }
+}
+// keepView(fn): a change of how EVERY image is drawn (the aids K C L: the room view changes the images' sizes) keeps the
+// window and every scroller of the page on what they showed (12.7 rule 6) - now, and again while the redrawn images
+// arrive, until the person scrolls themselves
+export function keepView(fn) {
+  const place = notePlace();
+  const notes = scrollersIn(document.body).filter((s) => s.scrollLeft || s.scrollTop).map((s) => [s, noteOf(s)]);
+  const out = fn();
+  for (const [s, note] of notes) keepPlaceOf(s, note);
+  restorePlace(place);
+  let mine = true;
+  const stop = () => { mine = false; };
+  for (const ev of ['wheel', 'pointerdown', 'touchstart']) window.addEventListener(ev, stop, { once: true, passive: true, capture: true });
+  for (const ms of [150, 500, 1200, 2500]) setTimeout(() => { if (mine) restorePlace(place); }, ms);
+  return out;
 }
 
 // ------------------------------------------------------------------ the change bus

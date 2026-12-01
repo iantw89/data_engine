@@ -569,6 +569,43 @@ to it, a part it cut changed again, ...) with the button disabled, or what else 
 noted there without Undo. The follow-up "Where do these go?" is in the flow of the page, under the edit it belongs to
 (the viewer's top, the People page above its list).
 
+**Rule 6 - a redraw never moves what the person is looking at** (2026-11-30, after the owner's "when I use a detection
+hotkey on an image in a tracklet with a horizontal scroller, it kicks me back to the leftmost slider position"; an
+earlier report of the same family, "expand in the splitter shifts the scroll", had been fixed for that one place). Any
+redraw - caused by the person's own action or a state refresh (a detection key, the aids K C L, expand / collapse, a
+commit, an undo, a prompt-status refresh, the Recent answers panel repainting) - keeps every scroller's position,
+vertical and horizontal, and the keyboard cursor on the same detection; when the image looked at is gone, its nearest
+surviving neighbour takes its place.
+* WHY the strips jumped: every strip is drawn as a NEW element (`session.js makeStrip` fills its box with a new `<ol>`
+  on each draw; the viewer's "Over time" strip is the same element taken out and put back by `viewer.render`'s `fill`,
+  and an element taken out of the page loses its scroll offset; previews re-render their chain strips the same way).
+  A detection key commits, the change bus re-reads the person, the viewer redraws, the strip came back at 0.
+* ONE mechanism, in the one redraw helper `kit.fill(node, ...)`: before replacing the children it notes every scroller
+  in the part - an element marked `data-scroll="<what it shows>"` (`session:<tracklet>`, `look:<tracklet>`,
+  `track-lane:<camera>`, `ring:<tracklet>`, `recent`) - with its offsets and the images in view (`data-slot`, else
+  `data-det`; whole images first: one cut by the edge may change size), and afterwards scrolls the scroller with the same
+  key so that the first of those images still there is where it was (images arriving late or changing size - a room
+  view - are placed again as they load and at a few moments up to 3 s, until the person scrolls it themselves). None
+  left: the nearest surviving neighbour along the tracklet (a slot's key is `<tracklet>:<index>`), else the old
+  offsets. A scroller a redraw removed for a moment (a "thinking..." line before the new preview) gets its place back
+  when a redraw within 5 s draws it again. The focus: the focused control inside the part, by the image or row it
+  belongs to, is focused again with `preventScroll`, keyboard focus staying keyboard focus and click focus staying click
+  focus (rule 4: it never makes a control capture Enter / Space). The aids K C L change how every image is drawn
+  without a redraw: they run inside `kit.keepView` (the window's place by `notePlace` / `restorePlace` plus every
+  scroller, again while the images arrive). The window's own place on change-bus redraws stays `kit.keepPlace`'s.
+* The scrollers the pages create (and what redrew them): the split session's strip `.ss-strip` (`session:` - its own
+  draw on every paint / mark / zoom, and the viewer's redraw after a commit); the "Over time" strip and the chain view's
+  tracklet strip `.ss-strip` (`look:` - the viewer's redraw after a commit, the preview's redraw on every pick); the
+  track split's camera lanes `.ts-thumbs`; the Work page's neighbour strip of a person prompt `.ring-strip`; the Recent
+  answers panel `.recent` (vertical); the window (vertical; `keepPlace`). Not scrollers: `.tl-crops` / `.filmstrip`
+  (clipped, `overflow: hidden`). `tests_de2/test_scroll_rule.py` keeps it so: every CSS class that scrolls is created
+  with `data-scroll`, and no page or tool replaces children of a part of the page except through `fill`.
+* Measured in a browser on golden @refix (scratch copy): before, a verdict key (B) in the "Over time" strip scrolled to
+  the right sent it back to the start; after, the image looked at stays at the same pixel for B F K C L, and in the
+  split session for K C L P M U B F (P opening another stretch: the nearest neighbour took the place), the page did
+  not move, the Recent panel kept its scroll through a repaint, and an Unassigned box stays in place when it expands or
+  folds.
+
 **One-line folds.** While a pre-selection is shown (purity, look-alikes) every other track, lane and tracklet row is one
 line of 28 px (time range, camera, count, a fold icon) until unfolded by click or →.
 
@@ -635,6 +672,94 @@ LINK, what it was based on and, per TRACKLET, more than one image. Modules: `too
   back to the chain, else the last strip opened, else the open link in focus, else every open link; when nothing is
   open Esc goes on to the split session / edit bar (cancel). S and G are used by no other scope; digits and Enter stay
   the session's and the bar's.
+
+### 12.9 Statements that say the same thing are one link (built 2026-11-30)
+
+Owner's report (golden @refix, answer 905, joining Person 2048 to Person 4): the preview showed a chain; he marked link
+3 ("ian said different") wrong; a SECOND box appeared, identical but for the time of link 3, and he had to pick the same
+link again. Cause: two imported answers (evidence 101 and 341, byte-identical sides) said the same thing; the State
+resolves one contradiction at a time, so after 101 gave way 341 was a second one. Decision (orchestrator): statements
+that say the same thing about the same things are ONE link.
+
+* **Equivalence** (`State._footprint`, `_equivalents`). A statement gives way WHOLE, so two statements are interchangeable
+  only when giving one way without the other would leave the identical contradiction: they put the same edges between
+  the same tracklets, as the state stands NOW (edges follow their anchors through cuts). The footprint of a statement
+  is what its active human edges assert: the unordered tracklet pairs of its `different` edges, and the groups of
+  tracklets its `same` edges join (a star over {A, B, C} centred on A and one centred on C say the same: either keeps
+  the three together). Active human statements (applied / noop, this answer's own excluded) with equal non-empty
+  footprints are equivalent, whoever said them and whatever images they saw. NOT equivalent: a statement that says the
+  same AND more (not_belong({1, 4}, {2}) next to not_belong({1}, {2})): giving it way would also drop "4 is not 2",
+  which the person did not judge, so it stays its own link and, if it still holds the contradiction, is asked about as
+  a second conflict. "One person all the way" statements (no edges) spanning the point a cut is made at all say "no
+  change here": they are one obstacle at that cut.
+* **One link.** A chain link (and the lone-statement obstacle, the machine chain's human links) carries `equivalent`:
+  every member with author and time, `evidence` the smallest id. The page draws one link: "ian said not the same · 2
+  answers", each time (and author, when they differ) in the link's line; "What was it based on?" says "The same answer
+  was given 2 times" and lists each one's origin, with its images when they differ from the first's.
+* **Choosing it.** `give_way`, `accept` or the prompt's `cause` naming ANY member makes the whole set give way in the
+  one commit: each is `superseded` by the new answer (the answer row's `result.superseded` lists them all, and
+  `result.answer.gave_way` the sets: `[[101, 341]]`), each other author's statement is an `other_author` item and in
+  `overrides()`. Undo restores all of them (undo_preview lists them in `restored`). The flip count follows the chain of
+  `superseded_by` from any member, so a set giving way is ONE flip. A stale page that named one member still gets the
+  set as it is at the commit (they are one claim). Imported `noop` statements count like applied ones: they have edges.
+* **Asked again only for another contradiction.** When a choice leaves a genuinely different contradiction, the preview
+  has two chains; the page numbers them in the order to answer ("Conflict 1 of 2 / 2 of 2"), folds the settled one to
+  one line ("Settled by your choice: 3. ian said: not the same person is wrong", reopened by "Show it / change the
+  choice"), and the later one says what differs ("Your choice in conflict 1 stays. This is another contradiction that
+  is still left: tracklets not in the earlier conflict: ... Links not in the earlier conflict: 3."), tagging those
+  tracklets and links "new here" (`chainlayout.conflictDiff`). The button says "Pick the answer that is wrong in
+  conflict 2 of 2 first". A folded chain takes no keys (keys.js `when`): S / G act on the one still to answer.
+* **What the person reads afterwards.** The commit's notes: "It replaces 1 earlier answer that had been recorded 2 times
+  (...)" (`edit.note.replaced_repeated`; `edit.note.replaced` when nothing was repeated), shown in Recent answers with
+  the result; the commit reply carries `gave_way`. Undo and its preview count earlier ANSWERS back per set ("earlier
+  answers in force again: 1").
+* **How common** (read-only count, 2026-11-30, active human statements with edges): golden @refix 504 statements, 10
+  sets of 2+ (25 statements: 8 `different`, 2 `same`; sizes 2 x8, 4, 5; 9 of 10 imported); felix 12-23 1,486
+  statements, 72 sets (169 statements: 38 `different`, 34 `same`; sizes 2 x51, 3 x19, 4, 6; all imported); felix 12-22
+  none (no human statements with edges). Pairs of statements that share a link but are NOT equivalent (one says more):
+  golden 15, felix 12-23 532 - those can still make a second conflict over the same two tracklets; it is then marked
+  as another answer ("new here").
+
+### 12.10 The Unassigned people: boxes for selecting, the Person page for investigating (built 2026-11-30)
+
+Owner's request: "Open" loaded the whole person view inside a small box (nearly unreadable); instead show a few more
+representative images and let the person number link to the full Person page - keep the rapid multi-edit flow (adding
+several boxes to another person) on Unassigned, and the heavy investigation / split on the person's own page. Also "show a
+few more images per chip". As built (`tools/identity.js fragmentCard`, `pages/people.js`, `looks._images`,
+`looks.more_images`, `GET edit/more-images`):
+
+* **One image rule** (`looks._images`): one image per tracklet (the card's old rule, `_det_middle`: a clear view near its
+  middle; spread evenly over the tracklets in time order when there are more than the slots), the slots left spread over
+  time and cameras among the person's other detections (`questions._spread`, the thumbnails' rule without vectors), in
+  time order, each with camera and time. The collapsed box shows `LOOK_FRAGMENT_IMAGES` = 5, at half the small image height so they stay one row (was: one per tracklet of the
+  first 4, i.e. one image for most boxes, which have one tracklet); "More images" shows `LOOK_MORE_IMAGES` = 16 and says
+  "16 of 340 images · from 12 of 40 tracklets · the rest on the person's page". A box of one tracklet with 3 detections
+  shows those 3, also expanded.
+* **More images ▸ / Fewer images ▾** expands the box IN ITS OWN GRID CELL (the grid aligns cells at the top: the other
+  boxes keep their places, what is above does not move; boxes below the row move down). The expansion's images are for
+  LOOKING (`imageCell(..., {look: 'tools.frag.look_only'})`: K C L, enlarge, , . through the one key map; the verdict
+  keys and V say "These images are for looking ..." instead of acting). The box's own six images keep the full image
+  tools as before. The control is a button: clicked, it never takes Enter / Space (12.7 rule 4); it stops the click from
+  toggling the box's selection, so expanding never changes the multi-selection. Expanded boxes are remembered by the
+  page (`view.looks`: which, and what they loaded): through the list's windowing (a page recycled into a spacer comes
+  back expanded), a change of selection, and a commit (the list is read again, the expanded boxes stay expanded and
+  read their images again).
+* **The name links to the Person page in a NEW tab** (`target=_blank`): the pending selection, the scroll and the
+  expanded boxes here survive looking closer. The codebase's convention for leaving a page with an unsaved edit is
+  `kit.guardLeave` ("leave and lose it?" when the pending edit holds content, 12.7): the Unassigned bar now registers
+  one when "These belong to…" has a chosen person; a bare selection is not asked about (as on every other page).
+* **What the person saw** of a box (the `seen` of "These belong to…" and "Not a person"): its own images and, while
+  expanded, its more images - they show that very person on the screen. "Not a person" names every tracklet, so it
+  needs an image of every tracklet on the screen; if one is missing it says "use More images on their box (or open
+  their page from the name) first" (before: "open them first", which the inline view never satisfied).
+* **No inline viewer any more**: the box is no host (`someone.host`), so "Someone else" on one of its images, or an image
+  verdict whose neighbours open a split session, opens that person's viewer in a dialog (the existing path for a page
+  with no host of the person, 12.7 rule 3) - the full-width viewer, closed after the commit; the list behind it, its
+  selection and expanded boxes stay. The gap panel of the Person page ("What might be missing here?") uses the same box.
+* **Later: suggested groups of boxes** (not built; measured elsewhere). Nothing here ties a box to one place: a box is
+  rendered from its fragment and the page's `view.fragSel` / `view.looks` maps keyed by identity, so a future "these
+  boxes may be one person" can pre-tick several boxes (13: suggested selection, rows tagged "suggested") or draw a group
+  frame around boxes without a new selection model; the bar's requests already take any set of boxes.
 
 ## 13. Suggested selections: neighbours, look-alikes, purity hints (built 2026-11-29)
 

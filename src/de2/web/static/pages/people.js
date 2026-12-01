@@ -6,14 +6,18 @@
 //   questions first" lists only those people, the most questions first.
 // * UNASSIGNED - everything below the size threshold (GET edit/unassigned: thousands on a long recording, most tiny):
 //   ordered by size, by time or by camera, filtered to a time range or a camera, single-detection fragments hidden by
-//   default (with their count); each fragment a small card that opens in place into the viewer; multi-select ->
-//   "These belong to…" (the person chooser) or "Not a person" (tracklet not_person over the selection), with preview.
+//   default (with their count); each fragment a small card (identity.js fragmentCard): "More images" expands it in
+//   place with more images of that person, for looking (docs/REDESIGN.md 12.10); its name opens the Person page in a
+//   new tab, so the selection, the scroll and the expanded cards here stay. Multi-select -> "These belong to…" (the
+//   person chooser) or "Not a person" (tracklet not_person over the selection), with preview; what a person saw of a
+//   card is its own images plus, while expanded, its more images ("Not a person" needs an image of every tracklet).
+//   Expanded cards stay expanded through the windowing, a commit (the list read again) and a change of the selection.
 //   The list is windowed: pages are fetched as the end scrolls into view and pages far from the window are replaced
 //   by spacers of their height.
 // The edit bar of both lists is one bar at the bottom; after a commit both lists are read again (kit.onChanged).
 import { api, recordingPath } from '../api.js';
 import {
-  clock, commit, count, ctx, fill, get, h, kbd, loadCatalogue, nameOf, onChanged, preview, say, setContext, sum, t, timings,
+  clock, commit, count, ctx, fill, get, guardLeave, h, kbd, loadCatalogue, nameOf, onChanged, preview, say, setContext, sum, t, timings,
 } from '../tools/kit.js';
 import { layer } from '../tools/keys.js';
 import { showRecent } from '../tools/answers.js';
@@ -21,7 +25,7 @@ import { followUp } from '../tools/followup.js';
 import { imageCell } from '../tools/detection.js';
 import { chooser, choiceName } from '../tools/chooser.js';
 import { againstView, previewButtons } from '../tools/preview.js';
-import { fragmentCard } from '../tools/identity.js';
+import { cardImages, fragmentCard } from '../tools/identity.js';
 import { host, viewerWithBar } from '../tools/someone.js';
 
 const PAGE = 50;
@@ -39,7 +43,8 @@ export async function render(main, context) {
   await loadCatalogue();
   const params = new URLSearchParams(location.search);
   const view = { tab: params.get('view') === 'unassigned' ? 'unassigned' : 'people', sort: 'size', shown: PAGE, selected: new Map(),
-    frag: { sort: 'size', camera: '', from: '', to: '', singles: false }, fragSel: new Map(), pending: null };
+    frag: { sort: 'size', camera: '', from: '', to: '', singles: false }, fragSel: new Map(), pending: null,
+    looks: { open: new Set(), data: new Map() } }; // the Unassigned cards expanded ("More images") and what they loaded
   const root = h('div', { class: 'tools people-page' }, h('p', { class: 'muted' }, t('app.loading')));
   main.append(root);
   let data = null;
@@ -221,7 +226,9 @@ export async function render(main, context) {
     requestAnimationFrame(() => { if (frag.sentinel.getBoundingClientRect().top < innerHeight + 400) loadFragPage(); });
   }
   function card(f) {
-    return fragmentCard(f, { selectable: true, selected: view.fragSel.has(f.identity),
+    return fragmentCard(f, { selectable: true, selected: view.fragSel.has(f.identity), looks: view.looks,
+      // more images of a chosen card may complete what "Not a person" needs: the pending edit is drawn again
+      onLooks: (x) => { if (view.fragSel.has(x.identity) && view.pending && view.pending.action === 'not_person') { view.pending.server = undefined; drawBar(); } },
       onToggle: (x, on) => { if (on) view.fragSel.set(x.identity, x); else view.fragSel.delete(x.identity); view.pending = null; root.querySelector(`.frag-card[data-identity="${x.identity}"]`)?.classList.toggle('on', on); drawBar(); } });
   }
   // pages more than two windows away become spacers of their height (and come back when they near the window)
@@ -277,6 +284,7 @@ export async function render(main, context) {
       h('p', { class: 'muted small-text' }, t('tools.frag.total', { count: frag.total }), ' ', t('tools.frag.how')));
   }
   function resetFrag() {
+    view.looks.data.clear(); // what the expanded cards show is read again (they stay expanded)
     frag.pages = [];
     frag.total = 0;
     frag.box.replaceChildren();
@@ -311,7 +319,17 @@ export async function render(main, context) {
     for (const c of root.querySelectorAll('.frag-card input[type=checkbox], .lane > input[type=checkbox]')) c.checked = false;
     drawBar();
   }
-  const fragSeen = (f) => f.tracklets.filter((x) => x.det !== null).map((x) => x.det);
+  // what the person saw of a card, per tracklet: its own images and, while it is expanded, its more images
+  function seenOf(f) {
+    const out = new Map();
+    const add = (tl, det) => { if (det === null || det === undefined) return; if (!out.has(tl)) out.set(tl, []); if (!out.get(tl).includes(det)) out.get(tl).push(det); };
+    for (const x of cardImages(f)) add(x.tracklet, x.det);
+    const more = view.looks.open.has(f.identity) ? view.looks.data.get(f.identity) : null;
+    for (const x of (more && more.images) || []) add(x.tracklet, x.det);
+    return out;
+  }
+  const fragSeen = (f) => [...seenOf(f).values()].flat();
+  const allSeen = (f) => seenOf(f).size >= f.n_tracklets; // an image of every tracklet was on the screen
   function requestFor(p, sel, people) {
     if (people) {
       const [first, ...rest] = sel;
@@ -319,8 +337,8 @@ export async function render(main, context) {
         other: { identity: x.id, tracklets: null, seen: x.reps.slice(0, 3) } })) };
     }
     if (p.action === 'not_person') {
-      const tls = sel.flatMap((f) => f.tracklets.filter((x) => x.det !== null));
-      return { level: 'tracklet', action: 'not_person', targets: tls.map((x) => x.id), seen: Object.fromEntries(tls.map((x) => [x.id, [x.det]])) };
+      const per = sel.flatMap((f) => [...seenOf(f).entries()]);
+      return { level: 'tracklet', action: 'not_person', targets: per.map(([id]) => id), seen: Object.fromEntries(per) };
     }
     const c = p.choice;
     if (!c || c.kind === 'unknown') return null;
@@ -335,7 +353,7 @@ export async function render(main, context) {
   }
   function pendingBody(p, sel, people) {
     const wrap = h('div', { class: 'pending' });
-    if (!people && p.action === 'not_person' && sel.some((f) => !f.all_shown)) {
+    if (!people && p.action === 'not_person' && sel.some((f) => !allSeen(f))) {
       wrap.append(h('p', { class: 'warn' }, t('tools.frag.open_first')));
       return wrap;
     }
@@ -365,9 +383,9 @@ export async function render(main, context) {
       if (view.pending !== p || !p.server) return;
       const got = p.server;
       const box = h('div', { class: 'pv', 'aria-live': 'polite' });
-      if (got.error) { box.append(h('p', { class: 'error' }, t(got.error.code, got.error.values))); slot.replaceChildren(box); return; }
+      if (got.error) { box.append(h('p', { class: 'error' }, t(got.error.code, got.error.values))); fill(slot, box); return; }
       const v = againstView(got.preview, p.memo, { onChange: () => { p.server = undefined; drawBar(); } });
-      box.append(h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText,
+      box.append(h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText,
         onCommit: async () => {
           const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay });
           if (reply.refused) { p.server = { preview: reply.refused }; drawBar(); return; }
@@ -377,7 +395,7 @@ export async function render(main, context) {
           if (card) listBox.before(card.el);
         },
         onCancel: () => { view.pending = null; drawBar(); } }));
-      slot.replaceChildren(box);
+      fill(slot, box);
     })();
     return wrap;
   }
@@ -423,7 +441,11 @@ export async function render(main, context) {
       run: () => { bar.querySelector('.pv-commit').click(); return true; } },
     { keys: ['1', '2'], label: 'help.keys.list_acts', run: (e) => { const b = bar.querySelectorAll('.acts .button')[Number(e.key) - 1]; if (!b || b.disabled) return false; b.click(); return true; } },
   ] });
+  // leaving with a chosen destination for the selection asks first (kit.js guardLeave, 12.7: "leave and lose it?" when
+  // the pending edit holds content); a bare selection is not asked about - the cards' names open in a new tab anyway
+  const unguard = guardLeave(() => (root.isConnected && view.pending && view.pending.action === 'belongs' && view.pending.choice
+    ? t('tools.frag.unsaved', { count: view.fragSel.size, name: choiceName(view.pending.choice) }) : null));
   window.addEventListener('scroll', onScroll, { passive: true });
   showRecent();
-  detach = () => { window.removeEventListener('scroll', onScroll); off(); detach = null; };
+  detach = () => { window.removeEventListener('scroll', onScroll); off(); unguard(); detach = null; };
 }

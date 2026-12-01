@@ -18,11 +18,18 @@
 // * keys (keys.js, scope `chain`, before the split session's and the edit bar's): S / Shift+S next / previous link, G
 //   open / close the link in focus, Shift+G "this one is wrong" on it, Esc back one level (chainlayout.escLevel), else
 //   the edit bar's Esc.
+// * a person's link stands for every statement EQUIVALENT to it (docs/REDESIGN.md 12.9: the same relation between the
+//   same tracklets, as the State defines it): one link, "ian said not the same · 2 answers", each author and time in
+//   its line and in its evidence; marking it wrong makes them all give way (the server expands any one id);
+// * several chains in one preview (`place` = {k, n, earlier, later}): numbered "Conflict k of n" in the order they are
+//   to be answered; one already settled by a pick while a later one waits folds to one line saying which link was
+//   marked wrong (opened again to change the choice); a later chain says what makes it a DIFFERENT contradiction (the
+//   tracklets and links that were not in the earlier ones, tagged "new here" in the diagram and the list).
 // `memo` (the pending edit's, kept across re-renders): picks, expanded (the diagram), open (links), strips, focus,
-// returning (the person went to the list).
+// returning (the person went to the list), unfold (a settled chain opened again).
 import { clock, ctx, fill, h, kbd, say, t, thumbImg, when } from './kit.js';
 import { imageCell } from './detection.js';
-import { chainKeep, chainLayout, escLevel, pairCaption, stepLink, whoGivesWay } from './chainlayout.js';
+import { chainKeep, chainLayout, conflictDiff, escLevel, isPicked, linkIds, pairCaption, stepLink, whoGivesWay } from './chainlayout.js';
 import { layer } from './keys.js';
 import { viewerHolding } from './registry.js';
 import { lookStrip } from './session.js';
@@ -31,7 +38,7 @@ import { warmCrops } from '../crop.js';
 const WARM_WAIT_MS = 1500; // a link's images are drawn when the batch render answered, or after this at the latest
 let seq = 0;
 
-export function chainView(item, memo, { onChange, onNode } = {}) {
+export function chainView(item, memo, { onChange, onNode, place = null } = {}) {
   memo.picks = memo.picks || new Set();
   memo.open = memo.open || new Set();
   memo.strips = memo.strips || [];
@@ -44,9 +51,15 @@ export function chainView(item, memo, { onChange, onNode } = {}) {
   const n = links.length;
   const picks = memo.picks;
   const machine = Boolean(item.machine);
-  const picked = links.filter((l) => !l.new && !l.machine && picks.has(l.evidence));
+  const picked = links.filter((l) => isPicked(l, picks));
   const ready = machine || picked.length > 0;
   const box = h('div', { class: `chain-box${ready ? ' open' : ''}`, role: 'group', 'aria-label': t('tools.pv.chain_title'), 'data-chain': memo.id });
+  // what makes this chain a different contradiction from the ones before it (several chains in one preview)
+  const earlier = (place && place.earlier) || [];
+  const diff = conflictDiff(item, earlier);
+  const newNode = (k) => diff.nodes.includes(k);
+  const newLink = (l) => diff.links.includes(links.indexOf(l));
+  const folded = Boolean(place && place.n > 1 && place.later && ready && !machine);
 
   const nodeText = (k) => {
     const tl = nodes[k];
@@ -54,7 +67,7 @@ export function chainView(item, memo, { onChange, onNode } = {}) {
   };
   function pick(l) {
     if (!l || l.new || l.machine || !l.may_give_way) return false;
-    if (picks.has(l.evidence)) picks.delete(l.evidence);
+    if (isPicked(l, picks)) for (const id of linkIds(l)) picks.delete(id);
     else { if (machine) picks.clear(); picks.add(l.evidence); }
     if (onChange) onChange();
     return true;
@@ -84,6 +97,15 @@ export function chainView(item, memo, { onChange, onNode } = {}) {
     box.querySelector(`.chain-li[data-link="${i}"]`)?.scrollIntoView({ block: 'nearest' });
   }
 
+  // who said a person's link and when: every equivalent statement (each author once, in order)
+  const count = (l) => (l.equivalent || []).length;
+  const authorsOf = (l) => [...new Set((count(l) ? l.equivalent : [l]).map((x) => x.author).filter(Boolean))].join(', ') || l.author;
+  const timesOf = (l) => {
+    const eq = l.equivalent || [];
+    const many = new Set(eq.map((x) => x.author)).size > 1;
+    return eq.map((x) => (many ? `${x.author} ${x.ts ? when(x.ts) : ''}` : (x.ts ? when(x.ts) : ''))).join(' · ');
+  };
+
   // ---------------------------------------------------------------- the one-row diagram
   function diagram() {
     const row = h('div', { class: 'chain' });
@@ -91,12 +113,13 @@ export function chainView(item, memo, { onChange, onNode } = {}) {
       const tl = nodes[k];
       const det = tl && tl.dets && tl.dets[0] ? tl.dets[0].det : null;
       const shown = tl && memo.strips.includes(tl.tracklet);
-      return h('button', { type: 'button', class: `chain-node${k === 0 ? ' mine' : ''}${again ? ' again' : ''}${shown ? ' shown' : ''}`,
+      return h('button', { type: 'button', class: `chain-node${k === 0 ? ' mine' : ''}${again ? ' again' : ''}${shown ? ' shown' : ''}${newNode(k) && !again ? ' differs' : ''}`,
         title: t(shown ? 'tools.chain.hide_tl' : 'tools.chain.show_tl'), 'aria-pressed': String(Boolean(shown)), onclick: () => toggleStrip(k) },
       det !== null ? thumbImg(det) : null,
       h('span', { class: 'muted' }, tl && tl.camera ? `${tl.camera} ${clock(tl.t0)}` : t('tools.pv.chain_unknown')),
       tl && tl.cut_from !== null && tl.cut_from !== undefined ? h('span', { class: 'muted' }, t('tools.pv.chain_cut_now')) : null,
-      again ? h('span', { class: 'chain-again' }, t('tools.pv.chain_again')) : null);
+      again ? h('span', { class: 'chain-again' }, t('tools.pv.chain_again')) : null,
+      newNode(k) && !again ? h('span', { class: 'chain-differs' }, t('tools.pv.conflict_new_here')) : null);
     };
     const link = (l, i) => {
       const focus = memo.focus === i ? ' focus' : '';
@@ -111,10 +134,11 @@ export function chainView(item, memo, { onChange, onNode } = {}) {
           h('span', { class: 'line' }), h('span', {}, gives ? t('tools.pv.chain_machine_gives') : t('tools.pv.chain_machine_stays')),
           also.length ? h('span', { class: 'chain-also' }, t('tools.pv.chain_also', { count: also.length, rules: [...new Set(also.map((x) => x.rule))].join(', ') })) : null);
       }
-      const on = picks.has(l.evidence);
-      return h('button', { type: 'button', class: `chain-link ${l.relation}${on ? ' picked' : ''}${focus}`, 'aria-pressed': String(on), onclick: () => pick(l) },
-        h('span', {}, l.relation === 'same' ? t('tools.pv.chain_same', { who: l.author }) : t('tools.pv.chain_different', { who: l.author })),
-        h('span', { class: 'line' }), h('span', {}, l.ts ? when(l.ts) : ''));
+      const on = isPicked(l, picks);
+      return h('button', { type: 'button', class: `chain-link ${l.relation}${on ? ' picked' : ''}${focus}${newLink(l) ? ' differs' : ''}`, 'aria-pressed': String(on), onclick: () => pick(l) },
+        h('span', {}, l.relation === 'same' ? t('tools.pv.chain_same', { who: authorsOf(l) }) : t('tools.pv.chain_different', { who: authorsOf(l) })),
+        h('span', { class: 'line' }), h('span', {}, count(l) > 1 ? t('tools.chain.n_answers', { count: count(l) }) : (l.ts ? when(l.ts) : '')),
+        newLink(l) ? h('span', { class: 'chain-differs' }, t('tools.pv.conflict_new_here')) : null);
     };
     for (const x of chainLayout(links, nodes.length, chainKeep(links, picks, memo.expanded))) {
       if (x.node !== undefined) row.append(node(x.node, x.again));
@@ -137,8 +161,11 @@ export function chainView(item, memo, { onChange, onNode } = {}) {
       const b = l.basis || {};
       return [t('tools.chain.machine_by', { rule: ruleWords(l.rule) }), b.strength ? h('span', { class: 'muted' }, ` · ${t(`tools.chain.strength.${b.strength}`)}`) : null];
     }
-    return [h('strong', {}, l.relation === 'same' ? t('tools.chain.same_by', { who: l.author }) : t('tools.chain.diff_by', { who: l.author })),
-      h('span', { class: 'muted' }, ` · ${l.ts ? when(l.ts) : ''}`)];
+    const many = count(l) > 1;
+    return [h('strong', {}, l.relation === 'same' ? t('tools.chain.same_by', { who: authorsOf(l) }) : t('tools.chain.diff_by', { who: authorsOf(l) })),
+      many ? h('span', { class: 'cl-count' }, ` · ${t('tools.chain.n_answers', { count: count(l) })}`) : null,
+      h('span', { class: 'muted' }, ` · ${many ? timesOf(l) : (l.ts ? when(l.ts) : '')}`),
+      newLink(l) ? h('span', { class: 'chain-differs' }, ` ${t('tools.pv.conflict_new_here')}`) : null];
   }
   function choice(l, i) {
     if (l.new) return null;
@@ -147,15 +174,16 @@ export function chainView(item, memo, { onChange, onNode } = {}) {
       return h('span', { class: `cl-machine${gives ? ' gives' : ''}` }, gives ? t('tools.chain.gives_default') : t('tools.pv.chain_machine_stays'));
     }
     if (!l.may_give_way) return null;
-    const on = picks.has(l.evidence);
+    const on = isPicked(l, picks);
+    const many = count(l) > 1;
     return h('button', { type: 'button', class: `button small cl-wrong${on ? ' on' : ''}`, 'aria-pressed': String(on), onclick: () => { memo.focus = i; pick(l); } },
-      on ? t('tools.chain.wrong_on') : t('tools.chain.wrong'), memo.focus === i ? kbd('Shift+G') : null);
+      on ? (many ? t('tools.chain.wrong_on_all', { count: count(l) }) : t('tools.chain.wrong_on')) : t('tools.chain.wrong'), memo.focus === i ? kbd('Shift+G') : null);
   }
   function linkList() {
     return h('ol', { class: 'chain-links', 'aria-label': t('tools.chain.links_title') }, links.map((l, i) => {
       const open = memo.open.has(i);
-      const on = !l.new && !l.machine && picks.has(l.evidence);
-      return h('li', { class: `chain-li${memo.focus === i ? ' focus' : ''}${on ? ' picked' : ''}${l.new ? ' new' : ''}${l.machine ? ' machine' : ''}`, 'data-link': String(i) },
+      const on = isPicked(l, picks);
+      return h('li', { class: `chain-li${memo.focus === i ? ' focus' : ''}${on ? ' picked' : ''}${l.new ? ' new' : ''}${l.machine ? ' machine' : ''}${newLink(l) ? ' differs' : ''}`, 'data-link': String(i) },
         h('div', { class: 'cl-line' },
           h('button', { type: 'button', class: 'linkish cl-toggle', 'aria-expanded': String(open), title: open ? t('tools.chain.hide') : t('tools.chain.show'),
             onclick: () => toggleLink(i) }, open ? '▾' : '▸', ` ${i + 1}. `, open ? t('tools.chain.hide') : t('tools.chain.show'), memo.focus === i ? kbd('G') : null),
@@ -200,14 +228,31 @@ export function chainView(item, memo, { onChange, onNode } = {}) {
     if (b.kind === 'statement') {
       const origin = b.origin === 'import' && b.task ? t('tools.chain.origin.import_task', { task: b.task }) : t(`tools.chain.origin.${b.origin}`);
       out.append(h('p', {}, h('strong', {}, b.author || l.author), ` · ${when(b.ts || l.ts)} · ${origin}`, b.said ? ` · ${say(b.said)}` : ''));
-      if (l.other_author) out.append(h('p', { class: 'muted small-text' }, t('tools.chain.other_author', { who: b.author || l.author })));
-      if (b.available) {
-        const [a, c] = [b.sides[0] || { seen: [] }, b.sides[1] || { seen: [] }];
-        out.append(h('div', { class: 'seen-pair' }, side(a, t('tools.chain.saw', { who: b.author || l.author }), i),
-          side(c, b.relation === 'different' ? t('tools.chain.saw_diff') : t('tools.chain.saw_same'), i)));
-      }
+      const others = [...new Set((l.equivalent || []).filter((x) => x.other_author).map((x) => x.author))];
+      if (l.other_author) out.append(h('p', { class: 'muted small-text' }, t('tools.chain.other_author', { who: others.join(', ') || b.author || l.author })));
+      if ((b.others || []).length) out.append(h('p', { class: 'small-text' }, t('tools.chain.equivalent', { count: count(l) })));
+      const pair = (x) => {
+        if (!x.available) return null;
+        const [a, c] = [x.sides[0] || { seen: [] }, x.sides[1] || { seen: [] }];
+        return h('div', { class: 'seen-pair' }, side(a, t('tools.chain.saw', { who: x.author || l.author }), i),
+          side(c, x.relation === 'different' ? t('tools.chain.saw_diff') : t('tools.chain.saw_same'), i));
+      };
+      const seenKey = (x) => (x.sides || []).map((sd) => (sd.seen || []).map((y) => y.det).join(',')).join('|');
+      const mine = pair(b);
+      if (mine) out.append(mine);
       const miss = missingLine(b.missing);
       if (miss) out.append(miss);
+      for (const o of b.others || []) { // each equivalent statement: who, when, where; its images when they differ
+        const oo = o.origin === 'import' && o.task ? t('tools.chain.origin.import_task', { task: o.task }) : t(`tools.chain.origin.${o.origin}`);
+        out.append(h('p', { class: 'cl-also-said' }, '+ ', h('strong', {}, o.author || ''), ` · ${when(o.ts)} · ${oo}`, o.said ? ` · ${say(o.said)}` : ''));
+        if (seenKey(o) === seenKey(b)) out.append(h('p', { class: 'muted small-text' }, t('tools.chain.same_images')));
+        else {
+          const theirs = pair(o);
+          if (theirs) out.append(theirs);
+          const om = missingLine(o.missing);
+          if (om) out.append(om);
+        }
+      }
     } else if (b.kind === 'new') {
       if (b.available) {
         out.append(h('div', { class: 'seen-pair' }, side(b.sides[0], t('tools.chain.new_title'), i),
@@ -266,13 +311,36 @@ export function chainView(item, memo, { onChange, onNode } = {}) {
 
   // ---------------------------------------------------------------- drawing, keys
   function how() {
-    if (machine) return picked.length ? t('tools.pv.chain_instead', { count: picked.length }) : t('tools.pv.chain_how_machine');
-    if (ready) return t('tools.pv.chain_picked', { count: picked.length });
+    const n = picked.reduce((a, l) => a + linkIds(l).length, 0); // the statements that give way, equivalents included
+    if (machine) return picked.length ? t('tools.pv.chain_instead', { count: n }) : t('tools.pv.chain_how_machine');
+    if (ready) return t('tools.pv.chain_picked', { count: n });
     return t('tools.chain.blocking', { who: whoGivesWay(links).join(', ') || '–' });
   }
+  function differs() { // a later chain: what makes it another contradiction than the earlier one(s)
+    if (!earlier.length) return null;
+    const tls = diff.nodes.map(nodeText);
+    const lks = diff.links.map((i) => i + 1);
+    const what = [tls.length ? t('tools.pv.conflict_new_tracklets', { list: tls.join('; ') }) : null,
+      lks.length ? t('tools.pv.conflict_new_links', { list: lks.join(', ') }) : null].filter(Boolean).join(' ');
+    return h('p', { class: 'chain-differs-line' }, t('tools.pv.conflict_after', { k: place.k - 1 }), ' ', what || t('tools.pv.conflict_same_parts'));
+  }
+  const title = () => {
+    const base = machine ? t('tools.pv.chain_title_machine') : t('tools.pv.chain_title');
+    return place && place.n > 1 ? `${t('tools.pv.conflict_n', { k: place.k, n: place.n })}: ${base}` : base;
+  };
+  function drawFolded() { // a chain settled by a pick while a later one waits: one line, opened again to change it
+    const which = picked.map((l) => `${links.indexOf(l) + 1}. ${l.relation === 'same' ? t('tools.chain.same_by', { who: authorsOf(l) }) : t('tools.chain.diff_by', { who: authorsOf(l) })}${count(l) > 1 ? ` (${t('tools.chain.n_answers', { count: count(l) })})` : ''}`);
+    fill(box, h('h4', {}, '✓ ', title()),
+      h('p', {}, t('tools.pv.conflict_settled', { which: which.join('; ') }), ' ',
+        h('button', { type: 'button', class: 'linkish', onclick: () => { memo.unfold = true; draw(); } }, t('tools.pv.conflict_change'))));
+  }
   function draw() {
+    if (folded && !memo.unfold) { box.classList.add('folded'); drawFolded(); return; }
+    box.classList.remove('folded');
     fill(box,
-      h('h4', {}, machine ? '⛓ ' : '⛔ ', machine ? t('tools.pv.chain_title_machine') : t('tools.pv.chain_title')),
+      h('h4', {}, machine ? '⛓ ' : '⛔ ', title()),
+      folded ? h('p', {}, h('button', { type: 'button', class: 'linkish', onclick: () => { memo.unfold = false; draw(); } }, t('tools.pv.conflict_fold'))) : null,
+      differs(),
       h('p', {}, how()),
       diagram(),
       linkList(),
@@ -283,7 +351,8 @@ export function chainView(item, memo, { onChange, onNode } = {}) {
 
   if (memo.layer) memo.layer.remove();
   const focusLine = () => box.querySelector(`.chain-li[data-link="${memo.focus}"]`)?.scrollIntoView({ block: 'nearest' });
-  memo.layer = layer({ scope: 'chain', el: box, keys: [
+  // a folded chain (settled, a later one waits) takes no keys: the chain still to answer does
+  memo.layer = layer({ scope: 'chain', el: box, when: () => !(folded && !memo.unfold), keys: [
     { keys: ['S'], label: 'help.keys.chain_step', run: () => { if (!n) return false; memo.focus = stepLink(n, memo.focus, 1); draw(); focusLine(); return true; } },
     { keys: ['Shift+S'], label: 'help.keys.chain_step', run: () => { if (!n) return false; memo.focus = stepLink(n, memo.focus, -1); draw(); focusLine(); return true; } },
     { keys: ['G'], label: 'help.keys.chain_open', run: () => { if (!n) return false; if (memo.focus === null) memo.focus = stepLink(n, null, 1); toggleLink(memo.focus); return true; } },

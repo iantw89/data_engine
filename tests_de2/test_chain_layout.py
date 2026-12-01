@@ -126,3 +126,41 @@ def test_the_owners_three_tracklet_chain():
     [out] = layouts([[3, None]])
     assert out == [{"node": 0, "again": False}, {"link": 0}, {"node": 1, "again": False}, {"link": 1},
                    {"node": 2, "again": False}, {"link": 2}, {"node": 0, "again": True}]
+
+
+EQUIV = r"""
+import { conflictDiff, isPicked, linkIds, whoGivesWay, chainKeep } from %s;
+const [first, second] = JSON.parse(process.argv[1]);
+const picks = new Set([342]);
+console.log(JSON.stringify({
+  ids: first.links.map(linkIds),
+  picked: first.links.map((l) => isPicked(l, picks)),
+  who: whoGivesWay(first.links),
+  keep: first.links.map((_, i) => chainKeep(first.links, picks)(i)),
+  diffFirst: conflictDiff(first, []),
+  diffSecond: conflictDiff(second, [first]),
+}));
+"""
+
+
+def test_equivalent_statements_are_one_link_and_a_second_chain_says_what_differs():
+    """Equivalent statements (docs/REDESIGN.md 12.9) are one link: its ids are all of them, picking any marks it, every
+    author is named; a second chain of the same preview names the tracklets and links that were not in the first."""
+    eq = [{"evidence": 341, "author": "ian"}, {"evidence": 342, "author": "ana"}]
+    first = {"tracklets": [{"tracklet": 10}, {"tracklet": 11}, {"tracklet": 12}], "links": [
+        {"evidence": 101, "relation": "same", "may_give_way": True, "author": "ian", "equivalent": [{"evidence": 101, "author": "ian"}]},
+        {"evidence": None, "relation": "same", "new": True},
+        {"evidence": 341, "relation": "different", "may_give_way": True, "author": "ian", "equivalent": eq}]}
+    second = {"tracklets": [{"tracklet": 10}, {"tracklet": 13}, {"tracklet": 12}], "links": [
+        {"evidence": 101, "relation": "same", "may_give_way": True, "author": "ian", "equivalent": [{"evidence": 101, "author": "ian"}]},
+        {"evidence": None, "relation": "same", "new": True},
+        {"evidence": 500, "relation": "different", "may_give_way": True, "author": "ian"}]}
+    url = json.dumps((STATIC / "tools" / "chainlayout.js").as_uri())
+    r = subprocess.run([NODE, "--input-type=module", "-e", EQUIV % url, json.dumps([first, second])],
+                       capture_output=True, text=True, timeout=60, check=True)
+    out = json.loads(r.stdout)
+    assert out["ids"] == [[101], [], [341, 342]]
+    assert out["picked"] == [False, False, True]  # the page picked the second of the two: the link is marked
+    assert out["who"] == ["ian", "ana"]
+    assert out["diffFirst"] == {"nodes": [], "links": []}
+    assert out["diffSecond"] == {"nodes": [1], "links": [2]}  # tracklet 13 and the answer 500 are new there

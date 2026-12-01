@@ -8,7 +8,7 @@
 // "not this person"); on another target the person is asked, inline, to keep it or discard it (Enter keep · D discard).
 // createEditBar(V, {prompt, onCommitted, resultNote, note}) -> bar (note() -> an element shown at the bar's top or null): bar.render(), bar.choose(action), bar.cancel(),
 // bar.openSession(tracklet, opts), bar.someoneElse(info, det), bar.pending, bar.selectionChanged(previous).
-import { action, commit, count, get, guardLeave, h, kbd, preview, say, sum, t, timings, toast } from './kit.js';
+import { action, commit, count, fill, get, guardLeave, h, kbd, preview, say, sum, t, timings, toast } from './kit.js';
 import { suggestRows } from './suggest.js';
 import { chooser, choiceName } from './chooser.js';
 import { againstView, previewButtons } from './preview.js';
@@ -297,13 +297,13 @@ export function createEditBar(V, o = {}) {
     p.commitNow = null; // (set again once THIS request's preview is shown)
     if (!body) {
       p.why = t('tools.pv.choose_first');
-      slot.replaceChildren(h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, t('tools.pv.choose_where', { count: rows.length, tracklets: count('tracklets', rows.length) })),
+      fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, t('tools.pv.choose_where', { count: rows.length, tracklets: count('tracklets', rows.length) })),
         previewButtons({ ready: false, chooseFirst: t('tools.pv.choose_first'), onCommit: () => {}, onCancel: cancel })));
       return;
     }
     if (p.server === undefined || p.server === null) {
       p.why = t('keys.why.loading');
-      slot.replaceChildren(h('div', { class: 'pv' }, h('p', { class: 'muted' }, t('tools.thinking'))));
+      fill(slot, h('div', { class: 'pv' }, h('p', { class: 'muted' }, t('tools.thinking'))));
       const key = JSON.stringify(body);
       if (p.server === undefined || p.fetchKey !== key) {
         p.server = null;
@@ -319,7 +319,7 @@ export function createEditBar(V, o = {}) {
     if (got.error) {
       p.why = t(got.error.code, got.error.values);
       box.append(h('p', { class: 'error' }, p.why), previewButtons({ ready: false, onCommit: () => {}, onCancel: cancel }));
-      slot.replaceChildren(box);
+      fill(slot, box);
       return;
     }
     const pv = got.preview;
@@ -329,13 +329,13 @@ export function createEditBar(V, o = {}) {
     });
     const scale = rows.length > 12 ? h('p', { class: 'muted small-text' }, t('tools.pv.scale', { tracks: count('tracks', new Set(rows.map((r) => r.track)).size), cameras: count('cameras', new Set(rows.map((r) => r.camera)).size) })) : null;
     p.commitNow = v.ready ? () => doCommit(p, body, pv, v) : null;
-    p.why = v.ready ? null : t('tools.pv.pick_first');
+    p.why = v.ready ? null : v.pickText || t('tools.pv.pick_first');
     box.append(...[h('p', { class: 'pv-will' }, say(pv.sentence)), scale, v.el].filter(Boolean), previewButtons({
-      ready: v.ready, commitText: v.commitText, splitFirst: v.splitFirst,
+      ready: v.ready, commitText: v.commitText, splitFirst: v.splitFirst, pickText: v.pickText,
       onCommit: () => doCommit(p, body, pv, v), onCancel: cancel,
       onSplitFirst: (offer) => bar.openSession(offer.tracklet, { zoomAt: (offer.between || [])[1] ?? (offer.between || [])[0] ?? null }),
     }));
-    slot.replaceChildren(box);
+    fill(slot, box);
   }
   async function refresh(p, rows, slot) {
     const body = request(p, rows);

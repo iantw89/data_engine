@@ -162,6 +162,12 @@ traced back to the FEWEST human statements whose ``same`` links hold its two end
   edit's) supersedes that statement instead and the machine links stay (``gives_way: [ids]``).
 * ``{'kind': 'other_author', 'evidence', 'author'}``: a statement that gives way is another person's (listed, no
   extra accept; ``overrides()``).
+* Equivalent statements (docs/REDESIGN.md 12.9): active human statements whose active edges assert the same thing
+  between the same tracklets now (``_footprint``: the `different` pairs, the groups their `same` edges join) are ONE
+  obstacle / ONE link: ``evidence`` is the smallest id, ``equivalent`` = [{evidence, author, ts, statement}] lists them
+  all; give_way / accept / cause naming ANY of them makes all of them give way (each ``superseded`` by the answer).
+  "One object all the way" statements spanning a cut point are one obstacle the same way. ``plan['gave_way']``: the
+  superseded statements per set (one entry per earlier answer; also in the answer row's result).
 
 Plan (dict): ``{version (max evidence id seen), answer (None in a preview), actions: [{action, evidence, status}],
 effect: {merged: [[kept, absorbed]], split: [[kept, new]], cut: [[tracklet, new tracklet]], identities, dets (number
@@ -3285,7 +3291,7 @@ class State:
                 "accept": {int(x) if str(x).isdigit() else x for x in accept}
                 if isinstance(accept, (list, tuple, set)) else set(),
                 "give_way": {int(x) for x in (give_way or ())}, "cause": None if cause is None else int(cause),
-                "against": [], "superseded": [], "own": set(), "rows": [], "answer": None, "cur": None,
+                "against": [], "superseded": [], "gave_way": [], "own": set(), "rows": [], "answer": None, "cur": None,
                 "cur_seen": [], "blocked": False, "flipped": 0, "actions": [], "keeps": [], "labels": [],
                 "boundaries": [], "version": self._conn.execute(
                     "SELECT COALESCE(MAX(id), 0) FROM evidence").fetchone()[0]}
@@ -3363,9 +3369,57 @@ class State:
                 best = (int(gap[i, j]), t, int(a[t][i]), int(b[t][j]))
         return None if best is None else {"tracklet": best[1], "look": [best[2], best[3]]}
 
+    # Equivalent statements (docs/REDESIGN.md 12.9). A statement gives way WHOLE, so two statements are interchangeable
+    # only when giving one way without the other would leave the identical contradiction: they put the same edges
+    # between the same tracklets as the state stands now. That is the FOOTPRINT: per relation, what its active human
+    # edges assert between tracklets - `same`: the groups of tracklets its edges join (a star over one set and a star
+    # over the same set with another centre assert the same thing), `different`: the unordered pairs of tracklets its
+    # edges keep apart. Statements with equal (non-empty) footprints are ONE link of a chain: choosing it makes them all
+    # give way. A statement that says the same AND more (a wider side) is not equivalent: giving it way drops more.
+    def _footprint(self, s: int):
+        same, diff = [], set()
+        for i in self._by_ev.get(s, ()):
+            e = self._edges[i]
+            if not e.active or e.source != "human" or e.ta == e.tb:
+                continue
+            if e.kind == "same":
+                same.append((e.ta, e.tb))
+            else:
+                diff.add((min(e.ta, e.tb), max(e.ta, e.tb)))
+        if not same and not diff:
+            return None
+        uf = UnionFind()
+        for u, v in same:
+            uf.add(u)
+            uf.add(v)
+            uf.union(u, v)
+        groups = defaultdict(set)
+        for u, v in same:
+            groups[uf.find(u)] |= {u, v}
+        return frozenset(frozenset(g) for g in groups.values()), frozenset(diff)
+
+    def _equivalents(self, ctx, s) -> list:
+        """The active human statements (not this answer's own) equivalent to statement s, s included, sorted."""
+        if s is None or s in ctx["own"]:
+            return [s]
+        fp = self._footprint(int(s))
+        if fp is None:
+            return [int(s)]
+        tls = next(iter(fp[1]), None) or tuple(next(iter(fp[0])))
+        cand = set()
+        for eid in self._adj.get(tls[0], ()):
+            e = self._edges[eid]
+            if e.active and e.source == "human" and e.evidence not in ctx["own"] and e.evidence is not None:
+                cand.add(int(e.evidence))
+        return sorted(c for c in cand | {int(s)} if c == int(s) or self._footprint(c) == fp)
+
     def _resolve(self, ctx, item, others) -> list | None:
-        """Record what stands against the current statement; return the statements that give way, or None (blocked)."""
+        """Record what stands against the current statement; return the statements that give way, or None (blocked).
+        `others` are the links' representatives (the smallest id of each equivalence set, item['_groups']); a choice
+        naming ANY member of a set (give_way, accept, the prompt's cause) makes the whole set give way."""
         kind = item["kind"]
+        groups = item.get("_groups") or {}
+        members = lambda r: groups.get(r) or [r]  # noqa: E731
         key = (kind, item.get("evidence"), tuple(others))
         if key not in {(i["kind"], i.get("evidence"), tuple(i.get("_others", ()))) for i in ctx["against"]}:
             item["_others"] = list(others)
@@ -3375,15 +3429,20 @@ class State:
             return None
         if kind == "statement":
             ev = item["evidence"]
-            ok = ctx["mode"] == "preview" or ctx["accept_all"] or ev in ctx["accept"] or ev == ctx["cause"]
+            g = members(ev)
+            ok = ctx["mode"] == "preview" or ctx["accept_all"] or bool(set(g) & ctx["accept"]) or ctx["cause"] in g
             item["gives_way"] = bool(ok)
-            return [ev] if ok else None
+            if ok:
+                ctx["gave_way"].append(list(g))
+            return list(g) if ok else None
         if kind == "chain":
-            chosen = [s for s in others if s in ctx["give_way"]]
-            if not chosen and ctx["cause"] in others:
-                chosen = [ctx["cause"]]
-            item["gives_way"] = chosen
-            return chosen or None
+            chosen = [r for r in others if set(members(r)) & ctx["give_way"]]
+            if not chosen:
+                chosen = [r for r in others if ctx["cause"] in members(r)]
+            out = [s for r in chosen for s in members(r)]
+            item["gives_way"] = out
+            ctx["gave_way"] += [list(members(r)) for r in chosen]
+            return out or None
         ok = ctx["mode"] == "preview" or ctx["accept_all"] or "geometry" in ctx["accept"]  # geometry
         item["gives_way"] = bool(ok)
         return [] if ok else None
@@ -3512,7 +3571,7 @@ class State:
             if kind == "h":
                 out.append(self._link(ctx, v, "same") | {"machine": None})
                 if v not in ctx["own"]:
-                    humans.append(int(v))
+                    humans.append(int(out[-1]["evidence"]))
             else:
                 pair = (min(tls[k], tls[k + 1]), max(tls[k], tls[k + 1]))
                 also = [{"machine": x.source, "edge": x.id, "score": x.score, "cut": x.id in cut_ids}
@@ -3521,37 +3580,59 @@ class State:
                             "score": v.score, "cut": v.id in cut_ids, "also": also})
         out.append(self._link(ctx, closing.evidence, "different") | {"machine": None})
         if closing.evidence not in ctx["own"]:
-            humans.append(int(closing.evidence))
+            humans.append(int(out[-1]["evidence"]))
+        groups = {x["evidence"]: [y["evidence"] for y in x["equivalent"]] for x in out
+                  if x.get("machine") is None and not x["new"]}
         item = {"kind": "chain", "machine": True, "tracklets": [int(t) for t in tls], "links": out,
-                "cut": sorted(cut_ids)}
+                "cut": sorted(cut_ids), "_groups": groups}
         return item, list(dict.fromkeys(humans))
 
+    def _said(self, ids) -> list:
+        """Who said each of these statements and when: [{evidence, author, ts, statement}] in id order."""
+        out = []
+        for s in ids:
+            row = self._conn.execute("SELECT author, ts, kind FROM evidence WHERE id=?", (int(s),)).fetchone()
+            out.append({"evidence": int(s), "author": row[0] if row else None, "ts": row[1] if row else None,
+                        "statement": row[2] if row else None})
+        return out
+
     def _link(self, ctx, s, relation) -> dict:
+        """One link of a chain: this answer's own statement (new), or an earlier statement WITH its equivalents
+        (`evidence`: the smallest id of the set, `equivalent`: every member, who and when)."""
         own = s in ctx["own"]
-        row = None if own else self._conn.execute("SELECT author, ts, kind FROM evidence WHERE id=?",
-                                                  (s,)).fetchone()
-        return {"evidence": None if own else int(s), "relation": relation, "new": own,
-                "author": ctx["author"] if own else (row[0] if row else None), "ts": None if own else row[1],
-                "statement": None if own else row[2]}
+        if own:
+            return {"evidence": None, "relation": relation, "new": True, "author": ctx["author"], "ts": None,
+                    "statement": None, "equivalent": []}
+        said = self._said(self._equivalents(ctx, s))
+        first = said[0]
+        return {"evidence": first["evidence"], "relation": relation, "new": False, "author": first["author"],
+                "ts": first["ts"], "statement": first["statement"], "equivalent": said}
 
     def _obstacle(self, ctx, path, closing: _Edge):
-        """What stands against: the cycle of human statements (path of `same` + the `different` closing it)."""
+        """What stands against: the cycle of human statements (path of `same` + the `different` closing it). Each
+        earlier statement on it is a link together with its equivalents (one link, one choice)."""
         cycle = list(path["links"]) + [closing.evidence]
-        others = list(dict.fromkeys(s for s in cycle if s not in ctx["own"]))
+        groups = {}
+        for s in cycle:
+            if s not in ctx["own"]:
+                g = self._equivalents(ctx, s)
+                groups[g[0]] = g
+        others = list(groups)
         if not others:
             raise EditError("edit.self_contradictory", tracklets=path["tracklets"])
         if len(others) == 1:
-            s = others[0]
-            row = self._conn.execute("SELECT author, ts, kind FROM evidence WHERE id=?", (s,)).fetchone()
-            dv = self._differing_views(ctx, s)
-            return {"kind": "statement", "evidence": int(s), "relation": "direct", "author": row[0], "ts": row[1],
-                    "statement": row[2], "differing_views": dv is not None, "tracklet": dv and dv["tracklet"],
-                    "look": dv and dv["look"]}, others
+            g = groups[others[0]]
+            said = self._said(g)
+            dv = next((x for x in (self._differing_views(ctx, s) for s in g) if x is not None), None)
+            return {"kind": "statement", "evidence": int(g[0]), "relation": "direct", "author": said[0]["author"],
+                    "ts": said[0]["ts"], "statement": said[0]["statement"], "equivalent": said,
+                    "differing_views": dv is not None, "tracklet": dv and dv["tracklet"], "look": dv and dv["look"],
+                    "_groups": groups}, others
         links = [self._link(ctx, s, "same") for s in path["links"]] + [self._link(ctx, closing.evidence,
                                                                                     "different")]
         links = [x | {"machine": None} for x in links]
         return {"kind": "chain", "machine": False, "tracklets": [int(t) for t in path["tracklets"]],
-                "links": links}, others
+                "links": links, "_groups": groups}, others
 
     def _settle(self, ctx, eid, seeds, odd=None, group_own=False, isolate=None) -> bool:
         """Recompute after an action's raw change, then resolve every active `different` now inside an identity:
@@ -3597,11 +3678,14 @@ class State:
                             e.source == "human" and e.evidence not in ctx["own"] for _, _, e in edges)):
                     # a chain with machine links and an earlier statement: report it, let the person choose
                     item, humans = self._machine_chain(ctx, edges, S, T, {e.id for e in cut}, e0)
-                    chosen = [s for s in humans if s in ctx["give_way"]]
+                    grp = item["_groups"]
+                    picked = [r for r in humans if set(grp[r]) & ctx["give_way"]]
+                    chosen = [s for r in picked for s in grp[r]]  # a link gives way with all its equivalents
                     item["gives_way"] = chosen or "machine"
                     if humans:  # only machine links and this edit: nothing to choose (plan['machine'] tells)
                         ctx["against"].append(item)
                     if chosen:  # the person's statement gives way instead: the machine links stay
+                        ctx["gave_way"] += [list(grp[r]) for r in picked]
                         sd: set = set()
                         for s in chosen:
                             sd |= self._supersede(s, eid, ctx)
@@ -3707,17 +3791,18 @@ class State:
         eid = self._new_row(ctx, "tracklet_cut", {"tracklet": act["tracklet"], "at": act["at"], "seen": act["seen"],
                                                   "action": act, "version": ctx["version"],
                                                   "context": ctx["context"]})
-        for o in sorted(self._one_obj):  # 'one object all the way', said of detections on both sides of a cut point
-            seen = self._one_obj.get(o)
-            if seen is None or not any(self._spans(seen, int(self._tl_of[a]), int(self._frame[a]))
-                                       for a in act["at"]):
-                continue
-            row = self._conn.execute("SELECT author, ts FROM evidence WHERE id=?", (o,)).fetchone()
-            dv = self._differing_views(ctx, o)
-            item = {"kind": "statement", "evidence": int(o), "relation": "direct", "author": row[0], "ts": row[1],
-                    "statement": "one_object", "differing_views": dv is not None, "tracklet": dv and dv["tracklet"],
-                    "look": dv and dv["look"]}
-            give = self._resolve(ctx, item, [o])
+        # 'one object all the way', said of detections on both sides of a cut point: every such statement says the same
+        # thing about this point (no change here), so they are ONE obstacle and give way together (12.9)
+        spanning = [o for o in sorted(self._one_obj) if o not in ctx["own"] and any(
+            self._spans(self._one_obj[o], int(self._tl_of[a]), int(self._frame[a])) for a in act["at"])]
+        if spanning:
+            said = self._said(spanning)
+            dv = next((x for x in (self._differing_views(ctx, o) for o in spanning) if x is not None), None)
+            item = {"kind": "statement", "evidence": int(spanning[0]), "relation": "direct",
+                    "author": said[0]["author"], "ts": said[0]["ts"], "statement": "one_object", "equivalent": said,
+                    "differing_views": dv is not None, "tracklet": dv and dv["tracklet"], "look": dv and dv["look"],
+                    "_groups": {int(spanning[0]): spanning}}
+            give = self._resolve(ctx, item, [int(spanning[0])])
             if give is None:
                 ctx["blocked"] = True
                 return eid, "blocked", {}
@@ -3910,19 +3995,26 @@ class State:
                 continue
             info = {"id": e.id, "kind": e.kind, "rule": e.source, "ta": e.ta, "tb": e.tb, "score": e.score}
             (cut if was else back).append(info)
-        against = [{k: v for k, v in i.items() if k != "_others"} for i in ctx["against"]]
+        against = [{k: v for k, v in i.items() if k not in ("_others", "_groups")} for i in ctx["against"]]
         for i in against:
             if i["kind"] == "chain":
                 i["nodes"] = [self._chain_node(ctx, t) for t in i["tracklets"]]
         cause = ctx["cause"]
-        needs_accept = any(i["kind"] == "geometry" or (i["kind"] == "statement" and i["evidence"] != cause)
-                           for i in against)
+        needs_accept = any(i["kind"] == "geometry" or (i["kind"] == "statement" and cause not in [
+            x["evidence"] for x in i.get("equivalent") or [{"evidence": i["evidence"]}]]) for i in against)
+        # what gave way, one entry per equivalence set (a set that gave way together is ONE earlier answer said
+        # several times); statements that gave way on their own (a verdict overridden) are sets of one
+        sup = [s for s, _, _ in ctx["superseded"]]
+        grouped = [[s for s in g if s in sup] for g in ctx["gave_way"]]
+        grouped = [g for g in grouped if g]
+        inside = {s for g in grouped for s in g}
+        gave_way = grouped + [[s] for s in sup if s not in inside]
         needs_choice = any(i["kind"] == "chain" and not i.get("gives_way") for i in against)
         preview = ctx["mode"] == "preview"
         return {"version": ctx["version"], "answer": None if preview else ctx["answer"],
                 "actions": [dict(a, evidence=None if preview else a["evidence"]) for a in ctx["actions"]],
                 "effect": eff, "machine": {"cut": cut, "reactivated": back}, "against": against,
-                "superseded": [s for s, _, _ in ctx["superseded"]], "keeps": ctx["keeps"], "flipped": ctx["flipped"],
+                "superseded": sup, "gave_way": gave_way, "keeps": ctx["keeps"], "flipped": ctx["flipped"],
                 "needs_accept": needs_accept, "needs_choice": needs_choice, "blocked": bool(ctx["blocked"])}
 
     def _chain_node(self, ctx, t: int) -> dict:
@@ -3950,6 +4042,7 @@ class State:
             res["superseded"] = [[s, prev] for s, prev, by in ctx["superseded"] if by == eid]
             if eid == ctx["answer"]:
                 res["answer"] = {"effect": plan["effect"], "superseded": plan["superseded"],
+                                 "gave_way": plan["gave_way"],
                                  "accept": sorted(map(str, ctx["accept"])) if not ctx["accept_all"] else True,
                                  "give_way": sorted(ctx["give_way"]), "cause": ctx["cause"],
                                  "flipped": plan["flipped"], "against": [

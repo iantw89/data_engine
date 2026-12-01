@@ -46,7 +46,27 @@ export function chainLayout(links, nTracklets, keep = () => true) {
 export const CHAIN_ROW_MAX = 6;
 export function chainKeep(links, picks = new Set(), expanded = false) {
   const n = links.length;
-  return (i) => n <= CHAIN_ROW_MAX || expanded || i === 0 || i >= n - 2 || picks.has(links[i].evidence) || Boolean(links[i].cut);
+  return (i) => n <= CHAIN_ROW_MAX || expanded || i === 0 || i >= n - 2 || linkIds(links[i]).some((id) => picks.has(id)) || Boolean(links[i].cut);
+}
+// * linkIds(link): the statements a person's link stands for - itself and every statement equivalent to it
+//   (docs/REDESIGN.md 12.9: one link, one choice); isPicked(link, picks): the person marked it wrong (any of them picked)
+export function linkIds(l) {
+  const eq = (l && l.equivalent) || [];
+  if (eq.length) return eq.map((x) => x.evidence);
+  return l && l.evidence !== null && l.evidence !== undefined ? [l.evidence] : [];
+}
+export function isPicked(l, picks) { return Boolean(l) && !l.new && !l.machine && linkIds(l).some((id) => picks.has(id)); }
+// * conflictDiff(chain, earlier): what makes a later chain of one preview ANOTHER contradiction than the chains before
+//   it - {nodes: [k: its tracklets that none of them has], links: [i: its people's links whose statements none of them
+//   has]}; both empty for the first chain
+export function conflictDiff(chain, earlier = []) {
+  if (!earlier.length) return { nodes: [], links: [] };
+  const tls = new Set(earlier.flatMap((c) => (c.tracklets || []).map((x) => x.tracklet)));
+  const ids = new Set(earlier.flatMap((c) => (c.links || []).flatMap(linkIds)));
+  const nodes = (chain.tracklets || []).map((x, k) => (x && !tls.has(x.tracklet) ? k : null)).filter((k) => k !== null);
+  const links = (chain.links || []).map((l, i) => (!l.new && !l.machine && !linkIds(l).some((id) => ids.has(id)) ? i : null))
+    .filter((i) => i !== null);
+  return { nodes, links };
 }
 // * stepLink(n, focus, by): the link in focus after S (+1) / Shift+S (-1): from none to the first (or the last), then
 //   along the chain, stopping at its ends (a cycle drawn as a row: wrapping would jump from the closing link to the first)
@@ -56,9 +76,10 @@ export function stepLink(n, focus, by) {
   return Math.max(0, Math.min(n - 1, focus + by));
 }
 // * whoGivesWay(links): the people whose earlier answers could give way, in chain order, each once (a blocking chain
-//   says plainly whose answer has to be undone or superseded)
+//   says plainly whose answer has to be undone or superseded) - every author of a link's equivalent statements
 export function whoGivesWay(links) {
-  return [...new Set(links.filter((l) => l.may_give_way && l.author).map((l) => l.author))];
+  const authors = (l) => ((l.equivalent || []).length ? l.equivalent.map((x) => x.author) : [l.author]);
+  return [...new Set(links.filter((l) => l.may_give_way).flatMap(authors).filter(Boolean))];
 }
 // * escLevel(v): what Esc backs out of, one level at a time - back from the list to the chain ("find it in the list"
 //   was used), else the last strip opened, else the link in focus when it is open, else any open link; null: nothing

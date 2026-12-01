@@ -522,20 +522,54 @@ def _det_middle(st: State, tracklet: int) -> int | None:
     return int(pool[len(pool) // 2])
 
 
+def _images(st: State, identity: int, rows: list, k: int) -> list[dict]:
+    """THE rule of a card's images (docs/REDESIGN.md 12.10; the collapsed card and its "More images" alike): one image
+    per tracklet (``_det_middle``: a clear view near its middle; spread evenly over the tracklets in time order when
+    there are more than k), the slots left spread over time and cameras among the person's other detections
+    (``questions._spread``, the thumbnails' rule without vectors); in time order: [{det, camera, t, tracklet}]. Under
+    the State's lock; rows = the tracklet summaries in time order."""
+    from .questions import _spread
+    if len(rows) > k:
+        rows = [rows[j] for j in np.unique(np.linspace(0, len(rows) - 1, k).round().astype(int))]
+    chosen = [d for d in (_det_middle(st, s["id"]) for s in rows) if d is not None]
+    if len(chosen) < k:
+        alld = _dets_of_identity(st, int(identity))
+        chosen += _spread(st, alld[~np.isin(alld, np.asarray(chosen, np.int64))], k - len(chosen))
+    tcol, cam = st.det["t"], st.det["cam"]
+    chosen = sorted(dict.fromkeys(int(x) for x in chosen), key=lambda x: (int(tcol[x]), x))
+    return [{"det": x, "camera": st.cameras[int(cam[x])], "t": int(tcol[x]), "tracklet": int(st.tracklet_of[x])}
+            for x in chosen]
+
+
 def fragment(st: State, identity: int, cams=None, tls=None) -> dict:
-    """A small card: the identity, its size and time, and one image per tracklet (at most LOOK_FRAGMENT_TRACKLETS)."""
+    """A small card: the identity, its size and time, its tracklets (the first LOOK_FRAGMENT_TRACKLETS in time order,
+    each with its middle image) and LOOK_FRAGMENT_IMAGES images by the cards' rule (``_images``); ``all_shown``: every
+    tracklet has an image among them."""
     with st.lock:
         r = st.identity_summary(int(identity))
         tls = list(tls) if tls is not None else st.tracklets_of(r["id"])
         rows = sorted((st.tracklet_summary(t) for t in tls), key=lambda s: (s["t0"], s["id"]))
-        shown = []
-        for s in rows[:config.LOOK_FRAGMENT_TRACKLETS]:
-            d = _det_middle(st, s["id"])
-            shown.append({"id": s["id"], "camera": s["camera"], "t0": s["t0"], "t1": s["t1"], "n": s["n"],
-                          "det": d})
+        shown = [{"id": s["id"], "camera": s["camera"], "t0": s["t0"], "t1": s["t1"], "n": s["n"],
+                  "det": _det_middle(st, s["id"])} for s in rows[:config.LOOK_FRAGMENT_TRACKLETS]]
+        images = _images(st, r["id"], rows, config.LOOK_FRAGMENT_IMAGES)
     return {"identity": r["id"], "label": r["label"], "n": r["n"], "n_clear": r["n_clear"], "t0": r["t0"],
             "t1": r["t1"], "cameras": list(cams) if cams is not None else sorted({s["camera"] for s in rows}),
-            "n_tracklets": len(rows), "tracklets": shown, "all_shown": len(rows) <= config.LOOK_FRAGMENT_TRACKLETS}
+            "n_tracklets": len(rows), "tracklets": shown, "images": images,
+            "all_shown": len({x["tracklet"] for x in images}) >= len(rows)}
+
+
+def more_images(st: State, identity: int, k: int | None = None) -> dict:
+    """More images of one (small) person, for LOOKING (a card's "More images", docs/REDESIGN.md 12.10): the cards' rule
+    (``_images``) with LOOK_MORE_IMAGES slots. ``{identity, n, n_tracklets, tracklets_shown, images: [{det, camera, t,
+    tracklet}], more}`` (``more``: its detections not shown). KeyError for an unknown person."""
+    k = int(k or config.LOOK_MORE_IMAGES)
+    with st.lock:
+        r = st.identity_summary(int(identity))
+        rows = sorted((st.tracklet_summary(t) for t in st.tracklets_of(r["id"])), key=lambda s: (s["t0"], s["id"]))
+        images = _images(st, r["id"], rows, k)
+    return {"identity": r["id"], "n": r["n"], "n_tracklets": len(rows),
+            "tracklets_shown": len({x["tracklet"] for x in images}), "images": images,
+            "more": max(0, int(r["n"]) - len(images))}
 
 
 def unassigned(st: State, t0: int | None = None, t1: int | None = None, camera: str | None = None,

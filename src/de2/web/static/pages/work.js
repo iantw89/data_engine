@@ -381,7 +381,7 @@ export async function render(main, context) {
       if (got.error) { off(t(got.error.code, got.error.values)); fill(slot, h('p', { class: 'error' }, st.why)); return; }
       const v = againstView(got.preview, st.memo, { onChange: () => { st.pv = null; drawPreview(slot); } });
       fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el));
-      if (v.ready) { doneBtn.disabled = false; st.why = null; doneBtn.title = ''; } else off(t('tools.pv.pick_first'));
+      if (v.ready) { doneBtn.disabled = false; st.why = null; doneBtn.title = ''; } else off(v.pickText || t('tools.pv.pick_first'));
       st.body = { ...body2, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay };
       if (v.commitText) doneBtn.firstChild.textContent = v.commitText;
     }
@@ -573,7 +573,7 @@ export async function render(main, context) {
       const unlike = similar !== null && similar !== undefined && !(got.preview.against || []).some((x) => x.kind === 'looks_different')
         ? h('div', { class: 'against geometry' }, h('p', { class: 'warn' }, '⚠ ', t('tools.pv.looks_different', { similar }))) : null;
       fill(pv, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), unlike, v.el,
-        previewButtons({ ready: v.ready, onCommit: async () => {
+        previewButtons({ ready: v.ready, pickText: v.pickText, onCommit: async () => {
           const reply = await commit({ ...req, accept: got.preview.accept.length ? got.preview.accept : true });
           if (reply.error) fill(pv, h('p', { class: 'error' }, t(reply.error.code, reply.error.values)));
           else fill(pv);
@@ -627,7 +627,7 @@ export async function render(main, context) {
     const data = info.identity !== null ? await personData(info.identity) : null;
     const big = imageCell(det, 'main', { row: step.tracklet });
     big.classList.add('asked', 'big');
-    const neighbours = h('ol', { class: 'strip work-strip ring-strip' }, strip.dets.map((d) => h('li', { class: 'strip-cell' }, imageCell(d.det, 'small', { row: step.tracklet, ring: d.det === det }))));
+    const neighbours = h('ol', { class: 'strip work-strip ring-strip', 'data-scroll': `ring:${step.tracklet}` }, strip.dets.map((d) => h('li', { class: 'strip-cell' }, imageCell(d.det, 'small', { row: step.tracklet, ring: d.det === det }))));
     const verdictBtn = (id) => {
       const a = ctx.catalogue.actions.detection.find((x) => x.id === id);
       return h('button', { type: 'button', class: 'button big', onclick: () => actOnImage(det, id, big) }, kbd(a.key), t(a.label));

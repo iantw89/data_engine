@@ -233,6 +233,33 @@ def test_unassigned_listing_filters_sorts_pages_and_hides_single_images(rec):
     no_internals(got)
 
 
+def test_card_images_and_more_images_follow_one_rule(rec, monkeypatch):
+    """A card's images and its "More images" (docs/REDESIGN.md 12.10) are ONE rule (looks._images): one image per
+    tracklet first (all of them when they fit), the rest spread over time and cameras, in time order, at most the cap,
+    the number not shown said; a person with more tracklets than the cap gets one image of each of `cap` tracklets
+    spread over them. A labeler may read it; an unknown person is a 404 with words."""
+    data, st, d = rec
+    c = client(data, "ana")
+    small = st.identity_of(6)  # one tracklet of 30 detections
+    f = [x for x in read(c, "edit/unassigned")["people"] if x["identity"] == small][0]
+    assert len(f["images"]) == config.LOOK_FRAGMENT_IMAGES and f["all_shown"]
+    assert {x["tracklet"] for x in f["images"]} == {6} and [x["t"] for x in f["images"]] == sorted(x["t"] for x in f["images"])
+    more = read(c, f"edit/more-images?identity={small}")
+    assert len(more["images"]) == config.LOOK_MORE_IMAGES and more["more"] == more["n"] - config.LOOK_MORE_IMAGES
+    assert more["tracklets_shown"] == more["n_tracklets"] == 1
+    assert all(x["camera"] and x["t"] >= 0 for x in more["images"])
+    single = read(c, f"edit/more-images?identity={st.identity_of(5)}")  # one detection: that image, nothing more
+    assert len(single["images"]) == 1 and single["more"] == 0
+    x = st.identity_of(0)  # the person: four tracklets
+    got = looks.more_images(st, x, k=3)  # fewer slots than tracklets: one image of each of 3 tracklets, spread
+    assert len(got["images"]) == 3 and got["tracklets_shown"] == 3 and got["n_tracklets"] == 4
+    got = looks.more_images(st, x)
+    assert got["tracklets_shown"] == 4 and len(got["images"]) == config.LOOK_MORE_IMAGES
+    r = c.get("/api/r/tiny/edit/more-images?identity=99999")
+    assert r.status_code == 404 and known(r.json()["code"])
+    no_internals(more)
+
+
 def test_strip_step_split_parts_and_track_instant(rec, monkeypatch):
     data, st, d = rec
     c = client(data, "ana")

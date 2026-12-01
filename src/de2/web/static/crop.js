@@ -349,8 +349,9 @@ function enlarge(crop) {
   box.querySelector('.crop-close').textContent = t('crop.close');
   box.querySelector('.skeleton-toggle input').checked = state.skeleton;
   room.checked = crop.inRoom;
-  // an image for looking only (the chain view's: tools/detection.js `look`) stays one when enlarged
-  if (crop.closest('[data-look]')) box.dataset.look = '1'; else delete box.dataset.look;
+  // an image for looking only (the chain view's, a card's "More images": tools/detection.js `look`) stays one when
+  // enlarged, with its own sentence
+  if (crop.closest('[data-look]')) box.dataset.look = crop.closest('[data-look]').dataset.look; else delete box.dataset.look;
   const det = crop.det;
   const dpr = window.devicePixelRatio || 1;
   const show = () => {

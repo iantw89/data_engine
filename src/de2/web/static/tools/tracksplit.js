@@ -39,7 +39,7 @@ export function trackSplitView(o) {
       return h('div', { class: 'ts-lane' },
         h('span', { class: 'cam' }, c, h('small', { class: 'muted' }, ` ${count('tracklets', list.length)}`)),
         bar,
-        h('div', { class: 'ts-thumbs' },
+        h('div', { class: 'ts-thumbs', 'data-scroll': `track-lane:${c}` },
           h('span', { class: 'ts-side before' }, before.map((r) => thumbImg(firstSample(r), 'tiny'))),
           h('span', { class: 'ts-mark', 'aria-hidden': 'true' }, '|'),
           h('span', { class: 'ts-side after' }, after.filter((r) => r.t0 >= st.t).map((r) => thumbImg(firstSample(r), 'tiny')))));
@@ -107,7 +107,7 @@ export function trackSplitView(o) {
     }
     box.append(h('p', { class: 'pv-will' }, say(got.preview.sentence)));
     const v = againstView(got.preview, st.memo, { onChange: drawPreview });
-    box.append(v.el, previewButtons({ ready: v.ready, commitText: v.commitText, onCancel: o.onCancel,
+    box.append(v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText, onCancel: o.onCancel,
       onCommit: async () => {
         const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay });
         if (reply && reply.refused) { drawPreview(); return; }
