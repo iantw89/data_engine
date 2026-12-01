@@ -220,6 +220,11 @@ export async function render(main, context) {
     try { got = await get(`/edit/unassigned?${fragQuery(offset)}`, { quiet: true }); } catch (_) { frag.loading = false; return false; }
     timings.push({ what: 'unassigned page', ms: Math.round(performance.now() - startedAt) });
     frag.loading = false;
+    // the order is a function of the State's epoch, the vector set and this person's "not sure" answers: a page read
+    // under another one would overlap or skip entries, so the list is read again from the start
+    const orderKey = JSON.stringify(got.order_key || null);
+    if (frag.pages.length && frag.orderKey !== undefined && orderKey !== frag.orderKey) { frag.orderKey = undefined; resetFrag(); return false; }
+    if (!frag.pages.length) frag.orderKey = orderKey;
     frag.total = got.total;
     frag.entries = got.n_entries ?? got.people.length;
     frag.groups = got.groups || 0;
@@ -249,7 +254,8 @@ export async function render(main, context) {
     // a lone box's suggestion (the group's is on its frame)
     if (entry && entry.kind === 'single' && entry.suggestion && (entry.suggestion.person || entry.suggestion.disagree)) {
       c.append(suggestionBlock(entry.suggestion, { single: true, onAccept: () => startEntry(entry, 'accept'), onOther: () => startEntry(entry, 'other'),
-        onApart: () => startEntry(entry, 'apart'), stale: entry.stale, onReload: () => reloadFrag() }), compareImages(entry.suggestion));
+        onApart: () => startEntry(entry, 'apart'), onUnsure: () => notSure(entry), wasUnsure: (entry.rank || 0) >= 10, stale: entry.stale,
+        onReload: () => reloadFrag() }), compareImages(entry.suggestion));
     }
     return c;
   }
@@ -269,7 +275,7 @@ export async function render(main, context) {
         onExpand: () => { if (view.open.has(e.key)) view.open.delete(e.key); else view.open.add(e.key); view.current = e.key; redrawEntries([e.key]);
           if (view.pending && e.members.some((id) => view.fragSel.has(id))) { view.pending.server = undefined; drawBar(); } },
         onAccept: () => startEntry(e, 'accept'), onOther: () => startEntry(e, 'other'), onApart: () => startEntry(e, 'apart'), onNotPerson: () => startEntry(e, 'not_person'),
-        onReload: () => reloadFrag() }));
+        onUnsure: () => notSure(e), wasUnsure: (e.rank || 0) >= 10, onReload: () => reloadFrag() }));
     } else {
       const f = page.frags.get(e.members[0]);
       fill(slot, f ? card(f, e) : null);
@@ -330,6 +336,25 @@ export async function render(main, context) {
     view.current = e.key;
     view.after = nextKey(e.key);
     selectionChanged([...before, e.key, view.current]);
+  }
+  // "Not sure" on a suggestion (Q): the existing not-sure answer (identity not_sure with the suggested person: the
+  // same.pair row a compare's Not sure / Skip writes; nothing is stated) - the entry sinks below the rest for this
+  // person, the way a skipped prompt is not served again; it stays in the list, marked
+  async function notSure(e) {
+    const s = e.suggestion;
+    if (!s || !s.person) return;
+    const frags = view.entries.get(e.key)?.page.frags || new Map();
+    const sel = e.members.map((id) => frags.get(id)).filter(Boolean);
+    const seen = sel.flatMap((f) => fragSeen(f));
+    if (!seen.length) return;
+    view.after = nextKey(e.key);
+    await commit({ level: 'identity', action: 'not_sure', targets: sel.map((f) => f.identity), seen,
+      other: { identity: s.person.identity, tracklets: null, seen: (s.person.compare || []).map((c) => c.det).slice(0, 3) } }, { toastErrors: true });
+  }
+  // the suggested person's comparison images of the entry a pending edit came from: all loaded?
+  function compareLoaded(key) {
+    const imgs = [...frag.box.querySelectorAll(`.entry-slot[data-entry="${CSS.escape(key)}"] .grp-compare img.crop-img`)];
+    return imgs.every((i) => i.complete && i.naturalWidth > 0);
   }
   function pendingText(p) {
     const n = view.fragSel.size;
@@ -439,6 +464,7 @@ export async function render(main, context) {
       h('p', { class: 'muted small-text' }, t('groups.keys')));
   }
   function forgetEntries() {
+    frag.orderKey = undefined;
     frag.pages = [];
     frag.total = 0;
     frag.entries = 0;
@@ -536,9 +562,11 @@ export async function render(main, context) {
     }
     const c = p.choice;
     if (!c || c.kind === 'unknown') return null;
-    if (p.action === 'apart') { // "Not <name>" (a group's or a box's suggestion): identity apart = not_belong, per box
-      return { requests: sel.map((f) => ({ level: 'identity', action: 'apart', targets: [f.identity], seen: fragSeen(f),
-        other: { identity: c.identity, tracklets: null, seen: (c.thumbs || []).slice(0, 3) } })) };
+    // "These are <name>" / "Not <name>" on the chosen boxes: ONE statement about them as one object (identity same_as /
+    // apart with every chosen person as a target - 12.1: never a bag of pairs; docs/REDESIGN.md 12.11)
+    if (p.action === 'apart') {
+      return { level: 'identity', action: 'apart', targets: sel.map((f) => f.identity), seen: sel.flatMap((f) => fragSeen(f)),
+        other: { identity: c.identity, tracklets: null, seen: (c.thumbs || []).slice(0, 3) } };
     }
     if (c.kind === 'new') {
       if (sel.length < 2) return null;
@@ -546,8 +574,8 @@ export async function render(main, context) {
       return { requests: rest.map((f) => ({ level: 'identity', action: 'same_as', targets: [f.identity], seen: fragSeen(f),
         other: { identity: first.identity, tracklets: null, seen: fragSeen(first) } })) };
     }
-    return { requests: sel.map((f) => ({ level: 'identity', action: 'same_as', targets: [f.identity], seen: fragSeen(f),
-      other: { identity: c.identity, tracklets: null, seen: (c.thumbs || []).slice(0, 3) } })) };
+    return { level: 'identity', action: 'same_as', targets: sel.map((f) => f.identity), seen: sel.flatMap((f) => fragSeen(f)),
+      other: { identity: c.identity, tracklets: null, seen: (c.thumbs || []).slice(0, 3) } };
   }
   function pendingBody(p, sel, people) {
     const wrap = h('div', { class: 'pending' });
@@ -574,6 +602,14 @@ export async function render(main, context) {
     }
     if (!people && p.action === 'belongs') wrap.append(h('div', { class: 'group-line' }, h('strong', {}, '→ ', choiceName(p.choice)), ' ',
       h('button', { type: 'button', class: 'linkish', onclick: () => { p.open = true; drawBar(); } }, t('tools.change'))));
+    // Y is faster than the images: when the person to compare with has not loaded yet, the preview says so plainly
+    // (nothing is blocked: the person may know already; the line goes when they arrive)
+    if (!people && p.entry && p.choice && p.choice.suggested && !compareLoaded(p.entry)) {
+      const note = h('p', { class: 'warn small-text compare-wait' }, t('groups.compare_not_loaded', { name: choiceName(p.choice) }));
+      wrap.append(note);
+      const check = () => { if (!note.isConnected) return; if (compareLoaded(p.entry)) note.remove(); else setTimeout(check, 300); };
+      setTimeout(check, 300);
+    }
     const slot = h('div', { class: 'pv-slot' }, h('div', { class: 'pv' }, h('p', { class: 'muted' }, t('tools.thinking'))));
     wrap.append(slot);
     const body = requestFor(p, sel, people);
@@ -660,6 +696,7 @@ export async function render(main, context) {
       run: () => { startEntry(entryHere(), 'accept'); return true; } },
     { keys: ['X'], label: 'groups.key_apart', why: noSuggestion, at: () => frag.box.querySelector('.entry-slot:hover .grp-apart, .grp-frame.current .grp-apart, .frag-card.current .grp-apart'),
       run: () => { startEntry(entryHere(), 'apart'); return true; } },
+    { keys: ['Q'], label: 'groups.key_unsure', why: noSuggestion, run: () => { notSure(entryHere()); return true; } },
     { keys: ['N'], label: 'groups.key_next', run: () => { const k = nextKey(view.current, 1); if (!k) return false; setCurrent(k, { scroll: true }); return true; } },
     { keys: ['Shift+N'], label: 'groups.key_previous', run: () => { const k = nextKey(view.current, -1); if (!k) return false; setCurrent(k, { scroll: true }); return true; } },
   ] });

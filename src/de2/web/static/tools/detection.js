@@ -94,7 +94,8 @@ export function imageCell(det, size = 'thumb', opts = {}) {
   const cell = h('span', { class: `img-cell${opts.ring ? ' ring' : ''}`, 'data-det': String(det), 'data-orig': String(det) });
   if (opts.row !== undefined && opts.row !== null && !opts.look) cell.dataset.row = String(opts.row);
   if (opts.look) cell.dataset.look = typeof opts.look === 'string' ? opts.look : '1';
-  cell.append(h('de-crop', { recording: ctx.recording, det: String(det), size, ...(opts.nocaption ? { nocaption: '' } : {}) }));
+  cell.append(h('de-crop', { recording: ctx.recording, det: String(det), size, ...(opts.nocaption ? { nocaption: '' } : {}),
+    ...(opts.priority ? { priority: '' } : {}) })); // priority: loaded before the others near the window (crop.js loadNear)
   const button = opts.look ? null : h('button', { type: 'button', class: 'v-btn', title: t('tools.verdict_menu'), 'aria-label': t('tools.verdict_menu'), 'aria-haspopup': 'menu',
     onclick: (e) => { e.stopPropagation(); openMenu(cell, button); } }, '⚑');
   if (button) cell.append(button);

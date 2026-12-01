@@ -35,6 +35,7 @@ with sync_playwright() as p:
         page.evaluate("(k) => { document.querySelector(`.entry-slot[data-entry=\"${k}\"]`).scrollIntoView({block: 'start'}); scrollBy(0, -50); }", key)
         page.wait_for_timeout(500)
         top = page.evaluate(TOP, key)
+        next_top = page.evaluate(TOP, nxt) if nxt else None
         page.hover(f'.entry-slot[data-entry="{key}"] .grp-head')
         page.keyboard.press("y")  # Y: these are the suggested person -> the bar's pending edit, its preview
         page.wait_for_selector(".people-dock .pv-commit:not([disabled])", timeout=30000)
@@ -46,8 +47,10 @@ with sync_playwright() as p:
         gone = page.evaluate(TOP, key) is None
         after = page.evaluate(TOP, nxt) if nxt else None
         cur = page.evaluate("document.querySelector('.grp-frame.current, .frag-card.current')?.closest('.entry-slot')?.dataset.entry || null")
-        res["after_commit"] = {"ok": gone and (after is None or abs(after - top) <= 3) and cur == nxt, "gone": gone,
-                               "group_top": top, "next_top_after": after, "current": cur, "next": nxt}
+        # rule 6: what else was in view stays at its pixel (the next entry where it was); with nothing else in view the next
+        # entry takes the group's place
+        res["after_commit"] = {"ok": gone and (after is None or abs(after - top) <= 3 or (next_top is not None and abs(after - next_top) <= 3)) and cur == nxt, "gone": gone,
+                               "group_top": top, "next_top_before": next_top, "next_top_after": after, "current": cur, "next": nxt}
         page.screenshot(path=str(OUT / "after_commit.png"))
         page.mouse.move(2, 2)
         page.keyboard.press("z")  # undo: the group comes back as it was (the same key)

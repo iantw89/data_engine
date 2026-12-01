@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from de2 import edits, propose, questions
+from de2 import edits, groups, propose, questions
 from de2.state import State
 from de2.workspace import Workspace
 from synthetic import fingerprint
@@ -41,7 +41,8 @@ SAMPLE = int(os.environ.get("DE2_FUZZ_SAMPLE", "60"))
 @pytest.mark.skipif(not (ROOT / "state.sqlite3").is_file() or "_scratch" not in str(ROOT),
                     reason="no scratch copy named in DE2_FUZZ_WORKSPACE")
 def test_real_copy_every_cached_read_equals_a_reload(monkeypatch):
-    from test_cache_discipline import _quiet, _step
+    from test_cache_discipline import _groups_page_is_exact, _groups_quiet, _quiet, _step
+    groups_checked = []
     from de2.geometry3d import Geometry
     monkeypatch.setattr(edits.FollowUps, "background", False)
     monkeypatch.setattr(questions.Engine, "background", True)
@@ -65,7 +66,9 @@ def test_real_copy_every_cached_read_equals_a_reload(monkeypatch):
                 ids = [r["id"] for r in st.identities(30)]
                 i = int(rr.choice(ids))
                 [lambda: g.positions(i), lambda: eng._links_of(i, stale_ok=True),
-                 lambda: g.seen_apart(st.tracklets_of(i), st.tracklets_of(int(rr.choice(ids))))][int(rr.integers(3))]()
+                 lambda: g.seen_apart(st.tracklets_of(i), st.tracklets_of(int(rr.choice(ids)))),
+                 lambda: groups.unassigned(st, sort="suggested", offset=int(rr.integers(0, 200)), limit=8)
+                 ][int(rr.integers(4))]()
             except KeyError:
                 pass
             except Exception as e:  # noqa: BLE001
@@ -110,10 +113,21 @@ def test_real_copy_every_cached_read_equals_a_reload(monkeypatch):
                         problems.append(("index_row", step, i))
                     if eng._links_of(i, stale_ok=False) != propose.links(fs, i, limit=questions.LINKS_LIMIT):
                         problems.append(("engine_links", step, i))
+                # suggested groups (de2.groups): chains kept at the epoch = chains from the reload; the page settled
+                # = a blocking computation (_groups_page_is_exact asserts)
+                cg, fg = groups.chains(st), groups._compute(fs)
+                if (cg.groups, cg.neigh, cg.crowded_links) != (fg.groups, fg.neigh, fg.crowded_links):
+                    problems.append(("groups_chains", step))
+                _groups_quiet(st, timeout=900)
+                try:
+                    groups_checked.append(_groups_page_is_exact(st, step, must_settle=True))
+                except AssertionError as e:
+                    problems.append(("groups_page", step, str(e)[:200]))
             finally:
                 fs.close()  # with its Geometry (whose atexit flush otherwise keeps it, its State and caches alive)
             pause.clear()
-            print(f"[fuzz] step {step}: {len(problems)} problems, epoch {st.epoch()}, rss {_rss_gb():.2f} GB", flush=True)
+            print(f"[fuzz] step {step}: {len(problems)} problems, epoch {st.epoch()}, rss {_rss_gb():.2f} GB, "
+                  f"groups suggestions compared {sum(groups_checked)}", flush=True)
     finally:
         stop.set()
         th.join(10)

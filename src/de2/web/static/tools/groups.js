@@ -53,6 +53,8 @@ export function suggestionBlock(s, o = {}) {
         h('button', { type: 'button', class: 'button small grp-other', onclick: (e) => { e.stopPropagation(); o.onOther && o.onOther(); } }, t('groups.other')),
         h('button', { type: 'button', class: 'button small grp-apart', onclick: (e) => { e.stopPropagation(); o.onApart && o.onApart(); } },
           kbd('X'), t('groups.apart', { name: who })),
+        o.onUnsure ? h('button', { type: 'button', class: 'button small grp-unsure', onclick: (e) => { e.stopPropagation(); o.onUnsure(); } },
+          kbd('Q'), t('groups.unsure')) : null,
         o.onNotPerson ? h('button', { type: 'button', class: 'button small grp-notperson', onclick: (e) => { e.stopPropagation(); o.onNotPerson(); } }, t('edit.tracklet.not_person')) : null));
   } else {
     box.append(h('div', { class: 'grp-sugg-line' },
@@ -62,6 +64,7 @@ export function suggestionBlock(s, o = {}) {
       h('button', { type: 'button', class: 'button small grp-other', onclick: (e) => { e.stopPropagation(); o.onOther && o.onOther(); } }, t('groups.choose')),
       o.onNotPerson ? h('button', { type: 'button', class: 'button small grp-notperson', onclick: (e) => { e.stopPropagation(); o.onNotPerson(); } }, t('edit.tracklet.not_person')) : null));
   }
+  if (o.wasUnsure && s.person) box.append(h('p', { class: 'muted small-text' }, t('groups.was_unsure')));
   if (o.stale) box.append(h('p', { class: 'warn small-text' }, t('groups.changed'), ' ',
     h('button', { type: 'button', class: 'linkish', onclick: (e) => { e.stopPropagation(); o.onReload && o.onReload(); } }, t('groups.read_again'))));
   return box;
@@ -73,8 +76,9 @@ export function compareImages(s) {
   const why = { before: 'groups.cmp.before', after: 'groups.cmp.after', '3d': 'groups.cmp.3d', looks: 'groups.cmp.looks' };
   return h('div', { class: 'grp-compare' },
     h('span', { class: 'small-text muted grp-compare-title' }, nameOf(s.person)),
+    // loaded FIRST (crop.js loadNear's priority): they are what the person judges by
     h('div', { class: 'grp-compare-crops' }, s.person.compare.map((c) => h('figure', { class: 'grp-fig' },
-      imageCell(c.det, 'small', { look: 'groups.look_only' }), h('figcaption', { class: 'small-text muted' }, t(why[c.why] || 'groups.cmp.looks'))))));
+      imageCell(c.det, 'small', { look: 'groups.look_only', priority: true }), h('figcaption', { class: 'small-text muted' }, t(why[c.why] || 'groups.cmp.looks'))))));
 }
 
 // a group as one frame. o: {selected: Set(identity), open: bool, current: bool, frags: Map(identity -> fragment),
@@ -117,7 +121,8 @@ export function groupFrame(e, o) {
   const frame = h('section', { class: `grp-frame${o.current ? ' current' : ''}${sel.length ? ' on' : ''}`, 'data-group': e.key,
     'aria-label': t('groups.head', { camera: e.cameras.join(', ') }) },
   head, why, body,
-  suggestionBlock(e.suggestion, { group: true, onAccept: o.onAccept, onOther: o.onOther, onApart: o.onApart, onNotPerson: o.onNotPerson, stale: o.stale, onReload: o.onReload }));
+  suggestionBlock(e.suggestion, { group: true, onAccept: o.onAccept, onOther: o.onOther, onApart: o.onApart, onNotPerson: o.onNotPerson,
+    onUnsure: o.onUnsure, wasUnsure: o.wasUnsure, stale: o.stale, onReload: o.onReload }));
   return frame;
 }
 

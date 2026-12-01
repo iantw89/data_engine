@@ -83,13 +83,13 @@ def _core(runs, small, person, forbid=frozenset(), chain_gap=2.0):
 
 def test_chains_link_consecutive_unassigned_people_of_one_tracker_id():
     # person 1, then a, b (small) consecutive, then person 1 again; c far later; d on another id
-    g, neigh, dissolved, _ = _core([(5, 1, 0, 9), (5, 100, 10, 12), (5, 101, 13, 15), (5, 1, 16, 20),
+    g, neigh, dissolved, _, _c = _core([(5, 1, 0, 9), (5, 100, 10, 12), (5, 101, 13, 15), (5, 1, 16, 20),
                                     (5, 102, 60, 62), (6, 103, 13, 15)], small=[100, 101, 102, 103], person=[1])
     assert g == [[100, 101]] and dissolved == 0
     assert {s for s, *_ in neigh[100]} == {"before"} and {s for s, *_ in neigh[101]} == {"after"}
     assert 102 not in neigh and 103 not in neigh  # 102: 40 instants after the person (beyond the neighbour gap)
     # a person's run between two unassigned people breaks the chain (they are each that person's neighbours instead)
-    g, neigh, _d, _ = _core([(5, 100, 0, 2), (5, 1, 3, 9), (5, 101, 10, 12)], small=[100, 101], person=[1])
+    g, neigh, _d, _, _c = _core([(5, 100, 0, 2), (5, 1, 3, 9), (5, 101, 10, 12)], small=[100, 101], person=[1])
     assert g == [] and neigh[100][0][:2] == ("after", 1) and neigh[101][0][:2] == ("before", 1)
     # more than GROUPS_CHAIN_GAP_S apart: not one group
     g, *_ = _core([(5, 100, 0, 2), (5, 101, 30, 32)], small=[100, 101], person=[])
@@ -97,7 +97,7 @@ def test_chains_link_consecutive_unassigned_people_of_one_tracker_id():
     # a person said two of them are not the same: no link between them; a chain that would hold such a pair dissolves
     g, *_ = _core([(5, 100, 0, 2), (5, 101, 3, 5)], small=[100, 101], person=[], forbid={frozenset((100, 101))})
     assert g == []
-    g, _n, dissolved, _ = _core([(5, 100, 0, 2), (5, 101, 3, 5), (5, 102, 6, 8)], small=[100, 101, 102], person=[],
+    g, _n, dissolved, _, _c = _core([(5, 100, 0, 2), (5, 101, 3, 5), (5, 102, 6, 8)], small=[100, 101, 102], person=[],
                                 forbid={frozenset((100, 102))})
     assert g == [] and dissolved == 1
 
@@ -215,15 +215,21 @@ def test_group_accept_reject_and_refresh_over_http(rec):
     for r in s["reasons"]:
         assert r["code"] in CATALOG or f"{r['code']}.other" in CATALOG
     assert {f["identity"]: f["entry"] for f in got["people"]}[a] == first["key"]
-    # accept = the page's ordinary "These belong to..." request: identity same_as per member, ONE answer
-    seen = {m["identity"]: [m["det"]] for m in first["strip"]}
+    # accept = the page's "These belong to..." request: ONE identity same_as over every member (one statement about
+    # the group as one object, one answer)
     other = {"identity": x, "tracklets": None, "seen": [c_["det"] for c_ in s["person"]["compare"]]}
-    body = {"requests": [{"level": "identity", "action": "same_as", "targets": [m], "seen": seen[m], "other": other}
-                         for m in first["members"]]}
+    body = {"level": "identity", "action": "same_as", "targets": first["members"],
+            "seen": [m["det"] for m in first["strip"]], "other": other}
     pv = _post(c, "edit/preview", {**body, "accept": False})
-    assert pv["effect"]["dets"] == len(d[3]) + len(d[4])
+    assert pv["effect"]["dets"] == len(d[3]) + len(d[4]) and pv["sentence"]["code"] == "edit.effect.same_as_group"
     reply = _post(c, "edit/commit", {**body, "accept": pv["accept"] or False})
-    assert st.identity_of(3) == st.identity_of(4) == st.identity_of(0)
+    assert st.identity_of(3) == st.identity_of(4) == st.identity_of(0) and len(reply["statements"]) == 1
+    # a member with no image on the screen is refused (nothing is said about what was not seen)
+    _post(c, "edit/undo", {"answer": reply["answer"]})
+    m3, m4 = st.identity_of(3), st.identity_of(4)
+    bad = _post(c, "edit/preview", {**body, "targets": [m3, m4], "seen": [d[3][0]], "accept": False}, status=422)
+    assert bad["code"] == "edit.unseen_person"
+    reply = _post(c, "edit/commit", {**body, "targets": [m3, m4], "seen": [d[3][0], d[4][0]], "accept": False})
     after = _get(c, "edit/unassigned?sort=suggested")
     assert first["key"] not in [e["key"] for e in after["entries"]]
     # the page's refresh of the gone entry says so
@@ -232,16 +238,71 @@ def test_group_accept_reject_and_refresh_over_http(rec):
     _post(c, "edit/undo", {"answer": reply["answer"]})
     back = _get(c, "edit/unassigned?sort=suggested")["entries"][0]
     assert back["key"] == first["key"] and sorted(back["members"]) == sorted([st.identity_of(3), st.identity_of(4)])
-    # "Not X": identity apart per member (not_belong) - ONE answer; X is never suggested for them again
-    body = {"requests": []}
-    body["requests"] = [{"level": "identity", "action": "apart", "targets": [st.identity_of(3)], "seen": [d[3][0]], "other": other},
-                        {"level": "identity", "action": "apart", "targets": [st.identity_of(4)], "seen": [d[4][0]], "other": other}]
+    # "Not X": ONE identity apart (not_belong) over the members; X is never suggested for them again
+    body = {"level": "identity", "action": "apart", "targets": [st.identity_of(3), st.identity_of(4)],
+            "seen": [d[3][0], d[4][0]], "other": other}
     reply = _post(c, "edit/commit", {**body, "accept": False})
-    assert reply["answer"]
+    assert reply["answer"] and len(reply["statements"]) == 1
     now = _get(c, "edit/unassigned?sort=suggested")
     e = [e for e in now["entries"] if e["key"] == first["key"]][0]
     assert e["suggestion"]["person"] is None and x in e["suggestion"]["said_not"]
     st.verify()
+
+
+def test_not_sure_sinks_an_entry_for_that_person_only(rec):
+    """"Not sure" on a suggestion is the existing not-sure answer (identity not_sure with the suggested person: a
+    same.pair row, nothing stated): the entry goes below the others for THIS person and stays for everyone else."""
+    data, st, d = rec
+    c = client(data, "ana")
+    first = _get(c, "edit/unassigned?sort=suggested")["entries"][0]
+    s = first["suggestion"]
+    reply = _post(c, "edit/commit", {"level": "identity", "action": "not_sure", "targets": first["members"],
+                                     "seen": [m["det"] for m in first["strip"]],
+                                     "other": {"identity": s["person"]["identity"], "tracklets": None,
+                                               "seen": [x["det"] for x in s["person"]["compare"]]}})
+    assert reply["answer"] is None and reply["asked"]
+    mine = _get(c, "edit/unassigned?sort=suggested")
+    assert mine["entries"][-1]["key"] == first["key"] and mine["entries"][-1]["rank"] >= 10
+    assert mine["order_key"][2] >= 1
+    boss = _get(client(data, "boss"), "edit/unassigned?sort=suggested")
+    assert boss["entries"][0]["key"] == first["key"]
+
+
+def test_a_suggestion_is_settled_only_inside_one_epoch(rec, monkeypatch):
+    """The flaw class of docs/REDESIGN.md 5a (a flag read after the computation): a commit landing while the page's
+    suggestions are computed makes every one of them pending - never reported settled from mixed epochs."""
+    data, st, d = rec
+    real = groups.suggest
+    hit = []
+
+    def then_commit(state, ch, members, wait=False, admin=False):
+        out = real(state, ch, members, wait=wait, admin=admin)
+        if not hit:
+            hit.append(1)
+            state.commit([{"action": "one_object", "tracklet": 6, "seen": [d[6][0], d[6][-1]]}], "ana")
+        return out
+
+    monkeypatch.setattr(groups, "suggest", then_commit)
+    got = groups.unassigned(st, sort="suggested")
+    assert hit and got["settled"] is False and all(e["suggestion"]["pending"] for e in got["entries"])
+    monkeypatch.setattr(groups, "suggest", real)
+    again = groups.unassigned(st, sort="suggested")
+    assert again["epoch"] == st.epoch()
+
+
+def test_crowded_junctions_are_said_and_cap_the_band(rec, monkeypatch):
+    """Another person overlapping a junction of the chain (or the junction to the neighbour that names the person): the
+    suggestion says so in words and is never strong."""
+    data, st, d = rec
+    monkeypatch.setattr(groups, "crowded", lambda s, dets: np.ones(len(dets), bool))
+    st.derived.epoch_cache("groups.chains", 2).clear()
+    ch = groups.chains(st)
+    g = ch.groups[0]
+    assert ch.crowded_links
+    sig = groups.signals(st, ch, g, wait=True)
+    assert sig["crowded"]
+    dd = groups.decide({**sig, "looks": {"person": sig["neighbour"]["person"], "sim": 0.9, "vectors": 9}})
+    assert dd["band"] != "strong" and any(r["code"] == "groups.why.crowded" for r in dd["reasons"])
 
 
 def test_a_labeler_may_read_the_entries_and_the_refresh(rec):

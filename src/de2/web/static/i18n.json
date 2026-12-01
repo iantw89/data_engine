@@ -1314,5 +1314,15 @@
   "groups.why.nothing": {"en": "nothing measured points at a person", "es": "nada de lo medido apunta a una persona"},
   "groups.says.neighbour": {"en": "the track says {name}", "es": "el track dice {name}"},
   "groups.says.3d": {"en": "3D says {name}", "es": "el 3D dice {name}"},
-  "groups.says.looks": {"en": "appearance says {name}", "es": "la apariencia dice {name}"}
+  "groups.says.looks": {"en": "appearance says {name}", "es": "la apariencia dice {name}"},
+  "groups.unsure": {"en": "Not sure: later", "es": "No estoy seguro: luego"},
+  "groups.was_unsure": {"en": "You were not sure about this suggestion: it is shown after the others.", "es": "No estabas seguro de esta sugerencia: se muestra después de las demás."},
+  "groups.key_unsure": {"en": "not sure (it goes after the others)", "es": "no estoy seguro (va después de las demás)"},
+  "groups.compare_not_loaded": {"en": "The images of {name} to compare with have not loaded yet: look at them before you say Do it.", "es": "Las imágenes de {name} para comparar aún no se han cargado: míralas antes de decir Hacerlo."},
+  "groups.why.crowded": {"en": "people overlap here, the camera's tracker may have swapped them: look closely", "es": "aquí las personas se solapan, el seguidor de la cámara pudo intercambiarlas: mira con cuidado"},
+  "edit.unseen_person": {"en": "A chosen person had no image on the screen.", "es": "Una persona elegida no tenía ninguna imagen en pantalla."},
+  "edit.effect.same_as_group": {"en": "These {count} unassigned people become part of {target_name}, as one statement ({dets} detections change person).", "es": "Estas {count} personas sin asignar pasan a ser parte de {target_name}, en una sola afirmación ({dets} detecciones cambian de persona)."},
+  "edit.result.same_as_group": {"en": "{count} unassigned people are now part of {target_name} ({dets} detections changed person).", "es": "{count} personas sin asignar ahora son parte de {target_name} ({dets} detecciones cambiaron de persona)."},
+  "edit.effect.apart_group": {"en": "These {count} unassigned people are said not to be {target_name}, as one statement: they will not be suggested as {target_name} again.", "es": "Se dice que estas {count} personas sin asignar no son {target_name}, en una sola afirmación: no se volverán a sugerir como {target_name}."},
+  "edit.result.apart_group": {"en": "{count} unassigned people are said not to be {target_name}.", "es": "Se dijo que {count} personas sin asignar no son {target_name}."}
 }

@@ -390,7 +390,8 @@ const loader = new IntersectionObserver((entries) => {
 }, { rootMargin: LOAD_MARGIN });
 function pump() {
   for (const img of [...flying]) if (!img.isConnected) flying.delete(img); // taken off the page meanwhile
-  for (const img of [...waiting]) {
+  // images marked first (what a decision is judged by: a suggested person's comparison images) go before the rest
+  for (const img of [...waiting].sort((a, b) => Number(Boolean(b.first)) - Number(Boolean(a.first)))) {
     if (flying.size >= LOAD_MAX) break;
     waiting.delete(img);
     if (!img.isConnected || !img.near) continue;
@@ -406,8 +407,9 @@ function landed(img) {
   loader.unobserve(img);
   pump();
 }
-export function loadNear(img, src) {
+export function loadNear(img, src, { first = false } = {}) {
   img.dataset.src = src;
+  img.first = first;
   img.addEventListener('load', () => landed(img));
   img.addEventListener('error', () => landed(img));
   loader.observe(img);
@@ -449,7 +451,7 @@ class Crop extends HTMLElement {
     image.addEventListener('load', () => { image.style.aspectRatio = ''; });
     image.alt = t('crop.alt', { det });
     loadNear(image, room ? cropSource(this.recording, det, Math.ceil(height * (4 / 3) * dpr), true)
-      : cropSource(this.recording, det, Math.ceil(height * dpr)));
+      : cropSource(this.recording, det, Math.ceil(height * dpr)), { first: this.hasAttribute('priority') });
     image.addEventListener('error', () => {
       if (image.aborting || !image.getAttribute('src')) return; // cancelled on its way (it left the window)
       const missing = document.createElement('span');

@@ -752,6 +752,54 @@ def test_the_per_identity_record_stays_within_the_log(tmp_path, monkeypatch):
             st._changes_log[0][0] - 7, "stamps older than the log are kept"
 
 
+def _groups_quiet(st, timeout=60):
+    """Wait until the groups' background 3D work is over."""
+    from de2 import groups
+    w = groups.Worker.of(st)
+    end = time.time() + timeout
+    while w.busy() and time.time() < end:
+        time.sleep(0.01)
+    assert not w.busy(), "the groups' worker did not finish"
+
+
+def _groups_page_is_exact(st, step, must_settle=False) -> int:
+    """de2.groups' page path (``unassigned``, ``refresh``: the route edit/unassigned-refresh) reports a suggestion as
+    settled only when it is what a blocking computation from chains computed now gives (5a: never a flag read after
+    the computation); chains kept at the epoch equal chains computed now. With must_settle (the background work
+    done, nothing changing) the page must be settled."""
+    from de2 import groups
+    got = groups.unassigned(st, sort="suggested", limit=12)
+    ref = groups.refresh(st, [e["key"] for e in got["entries"]])
+    if must_settle:  # what the first read asked of the worker is done, the vectors are loaded: settled now
+        _groups_quiet(st, timeout=900)
+        end = time.time() + 600
+        while not looks.vectors_ready(st) and time.time() < end:
+            time.sleep(0.1)
+        got = groups.unassigned(st, sort="suggested", limit=12)
+        ref = groups.refresh(st, [e["key"] for e in got["entries"]])
+        assert got["settled"] and ref["settled"], (step, [e["suggestion"] for e in got["entries"]
+                                                          if e["suggestion"]["pending"]][:2])
+    with st.lock:
+        if st.epoch() != got["epoch"]:
+            return 0
+        fresh = groups._compute(st)
+        kept = groups.chains(st)
+        assert (kept.groups, kept.neigh, kept.crowded_links) == (fresh.groups, fresh.neigh, fresh.crowded_links), step
+        n = 0
+        for e in got["entries"]:
+            s = e["suggestion"]
+            r = ref["entries"][e["key"]]
+            if s["pending"]:
+                continue
+            n += 1
+            want = groups.decide(groups.signals(st, fresh, e["members"], wait=True))
+            assert (s["person"]["identity"] if s["person"] else None, s["band"], s["disagree"]) == \
+                (want["person"], want["band"], want["disagree"]), (step, e["key"])
+            if ref["settled"]:
+                assert r["suggestion"]["band"] == s["band"], (step, e["key"])
+    return n
+
+
 @pytest.mark.parametrize("half", [False, True])
 def test_every_incremental_structure_equals_a_from_scratch_computation(tmp_path, monkeypatch, half):
     """After every step of a random sequence (commits, previews, undos, machine attaches, skips, a rebuild, a reset),
@@ -773,6 +821,7 @@ def test_every_incremental_structure_equals_a_from_scratch_computation(tmp_path,
     rng = np.random.default_rng(31 + half)
     answers = []
     lim = 2 * config.QUESTION_MAX_CANDIDATES
+    compared = []
     for step in range(1, 36):
         if step == 12:
             st.rebuild()
@@ -788,7 +837,10 @@ def test_every_incremental_structure_equals_a_from_scratch_computation(tmp_path,
             if settled:
                 with st.lock:
                     assert out == eng.candidates(i, None), (step, i)
+        _groups_page_is_exact(st, step)  # the Unassigned page while its worker and the refill may run
         _quiet(st)
+        _groups_quiet(st)
+        compared.append(_groups_page_is_exact(st, step, must_settle=True))
         live = propose._index(st, g)
         fresh = propose._Index(st, g)
         fresh._MEMO = False
@@ -831,3 +883,4 @@ def test_every_incremental_structure_equals_a_from_scratch_computation(tmp_path,
                 if c and questions._exists(st, c[0]["identity"]):
                     built.setdefault(c[0]["identity"], []).append((tl, i, n, c[0]))
             assert kept_best == built, step
+    assert sum(compared) > 20, compared  # the groups' page path was really compared (settled suggestions)

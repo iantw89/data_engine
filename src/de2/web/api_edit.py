@@ -39,7 +39,8 @@ Reads of the tools' pages (``de2.looks``; no score for a labeler, ``details`` fo
 * ``GET edit/gap?identity=&t0=&t1=`` -> ``{candidates: [fragment + reasons], total}``: fragments that may fill a gap.
 * ``GET edit/unassigned?t0=&t1=&camera=&singles=&sort=suggested|size|time|camera&offset=&limit=`` -> ``{total,
   singles_hidden, cameras, people: [fragment], entries: [{key, kind: group | single, members, n, n_tracklets, t0, t1,
-  cameras, header, strip, suggestion}], n_entries, groups, tracked, epoch}`` (de2.groups, docs/REDESIGN.md 12.11);
+  cameras, header, strip, suggestion, rank}], n_entries, groups, tracked, epoch, order_key, settled}`` (de2.groups,
+  docs/REDESIGN.md 12.11; ``settled``: every suggestion read inside one epoch and none pending);
   fragment = ``{identity, label, n, n_clear, t0, t1, cameras, n_tracklets, tracklets: [{id, camera, t0, t1, n, det}],
   all_shown, entry}``; suggestion = ``{person: {identity, label, thumbs, compare: [{det, camera, t, why}]} | null, band:
   strong | medium | weak | null, reasons: [{code, values}], disagree, pending, said_not}``.
@@ -439,7 +440,8 @@ def edit_unassigned(request: Request, dataset: str, t0: int | None = Query(None)
     """Everything below the size threshold, as entries (suggested groups and lone boxes, each with its suggested
     person), filtered and paged (groups.unassigned)."""
     st = api_state._state(request, dataset)
-    return _clean(groups.unassigned(st, t0, t1, camera, singles, sort, offset, limit, min_clear, _admin(request)))
+    return _clean(groups.unassigned(st, t0, t1, camera, singles, sort, offset, limit, min_clear, _admin(request),
+                                    _user(request)))
 
 
 @router.get("/edit/unassigned-refresh")

@@ -45,6 +45,7 @@ from .state import OUT, State
 log = logging.getLogger(__name__)
 
 NONE = -1
+_NOT_GIVEN = object()
 
 
 # --------------------------------------------------------------------------- the tracker's ids
@@ -110,6 +111,80 @@ def tracker_keys(st: State):
     return value
 
 
+def _frames(st: State):
+    """(camera << 32 | frame of every KEPT detection, sorted; the detections in that order): who else is in a frame.
+    Content cache ``groups.frames`` keyed by the detection table (det_epoch)."""
+    c = st.derived.content_cache("groups.frames", 2)
+    key = (st.det_epoch(), st.n_det)
+    held = c.get(key)
+    if held is not None:
+        return held[0]
+    det = st.det
+    kept = np.flatnonzero(np.asarray(det["kept"], bool))
+    fk = (np.asarray(det["cam"], np.int64)[kept] << 32) | np.asarray(det["frame"], np.int64)[kept]
+    o = np.argsort(fk, kind="stable")
+    value = (fk[o], kept[o])
+    if (st.det_epoch(), st.n_det) == key:
+        c.put(key, (value,))
+    return value
+
+
+def crowded(st: State, dets) -> np.ndarray:
+    """Per detection: another kept detection in its camera and frame overlaps it (IoU >= GROUPS_CROWD_IOU) or stands
+    closer than GROUPS_CROWD_DIST box widths (centre to centre) - the cut-rule trial's crowding, where the
+    single-camera tracker may hand its id from one person to another. False where boxes cannot be read."""
+    d = np.asarray(dets, np.int64)
+    out = np.zeros(len(d), bool)
+    if not len(d):
+        return out
+    # per detection, a function of the detection table only (who is in its frame, their boxes): kept by det_epoch,
+    # filled as junctions are met (content cache ``groups.crowd``)
+    c = st.derived.content_cache("groups.crowd", 2)
+    ckey = (st.det_epoch(), st.n_det)
+    known = c.get(ckey)
+    if known is None:
+        known = {}
+        c.put(ckey, known)
+    todo = np.asarray(sorted({int(x) for x in d.tolist()} - set(known)), np.int64)
+    if len(todo):
+        now = _crowded_now(st, todo)
+        if now is None:  # no boxes to read: said not crowded, nothing kept
+            return out
+        for x, v in zip(todo.tolist(), now.tolist()):
+            known[x] = v
+    return np.asarray([known[int(x)] for x in d.tolist()], bool)
+
+
+def _crowded_now(st: State, d: np.ndarray):
+    out = np.zeros(len(d), bool)
+    fk, fd = _frames(st)
+    det = st.det
+    key = (np.asarray(det["cam"], np.int64)[d] << 32) | np.asarray(det["frame"], np.int64)[d]
+    lo, hi = np.searchsorted(fk, key, "left"), np.searchsorted(fk, key, "right")
+    others = [fd[a:b] for a, b in zip(lo, hi)]
+    need = np.unique(np.concatenate([d] + others)) if others else d
+    bx = _boxes(st, need)
+    if bx is None:
+        return None
+    pos = {int(x): k for k, x in enumerate(need.tolist())}
+    for k, (x, oth) in enumerate(zip(d.tolist(), others)):
+        oth = oth[oth != x]
+        if not len(oth):
+            continue
+        b = bx[pos[x], :4]
+        ob = bx[[pos[int(y)] for y in oth], :4]
+        ix = np.clip(np.minimum(b[2], ob[:, 2]) - np.maximum(b[0], ob[:, 0]), 0, None)
+        iy = np.clip(np.minimum(b[3], ob[:, 3]) - np.maximum(b[1], ob[:, 1]), 0, None)
+        inter = ix * iy
+        area = (b[2] - b[0]) * (b[3] - b[1])
+        oarea = (ob[:, 2] - ob[:, 0]) * (ob[:, 3] - ob[:, 1])
+        iou = inter / np.maximum(area + oarea - inter, 1e-9)
+        c, oc = 0.5 * (b[:2] + b[2:]), 0.5 * (ob[:, :2] + ob[:, 2:])
+        dist = np.linalg.norm(oc - c, axis=1) / max(b[2] - b[0], 1.0)
+        out[k] = bool((iou >= config.GROUPS_CROWD_IOU).any() or (dist < config.GROUPS_CROWD_DIST).any())
+    return out
+
+
 # --------------------------------------------------------------------------- chains (one epoch)
 @dataclass
 class Chains:
@@ -124,6 +199,8 @@ class Chains:
     forbid: set = field(default_factory=set)         # frozenset({identity, identity}) of active human "different"
     tracklets: dict = field(default_factory=dict)    # identity -> [tracklet] (unassigned people only)
     said: dict = field(default_factory=dict)         # identity -> {identities a person said it is not}
+    crowded_links: set = field(default_factory=set)  # frozenset({identity, identity}): links at a crowded junction
+    spans: dict = field(default_factory=dict)        # person -> (t0, t1)
     # person -> {camera: [(t0, t1)]} of its tracklets, filled on first use (the same epoch: one function of it)
     intervals: dict = field(default_factory=dict)
 
@@ -143,13 +220,16 @@ def _boxes(st: State, dets: np.ndarray) -> np.ndarray | None:
 
 
 def core(keys, order, label, small_ids, person_ids, t, forbid=frozenset(), boxes=None, chain_gap=None,
-         neigh_gap=None, jump_max=None):
+         neigh_gap=None, jump_max=None, crowd=None, break_crowded=None):
     """The chains over tracker ids, as a pure function (also used by the measurements, with other labels).
 
     keys: int64 per det (-1 none); order: dets with a key sorted by (key, frame, idx); label: int64 per det (-1: left
     out); small_ids / person_ids: arrays of labels; t: sync instant per det; forbid: frozensets of label pairs never
-    linked; boxes(dets) -> (n, 4+) or None. Returns (groups: [[label...]], neigh: {label: [(side, person, person det,
-    own det, gap)]}, dissolved, first_t: {label: first instant on a tracker id})."""
+    linked; boxes(dets) -> (n, 4+) or None; crowd(dets) -> bool per det (another person overlaps it, ``crowded``) or
+    None. Returns (groups: [[label...]], neigh: {label: [(side, person, person det, own det, gap, crowded)]},
+    dissolved, first_t: {label: first instant on a tracker id}, crowded_links: {frozenset(label pair)} - links whose
+    junction is crowded; with break_crowded (default GROUPS_BREAK_CROWDED) such links are not made)."""
+    break_crowded = config.GROUPS_BREAK_CROWDED if break_crowded is None else break_crowded
     from .grouping.partition import jump
     chain_gap = int(round((config.GROUPS_CHAIN_GAP_S if chain_gap is None else chain_gap) * config.SYNC_HZ))
     neigh_gap = int(round((config.GROUPS_NEIGHBOUR_GAP_S if neigh_gap is None else neigh_gap) * config.SYNC_HZ))
@@ -157,7 +237,7 @@ def core(keys, order, label, small_ids, person_ids, t, forbid=frozenset(), boxes
     lab = label[order]
     o = order[lab >= 0]
     if not len(o):
-        return [], {}, 0, {}
+        return [], {}, 0, {}, set()
     k, lb = keys[o], label[o]
     brk = np.r_[True, (k[1:] != k[:-1]) | (lb[1:] != lb[:-1])]
     s = np.flatnonzero(brk)
@@ -176,12 +256,24 @@ def core(keys, order, label, small_ids, person_ids, t, forbid=frozenset(), boxes
         bx_b = boxes(rf[nb + 1])
         if bx_a is not None and bx_b is not None and len(bx_a):
             nb = nb[jump(bx_a[:, :4], bx_b[:, :4]) <= jump_max]
+    # crowding at every junction used (either side of it crowded)
+    cr_i = np.zeros(len(i), bool)
+    cr_nb = np.zeros(len(nb), bool)
+    if crowd is not None and (len(i) or len(nb)):
+        js = np.concatenate([i, nb])
+        both = np.concatenate([rz[js], rf[js + 1]])
+        c = crowd(both)
+        c = c[:len(js)] | c[len(js):]
+        cr_i, cr_nb = c[:len(i)], c[len(i):]
     neigh: dict = defaultdict(list)
-    for j in nb.tolist():
+    for j, cj in zip(nb.tolist(), cr_nb.tolist()):
         if pe[j]:  # person, then the unassigned person
-            neigh[int(rl[j + 1])].append(("before", int(rl[j]), int(rz[j]), int(rf[j + 1]), int(gap[j])))
+            neigh[int(rl[j + 1])].append(("before", int(rl[j]), int(rz[j]), int(rf[j + 1]), int(gap[j]), bool(cj)))
         else:
-            neigh[int(rl[j])].append(("after", int(rl[j + 1]), int(rf[j + 1]), int(rz[j]), int(gap[j])))
+            neigh[int(rl[j])].append(("after", int(rl[j + 1]), int(rf[j + 1]), int(rz[j]), int(gap[j]), bool(cj)))
+    crowded_links = {frozenset((int(rl[j]), int(rl[j + 1]))) for j, cj in zip(i.tolist(), cr_i.tolist()) if cj}
+    if break_crowded and len(i):
+        i = i[~cr_i]
     first_t: dict = {}
     for lab_, tt in zip(rl[sm].tolist(), t[rf[sm]].tolist()):
         if tt >= 0 and (lab_ not in first_t or tt < first_t[lab_]):
@@ -216,7 +308,7 @@ def core(keys, order, label, small_ids, person_ids, t, forbid=frozenset(), boxes
             continue
         groups.append(sorted(mem, key=lambda x: (first_t.get(x, 1 << 40), x)))
     groups.sort(key=lambda g: (first_t.get(g[0], 1 << 40), g[0]))
-    return groups, dict(neigh), dissolved, first_t
+    return groups, dict(neigh), dissolved, first_t, crowded_links
 
 
 def _snapshot(st: State) -> dict:
@@ -256,6 +348,7 @@ def _compute(st: State) -> Chains:
     persons = {r["id"] for r in s["rows"] if r["n_clear"] >= floor}
     ch = Chains(epoch=s["epoch"], tracked=tk is not None, small=small, persons=persons, forbid=s["forbid"],
                 tracklets=s["tracklets"])
+    ch.spans = {r["id"]: (r["t0"], r["t1"]) for r in s["rows"] if r["id"] in persons}
     for pair in s["forbid"]:
         a, b = tuple(pair)
         ch.said.setdefault(a, set()).add(b)
@@ -268,9 +361,10 @@ def _compute(st: State) -> Chains:
     label = np.full(len(keys), NONE, np.int64)
     ok = (tl[:n] >= 0) & ((fl[:n] & OUT) == 0)
     label[:n][ok] = s["ident"][tl[:n][ok]]
-    groups, neigh, dissolved, _first = core(keys, order[order < n], label, list(small), list(persons), s["t"],
-                                            forbid=s["forbid"], boxes=lambda d: _boxes(st, d))
-    ch.groups, ch.neigh, ch.dissolved = groups, neigh, dissolved
+    groups, neigh, dissolved, _first, crowded_links = core(
+        keys, order[order < n], label, list(small), list(persons), s["t"], forbid=s["forbid"],
+        boxes=lambda d: _boxes(st, d), crowd=lambda d: crowded(st, d))
+    ch.groups, ch.neigh, ch.dissolved, ch.crowded_links = groups, neigh, dissolved, crowded_links
     ch.group_of = {m: gi for gi, g in enumerate(groups) for m in g}
     return ch
 
@@ -287,25 +381,24 @@ def chains(st: State) -> Chains:
 
 
 # --------------------------------------------------------------------------- per-epoch person means (appearance)
-def _person_means(st: State, ch: Chains) -> dict:
-    """{person: unit mean vector} at the epoch (epoch cache ``groups.means``; looks.mean_vector is content-keyed)."""
+def _person_means(st: State, ch: Chains, wanted) -> dict:
+    """{person: unit mean vector | None} for the wanted people at the epoch, filled on first use (epoch cache
+    ``groups.means``; looks.mean_vector is content-keyed): only the people seen around an entry are ever read."""
     from . import looks
     c = st.derived.epoch_cache("groups.means", 2)
     held = c.get("means")
-    if held is not None:
-        return held
-    if not looks.vectors_ready(st):
-        return {}
-    out = {}
-    for p in sorted(ch.persons):
-        try:
-            m = looks.mean_vector(st, p)
-        except KeyError:
-            continue
-        if m is not None:
-            out[p] = m
-    c.put("means", out, ch.epoch)
-    return out
+    if held is None:
+        held = {}
+        c.put("means", held, ch.epoch)
+        if c.get("means") is not held:  # not this epoch any more: computed, not kept
+            held = {}
+    for p in wanted:
+        if p not in held:
+            try:
+                held[p] = looks.mean_vector(st, p)
+            except KeyError:
+                held[p] = None
+    return {p: held[p] for p in wanted if held.get(p) is not None}
 
 
 # --------------------------------------------------------------------------- the suggestion of one entry
@@ -348,13 +441,15 @@ def signals(st: State, ch: Chains, members, wait: bool = False) -> dict:
     persons = ch.persons - said_not
     out = {"said_not": sorted(said_not), "pending": False}
     # tracker neighbours
-    before, after, nbdet = set(), set(), {}
+    before, after, nbdet, crowd_nb = set(), set(), {}, set()
     for m in members:
-        for side, p, pdet, odet, gap in ch.neigh.get(m, ()):
+        for side, p, pdet, odet, gap, cj in ch.neigh.get(m, ()):
             if p not in persons:
                 continue
             (before if side == "before" else after).add(p)
             nbdet.setdefault((side, p), (pdet, odet, gap))
+            if cj:
+                crowd_nb.add(p)
     union = before | after
     nb = None
     if len(union) == 1:
@@ -365,6 +460,11 @@ def signals(st: State, ch: Chains, members, wait: bool = False) -> dict:
     elif len(union) > 1:
         nb = {"person": None, "kind": "two", "people": sorted(union)}
     out["neighbour"] = nb
+    # people overlap at a junction of the chain or at the junction to the neighbour that names the person: there the
+    # single-camera tracker may have handed its id from one person to another
+    inner = any(frozenset((a, b)) in ch.crowded_links for ai, a in enumerate(members) for b in members[ai + 1:]) \
+        if len(members) > 1 else False
+    out["crowded"] = bool(inner or (nb and nb.get("person") is not None and nb["person"] in crowd_nb))
     # 3D
     g = st.derived.peek("geometry")
     agg: dict = {}
@@ -411,36 +511,87 @@ def signals(st: State, ch: Chains, members, wait: bool = False) -> dict:
     # time in golden's bicycle row, so the group is judged as one object - spec 12.11)
     out["per_member"] = {m: b["identity"] for m, d in per_member.items() for _r, b in [_decisive(d.values())] if b}
     # appearance
-    lk = None
-    if looks.vectors_ready(st):
-        with st.lock:
-            dets = np.concatenate([np.asarray(st.dets_of(t), np.int64) for m in members
-                                   for t in ch.tracklets.get(m, ()) if st.has_tracklet(t)] or [np.zeros(0, np.int64)])
-            dets = looks._usable(st, dets)
-        have, x = looks.vectors(st, dets)
-        if len(x) >= config.LOOK_MIN_VECTORS:
-            mine = looks._unit(x.sum(axis=0))
-            means = _person_means(st, ch)
-            t0, t1 = _span(ch, members)
-            near = config.LOOK_GAP_NEAR_S * config.SYNC_HZ
-            sims = []
-            for p, mv in means.items():
-                if p not in persons:
-                    continue
-                r = st.identity_summary(p) if st.has_identity(p) else None
-                if r is None or not (r["t0"] <= t1 + near and t0 - near <= r["t1"]):
-                    continue
-                if _clash(st, ch, members, p):
-                    continue
-                sims.append((float(mine @ mv), p))
-            sims.sort(reverse=True)
-            if sims and sims[0][0] >= config.LOOK_SUGGEST_MIN_SIM and \
-                    (len(sims) == 1 or sims[0][0] - sims[1][0] >= config.GROUPS_LOOKS_MARGIN):
-                lk = {"person": sims[0][1], "sim": round(sims[0][0], 4), "vectors": int(len(x))}
-    else:
-        out["pending"] = True
+    lk = _looks_kept(st, ch, members, persons)
+    if lk == "pending":
+        out["pending"], lk = True, None
     out["looks"] = lk
     return out
+
+
+def _looks_kept(st: State, ch: Chains, members, persons, dets=None, token=_NOT_GIVEN):
+    """``_looks`` kept per set of members and vector set (identity cache ``groups.looks``): valid while none of the
+    members and none of the people it compared changed, and no identity that changed since is alive around the
+    members' time (it could be a candidate now) - attach_cached's rule. Never inside an edit attempt."""
+    from . import suspects
+    c = st.derived.identity_cache("groups.looks", config.IDENTITY_CACHE_KEPT)
+    token = suspects.token(st) if token is _NOT_GIVEN else token  # (a caller over many entries reads it once)
+    key = (tuple(sorted(int(m) for m in members)), token, tuple(sorted(ch.persons - set(persons))))
+    near = config.LOOK_GAP_NEAR_S * config.SYNC_HZ
+    t0, t1 = _span(ch, members)
+
+    def still(entry, changed):
+        if entry.deps & changed:
+            return False
+        a, b = entry.extra
+        for j in changed:
+            try:
+                s = st.identity_summary(j)
+            except KeyError:
+                continue
+            if s["t0"] <= b + near and s["t1"] >= a - near:
+                return False
+        return True
+
+    with st.lock:
+        e = c.entry(key, still)
+        epoch = min(st.epoch(), ch.epoch)  # the chains' spans are read too: the older stamp (more is checked)
+    if e is not None:
+        return e.value
+    value = _looks(st, ch, members, persons, dets)
+    if value != "pending":
+        around = {p for p in ch.persons if p in ch.spans and ch.spans[p][0] <= t1 + near and t0 - near <= ch.spans[p][1]}
+        c.put(key, value, epoch, deps=set(int(m) for m in members) | around, extra=(t0, t1))
+    return value
+
+
+def _usable_dets(st: State, ch: Chains, members) -> np.ndarray:
+    """The members' usable detections (under the State's lock)."""
+    from . import looks
+    with st.lock:
+        dets = np.concatenate([np.asarray(st.dets_of(t), np.int64) for m in members
+                               for t in ch.tracklets.get(m, ()) if st.has_tracklet(t)] or [np.zeros(0, np.int64)])
+        return looks._usable(st, dets)
+
+
+def _looks(st: State, ch: Chains, members, persons, dets=None):
+    """The appearance signal: the members' mean vector against the people seen within LOOK_GAP_NEAR_S and not in a
+    member's camera at the same time; {person, sim, vectors} | None | "pending" (the vectors are still loading)."""
+    from . import looks
+    if not looks.vectors_ready(st):
+        return "pending"
+    if dets is None:
+        dets = _usable_dets(st, ch, members)
+    have, x = looks.vectors(st, dets)
+    if len(x) < config.LOOK_MIN_VECTORS:
+        return None
+    mine = looks._unit(x.sum(axis=0))
+    t0, t1 = _span(ch, members)
+    near = config.LOOK_GAP_NEAR_S * config.SYNC_HZ
+    around = sorted(p for p in persons if p in ch.spans and ch.spans[p][0] <= t1 + near and t0 - near <= ch.spans[p][1])
+    means = _person_means(st, ch, around)
+    sims = []
+    for p in around:
+        mv = means.get(p)
+        if mv is None:
+            continue
+        if _clash(st, ch, members, p):
+            continue
+        sims.append((float(mine @ mv), p))
+    sims.sort(reverse=True)
+    if sims and sims[0][0] >= config.LOOK_SUGGEST_MIN_SIM and \
+            (len(sims) == 1 or sims[0][0] - sims[1][0] >= config.GROUPS_LOOKS_MARGIN):
+        return {"person": sims[0][1], "sim": round(sims[0][0], 4), "vectors": int(len(x))}
+    return None
 
 
 def _decisive(cands):
@@ -529,6 +680,10 @@ def decide(sig: dict) -> dict:
     out["person"] = p
     out["signature"] = "+".join(parts)
     out["band"] = config.GROUPS_BANDS.get(out["signature"], "weak")
+    if sig.get("crowded"):  # the tracker may have handed its id between people here: never called strong, and said
+        if out["band"] == "strong":
+            out["band"] = "medium"
+        out["reasons"].append({"code": "groups.why.crowded", "values": {}})
     _alike(sig, out)
     return out
 
@@ -575,6 +730,33 @@ class Worker:
                     self._queued.add(t)
                     new.append(t)
             self._todo.extendleft(reversed(new))
+            start = bool(new) and self.background and (self._thread is None or not self._thread.is_alive())
+            if start:
+                self._thread = threading.Thread(target=self._loop, name=f"de2-groups-{self.st.ws.dataset}",
+                                                daemon=True)
+                self._thread.start()
+        if new and not self.background:
+            self._loop()
+
+    def later(self, tracklets) -> None:
+        """Ask for these behind everything a page asked for (the worker running ahead in list order). Tracklets whose
+        3D is known exactly now are not queued."""
+        from . import propose
+        if self._closed or not tracklets:
+            return
+        new = []
+        with self.st.lock:
+            for t in tracklets:
+                t = int(t)
+                if t in self._queued or not self.st.has_tracklet(t):
+                    continue
+                if propose.attach_cached(self.st, t, stale_ok=True)[1]:
+                    continue
+                new.append(t)
+        with self._lock:
+            new = [t for t in new if t not in self._queued]
+            self._queued.update(new)
+            self._todo.extend(new)
             start = bool(new) and self.background and (self._thread is None or not self._thread.is_alive())
             if start:
                 self._thread = threading.Thread(target=self._loop, name=f"de2-groups-{self.st.ws.dataset}",
@@ -640,9 +822,8 @@ def _entries(ch: Chains, table: dict) -> list[dict]:
     return out
 
 
-def _cheap_rank(ch: Chains, e: dict) -> int:
-    """The order "suggested first" from what is exact at the epoch without waiting: the same person on both sides of
-    the same single-camera track (0), on one side (1), a group (2), alone (3)."""
+def _neighbour_person(ch: Chains, e: dict):
+    """(person the tracker neighbours name or None, on both sides?)."""
     persons = ch.persons - _said_not(ch, set(e["members"]))
     before, after = set(), set()
     for m in e["members"]:
@@ -651,8 +832,67 @@ def _cheap_rank(ch: Chains, e: dict) -> int:
                 (before if side == "before" else after).add(p)
     u = before | after
     if len(u) == 1:
-        return 0 if before == after else 1
-    return 2 if e["kind"] == "group" else 3
+        return next(iter(u)), before == after
+    return None, False
+
+
+def _cheap_rank(ch: Chains, e: dict) -> int:
+    """The order "suggested first" from the chains alone: the same person on both sides of the same single-camera
+    track (1), on one side (2), a group (3), alone (4); 0 is kept for strong-without-3D (``_order``)."""
+    p, both = _neighbour_person(ch, e)
+    if p is not None:
+        return 1 if both else 2
+    return 3 if e["kind"] == "group" else 4
+
+
+def _strong_now(st: State, ch: Chains, entries: list) -> set:
+    """The entries (by their first member) whose suggestion is strong WITHOUT 3D: the tracker neighbours and the
+    appearance name the same person. Per epoch and vector set (epoch cache ``groups.strong``; nothing that waits for
+    3D), so the order it gives is the same for every page fetched at that epoch."""
+    from . import suspects
+    c = st.derived.epoch_cache("groups.strong", 2)
+    key = suspects.token(st)
+    held = c.get(key)
+    if held is not None:
+        return held
+    from . import looks
+    if not looks.vectors_ready(st):  # (the token names "no vectors yet": the order changes when they come)
+        return set()
+    out = set()
+    for e in entries:  # (each entry's appearance is kept: after a commit only the entries it touched are read again)
+        p, _both = _neighbour_person(ch, e)
+        if p is None:
+            continue
+        lk = _looks_kept(st, ch, e["members"], ch.persons - _said_not(ch, set(e["members"])), token=key)
+        if isinstance(lk, dict) and lk["person"] == p:
+            out.add(e["members"][0])
+    c.put(key, out, ch.epoch)
+    return out
+
+
+def _unsure(st: State, ch: Chains, user: str | None) -> set:
+    """The unassigned people this user set aside with a suggested person ("Not sure" = the same.pair rows a compare's
+    Not sure / Skip writes, ``questions.record_unsure``; read through the Engine's memory like the prompts do)."""
+    if not user:
+        return set()
+    from . import questions
+    pairs = questions.Engine.of(st)._excluded_pairs(user)
+    return {a for a, b in pairs if a in ch.small and b in ch.persons}
+
+
+def _order(st: State, ch: Chains, keep: list, user: str | None):
+    """Rank of every entry for "suggested first": strong without 3D (0), neighbours on both sides (1), one side (2), a
+    group (3), alone (4); every entry whose members this user was not sure about sinks below all of them (+10, the way
+    a skipped prompt is not served again). 3D never decides the order: it is not known for every entry at once, and an
+    order that changed while it arrived would make the pages of one listing overlap."""
+    strong = _strong_now(st, ch, [e for e in keep if _neighbour_person(ch, e)[0] is not None])
+    unsure = _unsure(st, ch, user)
+    for e in keep:
+        r = 0 if e["members"][0] in strong else _cheap_rank(ch, e)
+        if unsure and all(m in unsure for m in e["members"]):
+            r += 10
+        e["rank"] = r
+    return len(unsure)
 
 
 def _strip(st: State, ch: Chains, members) -> list[dict]:
@@ -721,7 +961,7 @@ def suggest(st: State, ch: Chains, members, wait: bool = False, admin: bool = Fa
     d = decide(sig)
     out = {"person": _person_view(st, d["person"], sig) if d["person"] is not None else None, "band": d["band"],
            "reasons": d["reasons"], "disagree": d["disagree"], "pending": bool(sig["pending"]),
-           "said_not": sig["said_not"], "attach_state": sig.get("attach_state")}
+           "said_not": sig["said_not"], "attach_state": sig.get("attach_state"), "crowded": bool(sig.get("crowded"))}
     if not d["reasons"] and not out["pending"]:
         out["reasons"] = [{"code": "groups.why.nothing", "values": {}}]
     named = {int(v) for r in out["reasons"] for k, v in (r.get("values") or {}).items() if k in ("identity", "a", "b")}
@@ -747,7 +987,7 @@ def _header(ch: Chains, e: dict, table: dict) -> dict:
 
 def unassigned(st: State, t0: int | None = None, t1: int | None = None, camera: str | None = None,
                singles: bool = False, sort: str = "size", offset: int = 0, limit: int = 60,
-               min_clear: int | None = None, admin: bool = False) -> dict:
+               min_clear: int | None = None, admin: bool = False, user: str | None = None) -> dict:
     """The Unassigned page: ``looks.unassigned``'s fields (``people``: the fragments of the page's members) plus
     ``entries``: [{key, kind, members, n, n_tracklets, t0, t1, cameras, header, strip, suggestion}] in the page's
     order, ``n_entries``, ``groups`` (how many groups in total), ``tracked`` (tracker ids known), ``epoch``. Sorts:
@@ -772,9 +1012,10 @@ def unassigned(st: State, t0: int | None = None, t1: int | None = None, camera: 
             continue
         keep.append(e)
     big = 1 << 40
+    from . import suspects
+    order_key = [ch.epoch, suspects.token(st), 0]
     if sort == "suggested":
-        for e in keep:
-            e["rank"] = _cheap_rank(ch, e)
+        order_key[2] = _order(st, ch, keep, user)
         keep.sort(key=lambda e: (e["rank"], -e["n"], e["t0"] if e["t0"] >= 0 else big, e["members"][0]))
     elif sort == "time":
         keep.sort(key=lambda e: (e["t0"] if e["t0"] >= 0 else big, -e["n"], e["members"][0]))
@@ -786,32 +1027,58 @@ def unassigned(st: State, t0: int | None = None, t1: int | None = None, camera: 
     page = keep[offset:offset + limit]
     people, out = [], []
     for e in page:
-        key = entry_key(ch, e["members"])
-        frags = []
-        for m in e["members"]:
-            try:
-                f = looks.fragment(st, m, table.get(m, ((), ()))[0], table.get(m, ((), ()))[1])
-            except KeyError:
-                continue
-            f["entry"] = key
-            frags.append(f)
-        people += frags
-        item = {"key": key, "kind": e["kind"], "members": [f["identity"] for f in frags], "n": e["n"],
-                "n_tracklets": e["n_tracklets"], "t0": e["t0"], "t1": e["t1"], "cameras": e["cameras"],
-                "header": _header(ch, e, table) if e["kind"] == "group" else None,
-                "strip": _strip(st, ch, e["members"]) if e["kind"] == "group" else None,
-                "suggestion": suggest(st, ch, e["members"], admin=admin)}
-        out.append(item)
+        # one hold of the State's lock per entry (its reads re-enter it for free): a few ms each, and a page waits for a
+        # warm-up's batch at most once per entry instead of once per read (a fresh felix server: 28 s -> see spec)
+        with st.lock:
+            out.append(_page_entry(st, ch, e, table, people, admin))
+    # the worker runs ahead in list order (the next entries' 3D), behind what a page asked for
+    if not st.in_attempt():
+        ahead = [t for e in keep[offset + limit:offset + limit + config.GROUPS_AHEAD]
+                 for t, _m in _member_tracklets(st, ch, e["members"])]
+        Worker.of(st).later(ahead)
+    settled = _settle(st, ch, [x["suggestion"] for x in out])
     total_people = sum(len(e["members"]) for e in keep)
     return {"total": total_people, "singles_hidden": hidden, "cameras": cams_all,
             "min_clear": config.PEOPLE_MIN_CLEAR, "offset": offset, "limit": limit, "sort": sort, "people": people,
             "entries": out, "n_entries": len(keep), "groups": sum(e["kind"] == "group" for e in keep),
-            "tracked": ch.tracked, "dissolved": ch.dissolved, "epoch": ch.epoch}
+            "tracked": ch.tracked, "dissolved": ch.dissolved, "epoch": ch.epoch, "order_key": order_key,
+            "settled": settled}
+
+
+def _page_entry(st: State, ch: Chains, e: dict, table: dict, people: list, admin: bool) -> dict:
+    """One entry of a page: its members' boxes (appended to `people`), header, strip and suggestion."""
+    from . import looks
+    key = entry_key(ch, e["members"])
+    frags = []
+    for m in e["members"]:
+        try:
+            f = looks.fragment(st, m, table.get(m, ((), ()))[0], table.get(m, ((), ()))[1])
+        except KeyError:
+            continue
+        f["entry"] = key
+        frags.append(f)
+    people += frags
+    return {"key": key, "kind": e["kind"], "members": [f["identity"] for f in frags], "n": e["n"],
+            "n_tracklets": e["n_tracklets"], "t0": e["t0"], "t1": e["t1"], "cameras": e["cameras"],
+            "header": _header(ch, e, table) if e["kind"] == "group" else None,
+            "strip": _strip(st, ch, e["members"]) if e["kind"] == "group" else None,
+            "suggestion": suggest(st, ch, e["members"], admin=admin), "rank": e.get("rank")}
+
+
+def _settle(st: State, ch: Chains, suggestions: list) -> bool:
+    """A suggestion is reported settled only when every value it was made of was read inside the epoch of the chains
+    it belongs to (docs/REDESIGN.md 5a: never a flag read after the computation): when the State moved meanwhile,
+    every one of them says ``pending`` and the page asks again. Returns whether all are settled."""
+    moved = st.epoch() != ch.epoch
+    for s in suggestions:
+        if moved:
+            s["pending"] = True
+    return not moved and not any(s["pending"] for s in suggestions)
 
 
 def refresh(st: State, keys, admin: bool = False) -> dict:
     """The entries named by key as they are now (a page refreshing suggestions that were pending): {key: {members,
-    suggestion} | {gone: true}}."""
+    suggestion} | {gone: true}}, settled as in ``unassigned``."""
     ch = chains(st)
     wanted = set(keys)
     out = {}
@@ -827,4 +1094,5 @@ def refresh(st: State, keys, admin: bool = False) -> dict:
             out[k] = {"members": [m], "suggestion": suggest(st, ch, [m], admin=admin)}
     for k in wanted - set(out):
         out[k] = {"gone": True}
-    return {"entries": out, "epoch": ch.epoch}
+    settled = _settle(st, ch, [x["suggestion"] for x in out.values() if "suggestion" in x])
+    return {"entries": out, "epoch": ch.epoch, "settled": settled}

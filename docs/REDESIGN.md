@@ -829,12 +829,14 @@ mechanism's size floor (`UNATTACHED_MIN_CLEAR`, `QUESTION_MIN_CLEAR` 20, `ATTACH
 (BoT-SORT) that the tracklet partition cut (box jumps, gaps): presented together they are one decision. The cut rule is
 NOT changed (the version that removes most cuts mixes people 15 % of the time). Modules: `de2/groups.py` (new),
 `web/static/tools/groups.js` (new), `pages/people.js` (the Unassigned list), `api_edit.py` (`GET edit/unassigned`,
-`GET edit/unassigned-refresh`), `config.GROUPS_*`, `edits.MAX_REQUESTS`.
+`GET edit/unassigned-refresh`), `config.GROUPS_*`, `edits` (identity `same_as` / `apart` / `not_sure` over several
+people), `crop.js` (images loaded first).
 
 **Nothing here is a machine join.** A group and its suggested person are SUGGESTIONS a person confirms through the
-existing edit path; a confirmed suggestion is recorded exactly like today's "These belong to..." (one `identity
-same_as` request per member, all in ONE answer, ONE undo). No new statement kind: none is needed - "these boxes are
-Person 4" is what the existing statement says. The machine records nothing.
+existing edit path; a confirmed suggestion is ONE membership statement: identity `same_as` with every chosen person as a
+target ("these people, seen as one object, are Person 4" - 12.1: one relation between two sides each seen as ONE object,
+never a bag of pairs), one answer, one undo. No new statement kind. The machine records nothing. The bar's "These belong
+to…" over any chosen boxes is the same single statement (it was one `same_as` per box before).
 
 **What the person sees** (People -> Unassigned, order "Suggested groups first", the new default):
 * A **group** is a frame around its boxes. Header: "One single-camera track · golden-2 · 7:05–7:08 · 19 unassigned
@@ -851,7 +853,8 @@ Person 4" is what the existing statement says. The machine records nothing.
   nothing measured points at a person"; "3D fits Person 1 and Person 4 alike (people in a line seen from this camera)"
   when it does; "· checking 3D…" while that part is computed (asked again every 2.5 s, redrawn in place, never moved).
 * **Actions** (on the group's ticked members, or all of them when none is ticked): "These are Person 4" (Y),
-  "Another person…" (the chooser, the suggestion first), "Not Person 4" (X), "Not a person". Each becomes the bar's
+  "Another person…" (the chooser, the suggestion first), "Not Person 4" (X), "Not sure: later" (Q), "Not a person".
+  Each (but Not sure, which states nothing and is committed at once) becomes the bar's
   ordinary pending edit (the selection is set to those members; boxes chosen elsewhere are let go and the bar says so;
   when the pending edit already holds a destination for another selection, the bar asks first: Keep it (Enter) /
   Discard it (D), 12.7 rule 2); the preview, then Enter: one answer. A **lone box** with a suggestion has the same line
@@ -859,18 +862,28 @@ Person 4" is what the existing statement says. The machine records nothing.
 * **Keys** (keys.js, scope `page`, on the entry under the pointer, else the current one; read from the catalogue so
   that none means something else here): Y = these are the suggested person (Y is a prompt's yes / a compare card's
   Same), X = not the suggested person (X is "not the same" everywhere), N / Shift+N = next / previous entry (N is a
-  prompt's Skip: "go on"); the bar's 1, 2, Enter, Esc unchanged; the image keys F P M B U O V , . on the strip's images
+  prompt's Skip: "go on"), Q = not sure (the identity catalogue's not-sure key); the bar's 1, 2, Enter, Esc unchanged;
+  the image keys F P M B U O V , . on the strip's images
   as on any box's. An unavailable key says why ("There is no suggested person here: …"). Enter / Space never go to a
   clicked control (12.7 rule 4).
 
 **Decisions and why.**
-* *Rejection records `not_belong`* ("Not Person 4" = identity `apart` per member, one answer). It is a statement about
-  the objects (the person looked and says these are not Person 4), so it belongs in the evidence, exactly like a
-  compare card's "Not the same" and the gap panel's "Not the same"; and the suggestion is computed with every person
-  a member was said not to be left out, so the same suggestion never comes back (and a later merge cannot bring it
-  back silently: the `different` edge travels with the tracklets). A skip in `asked` would be "not sure" - about the
-  decision, not the objects - and per user; it is not offered here: leaving a group alone is the not-sure (see "not
-  done").
+* *Accept and rejection are each ONE statement over the chosen people* ("These are Person 4" = identity `same_as`,
+  "Not Person 4" = identity `apart` = `not_belong`, with every chosen person as a target; side a = the seen images,
+  each person with at least one: `edit.unseen_person` otherwise). Why one and not one per member: (1) it is what the
+  person judged - the group, as one object (12.1, never a bag of pairs); (2) a later conflict shows it as ONE link
+  ("ian said these 19 are Person 4") instead of 19, and 12.9's equivalence has nothing to fold; (3) the State applies it
+  as one merge plan: on felix the 81-member accept went from 6.6-10 s (81 merges into the 10,000-tracklet Person 5,
+  each re-running the geometry and appearance checks over that person) to 0.21 s for preview and commit, the checks
+  unchanged (`edits.MAX_REQUESTS`, raised for the per-member form, is gone). The cost, stated: a statement gives way
+  WHOLE (12.2) - if one member later turns out to be someone else, the preview offers to supersede the group statement
+  and the others fall off (raised as "same person?" prompts by the falloff rule). Rejection rests on the same model:
+  a statement about the objects belongs in the evidence (like a compare card's "Not the same"); every person a member
+  was said not to be is left out of its suggestion, so it never comes back.
+* *Not sure* ("Not sure: later", Q) is the existing not-sure answer: identity `not_sure` with the suggested person -
+  the `same.pair` row a compare's Not sure / Skip writes (`questions.record_unsure`), nothing stated, per user. The
+  entry sinks below every other one for this person (as a skipped prompt is not served again), stays in the list and
+  says "You were not sure about this suggestion"; for everyone else nothing changes.
 * *The group is judged as one object.* Group member purity against the truth is 1.000 (below); a member's own 3D
   over 1-3 moments is right ~70 % of the time in golden's bicycle row. So the suggestion is the group's (signals summed
   over its members), no per-member suggestion, no automatic split; a member whose neighbours name another person makes
@@ -879,14 +892,18 @@ Person 4" is what the existing statement says. The machine records nothing.
 * *Which members are said to be seen.* A member of a collapsed group is "seen" by its strip image only; a member past
   the strip's 24 is not seen, so an action that includes it says "N chosen boxes are not on the screen: Show every box
   first"; "Not a person" needs an image of every tracklet as before ("Show every box", then "More images").
-* *Order "Suggested groups first"*: the tracker neighbour on both sides first (rank 0), then on one side (1), then
-  groups (2), then boxes alone (3), each by detections. Only what is exact at the epoch WITHOUT waiting decides the
-  order (the chains and the neighbours), so pages fetched at one epoch never overlap or skip, and 3D arriving later
-  changes a suggestion in place, never its position. Strength is not used for the order because 3D / appearance are
-  not known for every entry at once (felix: hours of CPU, below).
+* *Order "Suggested groups first"*: strong WITHOUT 3D first (the tracker neighbours and the appearance name the same
+  person: rank 0), then neighbours on both sides (1), one side (2), groups (3), boxes alone (4), each by detections;
+  everything this person was not sure about after all of them (+10). The order is a function of what is exact at the
+  epoch without waiting - the chains, the neighbours, the appearance (content-keyed, per vector set: epoch cache
+  `groups.strong`) and this person's not-sure rows - never of 3D, which is not known for every entry at once (felix:
+  hours of CPU) and arrives while the page is open: it changes a suggestion in place, never a position. Every page
+  carries `order_key` (epoch, vector set, not-sure count); a page read under another key makes the list read again from
+  the top, so pages never overlap or skip. Strong suggestions that need 3D (3d+looks) are not pulled up.
 * *Bands* (`GROUPS_BANDS`, by which signals agree; measured): strong = appearance agrees with another signal; medium =
   the tracker neighbour on both sides (with or without 3D), one side + 3D, 3D alone; weak = the rest. "Medium" is NOT
-  called confident: it measured 0.94 (members 0.92), under the ~0.95 a confident band needs.
+  called confident: it measured 0.94 (members 0.92), under the ~0.95 a confident band needs. A crowded junction (below)
+  caps the band at medium and adds "people overlap here, the camera's tracker may have swapped them: look closely".
 
 **Where it is computed** (the one registry, 5a).
 * The tracker's ids: an immutable input (`tracklets/<camera>.npz` column `tracker`, by raw store row: the old workspace's
@@ -900,9 +917,24 @@ Person 4" is what the existing statement says. The machine records nothing.
   never computed (`_snapshot` refuses; the registry's epoch caches refuse too).
 * 3D: `propose.attach_cached` per member tracklet (registry `propose.attach`, exact by its rule), the members' 8
   largest; a page never waits: entries whose 3D is not exact say `pending` and the registry object `groups.worker`
-  (one thread per recording, pausing for answers via `propose.PAUSE`) computes them; the page asks
-  `edit/unassigned-refresh` again. Appearance: `looks.vectors` / `looks.mean_vector` (content-keyed) and the persons'
-  means per epoch (`groups.means`). The suggested person's brief: identity cache `groups.brief` (deps: that person).
+  (one thread per recording, pausing for answers via `propose.PAUSE`) computes them - first what a page asked for, then
+  the next `GROUPS_AHEAD` = 120 entries in list order; the page asks `edit/unassigned-refresh` again. Appearance:
+  `looks.vectors` / `looks.mean_vector` (content-keyed) and the persons' means per epoch (`groups.means`). The
+  suggested person's brief: identity cache `groups.brief` (deps: that person). Crowding: content cache `groups.frames`
+  (who else is in each frame, by det_epoch).
+* *Settled only inside one epoch* (5a's flaw class: a flag read after the computation). A page's suggestions are made
+  of the chains of epoch e, kept 3D results, vectors and briefs read one after another; when the State's epoch is not
+  e any more at the end, EVERY suggestion of the reply says `pending` (and `settled` is false) and the page asks again -
+  never a mix of epochs reported as settled. Enforced: `test_cache_discipline.test_every_incremental_structure_...`
+  reads the Unassigned page and `refresh` (the route `edit/unassigned-refresh`) at every step of the random sequence
+  while the refill and the groups' worker run, and every settled suggestion must equal a blocking computation from
+  chains computed now (it compares 20+ settled suggestions per run); `test_groups` forces a commit inside a page's
+  computation; `test_cache_fuzz_real` (on demand) does the same on a real copy, with the page read from the reader
+  thread.
+* *The worker and the questions' refill* share the proposers' kept results (`propose.attach`): what one measures the
+  other reuses; neither holds the State's lock while measuring (only `attach_cached`'s short reads), the worker pauses
+  while an answer is applied, and both are CPU in one process (the GIL): on a freshly started server they slow each
+  other and the warm-up (measured below).
 * Tested: `cache_world.compare` (the differential test of 5a) compares `groups.chains` and the suggestions with a
   fresh computation from a reload after random edit sequences; a check inside an attempt refuses; undo brings a group
   back with the same key (`tests_de2/test_groups.py`).
@@ -922,8 +954,9 @@ appearance (members' mean vector vs people seen within 10 s and not in the same 
 
 | state | action | next state |
 |---|---|---|
-| nothing chosen | Y / "These are P" on a group | its members chosen (all, or the ticked ones), bar: "→ P", preview; Enter commits ONE answer |
-| nothing chosen | X / "Not P" | members chosen, bar: "≠ P · Records that these N … will not be suggested as P again", preview; Enter: one answer (identity apart per member) |
+| nothing chosen | Y / "These are P" on a group | its members chosen (all, or the ticked ones), bar: "→ P", preview (says so when P's comparison images have not loaded yet); Enter commits ONE answer, ONE statement |
+| any | Q / "Not sure: later" | committed at once (a same.pair row, nothing stated); the entry sinks below the rest for this person and says "You were not sure" |
+| nothing chosen | X / "Not P" | members chosen, bar: "≠ P · Records that these N … will not be suggested as P again", preview; Enter: one answer (ONE identity apart over the members) |
 | some members of the group ticked | Y / X / Another / Not a person | acts on the ticked ones only |
 | boxes chosen elsewhere (no destination yet) | Y on a group | the selection becomes the group's members; the bar says "N boxes chosen elsewhere were let go" |
 | a pending edit with a destination on another selection | Y / X / … on a group | the bar asks: "You have an unsaved answer: … Discarding it starts the new one" - Enter keep / D discard |
@@ -932,7 +965,7 @@ appearance (members' mean vector vs people seen within 10 s and not in the same 
 | pending group edit | "Show every box" | the members' seen images change: preview asked again |
 | group of more than 24 members, collapsed | Y | bar: "4 chosen boxes are not on the screen … Show every box first" (nothing seen is never stated) |
 | preview with a conflict (an earlier human statement, a chain, geometry) | - | the existing preview (12.2, 12.8, 12.9): accept / choose the link / split; the geometry warning (golden cameras 5/6 calibration fault included) unchanged |
-| preview shown | Enter | commit; members leave Unassigned; the list is read again as far as it was loaded, page height kept meanwhile, the boxes looked at (or their nearest surviving neighbours) stay at their pixel (12.7 rule 6): the next entry takes the group's place and becomes current; expanded boxes stay expanded; Recent answers: "N changes were made as one answer (M detections changed person)" with Undo |
+| preview shown | Enter | commit; members leave Unassigned; the list is read again as far as it was loaded, page height kept meanwhile, the boxes looked at (or their nearest surviving neighbours) stay at their pixel (12.7 rule 6): what else was in view stays where it was (with nothing else in view, the next entry takes the group's place) and the next entry becomes current; expanded boxes stay expanded; Recent answers: "N changes were made as one answer (M detections changed person)" with Undo |
 | after commit, members left unticked | - | they stay unassigned; their chain is computed again (alone, or a smaller group; a neighbour now = P) |
 | after commit | Z / Undo | the group comes back as it was (same members, same key: expanded / current state keyed by it survive); the window stays on what was looked at |
 | a suggestion that changed while the page was open (another tab's edit) | refresh / commit | `unassigned-refresh` returns `gone` or other members: "This changed since the list was read. Read the list again"; a commit naming an identity that no longer holds the seen detections is refused `edit.stale` (existing) |
@@ -958,14 +991,14 @@ units, persons' appearance means without any unit's detections (no leakage).
 | chains per epoch / snapshot under the lock | 0.1 s / < 0.05 s | 0.4-0.9 s / ~0.1 s; peak ~140-200 MB while computing |
 | 3D per member tracklet (one thread) | 31 ms | ~75 ms once the people's positions are in memory; up to ~10 s each while they are not (a fresh process before the warm-up has read them: 350 ms average over a 1,488-tracklet sample) |
 | `edit/unassigned` page of 40 entries (warm, in process / on the server) | 0.2 s / 0.2 s | 0.17-0.5 s / 0.8-1.5 s (4.3 s first call) |
-| preview of a group accept (on the server) | 16-23 members 0.17-0.28 s, 37 members 0.59 s | 81 members 6.6 s (server busy with the 3D worker) |
+| preview / commit of a group accept, ONE statement (in process; the State's lock is held for the whole preview and the whole commit) | | 81 members: 0.21 s / 0.21 s (was 6.6-10 s as 81 statements); undo 0.05 s |
 
 Suggestion precision (entries: suggested person = the majority truth of the entry; members: per member with truth):
 
 | band | golden PROD | golden EVAL | felix 12-23 EVAL (human) |
 |---|---|---|---|
-| strong | 3/3 (members 4/4) | 26/26 (34/34; Wilson lower bound 0.87) | 1/1 |
-| medium | 65/69 = 0.94 (131/142 = 0.92) | 94/100 = 0.94 (166/180 = 0.92) | 2/3 |
+| strong | 3/3 (members 4/4) | 24/24 (31/31; Wilson lower bound 0.86) - with the crowding cap | 1/1 |
+| medium | 65/69 = 0.94 (131/142 = 0.92) | 96/102 = 0.94 (169/183 = 0.92) | 2/3 |
 | weak | 1/4 | 12/16 = 0.75 | 1/3 |
 | entries per band, shown | strong 7, medium 212, weak 37, disagree 76, none 102 | | sample of 500: strong 10, medium 210, weak 78, disagree 81, none 121 |
 
@@ -985,6 +1018,52 @@ person's attention without looking around; medium (0.94) is not confident and th
 groups stay in Unassigned only. To revisit when a confident band holds more (more vectors: appearance is the signal
 that makes suggestions strong).
 
+**Crowded scenes** (the cut-rule trial's measure: another kept detection in the same camera and frame with IoU >= 0.3
+or a centre closer than 0.5 box widths, at either side of a junction; a suggestion is crowded when a junction inside its
+chain, or the junction to the tracker neighbour that names the person, is). Golden, this code:
+
+| | crowded | not crowded |
+|---|---|---|
+| entries on the page now (PROD) | 266 of 434 | 168 |
+| PROD medium | 51/55 = 0.93 (members 117/128) | 14/14 |
+| PROD weak / strong | 0/3 / - (capped) | 1/1 / 3/3 |
+| EVAL medium | 64/68 = 0.94 | 32/34 = 0.94 |
+| EVAL weak / strong | 3/6 / - (capped) | 9/10 / 24/24 |
+| all wrong suggestions (PROD + EVAL) | 14 of 132 (10.6 %) | 3 of 86 (3.5 %) |
+| group member purity, groups with a crowded inner junction / without | 1.000 (PROD 151 members, 221 groups; EVAL 169, 227) | 1.000 (13, 49; 37, 53) |
+
+felix 12-23: 1,850 of 2,359 groups have a crowded inner junction (no truth to split precision). The errors gather in
+crowded scenes (3x the rate), but crowding is the ordinary case in a gym (61 % of golden's entries), and a crowded
+junction did not make a group impure (320 members with truth, 0 wrong). So: a crowded suggestion is never called
+strong and says "people overlap here, the camera's tracker may have swapped them: look closely"; chains are NOT broken
+at crowded junctions (`GROUPS_BREAK_CROWDED` False: breaking would split 221 of 270 golden groups for no purity gained).
+The one known wrong suggestion (golden, a 28-member bicycle-row group: neighbours and 3D say Person 1, the reference
+labels 10 of its detections Person 4 and 2 Person 1): contact sheet `scratchpad/grp/contact27.html` - each member beside
+Person 1 and Person 4 at the same moment - for the owner to say which is right.
+
+**Decision support: the comparison images load first.** The suggested person's images (their track just before / after,
+the 3D match) are what the person judges by. They were requested in page order, after the members' strip (crop.js
+`loadNear`: at most 4 at a time, near the window, first come first served), so on a cold crop cache they arrived after
+the members' images (the grey placeholders of the first screenshots). Now they carry `priority` (imageCell -> de-crop
+-> `loadNear({first})`): near the window they go before every other image. Measured on golden, crop cache emptied and
+the server restarted for each run, 1400x900, Playwright: before - the first member image 1.2 s after the list showed,
+the comparison images of the group in view 2.3-2.6 s after it (4 member images were in by then); after - the comparison
+images 1.4-1.8 s after the list showed and before ANY member image. Y may still be pressed before they arrive: the
+preview then says "The images of Person 4 to compare with have not loaded yet: look at them before you say Do it."
+(the line goes when they arrive) and Enter is not blocked - the person may know the person already, and blocking the
+key would make a slow image server stop the work.
+
+**A freshly started server.** The first Unassigned page waited for the warm-up (geometry, the proposers' index, the
+questions' engine), which takes the State's lock in batches: the page took the lock once per read (fragments, strips,
+briefs, appearance - hundreds of times), so it waited behind hundreds of batches - felix 28 s, golden 10-46 s. Now it
+holds the lock once per entry (median 3 ms, at most 11 ms warm; 8 ms / 284 ms on the very first page, the briefs being
+computed) and reads the appearance of every entry it orders through kept values: felix first page 6.6 s, every
+suggestion settled (3D included) after 27 s; golden 1.4 s and 14 s. After a commit the felix page costs 0.98 s (was 4.0
+s: crowding is kept per detection, the appearance per entry). The worker runs ahead in list order (the next 120
+entries) and the questions' refill reuses what it measured (the same `propose.attach` entries) and vice versa; both are
+CPU in one process, so on a fresh server they slow each other and the warm-up - the numbers above are with all of them
+running.
+
 **Against the investigator's numbers.** The chain rule here is stricter than the investigator's (which linked a
 fragment's end to the next fragment start on the id whatever lay between): a person's run between two unassigned
 people breaks the chain (they are then that person's tracker neighbours, i.e. a suggestion, not a group). EVAL: 785
@@ -992,12 +1071,9 @@ shown units -> 413 entries (223 groups, 190 alone) at member purity 1.000, again
 0.975 (bicycle row 0.96).
 
 **Not done / open.**
-* No "not sure" for a group: leaving it alone is the non-answer, so an unsure group stays where the order puts it. If
-  that turns out to clutter the top, the existing `asked` "not sure" (identity `not_sure` with `other`, per user) is the
-  model's place for it.
 * felix 12-23 has almost no truth for small people (19 units): its precision row is anecdotal; golden is the evidence.
-* The order does not use strength (see above); strong entries are not pulled to the top.
-* The 3D of a whole recording is not computed ahead: only what a page shows is asked of the worker.
+* Strong suggestions that need 3D are not pulled to the top (the order must not wait for 3D).
+* The 3D of a whole recording is not computed ahead: what a page shows, then the next 120 entries.
 
 ## 13. Suggested selections: neighbours, look-alikes, purity hints (built 2026-11-29)
 

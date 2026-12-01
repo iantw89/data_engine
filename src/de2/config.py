@@ -665,6 +665,14 @@ GROUPS_CHAIN_GAP_S = 2.0
 # ratio|, de2.grouping.partition.jump).
 GROUPS_NEIGHBOUR_GAP_S = 0.3
 GROUPS_NEIGHBOUR_JUMP = 0.5
+# Crowding at a junction (the cut-rule trial's measure): another kept detection in the same camera and frame with IoU
+# >= GROUPS_CROWD_IOU or a centre closer than GROUPS_CROWD_DIST box widths. GROUPS_BREAK_CROWDED: no chain link across a
+# crowded junction (decided by measurement, spec 12.11).
+GROUPS_CROWD_IOU = 0.3
+GROUPS_CROWD_DIST = 0.5
+GROUPS_BREAK_CROWDED = False
+# The background 3D work runs ahead of the page in list order by this many entries.
+GROUPS_AHEAD = 120
 # The 3D check measures at most this many of the members' tracklets (the largest).
 GROUPS_ATTACH_TRACKLETS = 8
 # 3D names a person only when its share of matching moments leads the runner-up's matches (over its comparisons) by

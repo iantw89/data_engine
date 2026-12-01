@@ -42,7 +42,7 @@ CODES = (
     "edit.unknown_action", "edit.no_targets", "edit.one_target", "edit.needs_other", "edit.needs_identity",
     "edit.nothing_left", "edit.nothing_to_do", "edit.same_person", "edit.needs_at", "edit.use_tracklet_tool",
     "edit.not_yours", "edit.unknown_answer", "edit.bad_detections", "edit.nothing_seen", "edit.unknown_detection",
-    "edit.bad_tracklet", "edit.unseen_tracklet", "edit.bad_side", "edit.same_tracklet", "edit.bad_label",
+    "edit.bad_tracklet", "edit.unseen_tracklet", "edit.unseen_person", "edit.bad_side", "edit.same_tracklet", "edit.bad_label",
     "edit.no_tracklet", "edit.cut_at_start", "edit.bad_verdict", "edit.empty", "edit.self_contradictory",
     "edit.use_undo", "edit.undo_blocked", "edit.already_undone", "edit.already_redone", "edit.split_track_sides",
     # the pipeline of a new recording (api_admin.py; de2.pipeline)
