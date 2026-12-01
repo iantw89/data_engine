@@ -285,7 +285,7 @@ export function createEditBar(V, o = {}) {
       const rest = V.restDets(targets);
       const c = p.choice;
       if (!c) return null;
-      const side = { ...base, identity: identity().id, rest };
+      const side = { ...base, identity: identity().id, rest, others: p.memo.others || {} };
       if (c.kind === 'unknown') return { ...side, action: 'not_this' };
       if (c.kind === 'new') return { ...side, action: 'belongs', other: { identity: null, tracklets: null, seen: [], new: true } };
       return { ...side, action: 'belongs', other: { identity: c.identity, tracklets: null, seen: (c.thumbs || []).slice(0, 3) } };
@@ -324,8 +324,10 @@ export function createEditBar(V, o = {}) {
     }
     const pv = got.preview;
     const v = againstView(pv, p.memo, {
-      onChange: () => { p.server = undefined; refresh(p, rows, slot); },
+      onChange: (how) => { if (how && how.local) { fillPreview(slot, p, rows); return; } p.server = undefined; refresh(p, rows, slot); },
       onNode: (tl) => tl && bar.openSession(tl.tracklet, {}),
+      // a row ticked inside a group of the others: that tracklet joins the selection (the edit follows it)
+      onTick: (tl) => { if (!V.byId(tl)) return; V.selectMany([tl], true); V.reveal(tl, false); },
     });
     const scale = rows.length > 12 ? h('p', { class: 'muted small-text' }, t('tools.pv.scale', { tracks: count('tracks', new Set(rows.map((r) => r.track)).size), cameras: count('cameras', new Set(rows.map((r) => r.camera)).size) })) : null;
     p.commitNow = v.ready ? () => doCommit(p, body, pv, v) : null;
@@ -346,7 +348,8 @@ export function createEditBar(V, o = {}) {
   async function doCommit(p, body, pv, v) {
     if (p.busy) return;
     p.busy = true;
-    const reply = await commit({ ...body, accept: pv.accept.length ? pv.accept : false, give_way: v.giveWay });
+    const reply = await commit({ ...body, accept: pv.accept.length ? pv.accept : false, give_way: v.giveWay,
+      ...(v.others ? { others: v.others, others_exact: true } : {}) });
     p.busy = false;
     if (reply.refused) { p.server = { preview: reply.refused }; render(); return; }
     if (reply.error) { p.server = { error: reply.error }; render(); return; }

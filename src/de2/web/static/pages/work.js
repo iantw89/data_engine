@@ -609,12 +609,13 @@ export async function render(main, context) {
       const memo = {}; // the chain view's picks (which earlier answer is wrong) survive each new preview
       const show = async () => {
         const give = [...(memo.picks || [])];
-        const got = await preview({ ...req, accept: false, give_way: give });
+        const got = await preview({ ...req, accept: false, give_way: give, others: memo.others || {} });
         if (got.error) { fill(pv, h('p', { class: 'error' }, t(got.error.code, got.error.values))); return; }
         const v = againstView(got.preview, memo, { onChange: () => show() });
         fill(pv, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el,
-          previewButtons({ ready: v.ready, pickText: v.pickText, onCommit: async () => {
-            const reply = await commit({ ...req, accept: got.preview.accept.length ? got.preview.accept : true, give_way: v.giveWay });
+          previewButtons({ ready: v.ready, pickText: v.pickText, commitText: v.commitText, onCommit: async () => {
+            const reply = await commit({ ...req, accept: got.preview.accept.length ? got.preview.accept : true, give_way: v.giveWay,
+              ...(v.others ? { others: v.others, others_exact: true } : {}) });
             if (reply.error) fill(pv, h('p', { class: 'error' }, t(reply.error.code, reply.error.values)));
             else fill(pv);
           }, onCancel: () => fill(pv) })));

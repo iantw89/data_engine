@@ -244,6 +244,7 @@ Notes on interpretation
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -2089,35 +2090,281 @@ class State:
         path). odd: 'a' detach the S side, 'b' the T side when tied; default the cut moving fewer detections."""
         return min_separation(nodes, edges, S, T, weights or (lambda x: self._tracklets[x].n_ok), odd)
 
-    @staticmethod
-    def _carried_along(edges, cut, side) -> list:
-        """After the minimum cut that takes `side` out: the machine edges that would carry along tracklets the
-        statement did not name (on side's part of the cut, joined to it only by machine links). Cutting them too
-        leaves those tracklets where their other links hold them, or on their own. `side` is first closed over human
-        `same` edges (a human statement keeps its tracklets together)."""
-        gone = {e.id for e in cut}
-        side = set(side)
-        grow = True
-        while grow:
-            grow = False
-            for u, v, e in edges:
-                if e.source == "human" and (u in side) != (v in side):
-                    side |= {u, v}
-                    grow = True
+    # What happens to the others (docs/REDESIGN.md 15). A person moved side a (S) out of identity i, apart from the rest
+    # they saw (T). The answer decides ONE partition of i: what moved with its followers (A), what stays (S-class),
+    # what becomes unassigned (U); it is realised by withdrawing exactly the machine links that cross it (links inside
+    # U are kept: the pieces stay together as the machine had them). Nothing is ever linked: a direction only withdraws,
+    # so a follower without a link to what moved ends on its own, and the preview says so. The defaults are the
+    # released rules - measured sides follow (14.4), what the minimum cut would carry along becomes unassigned
+    # (2026-11-29) - so an answer without choices is exactly the released one. Groups are formed by evidence, are unions
+    # of human-link components (a choice never splits what a person's answer joins), and are disjoint by construction.
+    OTHERS_REASONS = ("measured", "only_through", "mostly_through", "held", "linked")
+
+    def _others(self, ctx, eid, e0, i, nodes, edges, S, T, odd, isolate) -> dict:
+        co = ctx.get("cur_others") or {}
+        hadj, mach = defaultdict(set), []
+        for u, v, e in edges:
+            if e.source == "human":
+                hadj[u].add(v)
+                hadj[v].add(u)
+            else:
+                mach.append((u, v, e))
+
+        def closure(seed):
+            out, todo = set(seed), list(seed)
+            while todo:
+                for v in hadj[todo.pop()]:
+                    if v not in out:
+                        out.add(v)
+                        todo.append(v)
+            return out
+
+        fixed = ctx.setdefault("others_fixed", {}).get((eid, i)) if e0.evidence == eid else None
+        if fixed is None:
+            fixed = self._others_fix(ctx, eid, e0, i, nodes, edges, mach, closure, S, T, odd, isolate, co)
+            if fixed["kind"] == "held":
+                return fixed
+            if e0.evidence == eid:  # decided ONCE per statement, on the state it met: earlier answers that give way
+                ctx["others_fixed"][(eid, i)] = fixed  # later in its settle only remove human links, never re-form groups
+        for key, tls in list(fixed["pending"]):
+            path = self._statement_path(edges, tls, sorted(fixed["rest_all"]))
+            if path is not None:  # the earlier answers holding a group the person sent away are asked first
+                return {"kind": "group_held", "path": path, "group": key}
+            fixed["pending"].remove((key, tls))
+        a0, dest = fixed["a0"], fixed["dest"]
+        # classes: A (what moved and what follows), U (unassigned, its pieces keep their links), each part of the rest
+        # that falls apart its own (apart:k), S (the person)
+        cls = lambda t: "A" if t in a0 or dest.get(t) == "follow" else dest.get(t, "S")  # noqa: E731
+        withdraw = [e for u, v, e in mach if cls(u) != cls(v)]
+        rec = {"statement": eid, "identity": i, "kind": fixed["kind"], "shown": fixed["show"], "moved": sorted(a0),
+               "groups": fixed["groups"], "rest": sorted(set(T) & nodes), "label": fixed["label"],
+               "follow": sorted(t for t, d in dest.items() if d == "follow"),
+               "unassoc": sorted(t for t, d in dest.items() if d == "unassoc"),
+               "withdrawn": sorted(e.id for e in withdraw)}
+        ctx["others"] = [o for o in ctx.get("others") or [] if (o["statement"], o["identity"]) != (eid, i)] + [rec]
+        return {"kind": fixed["kind"], "withdraw": withdraw}
+
+    def _others_fix(self, ctx, eid, e0, i, nodes, edges, mach, closure, S, T, odd, isolate, co) -> dict:
+        """The partition a moving statement decides (see _others): defaults by the released rules, the groups by
+        evidence with their options, the person's choices applied; held groups sent away are returned as `pending`
+        (their earlier answers are resolved by the settle loop)."""
+        own_cut = bool(isolate) and e0.evidence == eid and set(S) <= isolate
+        a0 = closure(set(S) | ((isolate & nodes) if own_cut else set()))
+        sep = None
+        if self.separations:
+            sep = next((x for x in (fn(self, ctx, i, S, T) for fn in list(self.separations)) if x), None)
+        if sep is not None and sep["kind"] == "held" and sep.get("path"):
+            return {"kind": "held", "path": sep["path"]}
         adj = defaultdict(list)
+        if sep is not None and sep["kind"] == "cut":
+            kind, gone = "measured", set(sep["edges"])
+            mine = next((set(x) for x in sep["sides"] if set(x) & set(S)), set(sep["sides"][0]))
+        else:
+            kind, mine = "ordinary", set(a0)
+            gone = {e.id for e in self._min_separation(nodes, edges, S, T, odd)}
         for u, v, e in edges:
             if e.id not in gone:
                 adj[u].append(v)
                 adj[v].append(u)
-        part, todo = set(side), list(side)
+        region, todo = set(mine | a0), list(mine | a0)  # the side of the cut that holds what moved
         while todo:
             for v in adj[todo.pop()]:
-                if v not in part:
-                    part.add(v)
+                if v not in region:
+                    region.add(v)
                     todo.append(v)
-        extra = [e for u, v, e in edges if e.id not in gone and (u in side) != (v in side) and u in part and v in part]
-        assert all(e.source != "human" for e in extra)
-        return extra
+        dest = {t: ("follow" if kind == "measured" or not own_cut else "unassoc") for t in region - a0}
+        z = co.get("z")
+        if z:  # a redo / replay: the sets the answer decided, whatever the groups would be now
+            fz = unpack_dets(z["follow"]) if z.get("follow") else np.zeros(0, np.int64)
+            uz = unpack_dets(z["unassoc"]) if z.get("unassoc") else np.zeros(0, np.int64)
+            dest = {}
+            for t in nodes - a0:
+                d = self._dets_of(t)
+                if len(fz) and np.isin(d, fz).any():
+                    dest[t] = "follow"
+                elif len(uz) and np.isin(d, uz).any():
+                    dest[t] = "unassoc"
+        show = e0.evidence == eid and not z
+        tset = set(T)
+        tc = closure(tset)
+        groups, pending = [], []
+        if show:
+            # the rest may fall apart without what moved: the parts of the staying side that keep none of the person's
+            # rest (the part holding most of what the person saw as the person stays the person). Each such part ends on
+            # its own as the released rule leaves it (its own class: its links to the moved side are withdrawn)
+            stay_nodes = nodes - a0 - set(dest)
+            sadj = defaultdict(list)
+            for u, v, e in edges:
+                if u in stay_nodes and v in stay_nodes:
+                    sadj[u].append(v)
+                    sadj[v].append(u)
+            parts, seen_p = [], set()
+            for t in sorted(stay_nodes):
+                if t in seen_p:
+                    continue
+                part, todo = {t}, [t]
+                while todo:
+                    for v in sadj[todo.pop()]:
+                        if v not in part:
+                            part.add(v)
+                            todo.append(v)
+                seen_p |= part
+                parts.append(part)
+            if len(parts) > 1:
+                tw = lambda p: sum(self._tracklets[t].n for t in p if t in tset)  # noqa: E731
+                main = max(parts, key=lambda p: (tw(p), sum(self._tracklets[t].n for t in p), -min(p)))
+                for k, part in enumerate(x for x in parts if x is not main):
+                    for t in part:
+                        dest[t] = f"apart:{k}"
+            moved_side = a0 | {t for t, d in dest.items() if not d.startswith("apart")}
+            nbr = set()
+            for u, v, e in mach:
+                if (u in moved_side) != (v in moved_side):
+                    nbr.add(v if u in moved_side else u)
+            comp = {}
+            for t in sorted(nodes - a0):
+                if t not in comp:
+                    for x in closure({t}):
+                        comp[x] = t
+            touching = {comp[t] for t in nbr if t in comp}
+            byc = defaultdict(set)
+            for t, c in comp.items():
+                byc[c].add(t)
+            held, linked = set(), set()
+            for c in touching:
+                mem = byc[c]
+                if mem & set(dest):
+                    continue
+                (held if mem & tc else linked).update(mem - tset)
+            fol = {t for t, d in dest.items() if d == "follow"}
+            una = {t for t, d in dest.items() if d == "unassoc"}
+            # what the minimum cut would carry along: hung on what moved alone, or linked to the rest too but more
+            # weakly than to what moved (the cut took those links) - both unassigned by default (2026-11-29)
+            stay_cls = nodes - a0 - set(dest)
+            weak = set()
+            for u, v, e in mach:
+                for x, y in ((u, v), (v, u)):
+                    if x in una and y in stay_cls:
+                        weak |= {t for t in una if comp.get(t) == comp.get(x)}
+            for reason, mem, dflt in (("measured", fol, "follow"), ("only_through", una - weak, "unassoc"),
+                                      ("mostly_through", weak, "unassoc"),
+                                      ("held", held, "stay"), ("linked", linked, "stay")):
+                if mem:
+                    groups.append({"key": self._others_key(mem), "reason": reason, "default": dflt,
+                                   "tracklets": sorted(mem)})
+            apart = defaultdict(set)
+            for t, d in dest.items():
+                if d.startswith("apart"):
+                    apart[d].add(t)
+            for d, mem in sorted(apart.items()):
+                groups.append({"key": self._others_key(mem), "reason": "rest_split", "default": "unassoc",
+                               "apart": d, "tracklets": sorted(mem), "seen_rest": len(mem & tset)})
+            for g in groups:  # what the page shows of a group: counts, time, a few images, the rows to look inside
+                rs = sorted((self._tracklets[t] for t in g["tracklets"]), key=lambda r: (-r.n, r.id))
+                g["dets"] = int(sum(r.n for r in rs))
+                g["cameras"] = len({r.camera for r in rs})
+                ts = [x for r in rs for x in (r.t0, r.t1) if x is not None]
+                g["t0"], g["t1"] = (min(ts), max(ts)) if ts else (None, None)
+                g["rows"] = [{"tracklet": r.id, "camera": r.camera, "t0": r.t0, "t1": r.t1, "n": r.n,
+                              "det": self._middle_det(r.id)} for r in rs[:config.OTHERS_ROWS]]
+                g["samples"] = [x["det"] for x in g["rows"][:config.OTHERS_SAMPLES] if x["det"] is not None]
+                if g["reason"] == "held":
+                    p = self._statement_path(edges, g["tracklets"], sorted(tset))
+                    g["held_by"] = [s for s in (p or {}).get("links", []) if s not in ctx["own"]]
+                if g["reason"] == "measured" and sep is not None:
+                    on = {t for x in sep["sides"] for t in x}
+                    g["measured_n"] = len(set(g["tracklets"]) & on)
+                mem = set(g["tracklets"])
+                cls_rest = nodes - a0 - fol - una - mem
+                can_follow = any((u in mem and (v in a0 or v in fol - mem)) or (v in mem and (u in a0 or u in fol - mem))
+                                 for u, v, _e in mach)
+                if g["reason"] == "rest_split":  # it holds what the person saw as the person: it never follows
+                    g["options"] = (["follow"] if can_follow and not mem & tset else []) + ["unassoc"]
+                    continue
+                g["options"] = [o for o, ok in (
+                    ("follow", can_follow),
+                    ("stay", any((u in mem and v in cls_rest) or (v in mem and u in cls_rest) for u, v, _e in mach)),
+                    ("unassoc", True)) if ok or o == g["default"]]
+            choices = co.get("choices") or {}
+            if co.get("exact") and not {g["key"] for g in groups} <= set(choices):  # a group the page never showed
+                raise Stale(others=sorted({g["key"] for g in groups} - set(choices)))
+            for g in groups:
+                c = choices.get(g["key"], g["default"])
+                if c not in g["options"]:
+                    raise EditError("edit.others_choice", choice=c, reason=g["reason"])
+                g["choice"] = c
+                if g["reason"] == "held" and c != "stay":
+                    pending.append((g["key"], list(g["tracklets"])))
+                for t in g["tracklets"]:
+                    if c == "stay":
+                        dest.pop(t, None)
+                    elif c == "unassoc" and g.get("apart"):
+                        dest[t] = g["apart"]
+                    else:
+                        dest[t] = c
+        return {"kind": kind, "a0": a0, "dest": dest, "groups": groups, "show": show, "pending": pending,
+                "rest_all": sorted(tset), "label": self._identities[i].label}
+    def _middle_det(self, t: int) -> int | None:
+        """A clear usable view near the middle of a tracklet (the cards' rule, looks._det_middle), as it is now."""
+        d = np.asarray(self._dets_of(int(t)), np.int64)
+        if not len(d):
+            return None
+        ok = (self._flags[d] & OUT) == 0
+        good = ok & self._clear[d]
+        pool = d[good] if good.any() else d[ok] if ok.any() else d
+        return int(pool[len(pool) // 2])
+
+    def _others_key(self, tracklets) -> str:
+        """A group named by what it holds (the first detection of each tracklet): the same between a preview and its
+        commit while nothing changed, never an id that an attempt makes again."""
+        first = sorted(int(self._dets_of(t)[0]) for t in tracklets if len(self._dets_of(t)))
+        return hashlib.sha1(",".join(map(str, first)).encode()).hexdigest()[:12]
+
+    def _others_record(self, entries) -> dict:
+        """After the statement settled: what its partition did (one entry per identity it cut inside), for the page
+        (where each group really ended: with what moved, with the person, or on its own - a follower without a link to
+        what moved is on its own) and for the row (durable: the decided sets as detections, packed, so a redo or
+        replay withdraws the same links whatever the grouping rule says then; counts and reasons for the log).
+        Mutates the entries with the outcome."""
+        for o in entries:
+            self._others_outcome(o)
+        live = lambda t: t in self._tracklets  # noqa: E731
+        fol = [t for o in entries for t in o["follow"]]
+        una = [t for o in entries for t in o["unassoc"]]
+
+        def z(ts):
+            ds = [self._dets_of(t) for t in ts if live(t)]
+            return pack_dets(np.concatenate(ds)) if ds else None
+        return {"identities": [o["identity"] for o in entries], "kind": entries[0]["kind"],
+                "withdrawn": sum(len(o["withdrawn"]) for o in entries),
+                "follow_z": z(fol), "unassoc_z": z(una), "follow_n": len(fol), "unassoc_n": len(una),
+                "groups": [{k: g[k] for k in ("key", "reason", "default", "choice", "dets")}
+                           | {"tracklets": len(g["tracklets"])} for o in entries for g in o["groups"]]}
+
+    def _others_outcome(self, o) -> None:
+        live = lambda t: t in self._tracklets  # noqa: E731
+        at = lambda ts: next((self._ident.get(t) for t in ts if live(t)), None)  # noqa: E731
+        n = lambda ts: int(sum(self._tracklets[t].n for t in ts if live(t)))  # noqa: E731
+        moved_id = at(o["moved"])
+        w = defaultdict(int)  # the person = where most of the rest the person saw is now (the rest may fall apart)
+        for t in o["rest"]:
+            if live(t) and self._ident.get(t) is not None:
+                w[self._ident[t]] += self._tracklets[t].n
+        person_id = max(w, key=lambda x: (w[x], -x)) if w else None
+        for g in o["groups"]:
+            w = defaultdict(list)
+            for t in g["tracklets"]:
+                x = self._ident.get(t) if live(t) else None
+                w["moved" if x is not None and x == moved_id else "person" if x is not None and x == person_id
+                  else "alone"].append(t)
+            g["outcome"] = {k: {"tracklets": len(v), "dets": n(v)} for k, v in w.items()}
+            g["went"] = sorted(w["moved"])
+            g["dets"] = n(g["tracklets"])
+        o["withdrawn_n"] = len(o["withdrawn"])
+        o["moved_dets"] = n(o["moved"])
+        mem = self._members.get(person_id, ()) if person_id is not None else ()
+        o["keep"] = {"identity": person_id, "tracklets": len(mem), "dets": n(mem),
+                     "moved_keeps_id": moved_id is not None and moved_id == o["identity"]}
 
     def _plan_separation(self, ident, S, T, odd=None, split=None, weights=None):
         """Minimum cut of an identity's `same` edges separating tracklets S from T. Returns (conflict, edges to cut).
@@ -3322,7 +3569,16 @@ class State:
             both = sorted(set(sa["tracklets"]) & set(sb["tracklets"]))
             if kind == "not_belong" and both:
                 raise EditError("edit.same_tracklet", tracklet=both[0])
-            return {"action": kind, "a": sa, "b": sb}
+            out = {"action": kind, "a": sa, "b": sb}
+            if kind == "not_belong":  # what happens to the others (docs/REDESIGN.md 15): the person's choices per
+                # group (shown: the page drew the section), or on a redo the sets the answer decided
+                if isinstance(a.get("others"), dict):
+                    out["others"] = {str(k): str(v) for k, v in a["others"].items()}
+                if a.get("others_exact"):  # checked only for a fresh request (a redo replays the decided sets)
+                    out["others_exact"] = True
+                if not stale and isinstance(a.get("_others_z"), dict):
+                    out["_others_z"] = dict(a["_others_z"])
+            return out
         if kind == "rename":
             identity = a.get("identity")
             anchor = None if stale else a.get("anchor")
@@ -3786,14 +4042,20 @@ class State:
             S, T = sorted({e.ta for e in grp}), sorted({e.tb for e in grp})
             nodes, edges = self._identity_graph(i)
             path = self._statement_path(edges, S, T)
-            if path is None and e0.source == "human" and e0.evidence in ctx["own"] and self.separations \
-                    and ctx.get("cur_action") == "not_belong" and ctx["mode"] != "undo":
-                # across a standing measurement (14.4): not a per-pair cut and nothing carried along - the separation
-                # is the standing rule's ONE cut between the measured sides; an answer that still holds a measured
-                # pair is asked first (nothing is cut while a human path joins the sides)
-                sep = next((x for x in (fn(self, ctx, i, S, T) for fn in list(self.separations)) if x), None)
-                if sep is not None and sep["kind"] == "held" and sep.get("path"):
-                    item, others = self._obstacle(ctx, sep["path"], e0)
+            moving = path is None and e0.source == "human" and e0.evidence in ctx["own"] \
+                and ctx.get("cur_action") == "not_belong" and ctx["mode"] != "undo"
+            if moving:
+                # a person moved something out of the identity (docs/REDESIGN.md 15): ONE partition of the identity -
+                # what moved (+ what follows it), what stays, what becomes unassigned - realised by withdrawing
+                # exactly the machine links that cross it. The defaults are the rules of 14.4 (measured sides) and
+                # of 2026-11-29 (nothing carried along); the person's choices per group change them
+                plan = self._others(ctx, eid, e0, i, nodes, edges, S, T, odd, isolate)
+                if plan["kind"] in ("held", "group_held"):
+                    # an answer holds a measured pair (14.4), or a group the person sent away is held to the staying
+                    # side by earlier answers: they are asked first; nothing is cut while a human path joins them
+                    item, others = self._obstacle(ctx, plan["path"], e0)
+                    if plan["kind"] == "group_held":
+                        item["group"] = plan["group"]
                     give = self._resolve(ctx, item, others)
                     if give is None:
                         ctx["blocked"] = True
@@ -3805,20 +4067,18 @@ class State:
                         raise RuntimeError(f"nothing gave way to statement {eid}")
                     recompute(sd)
                     continue
-                if sep is not None and sep["kind"] == "cut":
-                    ids = set(sep["edges"])
-                    cut = [e for _u, _v, e in edges if e.id in ids and e.source != "human"]
+                cut = plan["withdraw"]
+                if plan["kind"] == "measured":
                     if not cut:
                         raise RuntimeError(f"no link to cut inside identity {i}")
-                    ctx["measured_cut"] = sorted(ids)
+                    ctx["measured_cut"] = sorted(e.id for e in cut)
                     for e in cut:
                         self._set_active(e, False, eid)
                     recompute({x for e in cut for x in (e.ta, e.tb)})
                     continue
             if path is None:
-                cut = self._min_separation(nodes, edges, S, T, odd if e0.evidence in ctx["own"] else None)
-                if isolate and e0.evidence == eid and set(S) <= isolate:
-                    cut += self._carried_along(edges, cut, set(S) | (isolate & nodes))
+                if not moving:
+                    cut = self._min_separation(nodes, edges, S, T, odd if e0.evidence in ctx["own"] else None)
                 if not cut:
                     raise RuntimeError(f"no link to cut inside identity {i}")
                 if e0.source == "human" and ctx.get("cur_action") in ("belong", "not_belong") \
@@ -3989,6 +4249,8 @@ class State:
 
     def _do_member(self, ctx, act):
         rel = "same" if act["action"] == "belong" else "different"
+        act = dict(act)
+        oz = act.pop("_others_z", None)  # a redo's decided sets: used, not stored again in the action
         sa, sb = act["a"], act["b"]
         ctx["cur_seen"] = sa["seen"] + sb["seen"]
         eid = self._new_row(ctx, "member", {"relation": rel, "a": sa, "b": sb, "action": act,
@@ -4032,7 +4294,14 @@ class State:
                     self._add_edge("different", dx, dy, ctx["source"], None, eid)
             self._jk(self._member_st, eid)
             self._member_st[eid] = (rel, np.asarray(sa["seen"], np.int64), np.asarray(sb["seen"], np.int64))
-            self._settle(ctx, eid, set(fa) | set(fb), odd="a", group_own=True, isolate=set(fa))
+            ctx["cur_others"] = {"choices": act.get("others") or {},
+                                 "exact": bool(act.get("others_exact")) and ctx.get("stale", True), "z": oz}
+            try:
+                self._settle(ctx, eid, set(fa) | set(fb), odd="a", group_own=True, isolate=set(fa))
+            finally:
+                ctx["cur_others"] = None
+            got = [o for o in ctx.get("others") or [] if o["statement"] == eid]
+            extra = {"others": self._others_record(got)} if got and not ctx["blocked"] else {}
             if not ctx["blocked"]:  # which side keeps the identity id (and label): the larger overlap, as always
                 for x in sorted({i for i in before.values() if i is not None}):
                     if x in self._identities:
@@ -4040,6 +4309,7 @@ class State:
                             "b" if any(self._ident.get(t) == x for t in fb) else None
                         ctx["keeps"].append({"evidence": None if ctx["mode"] == "preview" else eid,
                                              "identity": x, "label": self._identities[x].label, "side": side})
+            return eid, None, extra
         return eid, None, {}
 
     def _do_rename(self, ctx, act):
@@ -4079,6 +4349,12 @@ class State:
                     or any(e.cut_by == eid for e in (self._edges[i] for i in self._trk["active"])) else "noop"
             ctx["actions"].append({"action": act["action"], "evidence": eid, "status": status})
             ctx["rows"].append((eid, status, extra))
+        exact = next((a.get("others") for a in acts if isinstance(a, dict) and a.get("others_exact")), None) \
+            if ctx.get("stale", True) else None
+        if exact is not None:  # every group the page showed is still a group of this answer (else: stale)
+            shown = {g["key"] for o in ctx.get("others") or [] for g in o["groups"]}
+            if set(exact) - shown:
+                raise Stale(others=sorted(set(exact) - shown))
         self._standing_check(ctx)
 
     def _standing_check(self, ctx) -> None:
@@ -4331,11 +4607,18 @@ class State:
         gave_way = grouped + [[s] for s in sup if s not in inside]
         needs_choice = any(i["kind"] == "chain" and not i.get("gives_way") for i in against)
         preview = ctx["mode"] == "preview"
+        last = {}
+        for o in ctx.get("others") or []:  # the plan each moving statement applied (the last one it computed)
+            last[(o["statement"], o["identity"])] = o
+        others = [{k: v for k, v in o.items() if k not in ("statement", "follow", "unassoc", "withdrawn")}
+                  | {"statement": None if preview else o["statement"]}
+                  for o in last.values() if o.get("shown") and o.get("groups")]
         return {"version": ctx["version"], "answer": None if preview else ctx["answer"],
                 "actions": [dict(a, evidence=None if preview else a["evidence"]) for a in ctx["actions"]],
                 "effect": eff, "machine": {"cut": cut, "reactivated": back}, "against": against,
                 "superseded": sup, "gave_way": gave_way, "keeps": ctx["keeps"], "flipped": ctx["flipped"],
-                "needs_accept": needs_accept, "needs_choice": needs_choice, "blocked": bool(ctx["blocked"])}
+                "needs_accept": needs_accept, "needs_choice": needs_choice, "blocked": bool(ctx["blocked"]),
+                "others": others}
 
     def _chain_node(self, ctx, t: int) -> dict:
         """A chain's tracklet as it is INSIDE the answer (a preview is rolled back before a page reads it, and a part
@@ -4734,6 +5017,9 @@ class State:
             if a is not None:
                 if a.get("action") == "verdict_range" and r["payload"].get("dets_z"):
                     a = dict(a, _dets_z=r["payload"]["dets_z"])  # what it covered, not what the range spans now
+                oth = (r["result"] or {}).get("others")
+                if a.get("action") == "not_belong" and oth:  # what followed / became unassigned, as decided then
+                    a = dict(a, _others_z={"follow": oth.get("follow_z"), "unassoc": oth.get("unassoc_z")})
                 acts.append(a)
         sup = [int(s) for r in orig for s, _ in (r["result"] or {}).get("superseded", [])]
         # the same choices as the answer made: the chain links it named, accept for what it accepted

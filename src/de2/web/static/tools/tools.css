@@ -551,3 +551,17 @@ body.has-recent.recent-folded { padding-right: 2.6rem; }
 .chain-differs { font-size: .7rem; padding: 0 .35rem; border-radius: 999px; border: 1px solid var(--warn); color: var(--warn); background: var(--warn-bg); width: max-content; }
 .chain-node.differs { border-color: var(--warn); }
 .chain-li.differs { border-left: 4px solid var(--warn); }
+
+/* What happens to the others (docs/REDESIGN.md 15) */
+.others { margin-top: .6rem; border-top: 1px solid var(--line); padding-top: .4rem; }
+.others > h4 { margin: .2rem 0; }
+.oth-group { border-left: 3px solid var(--line); padding: .3rem .6rem; margin: .4rem 0; background: var(--panel); border-radius: 0 var(--radius) var(--radius) 0; }
+.oth-group.large { border-left-color: var(--warn); }
+.oth-group.changed { border-left-style: dashed; }
+.oth-why { margin: .1rem 0; font-weight: 600; }
+.oth-samples { margin: .3rem 0; }
+.oth-choice { display: flex; flex-wrap: wrap; gap: .3rem; margin: .3rem 0; }
+.oth-rows { list-style: none; padding: 0; margin: .3rem 0; max-height: 22rem; overflow-y: auto; }
+.oth-rows li { display: flex; align-items: center; gap: .4rem; padding: .1rem 0; }
+.oth-summary { font-weight: 600; margin: .4rem 0 .2rem; }
+.oth-choice .primary .muted { color: inherit; opacity: .85; }

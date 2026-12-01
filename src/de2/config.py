@@ -314,6 +314,12 @@ EDIT_FOLLOWUP_KEPT = 500
 # a part of at least EDIT_FALLOFF_LARGE_DETS detections as "the person is now two people", smaller ones together
 # (felix natively regrouped 2026-11-29: large fall-off parts have a median of 75 tracklets on 6 cameras).
 EDIT_FALLOFF_LARGE_DETS = 1000
+# What happens to the others (docs/REDESIGN.md 15): per group a few images (the largest tracklets' middle views) and at
+# most OTHERS_ROWS rows to look inside (each with its image; ticking one makes it the person's own statement, capped
+# like the look-alike pre-ticks); a group whose default moves more detections than what the person selected, or at
+# least EDIT_FALLOFF_LARGE_DETS, is LARGE: drawn first and said in the summary and on the "Do it" button.
+OTHERS_SAMPLES = 4
+OTHERS_ROWS = 30
 # The most targets / detections one request may name.
 EDIT_MAX_TARGETS = 500
 EDIT_MAX_DETS = 5000

@@ -352,9 +352,14 @@ def parse(body) -> tuple[list[dict], dict]:
     prompt = body.get("prompt")
     if prompt is not None and (not isinstance(prompt, str) or len(prompt) > 4000):
         raise EditError("edit.bad_request", field="prompt")
+    others = body.get("others")  # what happens to the others (docs/REDESIGN.md 15): {group key: choice}
+    if others is not None and (not isinstance(others, dict) or len(others) > 64 or any(
+            not isinstance(k, str) or len(k) > 40 or v not in OTHERS_CHOICES for k, v in others.items())):
+        raise EditError("edit.bad_request", field="others")
     top = {"accept": accept or False, "give_way": _ints(body.get("give_way"), "give_way", 100),
            "cause": _opt_int(body.get("cause"), "cause"), "prompt": prompt,
-           "version": _opt_int(body.get("version"), "version")}
+           "version": _opt_int(body.get("version"), "version"),
+           "others": others, "others_exact": bool(body.get("others_exact")) and others is not None}
     for r in reqs:
         r["prompt"] = prompt  # the rest filter needs what the prompt itself measured (_rest_apart)
     return reqs, top
@@ -1334,6 +1339,91 @@ def _labels(st, reqs) -> dict:
     return labels
 
 
+OTHERS_CHOICES = ("follow", "stay", "unassoc")
+
+
+def _with_others(acts, top) -> list:
+    """The person's choices for the others (docs/REDESIGN.md 15) go with every not_belong of the answer: each takes
+    the keys of its own groups. ``others`` present (even empty) = the page shows the section."""
+    if top.get("others") is None:
+        return acts
+    return [dict(a, others=top["others"], others_exact=top["others_exact"]) if a.get("action") == "not_belong" else a
+            for a in acts]
+
+
+def _went(plan) -> set:
+    """Tracklets that went with what the person moved by the answer's direction (followers): not "fallen off"."""
+    return {int(t) for o in (plan or {}).get("others") or [] for g in o["groups"] for t in g.get("went") or []}
+
+
+def _others_view(st, plan, fell, before, out, lang, done: bool = False) -> dict | None:
+    """"What happens to the others" (docs/REDESIGN.md 15): one entry per group of the moving statement(s), large
+    defaults first, and ONE summary sentence in the unit of the decision. None when nothing else is linked (today's
+    experience unchanged: no section at all)."""
+    if not plan or plan.get("blocked") and not plan.get("others"):
+        return None
+    entries = [o for o in plan.get("others") or [] if o.get("groups")]
+    if not entries:
+        return None
+    against = plan.get("against") or []
+    held_items = {i.get("group"): i for i in against if i.get("group")}
+    groups = []
+    labels = {o["identity"]: o.get("label") for o in entries}
+    for o in entries:
+        ident = o["identity"]
+        moved_dets = int(o.get("moved_dets") or 0)
+        for g in o["groups"]:
+            large = g["choice"] != "stay" and (g["dets"] >= config.EDIT_FALLOFF_LARGE_DETS or g["dets"] > moved_dets)
+            groups.append({
+                "key": g["key"], "reason": g["reason"], "identity": ident, "default": g["default"],
+                "choice": g["choice"], "options": g.get("options") or [g["default"]],
+                "tracklets": len(g["tracklets"]), "dets": g["dets"], "cameras": g.get("cameras"),
+                "t0": g.get("t0"), "t1": g.get("t1"), "samples": dets_info(st, g.get("samples") or []),
+                "rows": [dict(r, image=(dets_info(st, [r["det"]]) or [None])[0]) for r in g.get("rows") or []],
+                "more_rows": max(0, len(g["tracklets"]) - len(g.get("rows") or [])),
+                "outcome": g.get("outcome") or {}, "held_by": _said_by(st, g.get("held_by") or []),
+                "measured": g.get("measured_n"), "large": bool(large),
+                "conflict": bool(held_items.get(g["key"])) or (g["reason"] == "held" and g["choice"] != "stay"),
+                "sentence": {"code": f"edit.others.why.{g['reason']}",
+                             "values": {"identity": ident, "n": len(g["tracklets"]),
+                                        "measured": g.get("measured_n") or 0, "seen": g.get("seen_rest") or 0}}})
+    groups.sort(key=lambda g: (not g["large"], -g["dets"] if g["large"] else 0))
+    # the summary, per moving statement's person (normally one): what the person keeps, what goes, what is left alone
+    o = entries[0]
+    ident = o["identity"]
+    went = [g["outcome"].get("moved") or {} for g in groups]
+    fol_t, fol_d = sum(x.get("tracklets", 0) for x in went), sum(x.get("dets", 0) for x in went)
+    un = [p for p in fell or [] if p["from"] == ident]
+    un_t, un_d = sum(len(p["tracklets"]) for p in un), sum(int(p["dets"]) for p in un)
+    keep = o.get("keep") or {}
+    gives = sum(len(i["gives_way"]) if isinstance(i.get("gives_way"), list) else 1 for i in against
+                if (i["kind"] == "statement" and i.get("gives_way") is True)
+                or (i["kind"] == "chain" and isinstance(i.get("gives_way"), list) and i["gives_way"]))
+    values = {"identity": ident, "keep": keep.get("tracklets", 0), "keep_dets": keep.get("dets", 0),
+              "moved": len(o["moved"]), "moved_dets": int(o.get("moved_dets") or 0),
+              "follow": fol_t, "follow_dets": fol_d, "unassigned": un_t, "unassigned_dets": un_d,
+              "links": len(((plan.get("machine") or {}).get("cut")) or []), "gives": gives}
+    notes = [{"code": "edit.others.summary_done" if done else "edit.others.summary", "values": values}]
+    if keep.get("moved_keeps_id"):  # symmetry: the part you moved is the larger one and keeps the number and name
+        notes.append({"code": "edit.others.name_moves", "values": {"identity": ident}})
+    if gives:
+        notes.append({"code": "edit.others.gives_way", "values": {"count": gives}})
+    out_ = {"groups": groups, "summary": [_named(st, n, lang, labels) for n in notes],
+            "large": any(g["large"] for g in groups), "follow": fol_t, "follow_dets": fol_d,
+            "unassigned": un_t, "unassigned_dets": un_d}
+    for g in out_["groups"]:
+        g["sentence"] = _named(st, g["sentence"], lang, labels)
+    return out_
+
+
+def _said_by(st, ids) -> list:
+    out = []
+    for s in ids:
+        row = st.evidence(int(s)) or {}
+        out.append({"evidence": int(s), "author": row.get("author"), "ts": row.get("ts")})
+    return out
+
+
 def same_time_negative(reqs) -> bool:
     """"Not the same person" in a same-time purity prompt (docs/REDESIGN.md 14.4): a not_belong between the two
     tracklets the prompt measured. It MOVES nothing: what separates is the standing rule's one cut (State.separations),
@@ -1381,6 +1471,8 @@ def present(st, plan: dict | None, reqs: list[dict], user: str, admin: bool = Fa
     for item in plan.get("against") or []:
         x = _against(st, item, user, plan, reqs)
         if x is not None:
+            if item.get("group"):  # an earlier answer a group's choice crosses: drawn under that group (15)
+                x["group"] = item["group"]
             against.append(x)
         if item["kind"] == "statement":
             accept.append(int(item["evidence"]))
@@ -1500,10 +1592,12 @@ def preview(st: State, body, user: str, admin: bool = False, lang: str = "en") -
         moved = _moved(st, reqs)
         if acts:
             split = _single_split(st, reqs, acts)
-            plan = st.preview(acts, user, give_way=top["give_way"] or None, context=_context(st, top))
-        fell = falloff(st, before, acted, _plan_after(plan, before)) \
+            plan = st.preview(_with_others(acts, top), user, give_way=top["give_way"] or None,
+                              context=_context(st, top))
+        fell = falloff(st, before, acted | _went(plan), _plan_after(plan, before)) \
             if plan and not plan.get("blocked") and not same_time_negative(reqs) else []
         out = present(st, plan, reqs, user, admin, split=split, unsure=unsure, lang=lang, moved=moved, fell=fell)
+        out["others"] = _others_view(st, plan, fell, before, out, lang)
         if not ready:
             out["notes"].append({"code": "edit.note.no_geometry", "values": {}})
         return out
@@ -1644,7 +1738,7 @@ def commit(st: State, body, user: str, admin: bool = False, lang: str = "en") ->
         e0 = st.epoch()
         if acts:
             accept = True if _verdicts_only(reqs) else top["accept"]
-            answer = st.commit(acts, user, accept=accept, give_way=top["give_way"] or None,
+            answer = st.commit(_with_others(acts, top), user, accept=accept, give_way=top["give_way"] or None,
                                context=_context(st, top))
             result_plan = answer.plan
             exclude |= {int(st.tracklet_of[d]) for d in _excluded_dets(reqs) if 0 <= d < st.n_det} - {-1}
@@ -1659,9 +1753,12 @@ def commit(st: State, body, user: str, admin: bool = False, lang: str = "en") ->
         fell, raised = [], []
         negative = same_time_negative(reqs)  # moves nothing: no fall-off, no fall-off prompt, no card (14.4)
         if answer is not None and not negative:
-            fell = falloff(st, before, acted, lambda t: st.identity_of(t) if st.has_tracklet(t) else None)
-            raised = questions.raise_falloff(st, answer.answer, user, [
-                {"identity": p["key"], "from": st.identity_of(p["remainder"])} for p in fell])
+            fell = falloff(st, before, acted | _went(result_plan),
+                           lambda t: st.identity_of(t) if st.has_tracklet(t) else None)
+            if top["others"] is None:  # a page that showed "What happens to the others" decided them in view: what
+                # became unassigned lands in Unassigned, not one "same person?" prompt each (docs/REDESIGN.md 15)
+                raised = questions.raise_falloff(st, answer.answer, user, [
+                    {"identity": p["key"], "from": st.identity_of(p["remainder"])} for p in fell])
         # the "Where do these go?" card: only what the person acted on (and left without a destination)
         groups = [g for g in detached_groups(st, answer, exclude) if set(g["tracklets"]) & acted] \
             if answer is not None and not negative else []
@@ -1678,7 +1775,12 @@ def commit(st: State, body, user: str, admin: bool = False, lang: str = "en") ->
                  "result": out["sentence"], "parts": out["parts"],
                  "effect": out["effect"], "machine": out["machine"], "follow_up": [], "follow_up_pending": False,
                  "asked": asked, "notes": out["notes"], "falloff": out["falloff"], "raised": raised,
-                 "version": _version(st), "prompt": top["prompt"]}
+                 "version": _version(st), "prompt": top["prompt"],
+                 "others": _others_view(st, result_plan, fell, before, out, lang, done=True)}
+        if top["others"] is not None and reply["others"]:  # decided in view: said in the unit of the decision, and
+            # what became unassigned is in Unassigned (no "comes up as a question": no prompt was raised)
+            reply["notes"] = [n for n in reply["notes"] if not n["code"].startswith("edit.note.falloff")] \
+                + list(reply["others"]["summary"])
         if admin:
             reply["details"] = out.get("details")
     fu = FollowUps.of(st)

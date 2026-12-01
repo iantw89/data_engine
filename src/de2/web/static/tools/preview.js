@@ -21,7 +21,7 @@ import { clock, h, kbd, say, t, when } from './kit.js';
 import { imageCell } from './detection.js';
 import { chainView } from './chainview.js';
 
-export function againstView(pv, memo, { onChange, onSplitFirst, onNode } = {}) {
+export function againstView(pv, memo, { onChange, onSplitFirst, onNode, onTick } = {}) {
   memo.picks = memo.picks || new Set();
   const box = h('div', { class: 'server-pv' });
   const out = { el: box, ready: !pv.blocked, accept: [...(pv.accept || [])], giveWay: [...memo.picks], commitText: null, splitFirst: null, pickText: null };
@@ -35,7 +35,7 @@ export function againstView(pv, memo, { onChange, onSplitFirst, onNode } = {}) {
   const othersOf = (item) => [...new Set((item.equivalent || []).filter((x) => x.other_author).map((x) => x.author))].join(', ') || item.author;
   if (pv.machine && pv.machine.sentence) box.append(h('p', { class: 'pv-machine' }, '⛓ ', say(pv.machine.sentence)));
   const items = pv.against || [];
-  const statements = items.filter((x) => x.kind === 'statement');
+  const statements = items.filter((x) => x.kind === 'statement' && !x.group);
   if (statements.length === 1) {
     const item = statements[0];
     const split = item.differing_views && item.offer_split ? item.offer_split : null;
@@ -70,7 +70,20 @@ export function againstView(pv, memo, { onChange, onSplitFirst, onNode } = {}) {
   memo.chains = memo.chains || [];
   let chainNo = 0;
   const chains = items.filter((x) => x.kind === 'chain');
+  // "What happens to the others" (docs/REDESIGN.md 15): one block per group; an earlier answer a group's choice
+  // crosses is drawn under that group (its `group`), not in the list above
+  const others = othersView(pv.others, items, memo, { onChange, onNode, onTick, chainOf: (item) => {
+    const cm = memo.chains[chainNo] || (memo.chains[chainNo] = {});
+    chainNo += 1;
+    cm.picks = memo.picks;
+    const v = chainView(item, cm, { onChange, onNode, place: { k: chainNo, n: chains.length, earlier: [], later: false } });
+    if (!v.ready) { out.ready = false; out.pickText = out.pickText || t('tools.pv.pick_first'); }
+    return v.el;
+  } });
+  out.others = others.choices;
+  if (others.commitText) out.commitText = others.commitText;
   for (const item of items) {
+    if (item.group) continue; // drawn under its group
     if (item.kind === 'chain') {
       const cm = memo.chains[chainNo] || (memo.chains[chainNo] = {}); // each chain its own view state, the picks shared
       const place = { k: chainNo + 1, n: chains.length, earlier: chains.slice(0, chainNo), later: chainNo < chains.length - 1 };
@@ -106,11 +119,100 @@ export function againstView(pv, memo, { onChange, onSplitFirst, onNode } = {}) {
     }
   }
   if (!items.some((x) => x.kind !== 'other_author')) box.append(h('p', { class: 'pv-ok' }, '✓ ', t('tools.pv.nothing_against')));
-  // what would fall off with the moved tracklets is said before the commit, where it is seen (the person may cancel)
-  for (const n of pv.notes || []) box.append(h('p', { class: n.code.startsWith('edit.note.falloff') ? 'warn' : 'muted small-text' }, say(n)));
+  if (others.el) box.append(others.el);
+  // what would fall off with the moved tracklets is said before the commit, where it is seen (the person may cancel);
+  // with the section shown its summary says it (in the unit of the decision), so the fall-off notes are not repeated
+  for (const n of pv.notes || []) {
+    if (others.el && n.code.startsWith('edit.note.falloff')) continue;
+    box.append(h('p', { class: n.code.startsWith('edit.note.falloff') ? 'warn' : 'muted small-text' }, say(n)));
+  }
   // a pick may already have opened a chain: the server's preview then no longer blocks
   out.giveWay = [...memo.picks];
   return out;
+}
+
+// "What happens to the others" (docs/REDESIGN.md 15). oth = preview.others: {groups, summary, large, follow}. Each
+// group: why (plain words), how many (tracklets, detections, cameras, time), a few images FOR LOOKING (K C L, enlarge
+// through the one key map; never counted as seen), the three-way choice with the default marked, and - only when
+// the person opens it - the rows inside, each with its image: ticking a row selects that tracklet in the viewer, so it
+// becomes part of what the person moves, as their own statement (onTick; seen = the row's image, as the look-alike
+// pre-ticks). memo.others holds the person's changes (sent with every preview); `choices` is every group shown with
+// its choice (sent with the commit as others + others_exact: a commit on groups the page never showed is stale).
+const CHOICES = ['follow', 'stay', 'unassoc'];
+function othersView(oth, items, memo, { onChange, onTick, chainOf }) {
+  if (!oth || !(oth.groups || []).length) return { el: null, choices: null, commitText: null };
+  memo.others = memo.others || {};
+  memo.othersOpen = memo.othersOpen || new Set();
+  const name = (oth.groups[0].sentence.values || {}).identity_name || '';
+  const sec = h('section', { class: 'others', 'aria-label': t('edit.others.title') },
+    h('h4', {}, t('edit.others.title')),
+    h('p', { class: 'muted small-text' }, t('edit.others.intro', { identity_name: name })));
+  const choices = {};
+  // groups that change nothing (they stay, by default, all of them with the person) are one folded line: what moves
+  // is what the person must see (a large default is never folded: it moves something)
+  const quiet = (g) => g.choice === 'stay' && g.default === 'stay' && !((g.outcome || {}).alone || {}).tracklets && !g.conflict;
+  const loud = oth.groups.filter((g) => !quiet(g));
+  const calm = oth.groups.filter(quiet);
+  for (const g of calm) choices[g.key] = g.choice;
+  let calmBox = null;
+  if (calm.length) {
+    const n = calm.reduce((s, g) => s + g.tracklets, 0);
+    calmBox = h('div', { class: 'oth-calm' }, h('button', { type: 'button', class: 'linkish', onclick: () => { memo.othersCalm = !memo.othersCalm; onChange && onChange({ local: true }); } },
+      t(memo.othersCalm ? 'edit.others.calm_open' : 'edit.others.calm', { tracklets: n, groups: calm.length, name })));
+  }
+  for (const g of [...loud, ...(memo.othersCalm ? calm : [])]) {
+    choices[g.key] = g.choice;
+    const box = h('div', { class: `oth-group${g.large ? ' large' : ''}${g.choice !== g.default ? ' changed' : ''}`, 'data-group': g.key });
+    box.append(h('p', { class: 'oth-why' }, say(g.sentence)),
+      h('p', { class: 'muted small-text' }, t('edit.others.count', { tracklets: g.tracklets, dets: g.dets, cameras: g.cameras ?? '–', from: clock(g.t0 ?? -1), to: clock(g.t1 ?? -1) })));
+    if (g.large) box.append(h('p', { class: 'warn' }, '⚠ ', t('edit.others.large', { dets: g.dets })));
+    box.append(h('div', { class: 'crops oth-samples' }, (g.samples || []).map((d) => imageCell(d.det, 'small', { look: 'edit.others.title' }))));
+    const bar = h('div', { class: 'oth-choice', role: 'radiogroup' });
+    for (const c of CHOICES) {
+      const ok = (g.options || []).includes(c);
+      const label = c === 'stay' ? t('edit.others.choice.stay', { name })
+        : c === 'unassoc' && g.reason === 'rest_split' ? t('edit.others.choice.apart') : t(`edit.others.choice.${c}`);
+      bar.append(h('button', { type: 'button', role: 'radio', 'aria-checked': String(g.choice === c), disabled: !ok,
+        class: `button small${g.choice === c ? ' primary' : ''}`, title: ok ? '' : t(`edit.others.cant.${c}`),
+        onclick: () => { if (g.choice === c) return; memo.others[g.key] = c; onChange && onChange(); } },
+      label, c === g.default ? h('span', { class: 'muted small-text' }, ` (${t('edit.others.default')})`) : null));
+    }
+    box.append(bar);
+    const alone = (g.outcome || {}).alone;
+    if (g.choice === 'follow' && alone && alone.tracklets) box.append(h('p', { class: 'muted small-text' }, t('edit.others.alone', { tracklets: alone.tracklets })));
+    if ((g.held_by || []).length) {
+      const s = g.held_by[0];
+      box.append(h('p', { class: 'small-text' }, t('edit.others.held_by', { who: s.author, when: when(s.ts) })));
+    }
+    for (const item of items.filter((x) => x.group === g.key)) { // the conflict resolver, under the group it is about
+      if (item.kind === 'chain') box.append(chainOf(item));
+      else if (item.kind === 'statement') {
+        box.append(h('div', { class: 'warn-box', role: 'note' },
+          h('h4', {}, '⚠ ', t('tools.pv.earlier_title')),
+          h('p', {}, t('tools.pv.earlier_said', { who: item.author, when: when(item.ts), said: say(item.said) })),
+          h('div', { class: 'crops' }, (item.seen || []).slice(0, 6).map((d) => imageCell(d.det, 'small', { look: true }))),
+          h('p', { class: 'muted small-text' }, t('tools.pv.comes_back'))));
+      }
+    }
+    const open = memo.othersOpen.has(g.key);
+    box.append(h('button', { type: 'button', class: 'linkish', onclick: () => { if (open) memo.othersOpen.delete(g.key); else memo.othersOpen.add(g.key); onChange && onChange({ local: true }); } },
+      open ? t('edit.others.hide_rows') : t('edit.others.show_rows', { count: g.tracklets })));
+    if (open) {
+      box.append(h('p', { class: 'muted small-text' }, t('edit.others.tick_hint')));
+      memo.othersTicked = memo.othersTicked || new Set();
+      box.append(h('ul', { class: 'oth-rows', 'data-scroll': `others:${g.key}` }, (g.rows || []).map((r) => h('li', {},
+        onTick ? h('input', { type: 'checkbox', checked: memo.othersTicked.has(r.tracklet), 'aria-label': `${r.camera} ${clock(r.t0 ?? -1)}`,
+          onchange: (e) => { if (e.target.checked) memo.othersTicked.add(r.tracklet); else memo.othersTicked.delete(r.tracklet); onTick(r.tracklet, e.target.checked); } }) : null,
+        // a ticked row's image is what the person saw of a tracklet they move (data-row); the others are for looking
+        r.image ? imageCell(r.image.det, 'small', memo.othersTicked.has(r.tracklet) ? { row: r.tracklet } : { look: 'edit.others.title' }) : null,
+        h('span', { class: 'small-text' }, ` ${r.camera} · ${clock(r.t0 ?? -1)}–${clock(r.t1 ?? -1)} · ${r.n}`)))));
+      if (g.more_rows) box.append(h('p', { class: 'muted small-text' }, t('edit.others.more_rows', { count: g.more_rows })));
+    }
+    sec.append(box);
+  }
+  if (calmBox) sec.append(calmBox);
+  for (const n of oth.summary || []) sec.append(h('p', { class: 'oth-summary' }, say(n)));
+  return { el: sec, choices, commitText: oth.follow ? t('edit.others.do_it', { follow: oth.follow }) : null };
 }
 
 // the buttons under a preview: [Split it first] Commit [Cancel]

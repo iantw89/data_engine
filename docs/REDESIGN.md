@@ -1462,3 +1462,68 @@ one link): preview 0.2 s, "Person 4 becomes two people: 1,410 tracklets (124,895
 detections) become a new person. Machine links withdrawn: 2." with "2 earlier answers would be replaced" (reviewer: 2,
 both may be right: split it first); commit supersedes 316 and 915 together, withdraws links 3247 and 22604, 0.07 s;
 undo restores both, `verify` ok (before: 34 tracklets falling off, 523 detections).
+
+## 15. What happens to the others: one partition when a person moves something out (proposal, branch `others`, 2026-12-01)
+
+Owner's proposal (2026-12-01, approved in principle, NOT on the server): "When a user says to split the tracklet out, we can
+present them with a list of other machine-linked tracklets and let them choose to either follow the tracklet they moved,
+become unassociated, or stay. [...] if that default goes against a human-specified previous answer, you can put the
+conflict resolver widget under it. Then they can approve the whole operation." The generic operation at any scale, with
+the orchestrator's three conditions: (1) "follow" is never a human statement about tracklets the person did not see;
+(2) the choice is per GROUP formed by evidence, with a default and images; (3) "unassociated" lands in Unassigned.
+
+### 15.1 The model
+* **One partition.** A moving statement (a person's `not_belong` whose `different` lies inside an identity: Not this
+  person, Belongs to, a painted split's leaving part, a same-time X) splits its identity I into classes: **A** = what moved
+  (side a closed over people's `same` links) plus its **followers**, **S** = the person (the part holding most of the rest
+  the person saw), **U** = unassigned, and **apart:k** = each part of the rest that falls apart without what moved. It is
+  realised by withdrawing EXACTLY the machine links whose two ends are in different classes (`cut_by` = the statement).
+  Nothing is ever linked: a direction only withdraws, so a follower with no link to what moved ends on its own (the
+  preview says so). Links inside U are kept (pieces stay together as the machine had them; one piece = one box in
+  Unassigned, which the suggested groups of 12.11 pick up).
+* **Defaults = the released rules, so the released behaviour is the special case.** Measured sides (14.4, `State.separations`
+  'cut'): the side of R2's cut holding what moved follows; otherwise (ordinary): what the minimum cut would carry along is
+  U (2026-11-29). An answer without choices withdraws the same links as before, link for link (tests). `_carried_along` and
+  the separate 'cut' branch of `_settle` are gone: `State._others` / `_others_fix` is the one mechanism.
+* **Groups (disjoint, unions of people's-link components, precedence in this order):** `measured` (F, default follow),
+  `only_through` (U with no other link, default unassigned), `mostly_through` (U whose own links to the rest the cut took:
+  weaker than to what moved; default unassigned; may stay), `rest_split` (a part of the staying side keeping none of the
+  rest's main part; it holds images the person saw as the person, so it never follows; default "a separate person"),
+  `held` (neighbours a person's answer joins to the rest seen; default stay; sending it away puts the conflict resolver -
+  statement item or chain view, equivalents as one link, never pre-picked - UNDER the group: `item.group`), `linked`
+  (neighbours other links hold to the person; default stay). Options per group from the links that exist (follow needs a
+  link to A, stay a link to S). Look-alikes (13.2) are not a group: the pre-ticked rows ARE the person's selection (seen,
+  their statement), shown once, in the viewer; the section shows what is left.
+* **What one answer records.** The action keeps the person's choices (`others: {group key: choice}`, `others_exact`); the
+  row's `result.others` keeps `follow_z` / `unassoc_z` (the decided sets as detection ids, packed like `verdict_range`),
+  counts, and per group key, reason, default, choice, size. A redo replays the SETS (`_others_z`), never the groups; the
+  withdrawn links carry `cut_by` = the statement, so undo is the existing undo. No human edge touches a group's tracklets.
+  Group keys = a digest of their tracklets' first detections; a commit with `others_exact` naming a group that is not
+  there, or missing one that is, is stale.
+* **Decided once per statement and identity** (`ctx.others_fixed`): earlier answers that give way later in the settle
+  only remove human links; groups are never re-formed under the person's choice.
+* **Batch planning** (12.11) is untouched: a not_belong inside one person is never batched.
+* **Unattended repair** (the same-time pass) is the same partition with only the measured default and nobody to ask
+  (`sametime.enforce`: classes = the two measured sides).
+* **Symmetry.** The identity keeps its id where the larger part is (as always); when what moved keeps it, the summary says
+  "What you move is the larger part: it keeps the number and name" (`edit.others.name_moves`).
+
+### 15.2 The page (preview.js `othersView`; every tool that previews a move: edit bar, split session, same-time X)
+One section under the preview, only when there are others: per group the reason in words, tracklets / detections / cameras
+/ time, four images for looking, the three-way choice with the default marked (an impossible option disabled, saying why),
+"Look inside (n)" (rows with images; ticking one selects that tracklet in the viewer: it becomes the person's own
+statement, as the pre-ticks). A LARGE group (it moves more detections than were selected, or >= 1,000) is drawn first with
+a warning; groups that change nothing (stay, by default, nobody alone) are ONE folded line. One summary sentence in the
+unit of the decision ("Person X keeps N tracklets (M detections); you move ...; k go with them; u become unassigned; l
+machine links are taken away"), "Do it: with k that follow". A page that showed the section raises no fall-off prompt.
+
+### 15.3 Measured (scratch copies, 2026-12-01; scratchpad `others/`)
+* Injected mixtures, golden (13 reference people, two joined by k = 1..3 machine bridges, one tracklet of the smaller
+  moved; 162 joins): with the measurement - `measured` follow: 586,590 of 586,819 labelled detections are the moved
+  person (1.000); `held` stay 0.999, `linked` stay 0.99. Without it (separations off: the ordinary rule alone) -
+  `only_through` (default unassigned): 436,190 of 436,286 are the moved person; `mostly_through`: 0.999; `linked` (stay):
+  0.48 the moved person. Preview 69 ms median (measured), 38 ms (ordinary), max 238 ms, lock held throughout.
+* Random moves on the largest people: felix 12-23 preview median 26 ms / p90 62 / max 812 (the others step 9 / 39 / 756);
+  golden 3.6 / 7.7 / 60. Groups per answer mostly 1; sizes: held median 46 tracklets (felix), linked 1, only_through
+  median 18 (max 114), rest_split 26 (golden).
+* Human answers to replay: golden 1 (both groups stay: right), felix 12-23 1 (no groups), felix 12-22 none.
