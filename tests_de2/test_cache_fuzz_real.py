@@ -24,6 +24,14 @@ from de2.state import State
 from de2.workspace import Workspace
 from synthetic import fingerprint
 
+def _rss_gb() -> float:
+    try:
+        import psutil
+        return psutil.Process().memory_info().rss / 2**30
+    except Exception:  # noqa: BLE001
+        return -1.0
+
+
 ROOT = Path(os.environ.get("DE2_FUZZ_WORKSPACE", r"Z:\no-fuzz-workspace-given"))
 STEPS = int(os.environ.get("DE2_FUZZ_STEPS", "120"))
 CHECK = int(os.environ.get("DE2_FUZZ_CHECK", "40"))
@@ -103,9 +111,9 @@ def test_real_copy_every_cached_read_equals_a_reload(monkeypatch):
                     if eng._links_of(i, stale_ok=False) != propose.links(fs, i, limit=questions.LINKS_LIMIT):
                         problems.append(("engine_links", step, i))
             finally:
-                fs._conn.close()
+                fs.close()  # with its Geometry (whose atexit flush otherwise keeps it, its State and caches alive)
             pause.clear()
-            print(f"[fuzz] step {step}: {len(problems)} problems, epoch {st.epoch()}", flush=True)
+            print(f"[fuzz] step {step}: {len(problems)} problems, epoch {st.epoch()}, rss {_rss_gb():.2f} GB", flush=True)
     finally:
         stop.set()
         th.join(10)

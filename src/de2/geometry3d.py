@@ -540,13 +540,18 @@ class Geometry:
         """3D positions of a group of tracklets per sync instant at which it has a member detection, cached by the
         group's content (its usable detections and their bad_pose bits; the detection table's epoch). ``torso``: the
         full rows where memoised, else torso-only rows (the roots are exactly the full ones'; grouping, checks)."""
+        p, _ = self._group(tracklets, torso)
+        return p.window(t0, t1)
+
+    def _group(self, tracklets, torso: bool = False):
+        """(positions of the whole group, its content key) - group_positions without the window."""
         _, d, tt, bad, ck = self._read(tracklets)
         if ck is not None:
             p = self._groups.get(ck + ("full",))
             if p is None and torso:
                 p = self._groups.get(ck + ("torso",))
             if p is not None:
-                return p.window(t0, t1)
+                return p, ck
         t, table, key = self._table(d, tt, bad)
         if not len(t):
             p = Positions.empty(self.C)
@@ -554,12 +559,30 @@ class Geometry:
             p = self._torso(t, table, key) if torso else self._full(t, table, key)
         if ck is not None:
             self._groups.put(ck + (("torso",) if torso else ("full",)), p)
-        return p.window(t0, t1)
+        return p, ck
 
     def positions(self, identity: int, t0=None, t1=None) -> Positions:
         """3D positions of an identity per sync instant at which it has a member detection (the identity's tracklets
-        as the State has them now: group_positions)."""
-        return self.group_positions(self.st.tracklets_of(identity), t0, t1)
+        as the State has them now: group_positions). The group's content key is kept per identity (registry
+        ``geometry.identity_key``, an identity cache: valid while the identity is not in State.changed_since, 5a), so an
+        unchanged identity's positions are found without reading all its detections again; inside an attempt the group
+        is read (identity-stamped caches describe committed states only)."""
+        st = self.st
+        keys = st.derived.identity_cache("geometry.identity_key", config.IDENTITY_CACHE_KEPT)
+        with st.lock:
+            committed = not st.in_attempt()
+            if committed:
+                held = keys.get(int(identity))
+                if held is not None:
+                    p = self._groups.get(held + ("full",))
+                    if p is not None:
+                        return p.window(t0, t1)
+                epoch = st.epoch()  # before the read: a change after it names the identity (the key is then not used)
+            tracklets = st.tracklets_of(identity)
+        p, ck = self._group(tracklets)
+        if committed and ck is not None:
+            keys.put(int(identity), ck, epoch)
+        return p.window(t0, t1)
 
     def summary(self, identity: int) -> dict:
         """First / last measured instant and position (median of the first / last 3 measured), measured count."""

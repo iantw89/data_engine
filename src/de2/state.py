@@ -675,6 +675,12 @@ class State:
         self._epoch = 0
         self._det_epoch = 0
         self._changes_log: deque = deque(maxlen=config.STATE_CHANGE_LOG)
+        # the same record per identity (written in _bump with the log): the epoch of its last change, the last epoch
+        # that changed "everything" and the last epoch that changed anything (changed_any / changed_nothing_since)
+        self._changed_at: dict[int, int] = {}
+        self._all_epoch = 0
+        self._any_epoch = 0
+        self._tl_epoch = 0  # the epoch of the last change of the detections' tracklets (tracklet_of)
         from .derived import Registry
         self.derived = Registry(self)
         self._migrate()
@@ -1036,6 +1042,10 @@ class State:
         """The epoch at which the detection table (columns, count) last changed or memory was last loaded."""
         return self._det_epoch
 
+    def tracklet_epoch(self) -> int:
+        """The epoch at which the detections' tracklets (``tracklet_of``) last changed (or memory was last loaded)."""
+        return self._tl_epoch
+
     def changed_since(self, epoch: int) -> set | None:
         """The identities (old and new ids) whose content a commit after `epoch` changed, or None when that is not
         known as a set (a reload, rebuild, detection change or reset since, or `epoch` older than the log)."""
@@ -1055,6 +1065,33 @@ class State:
                     return None
                 out |= ids
             return out
+
+    def changed_any(self, ids, epoch: int) -> bool:
+        """Did any of these identities change after `epoch` (True when everything did: a reload, rebuild, detection
+        change or reset since)? The same record as ``changed_since`` (written together in _bump), read per identity:
+        ``changed_any(ids, e)`` is ``changed_since(e) is None or bool(ids & changed_since(e))``, in O(len(ids)) without
+        building the union (an epoch older than the log is "everything", as for changed_since: so no stamp older than
+        the log is ever read, _bump drops them, and the record holds at most the identities the log names)."""
+        with self._lock:
+            epoch = int(epoch)
+            if epoch >= self._epoch:
+                return False
+            if self._all_epoch > epoch or self._log_too_old(epoch):
+                return True
+            at = self._changed_at
+            return any(at.get(int(i), -1) > epoch for i in ids)
+
+    def changed_nothing_since(self, epoch: int) -> bool:
+        """Is ``changed_since(epoch)`` the empty set (no commit since changed any identity, nothing reloaded)?"""
+        with self._lock:
+            epoch = int(epoch)
+            return epoch >= self._epoch or (self._all_epoch <= epoch and self._any_epoch <= epoch
+                                            and not self._log_too_old(epoch))
+
+    def _log_too_old(self, epoch: int) -> bool:
+        """Does the change log not reach back to `epoch` (changed_since says None)?"""
+        log_ = self._changes_log
+        return not log_ or log_[0][0] > epoch + 1
 
     def in_attempt(self) -> bool:
         """Is this thread inside an operation whose memory is not committed yet (an edit attempt, an old-path
@@ -1078,7 +1115,20 @@ class State:
         self._epoch += 1
         if touched is None and ("det" in dirty or det):
             self._det_epoch = self._epoch
-        self._changes_log.append((self._epoch, None if touched is None else frozenset(int(i) for i in touched)))
+        if "tracklet_of" in dirty:
+            self._tl_epoch = self._epoch
+        ids = None if touched is None else frozenset(int(i) for i in touched)
+        self._changes_log.append((self._epoch, ids))
+        if ids is None:
+            self._all_epoch = self._epoch
+            self._changed_at.clear()  # every stamp is older than _all_epoch now
+        elif ids:
+            self._any_epoch = self._epoch
+            for i in ids:
+                self._changed_at[i] = self._epoch
+        if self._epoch % config.STATE_CHANGE_LOG == 0:  # stamps older than the log are never read (changed_any)
+            oldest = self._changes_log[0][0]
+            self._changed_at = {i: e for i, e in self._changed_at.items() if e >= oldest}
 
     def _journal_touched(self, j: "_Journal") -> set:
         """The identities (ids before and after) whose content the journal's changes touched: members, identity rows

@@ -33,6 +33,7 @@ from datetime import datetime, timezone
 import numpy as np
 
 from . import config
+from .derived import NOTHING_CHANGED
 from .state import OUT, State
 
 log = logging.getLogger(__name__)
@@ -279,6 +280,13 @@ class Engine:
                 for _ in range(100):
                     e0 = self.st.epoch()
                     from .edits import pause_for_answers  # an answer being applied goes first
+                    # first the links of the people the changes since the last settled state touched (a person page
+                    # asks for its person's at once, and computes them itself when they are not known yet)
+                    touched = self.st.changed_since(self._settled) if self._settled >= 0 else None
+                    for r in self.st.identities(config.QUESTION_MIN_CLEAR) if touched else ():
+                        if r["id"] in touched:
+                            pause_for_answers()
+                            self._links_of(r["id"], stale_ok=False)
                     for tl, _i, _n in self._lone():
                         pause_for_answers()
                         self._attach_of(tl, stale_ok=False)
@@ -324,16 +332,21 @@ class Engine:
         out.sort(key=lambda x: (-x[2], x[0]))
         return out
 
-    def _kept(self, cache, key, known):
-        """(value, exact now?) of a kept proposer result: exact at the epoch it was asked at, or confirmed by the
-        proposers' own rules (known(key) -> (value, exact))."""
+    def _kept(self, cache, key, known, confirm: bool = True):
+        """(value, exact now?) of a kept proposer result: exact at the epoch it was asked at (or nothing changed since),
+        or confirmed by the proposers' own rules (known(key) -> (value, exact)). ``confirm=False`` (a caller that takes
+        the kept value whether it is exact or not: a page answering at once, which says ``pending`` while the refill
+        runs): the proposers' rules are not asked - the value is the same either way, only ``exact`` is not known
+        (False); confirming is the refill's work, once per entry and epoch."""
         now = self.st.epoch()
-        e = cache.entry(key, lambda en, ch: False)
+        e = cache.entry(key, NOTHING_CHANGED)
         if e is not None:
             return e.value, True
         old = cache.stale_value(key, _MISSING)
         if old is _MISSING:
             return None, False
+        if not confirm:
+            return old, False
         v, exact = known(key)
         if exact and v == old:
             cache.put(key, old, now)
@@ -344,7 +357,7 @@ class Engine:
         """Attach candidates of a lone tracklet; None when not known yet (only while a refill runs, or for a
         prompt: it never waits for one)."""
         stale_ok = (self._refilling() or getattr(_STALE, "ok", False)) if stale_ok is None else stale_ok
-        v, exact = self._kept(self._attach_c, tl, lambda t: self._attach_filtered(t, known=True))
+        v, exact = self._kept(self._attach_c, tl, lambda t: self._attach_filtered(t, known=True), confirm=not stale_ok)
         if exact or (stale_ok and v is not None):
             return v
         if stale_ok:
@@ -377,7 +390,7 @@ class Engine:
     def _links_of(self, identity: int, stale_ok: bool | None = None) -> list:
         """The links of an identity ([] when not known yet, only while a refill runs, or for a prompt)."""
         stale_ok = (self._refilling() or getattr(_STALE, "ok", False)) if stale_ok is None else stale_ok
-        v, exact = self._kept(self._links_c, identity, lambda i: _links_known(self.st, i))
+        v, exact = self._kept(self._links_c, identity, lambda i: _links_known(self.st, i), confirm=not stale_ok)
         if exact or (stale_ok and v is not None):
             return v
         if stale_ok:
@@ -495,28 +508,50 @@ class Engine:
             self._refill()
         if warm:
             self._links_of(ref, stale_ok=False)  # kept unless missing or stale: the reference's own, at once
+        # settled only for a list computed entirely inside one settled epoch: what it depends on is read as exact
+        # BEFORE it is computed, and the epoch is the same after (a refill that finishes during the computation, or a
+        # commit, leaves it pending - the list was built from what was known before)
+        e0 = self.st.epoch()
+        exact_before = warm and self._settled == e0 and self._links_exact(ref)
         prior = getattr(_STALE, "ok", False)
         _STALE.ok = True
         try:
             out = self.candidates(ref, user)
         finally:
             _STALE.ok = prior
-        settled = warm and self._fresh() and self._links_exact(ref)
-        return out, settled
+        return out, exact_before and self.st.epoch() == e0
 
     def _attach_best(self) -> dict:
         """identity -> [(tracklet, its identity, n_clear, best attach candidate)] of lone tracklets whose best attach
-        candidate it is (kept for the epoch; built again while entries are stale)."""
+        candidate it is (kept for the epoch; while entries are stale, kept for the epoch and the attach entries as they
+        are: built from the same values a build now would read - the State at this epoch and the entries stored so far,
+        taken as they are or measured, as ``_attach_of`` decides - so it is built again only when an entry is stored).
+        """
+        stale_ok = self._refilling() or getattr(_STALE, "ok", False)
+
         def build():
             out: dict = {}
             for tl, i, n in self._lone():
-                cands = self._attach_of(tl)
+                cands = self._attach_of(tl, stale_ok)
                 if cands and _exists(self.st, cands[0]["identity"]):
                     out.setdefault(cands[0]["identity"], []).append((tl, i, n, cands[0]))
             return out
-        if not self._fresh():
-            return build()
-        return self._memoised("attach_best", build)
+        # the epoch and whether it is settled are read BEFORE the build: a build made while entries were stale is never
+        # filed as the settled one (the refill may settle the epoch during it)
+        e = self.st.epoch()
+        if self._settled == e:
+            key = ("attach_best",)
+        elif stale_ok:  # entries taken as they are: kept while no entry is stored (gen read before and after)
+            key = ("attach_best", self._attach_c.gen)
+        else:
+            return build()  # this build measures and stores what is stale: nothing to keep it under
+        held = self._memo.get(key, _MISSING)
+        if held is not _MISSING:
+            return held
+        value = build()
+        if len(key) == 1 or self._attach_c.gen == key[1]:
+            self._memo.put(key, value, e)
+        return value
 
     # ------------------------------------------------------------------ question builders
     def _identity_dets(self, identity: int) -> np.ndarray:
@@ -942,9 +977,9 @@ def _change_options(eng: Engine, user, aside: set, scan: bool = True) -> list[di
                     rank = {"reasons": [], "at": None, "score": 0.0}
                 ranks.put(ck, rank)
                 token = suspects.token(st) if token is None else token  # loaded by the ranking
-            n = len(st.dets_of(tl))
-            if not rank["reasons"] or rank["at"] is None or rank["at"] <= 0 or rank["at"] >= n \
-                    or float(rank.get("score") or 0.0) < config.PROMPT_CHANGE_MIN_SCORE:
+            if not rank["reasons"] or rank["at"] is None or rank["at"] <= 0 \
+                    or float(rank.get("score") or 0.0) < config.PROMPT_CHANGE_MIN_SCORE \
+                    or rank["at"] >= len(st.dets_of(tl)):
                 continue
             mk = (ck, st.identity_of(tl), rank["at"])
             q = made.get(mk)
