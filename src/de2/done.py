@@ -131,47 +131,15 @@ def _open_questions(st: State) -> tuple[dict, dict, dict]:
 
 # --------------------------------------------------------------------------- suspicions (geometry, cached)
 def _suspicions(st: State, identity: int) -> list[dict]:
-    """Pairs of the identity's tracklets in one camera that show two objects at the same instants (the view test of
-    ``Geometry.seen_apart``, inside one identity)."""
-    cache = _kept(st, "done.suspicions")
-    held = cache.get(identity)
-    if held is not None:
-        return held
-    epoch = st.epoch()
-    out: list[dict] = []
-    g = _geometry(st)
-    if g is not None:
-        with st.lock:
-            members = st.tracklets_of(identity)
-            by_cam: dict[str, list] = {}
-            for tl in members:
-                s = st.tracklet_summary(tl)
-                if s["t0"] >= 0:
-                    by_cam.setdefault(s["camera"], []).append(s)
-            t_all, flags = st.det["t"], st.flags
-            for camera, rows in by_cam.items():
-                rows.sort(key=lambda s: s["t0"])
-                for i, a in enumerate(rows):
-                    for b in rows[i + 1:]:
-                        if b["t0"] > a["t1"]:
-                            break
-                        if min(a["t1"], b["t1"]) - b["t0"] + 1 < config.APART_MIN_INSTANTS:
-                            continue
-                        da, db = (np.asarray(st.dets_of(x["id"]), np.int64) for x in (a, b))
-                        da = da[(flags[da] & OUT) == 0]
-                        db = db[(flags[db] & OUT) == 0]
-                        _, ia, ib = np.intersect1d(t_all[da], t_all[db], return_indices=True)
-                        keep = t_all[da][ia] >= 0
-                        x, y = da[ia][keep], db[ib][keep]
-                        if len(x) < config.APART_MIN_INSTANTS:
-                            continue
-                        double, gap = g.view_gap(x, y)
-                        n = int((~double).sum())
-                        if n >= config.APART_MIN_INSTANTS and float(np.median(gap[~double])) > config.VIEW_APART_HEIGHTS:
-                            out.append({"kind": "two_poses_inside", "camera": camera, "tracklets": [a["id"], b["id"]],
-                                        "instants": n, "example": [int(x[~double][0]), int(y[~double][0])]})
-    cache.put(identity, out, epoch)
-    return out
+    """Pairs of the identity's tracklets in one camera that show two objects at the same instants (the same-time rule's
+    measurement, ``sametime.conflicts``: ONE source with the rule, the prompts and the checks), less those an answer in
+    force accepted crossing (docs/REDESIGN.md 14: "it stands" settles pure for that conflict). Strongest first."""
+    from . import sametime
+    if _geometry(st) is None:
+        return []
+    return [{"kind": "two_poses_inside", "camera": p["camera"], "tracklets": list(p["tracklets"]),
+             "instants": p["instants"], "example": list(p["example"]), "t": p["t"]}
+            for p in sametime.open_pairs(st, identity)]
 
 
 # --------------------------------------------------------------------------- the checks

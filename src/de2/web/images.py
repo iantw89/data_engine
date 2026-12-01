@@ -218,7 +218,7 @@ def pose_geometry(box, keypoints, width_px: int, height_px: int) -> dict:
     return {"win": [int(x0), int(y0), int(x1), int(y1)], "size": [int(width_px), int(height_px)], "kp": kp}
 
 
-def render_room(image: np.ndarray, box, others, width: int) -> bytes:
+def render_room(image: np.ndarray, box, others, width: int, also=None) -> bytes:
     """The whole camera frame: the detection's box drawn bold, the frame's other detections faintly (the old
     application's room view, data_engine.render._render with full=True). The skeleton is the browser's (pose)."""
     scale = min(width / image.shape[1], 1.0)
@@ -231,6 +231,10 @@ def render_room(image: np.ndarray, box, others, width: int) -> bytes:
     p0, p1 = (int(box[0] * scale), int(box[1] * scale)), (int(box[2] * scale), int(box[3] * scale))
     cv2.rectangle(canvas, p0, p1, (0, 0, 0), thin * 4 + 2)
     cv2.rectangle(canvas, p0, p1, color, thin * 3)
+    if also is not None:  # the second person of a same-time measurement: bold too, in another colour
+        q0, q1 = (int(also[0] * scale), int(also[1] * scale)), (int(also[2] * scale), int(also[3] * scale))
+        cv2.rectangle(canvas, q0, q1, (0, 0, 0), thin * 4 + 2)
+        cv2.rectangle(canvas, q0, q1, COLORS_BGR.get("orange", (0, 140, 255)), thin * 3)
     return _encode(canvas)
 
 
@@ -424,12 +428,16 @@ class Images:
                 failed = sum(pool.map(render, runs))
         return {"rendered": len(todo) - failed, "cached": cached, "failed": failed}
 
-    def room(self, dataset: str, det: int, width: int) -> bytes:
-        """The detection's whole camera frame with its box highlighted and the others drawn faintly."""
+    def room(self, dataset: str, det: int, width: int, also: int | None = None) -> bytes:
+        """The detection's whole camera frame with its box highlighted and the others drawn faintly; ``also``: a
+        second detection highlighted too when it is in the same camera frame (else ignored)."""
         width = snap(width)
         _tag, gen = self.crop_tag(dataset, det, width, 0.0)
         table = self.table(dataset)
         camera, frame, index = table.cameras[int(table.cam[det])], int(table.frame[det]), int(table.idx[det])
+        if also is not None and not (0 <= also < len(table) and int(table.cam[also]) == int(table.cam[det])
+                                     and int(table.frame[also]) == frame and also != det):
+            also = None
 
         def make() -> bytes:
             source = self.source(dataset)
@@ -437,9 +445,11 @@ class Images:
                 raise AppError(404, "image.camera_unknown", camera=camera[:60])
             box, _keypoints = self._lookup(dataset, det)
             others = self._others(dataset, det)
-            return render_room(source.image(camera, frame), box, others, width)
+            second = self._lookup(dataset, also)[0] if also is not None else None
+            return render_room(source.image(camera, frame), box, others, width, second)
 
-        return self._cached((dataset, "room", det, width, gen), make)
+        key = (dataset, "room", det, width, gen) if also is None else (dataset, "room", det, width, gen, "also", also)
+        return self._cached(key, make)
 
     def frame(self, dataset: str, camera: str, frame: int, width: int) -> bytes:
         width = snap(width)

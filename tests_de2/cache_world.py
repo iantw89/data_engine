@@ -272,6 +272,17 @@ def compare(w: World, engine: bool = True) -> list:
                 blocking = done.of_identity(fs, i)
                 if page.get("pending") or {k: v for k, v in page.items() if k != "pending"} != blocking:
                     problems.append(("done_page", i))
+        # the same-time rule (docs/REDESIGN.md 14): its pairs, the accepts and each person's status, kept per identity
+        from de2 import sametime
+        for i in ids:
+            if sametime.conflicts(st, i) != sametime.conflicts(fs, i):
+                problems.append(("same_time_pairs", i))
+            x = {k: v for k, v in sametime.status(st, i, cut=False).items() if k not in ("epoch", "cut")}
+            y = {k: v for k, v in sametime.status(fs, i, cut=False).items() if k not in ("epoch", "cut")}
+            if x != y:
+                problems.append(("same_time_status", i))
+        if sametime.accepts(st) != sametime.accepts(fs):
+            problems.append(("same_time_accepts", None))
         # appearance: looks (content-keyed) and the join warning's tracklet means (decide.Looks)
         suspects._vecs(fs)
         if hasattr(suspects, "install"):

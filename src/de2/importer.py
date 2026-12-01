@@ -1062,7 +1062,19 @@ def replay(state, statements: list[dict]) -> tuple[dict, set[int], dict[int, dic
     return {k: dict(v) for k, v in sorted(counts.items())}, collided, spans
 
 
-def load(imported: Imported, workspace: Workspace, replay_statements: bool = True) -> dict:
+def _same_time(state) -> dict:
+    """The same-time rule over every identity (docs/REDESIGN.md 14): the old grouping's machine links were committed
+    without checks, so the links that hold two people one camera shows at once are withdrawn here; what imported human
+    answers hold is left to the person (R5). A summary for the report."""
+    from . import geometry3d, sametime  # noqa: F401 (geometry3d registers the checks)
+    rep = sametime.enforce(state, None, author="import")
+    return {"withdrawn": [{"identity": w["identity"], "links": len(w["links"]), "dets": w["dets_changed"],
+                           "raised": len(w["raised"])} for w in rep["withdrawn"]],
+            "held": [it["identity"] for it in rep["held"]], "odd": [it["identity"] for it in rep["odd"]],
+            "skipped": rep["skipped"], "no_geometry": bool(rep.get("no_geometry"))}
+
+
+def load(imported: Imported, workspace: Workspace, replay_statements: bool = True, same_time: bool = True) -> dict:
     """Create the State with the old grouping as machine links, then replay the exact statements (12.6). A statement
     that an earlier imported statement stands against is not imported, and neither is the earlier one: the replay is
     repeated without them until nothing collides. The dropped answers' old ids go to ``import/dropped.json`` (for the
@@ -1097,6 +1109,7 @@ def load(imported: Imported, workspace: Workspace, replay_statements: bool = Tru
             if path.exists():
                 path.unlink()
     state.verify()
+    same_time = _same_time(state) if same_time else None  # a re-import applies it after its own statements
     by_constraint = {s["constraint"]: s for s in imported.statements}
     dropped = list(imported.dropped) + [
         {"constraint": c, "task": by_constraint[c]["task"], "task_type": by_constraint[c]["task_type"],
@@ -1111,7 +1124,8 @@ def load(imported: Imported, workspace: Workspace, replay_statements: bool = Tru
     report = {"dataset": imported.dataset, "round": imported.round, "replay": counts, "passes": passes,
               "imported": {**import_counts(imported.old_rows, kept, dropped, imported.notes),
                            "grouping_support": support}, "verify": "ok",
-              "conflicts_open": len(state.conflicts()), "total_s": round_s(time.perf_counter() - started),
+              "conflicts_open": len(state.conflicts()), "same_time": same_time,
+              "total_s": round_s(time.perf_counter() - started),
               "appearance": _save_appearance(imported, workspace), "snapshot": copied, "extract": summary(imported)}
     _write_json(workspace.imported / "notes.json", imported.notes)
     _write_json(workspace.imported / "dropped.json",
@@ -1325,9 +1339,10 @@ def reimport(dataset: str, data_root=None, out=print) -> dict:
             os.replace(workspace.root / name, backup / name)
     out(f"{dataset}: previous state kept in {backup}")
     imported = extract(Path(source["old_workspace"]), int(source["round"]["number"]))
-    report = load(imported, workspace)
+    report = load(imported, workspace, same_time=False)
     state = State.open(workspace)
     own_result = _replay_own(state, own)
+    report["same_time"] = _same_time(state)
     state.verify()
     report.update(reimport={"backup": str(backup), "own_statements": len(own), **own_result, "before": before,
                             "after": {"conflicts": len(state.conflicts()), "identities": len(state.identities()),

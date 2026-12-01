@@ -34,7 +34,7 @@ CODES = (
     # images
     "image.unavailable", "image.det_unknown", "image.camera_unknown", "image.frame_missing",
     # reconcile (api_admin.py)
-    "recording.locked", "reconcile.stale", "reconcile.no_plan",
+    "recording.locked", "reconcile.stale", "reconcile.no_plan", "same_time.stale", "same_time.no_plan",
     # publish (api_publish.py)
     "publish.drafts_only", "publish.busy",
     # the edit tools (api_edit.py; de2.edits and the State's EditError codes)
@@ -45,6 +45,7 @@ CODES = (
     "edit.bad_tracklet", "edit.unseen_tracklet", "edit.bad_side", "edit.same_tracklet", "edit.bad_label",
     "edit.no_tracklet", "edit.cut_at_start", "edit.bad_verdict", "edit.empty", "edit.self_contradictory",
     "edit.use_undo", "edit.undo_blocked", "edit.already_undone", "edit.already_redone", "edit.split_track_sides",
+    "edit.rest_all_apart",
     # the pipeline of a new recording (api_admin.py; de2.pipeline)
     "pipeline.unknown", "recording.preparing", "pipeline.busy", "pipeline.job_running", "pipeline.job_failed",
     "alignment.unknown_generation", "alignment.unknown_stretch", "alignment.superseded", "alignment.stale_generation",

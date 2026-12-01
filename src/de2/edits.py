@@ -350,6 +350,8 @@ def parse(body) -> tuple[list[dict], dict]:
     top = {"accept": accept or False, "give_way": _ints(body.get("give_way"), "give_way", 100),
            "cause": _opt_int(body.get("cause"), "cause"), "prompt": prompt,
            "version": _opt_int(body.get("version"), "version")}
+    for r in reqs:
+        r["prompt"] = prompt  # the rest filter needs what the prompt itself measured (_rest_apart)
     return reqs, top
 
 
@@ -455,6 +457,36 @@ def _belongs(st, r) -> list:
     return acts
 
 
+def _rest_apart(st, r, target_seen, rest) -> list:
+    """docs/REDESIGN.md 14 (R4): "rest" images (the page's sample standing for the rest of the person) never make a
+    human link across a measured conflict. Returns the rest images to keep; those of rest tracklets measured apart from
+    a target tracklet (a same-time conflict pair: one camera shows both at the same instants) are left out and counted
+    on the request (``rest_apart``: images, ``rest_apart_tracklets``), and the page is told (``edit.note.rest_apart``).
+    The pair a same-time purity prompt asks about is not a sample: its "rest" image is the measured other tracklet
+    itself, shown on purpose - a belong across it is the person's own judgement and meets the geometry accept (R4)."""
+    g = st.derived.peek("geometry")
+    if g is None or not rest:
+        return list(rest)
+    from . import sametime
+    with st.lock:
+        tl = st.tracklet_of
+        targets = {int(tl[d]) for d in target_seen if 0 <= d < st.n_det} - {-1}
+        rest_tl = {int(tl[d]) for d in rest if 0 <= d < st.n_det} - {-1} - targets
+        asked = set()
+        prompt = r.get("prompt") or ""
+        if prompt.startswith("purity:") and ";" in prompt:
+            try:
+                asked = {int(tl[int(x)]) for x in prompt.partition(":")[2].split(";")}
+            except (ValueError, IndexError):
+                asked = set()
+        pairs = sametime.pairs_among(st, g, sorted(targets | rest_tl), across=targets) if targets and rest_tl else []
+        apart = {t for p in pairs for t in p["tracklets"] if t in rest_tl} - asked
+        keep = [d for d in rest if not (0 <= d < st.n_det and int(tl[d]) in apart)]
+    r["rest_apart"] = r.get("rest_apart", 0) + (len(rest) - len(keep))
+    r["rest_apart_tracklets"] = sorted(set(r.get("rest_apart_tracklets") or []) | apart)
+    return keep
+
+
 def _all_this(st, r) -> list:
     """"They are all <name>" (a purity hint, docs/REDESIGN.md 13): the tracklets ARE the person they are in - one
     membership statement between them and the rest of the person (seen: what was on the screen of each side).
@@ -473,6 +505,10 @@ def _all_this(st, r) -> list:
             r["rest"] = [d for d in r["rest"] if not (0 <= d < st.n_det and int(st.tracklet_of[d]) in open_)]
     if not r["rest"]:
         raise EditError("edit.nothing_left", identity=r["identity"])
+    r["rest"] = _rest_apart(st, r, _need_seen(r), r["rest"])
+    if not r["rest"]:  # every rest image is measured apart from the targets: nothing is linked, and it says so
+        raise EditError("edit.rest_all_apart", identity=r["identity"], count=r["rest_apart"],
+                        tracklets=len(r["rest_apart_tracklets"]))
     return [{"action": "belong", "a": _side(r), "b": _rest(r)}]
 
 
@@ -537,7 +573,9 @@ def _split_painted(st, r) -> list:
     stays_seen = [d for m in stays for d in m["seen"]]
     rest = list(r["rest"])
     # each action is validated after the earlier ones of the same edit (State): the parts the cut makes can be named
-    ref = rest + stays_seen
+    ref = rest + stays_seen  # what leaving parts are NOT: the whole rest (a `different` crosses no measurement)
+    if stays and rest:  # "this person" parts join only the rest images not measured apart from them (R4)
+        rest = _rest_apart(st, r, stays_seen, rest)
     if me is None and any(kind(m) in ("stays", "person", "new", "unknown") for m in merged):
         raise EditError("edit.needs_identity")
     if stays and rest:
@@ -780,6 +818,10 @@ def describe_statement(row: dict) -> dict:
         return {"code": "edit.said.rename", "values": {"label": p.get("label") or ""}}
     if kind == "undo":
         return {"code": "edit.said.undo", "values": {"target": p.get("target")}}
+    if kind == "unlink" and isinstance((p.get("context") or {}).get("same_time"), dict):  # the same-time rule (14)
+        m = p["context"]["same_time"].get("measurement") or {}
+        return {"code": "edit.said.same_time", "values": {"count": len(p.get("edges") or []),
+                                                           "camera": m.get("camera") or "", "time": clock(m.get("t"))}}
     return {"code": "edit.said.other", "values": {}}
 
 
@@ -1311,6 +1353,10 @@ def present(st, plan: dict | None, reqs: list[dict], user: str, admin: bool = Fa
         notes.append({"code": "edit.note.no_change", "values": {}})
     if unsure:
         notes.append({"code": "edit.note.not_sure", "values": {"count": len(unsure)}})
+    apart = sum(int(r.get("rest_apart") or 0) for r in reqs)
+    if apart:  # rest images left out of a "this person" link: one camera shows them apart from the targets (R4)
+        tls = sorted({t for r in reqs for t in r.get("rest_apart_tracklets") or []})
+        notes.append({"code": "edit.note.rest_apart", "values": {"count": apart, "tracklets": len(tls)}})
     notes +=[_named(st, n, lang, labels) for n in _falloff_notes(fell or [], done)]
     sup = plan.get("superseded") or []
     if done and sup:  # what gave way: counted per earlier ANSWER (an equivalence set is one answer said n times)
@@ -1552,6 +1598,7 @@ def commit(st: State, body, user: str, admin: bool = False, lang: str = "en") ->
         acted = _acted(st, reqs)
         before = _before(st, acted)
         moved = _moved(st, reqs)
+        e0 = st.epoch()
         if acts:
             accept = True if _verdicts_only(reqs) else top["accept"]
             answer = st.commit(acts, user, accept=accept, give_way=top["give_way"] or None,
@@ -1590,6 +1637,8 @@ def commit(st: State, body, user: str, admin: bool = False, lang: str = "en") ->
                  "version": _version(st), "prompt": top["prompt"]}
         if admin:
             reply["details"] = out.get("details")
+    if answer is not None:  # the standing same-time rule on what the answer changed (outside the State's lock)
+        ms["same_time"] = _same_time_after(st, e0, reply, lang)
     fu = FollowUps.of(st)
     if answer is not None:  # outside the state's lock: a background thread computes, inline mode computes here
         fu.submit(answer.answer, user, groups, items)
@@ -1604,8 +1653,37 @@ def commit(st: State, body, user: str, admin: bool = False, lang: str = "en") ->
         reply.setdefault("details", {})["ms"] = {
             "lock": round(1000 * (ms["locked"] - s), 1),
             "state": round(1000 * (ms.get("committed", ms["locked"]) - ms["locked"]), 1),
+            "same_time": ms.get("same_time"),
             "total": round(1000 * (t - s), 1)}
     return reply
+
+
+def _same_time_after(st: State, e0: int, reply: dict, lang: str = "en") -> float:
+    """After an answer or undo: the same-time rule (de2.sametime, docs/REDESIGN.md 14) on the identities the commit
+    changed (State.changed_since: the journal's record, also what a verdict or a noop belong touched). Machine links
+    that now hold two people one camera shows at once are withdrawn as one machine un-link per person; the reply says
+    so (``edit.note.same_time``) and lists a raised comparison in ``raised``. Returns the time it took (ms)."""
+    from . import sametime
+    started = time.perf_counter()
+    changed = st.changed_since(e0)
+    if changed is not None and not changed:
+        return 0.0
+    try:
+        rep = sametime.enforce(st, changed, author=sametime.AUTHOR)
+    except Exception:  # the answer is saved; the rule runs again with the next pass over these people
+        log.exception("same-time rule after an answer failed")
+        return round(1000 * (time.perf_counter() - started), 1)
+    for w in rep["withdrawn"]:
+        m = w["measurement"]
+        reply.setdefault("notes", []).append(_named(st, {"code": "edit.note.same_time", "values": {
+            "identity": w["identity"], "links": len(w["links"]), "count": len(w["links"]), "camera": m["camera"],
+            "t": m["t"], "time": clock(m["t"]), "instants": m["instants"]}}, lang, {}))
+        reply["raised"] = list(reply.get("raised") or []) + list(w["raised"])
+    if rep["withdrawn"]:
+        reply["same_time"] = [{"identity": w["identity"], "evidence": w["evidence"], "links": len(w["links"])}
+                              for w in rep["withdrawn"]]
+        reply["version"] = _version(st)
+    return round(1000 * (time.perf_counter() - started), 1)
 
 
 def follow_up_of(st: State, answer_id, admin: bool = False) -> dict:
@@ -1645,6 +1723,7 @@ def undo(st: State, answer_id, user: str, admin: bool = False, lang: str = "en")
             raise EditError("edit.unknown_answer", answer=answer_id)
         if not admin and row["author"] != user:
             raise EditError("edit.not_yours", answer=answer_id, author=row["author"])
+        e0 = st.epoch()
         a = st.undo(answer_id, user, context={"via": "edit"})
         FollowUps.of(st).cancel(answer_id)  # still computing: it is dropped (the guard would drop it too)
         from . import questions
@@ -1659,7 +1738,9 @@ def undo(st: State, answer_id, user: str, admin: bool = False, lang: str = "en")
                                                                         "count": _answers_back(row, restored)}},
                  "restored": [_statement_item(st, r, user) for r in (st.evidence(x) for x in restored) if r],
                  "rejoined": len(extra.get("rejoined") or []), "machine_undone": int(extra.get("followup_edges") or 0),
-                 "version": _version(st)}
+                 "version": _version(st), "notes": [], "raised": []}
+    # an undo that brings machine links back across a measured conflict: the rule withdraws them again (R1)
+    _same_time_after(st, e0, reply, lang)
     _refill(st)
     return reply
 

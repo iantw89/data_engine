@@ -87,7 +87,9 @@ export function againstView(pv, memo, { onChange, onSplitFirst, onNode } = {}) {
       box.append(h('div', { class: 'warn-box', role: 'note' },
         h('h4', {}, '⚠ ', say(item.sentence)),
         item.t !== null && item.t !== undefined && item.camera ? h('p', {}, t('tools.pv.geometry_where', { camera: item.camera, time: clock(item.t) })) : null,
-        h('div', { class: 'crops' }, (item.dets || []).slice(0, 4).map((d) => imageCell(d.det, 'small')))));
+        // two images of one camera at one moment (two people at once): each one's room view highlights the other too
+        h('div', { class: 'crops' }, (item.dets || []).slice(0, 4).map((d, k, all) => imageCell(d.det, 'small',
+          all.length === 2 && all[0].camera === all[1].camera ? { also: all[1 - k].det } : {})))));
     } else if (item.kind === 'looks_different') {
       // joining two groups that look unlike (the grouping's appearance check): a warning like the geometry one,
       // never a blocker; images of both sides when the server sends them

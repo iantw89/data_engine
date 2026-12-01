@@ -526,7 +526,9 @@ export async function render(main, context) {
     const data = await personData(p.targets.identity);
     const restBox = h('div', { class: 'purity-rest' });
     const restShown = () => [...restBox.querySelectorAll('.img-cell[data-det]')].map((c) => Number(c.dataset.det));
-    const V = promptViewer(data, { openTracks: [], extraRest: restShown, onSelection: () => drawAllBtn() });
+    // a same-time prompt is about ONE measured pair: "Not this person" pre-ticks no look-alikes (13.2) - that is the unit
+    const V = promptViewer(data, { openTracks: [], extraRest: restShown, onSelection: () => drawAllBtn(),
+      ...(p.reason === 'same_time' ? { lookalikes: false } : {}) });
     const name = nameOf(data.person);
     const how = h('p', { class: 'muted small-text' });
     const pv = h('div', { class: 'pv-slot' });
@@ -536,12 +538,27 @@ export async function render(main, context) {
       const n = chosen().length;
       fill(allBtn, kbd('Y'), n && n < sus.length ? t('tools.work.these_are', { count: n, name: nameOf(V.person) }) : t('tools.work.all_them', { name: nameOf(V.person) }));
     }
-    // the rest of the person: an image of each of its largest other tracklets
+    // the rest of the person: an image of each of its largest other tracklets. A same-time prompt (reason
+    // same_time, docs/REDESIGN.md 14) is about ONE measured pair: its "rest" is the other tracklet of the pair, shown at
+    // the measured moment beside the selected one's image there (each one's room view, C, highlights both boxes) - so
+    // "Not this person" says exactly "these two are two people" and "They are all" exactly "one person anyway".
+    const measured = () => (W.prompt && W.prompt.reason === 'same_time' && W.prompt.targets.rest) ? W.prompt.targets : null;
     function drawRest() {
+      const m = measured();
+      if (m) {
+        const [da, db] = m.measure.dets;
+        const other = m.rest.tracklets[0];
+        fill(restBox, [h('p', { class: 'muted small-text' }, t('tools.work.same_time_rest', { camera: m.measure.camera, time: m.measure.time })),
+          h('div', { class: 'crops' }, imageCell(da, 'small', { row: sus[0], also: db }), imageCell(db, 'small', { row: other, also: da })),
+          m.measure.open > 1 ? h('p', { class: 'muted small-text' }, t('tools.work.same_time_more', { count: m.measure.open - 1 })) : null]);
+        return;
+      }
       const rows = V.rows.filter((r) => !sus.includes(r.id) && r.samples && r.samples.length).sort((a, b) => b.n - a.n).slice(0, 6);
       fill(restBox, rows.length ? [h('p', { class: 'muted small-text' }, t('tools.work.purity_rest', { name: nameOf(V.person) })),
         h('div', { class: 'crops' }, rows.map((r) => imageCell(r.samples[Math.floor(r.samples.length / 2)], 'small', { row: r.id })))] : null);
     }
+    const howText = (n) => (measured() ? t('tools.work.same_time_how', { camera: measured().measure.camera, instants: measured().measure.instants })
+      : t('tools.work.purity_how', { name: nameOf(V.person), count: count('tracklets', n) }));
     // the suspects pre-selected and unfolded, the rest one line each; with `data` (a refresh) ONE redraw of the viewer
     function select(q, data = null) {
       const sus = subjectOf(q).tracklets.filter((x) => V.byId(x));
@@ -551,7 +568,7 @@ export async function render(main, context) {
       V.sel = new Set(sus);
       if (data) V.setData(data); else V.paintSelection();
       V.bar.selectionChanged();
-      fill(how, t('tools.work.purity_how', { name, count: count('tracklets', sus.length) }));
+      fill(how, howText(sus.length));
       return sus;
     }
     let sus = [];
@@ -603,7 +620,7 @@ export async function render(main, context) {
           // the suspects left in view; their edit bar, under them, carries the line of what is still open
           V.el.querySelector(`.trk-row[data-row="${sus[0]}"]`)?.scrollIntoView({ block: 'center' });
         } else V.paintSelection();
-        fill(how, t('tools.work.purity_how', { name: nameOf(V.person), count: count('tracklets', sus.length) }));
+        fill(how, howText(sus.length));
         drawRest();
         drawAllBtn();
       },

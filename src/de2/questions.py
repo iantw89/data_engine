@@ -927,6 +927,144 @@ def _purity_options(eng: Engine, user, aside: set) -> list[dict]:
     return out
 
 
+# --------------------------------------------------------------------------- same-time purity (docs/REDESIGN.md 14)
+# The same-time rule (de2.sametime) cuts machine links that hold two people one camera shows at once. What it cannot
+# cut - a person's answer joins the two (``held``, R5), or three or more people at once (``odd``) - is put to the person
+# as a PURITY prompt with reason ``same_time``, about ONE pair: id ``purity:<da>;<db>`` (da: a detection of the suspect
+# tracklet, db: one of the other tracklet, at the measured instant). The suspect is the pair's tracklet with fewer clear
+# detections, pre-selected; the other is the prompt's "rest" (``targets.rest``: the one image the purity view shows as
+# the rest of the person, so "Not this person" is a not_belong against exactly it, and its preview shows the answer(s)
+# that hold them together - one statement, or the chain view). "They are all <name>" is a belong across the
+# measurement: the geometry item, accepted as for any join (R4), recorded as the answer's accepted conflict. Settled when
+# the two are no longer in one person, the measurement no longer holds, or an answer in force accepted it (pair_of).
+def _same_time_scan(eng: Engine, ids: list) -> None:
+    from . import sametime
+    st = eng.st
+    try:
+        for i in ids:
+            try:
+                sametime.status(st, i, cut=False)
+            except KeyError:
+                continue
+    finally:
+        with eng._lock:
+            eng._same_time_running = False
+
+
+def _same_time_prompt(eng: Engine, identity: int, item: dict, keep_order: bool = False) -> dict:
+    st = eng.st
+    p = item["pair"]
+    a, b = p["tracklets"]
+    xa, xb = p["example"]
+    sa, sb = st.tracklet_summary(a), st.tracklet_summary(b)
+    if not keep_order and (sb["n_clear"], -b) < (sa["n_clear"], -a):  # the suspect: the tracklet with fewer clear detections
+        a, b, xa, xb, sa = b, a, xb, xa, sb
+    d = np.asarray(st.dets_of(a), np.int64)
+    ok = d[(st.flags[d] & OUT) == 0]
+    seen = [int(xa)] + [int(x) for x in _spread(st, ok if len(ok) else d, 5) if int(x) != int(xa)]
+    values = {"identity": int(identity), "camera": p["camera"], "t": int(p["t"]), "time": _clock(int(p["t"])),
+              "instants": int(p["instants"])}
+    held = item["kind"] == "held" and item["statements"]
+    if held:
+        first = st.evidence(int(item["statements"][0])) or {}
+        values.update(author=first.get("author") or "?", when=str(first.get("ts") or "")[:10],
+                      count=len(item["statements"]))
+    lev = round(float(sa["n_clear"]) / config.PURITY_SECONDS, 3)
+    code = "prompt.purity.same_time_held" if held else "prompt.purity.same_time"
+    return {"id": f"purity:{int(xa)};{int(xb)}", "kind": "purity", "tool": "person", "reason": "same_time",
+            "sentence": {"code": code, "values": values},
+            "targets": {"identity": int(identity), "tracklets": [int(a)], "seen": seen, "similar": None,
+                        "rest": {"tracklets": [int(b)], "seen": [int(xb)]},
+                        "measure": {"camera": p["camera"], "t": int(p["t"]), "time": _clock(int(p["t"])),
+                                    "instants": int(p["instants"]), "heights": p["heights"], "dets": [int(xa), int(xb)],
+                                    "statements": [int(s) for s in item["statements"]], "open": int(item["open"])}},
+            "subject": {"identity": int(identity), "tracklets": [int(a)], "candidates": [], "at": None},
+            "remains": {"code": "prompt.remains.same_time", "values": values},
+            "focus": None, "cause": None, "leverage": lev,
+            "details": {"leverage": lev, "settles": int(sa["n_clear"]), "seconds": config.PURITY_SECONDS,
+                        "pair": [int(a), int(b)], "statements": [int(s) for s in item["statements"]]}}
+
+
+def _same_time_options(eng: Engine, user, aside: set) -> list[dict]:
+    """The same-time purity prompts of the people the rule could not settle (one per person; see above). The status
+    of each person is kept by the rule (registry ``sametime.status``); what is not known yet is computed in a
+    background thread (inline when Engine.background is off) and the prompts use what is known."""
+    from . import sametime
+    st = eng.st
+    if sametime._geometry(st) is None:
+        return []
+    cache = st.derived.identity_cache("sametime.status", config.IDENTITY_CACHE_KEPT)
+    ids = sametime.multi(st)
+    missing = [i for i in ids if cache.entry(i) is None]
+    with eng._lock:
+        start = bool(missing) and not getattr(eng, "_same_time_running", False)
+        if start:
+            eng._same_time_running = True
+    if start:
+        if Engine.background:
+            threading.Thread(target=_same_time_scan, args=(eng, missing), name="de2-same-time", daemon=True).start()
+        else:
+            _same_time_scan(eng, missing)
+    made = st.derived.identity_cache("questions.same_time_prompt", config.IDENTITY_CACHE_KEPT)
+    out = []
+    for i in ids:
+        s = cache.get(i)
+        if s is None or s["status"] not in ("held", "odd"):
+            continue
+        q = made.get(i)  # the prompt formed from this status, kept while the person is unchanged
+        if q is None:
+            item = sametime.prompt_pair(s)
+            if item is None:
+                continue
+            with st.lock:
+                if not _exists(st, i):
+                    continue
+                e = st.epoch()
+                try:
+                    q = _same_time_prompt(eng, i, item)
+                except KeyError:
+                    continue
+            made.put(i, q, e)
+        if _prompt_key(q["id"]) in aside:
+            continue
+        out.append(q)
+    return out
+
+
+def _resolve_same_time(eng: Engine, prompt_id: str, rest: str, shown: int | None = None) -> dict:
+    """A same-time purity prompt as the state describes it now (Stale when settled: see above)."""
+    from . import sametime
+    st = eng.st
+    try:
+        da, db = (int(x) for x in rest.split(";"))
+    except ValueError:
+        raise BadAnswer("prompt") from None
+    p = sametime.pair_of(st, da, db)
+    if p is None:
+        raise Stale(prompt_id)
+    with st.lock:
+        i = st.identity_of(p["tracklets"][0])
+        if shown is not None and i != shown:
+            raise Stale(prompt_id)
+        try:
+            s = sametime.status(st, i, cut=False)
+        except KeyError:
+            raise Stale(prompt_id) from None
+        statements = []
+        for h in s.get("held") or []:
+            if set(h["strongest"]["tracklets"]) == set(p["tracklets"]):
+                statements = h["statements"]
+        if s["status"] == "held" and not statements:
+            from .sametime import _statement_path
+            _, links, _w = st.identity_links(i)
+            statements = _statement_path(links, *p["tracklets"])
+        item = {"pair": dict(p, example=[da, db]), "statements": statements,
+                "kind": "held" if statements else "odd", "open": s["pairs"] - s["accepted"]}
+        q = _same_time_prompt(eng, i, item, keep_order=True)  # the id names the suspect first
+    q["id"] = prompt_id
+    return q
+
+
 def _change_options(eng: Engine, user, aside: set, scan: bool = True) -> list[dict]:
     """Tracklets that may change person (see above), best first by leverage. ``scan``: rank up to
     PROMPT_CHANGE_SCAN tracklets not ranked yet (Work); False: only those ranked already (the pages that list the open
@@ -1031,6 +1169,10 @@ def _prompt_options(eng: Engine, user, t0, scan: bool = True) -> list[dict]:
     changes = _change_options(eng, user, aside, scan)
     falloffs = _falloff_options(eng, aside, user)
     purities = _purity_options(eng, user, aside)
+    measured = _same_time_options(eng, user, aside)
+    same_time = {p["targets"]["identity"] for p in measured}
+    # one purity prompt per person: the measured one (a camera shows two people at once) before the appearance one
+    purities = [p for p in purities if p["targets"]["identity"] not in same_time] + measured
     held = {p["targets"]["identity"] for p in purities}  # a compare waits for the person's purity hint
     compares = [p for p in compares if not held & ({p["targets"]["identity"]} | {c["identity"] for c in p["targets"]["candidates"]})]
     ids = {p["id"] for p in falloffs}
@@ -1088,6 +1230,8 @@ def _resolve_purity(eng: Engine, prompt_id: str, rest: str, shown: int | None = 
     holding most of them)."""
     from . import looks
     st = eng.st
+    if ";" in rest:  # the same-time purity prompt (one measured pair)
+        return _resolve_same_time(eng, prompt_id, rest, shown)
     try:
         dets = _ints(rest)
     except ValueError:
@@ -1126,7 +1270,8 @@ def open_prompts(state: State, user: str | None, identity: int | None = None) ->
         return {i for i in out if i is not None}
     opts = prompt_options(state, user, scan=False)
     if identity is not None:
-        return {"prompts": [{"id": p["id"], "kind": p["kind"], "sentence": p["sentence"], "identities": sorted(people(p))}
+        return {"prompts": [{"id": p["id"], "kind": p["kind"], "sentence": p["sentence"], "identities": sorted(people(p)),
+                             "reason": p.get("reason"), "measure": (p.get("targets") or {}).get("measure")}
                             for p in opts if int(identity) in people(p)]}
     counts: dict = {}
     for p in opts:
@@ -1300,7 +1445,10 @@ def _falloff_options(eng: Engine, aside: set, user=None) -> list[dict]:
 # {reason, values, leverage, cause}: ``cause`` = the machine statement that separated them, e.g. the un-link) offered
 # while it is the latest row of its key, the prompt still fits and the two are still apart; answering, skipping or
 # "not sure" ends it like any prompt. The People / Person pages read the same rows (``open_suspicions``).
-SUSPECT_REASONS = ("two_looks", "moves_and_looks_alike")
+# ``same_time`` (de2.sametime, docs/REDESIGN.md 14 R3): the same-time rule withdrew machine links that held together two
+# groups one camera shows as two people at the same instants; values ``camera``, ``time`` / ``t`` (the strongest
+# instant), ``instants``, ``links`` and ``count`` (= links)
+SUSPECT_REASONS = ("two_looks", "moves_and_looks_alike", "same_time")
 
 
 def raise_suspicion(state: State, user: str, parts: list[dict], reason: str, cause: int | None = None,
@@ -1495,17 +1643,20 @@ def _person_said(shown, fine: np.ndarray) -> bool:
     return bool(len(shown) and len(fine) and 2 * int(np.isin(shown, fine).sum()) >= len(shown))
 
 
-def _vouched(st: State, identity: int, tracklet: int) -> bool:
-    for e in st.edges_of_tracklet(int(tracklet), active=True, kind="same"):
-        if e["source"] == "human" and e["other"] != int(tracklet) and st.identity_of(e["other"]) == identity:
-            return True
-    return False
-
-
 def _unvouched(st: State, identity: int, tracklets) -> list[int]:
-    """The suspect tracklets still in the person that no person vouched for (purity's open part)."""
+    """The suspect tracklets still in the person that no person vouched for (purity's open part). Where a measured
+    same-time conflict of the person still stands on a suspect (de2.sametime: no answer accepted it), nothing vouches
+    for it (docs/REDESIGN.md 14, R7)."""
+    from . import sametime
+    sus = {int(t) for t in tracklets}
+    apart = {t for p in sametime.open_pairs(st, identity) for t in p["tracklets"]} \
+        if sametime._geometry(st) is not None else set()
+    # vouched = people's `same` links join it to a tracklet of the person that is NOT a suspect (a path: "they are
+    # all" is a star over the suspects and the rest); links among the suspects alone vouch for none of them
+    comp = sametime.human_components(st, identity) if st.has_identity(identity) else {}
+    anchored = {c for t, c in comp.items() if t not in sus}
     return [int(t) for t in tracklets if st.has_tracklet(t) and st.identity_of(t) == identity
-            and not _vouched(st, identity, t)]
+            and (int(t) in apart or comp.get(int(t)) not in anchored)]
 
 
 # --------------------------------------------------------------------------- the change prompt's subject and answer
@@ -1688,6 +1839,11 @@ def _current(state: State, prompt_id: str, user, people=None) -> tuple[dict | No
         if q["tracklet"] in _one_object_tracklets(state):  # "one person all the way" said of it: it is a person
             return None, "prompt.settled.one_person"
         return _person_prompt(q), ""
+    if kind == "purity" and ";" in rest:  # same-time: open while the pair is in one person, measured, not accepted
+        try:
+            return _resolve_same_time(eng, prompt_id, rest, int(people[0]) if people else None), ""
+        except Stale:
+            return None, "prompt.settled.same_time"
     if kind == "purity":
         try:
             p = _resolve_purity(eng, prompt_id, rest, int(people[0]) if people else None)

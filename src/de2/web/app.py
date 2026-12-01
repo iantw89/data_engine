@@ -313,10 +313,12 @@ def create_app(data_root: Path | str | None = None, dev: bool = False, warm: boo
 
     @app.get("/api/r/{dataset}/room")
     def room(request: Request, dataset: str, det: int = Query(..., ge=0),
-             w: int = Query(1280, ge=MIN_W, le=MAX_W)) -> Response:
-        """Room view: the detection's whole camera frame, its box highlighted, the frame's other detections faint."""
+             w: int = Query(1280, ge=MIN_W, le=MAX_W), also: int | None = Query(None, ge=0)) -> Response:
+        """Room view: the detection's whole camera frame, its box highlighted, the frame's other detections faint;
+        ``also``: a second detection of the same camera frame highlighted too (two people one camera shows at once,
+        docs/REDESIGN.md 14; another camera or frame: not drawn)."""
         recording(request, dataset)
-        data = images.room(dataset, det, w)
+        data = images.room(dataset, det, w, also)
         return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=600"})
 
     @app.get("/api/r/{dataset}/dets")

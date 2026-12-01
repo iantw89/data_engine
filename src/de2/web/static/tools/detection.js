@@ -94,7 +94,9 @@ export function imageCell(det, size = 'thumb', opts = {}) {
   const cell = h('span', { class: `img-cell${opts.ring ? ' ring' : ''}`, 'data-det': String(det), 'data-orig': String(det) });
   if (opts.row !== undefined && opts.row !== null && !opts.look) cell.dataset.row = String(opts.row);
   if (opts.look) cell.dataset.look = typeof opts.look === 'string' ? opts.look : '1';
-  cell.append(h('de-crop', { recording: ctx.recording, det: String(det), size, ...(opts.nocaption ? { nocaption: '' } : {}) }));
+  cell.append(h('de-crop', { recording: ctx.recording, det: String(det), size, ...(opts.nocaption ? { nocaption: '' } : {}),
+    // opts.also: a second detection of the same camera and moment, highlighted too in the room view (two people at once)
+    ...(opts.also !== undefined && opts.also !== null ? { also: String(opts.also) } : {}) }));
   const button = opts.look ? null : h('button', { type: 'button', class: 'v-btn', title: t('tools.verdict_menu'), 'aria-label': t('tools.verdict_menu'), 'aria-haspopup': 'menu',
     onclick: (e) => { e.stopPropagation(); openMenu(cell, button); } }, '⚑');
   if (button) cell.append(button);
@@ -228,6 +230,7 @@ export async function stepImage(cell, by) {
   try { info = await get(`/edit/step?det=${det}&by=${by}`, { quiet: true }); } catch (_) { return; }
   if (info.det === det) return;
   cell.dataset.det = String(info.det);
+  cell.querySelector('de-crop').removeAttribute('also'); // (another moment: the second box is not there)
   cell.querySelector('de-crop').setAttribute('det', String(info.det));
   const off = (Number(cell.dataset.offset) || 0) + by;
   cell.dataset.offset = String(off);

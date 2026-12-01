@@ -173,6 +173,43 @@ def undo(request: Request, dataset: str, body: UndoBody) -> dict:
     return {"undone": record["id"], "written": len(record["undone"]["written"])}
 
 
+# --------------------------------------------------------------------------- the same-time rule over every person
+# (de2.sametime, docs/REDESIGN.md 14). The SAME pass that runs after an import and after every answer, with the widest
+# scope; shown first, applied only as shown.
+#   POST same-time/plan                -> {fingerprint, epoch, counts {cut, held, odd}, items: [per person: status,
+#                                         measurement, links + sides + comparison (cut) | held statements + the pair
+#                                         asked (held) | odd], plan_s}
+#   POST same-time/apply {fingerprint} -> {backup, withdrawn: [...], comparisons, held, odd, skipped, changed, apply_s};
+#                                         409 same_time.stale (something was stated since the plan: plan again),
+#                                         404 same_time.no_plan, 409 recording.locked
+class SameTimeApply(BaseModel):
+    fingerprint: str = Field(..., min_length=8, max_length=80, pattern="^[0-9a-f]+$")
+
+
+@router.post("/same-time/plan")
+def same_time_plan(request: Request, dataset: str) -> dict:
+    from .. import sametime
+    st, user = _state(request, dataset)
+    if reconcile.is_locked(st):
+        raise AppError(409, "recording.locked", by="", what="same_time")
+    return sametime.admin_plan(st, user["name"])
+
+
+@router.post("/same-time/apply")
+def same_time_apply(request: Request, dataset: str, body: SameTimeApply) -> dict:
+    from .. import sametime
+    st, user = _state(request, dataset)
+    try:
+        return sametime.admin_apply(st, body.fingerprint, user["name"])
+    except sametime.NoPlan:
+        raise AppError(404, "same_time.no_plan") from None
+    except sametime.Stale:
+        raise AppError(409, "same_time.stale") from None
+    except reconcile.Locked as exc:
+        raise AppError(409, "recording.locked", by=str(exc.marker.get("by", ""))[:80],
+                       what=str(exc.marker.get("what", ""))) from None
+
+
 # --------------------------------------------------------------------------- the pipeline of a new recording
 # (appended by the pipeline builder; de2.pipeline, docs/REDESIGN.md section 2). Admin only, like everything here; these
 # routes work on a recording the pipeline is still PREPARING (no State yet, invisible to labelers), so they check the

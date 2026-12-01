@@ -41,7 +41,7 @@ export function viewerWithBar(data, opts = {}) {
     lookFor: (r, close) => { const el = lookStrip(r); el.append(h('button', { type: 'button', class: 'button small', onclick: close }, t('crop.close'), h('kbd', { class: 'kbd' }, 'T'))); return el; },
   });
   const reread = () => keepPlace(async () => { try { V.setData(await get(`/edit/person/${V.person.id}?per=6`, { quiet: true })); } catch (_) { /* the person is gone: its host is redrawn by its page */ } });
-  bar = createEditBar(V, { prompt: opts.prompt, resultNote: opts.resultNote, note: opts.note,
+  bar = createEditBar(V, { prompt: opts.prompt, resultNote: opts.resultNote, note: opts.note, lookalikes: opts.lookalikes,
     onCommitted: (reply) => { if (!reply || reply.refused || reply.error) return; if (opts.onCommitted) opts.onCommitted(reply, V); else reread(); } });
   V.bar = bar;
   V.reread = reread;

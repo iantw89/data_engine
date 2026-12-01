@@ -1028,6 +1028,9 @@ def check(state: State, tracklets_a, tracklets_b) -> dict | None:
 
 def register() -> None:
     State.register_check(check)
+    from . import sametime  # the same-time rule: one camera, two poses at once, per tracklet pair (REDESIGN 14)
+    State.register_check(sametime.check)
+    sametime.register()
     from .grouping.decide import looks_different  # appearance: a warning to a person's join, never a machine refusal
     State.register_warning(looks_different)
 
