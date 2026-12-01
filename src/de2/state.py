@@ -30,7 +30,10 @@ Public API (all methods thread-safe; one RLock per State)
 ``State.open(workspace)`` (process-wide instance), ``close()``, ``State.checks`` / ``State.register_check(fn)``
 (``fn(state, tracklets_a, tracklets_b) -> {'kind', 'detail', 'evidence'?} | None``; every merge meets them),
 ``State.warnings`` / ``State.register_warning(fn)`` (same signature; only a HUMAN merge meets them, as a warning that
-``accept`` / ``force`` passes; a machine merge never does), ``subscribe(fn) -> unsubscribe``.
+``accept`` / ``force`` passes; a machine merge never does), ``State.standing`` / ``State.register_standing(fn)``
+(``fn(state, ctx) -> {'item', 'accepted'} | None``: an answer's own human `same` links meet it once, whichever identities
+they are in - the same-time rule, docs/REDESIGN.md 14; accept 'geometry' passes it and the answer records
+``result.answer.accepted_conflicts``), ``identity_links(identity)``, ``answer_accepts()``, ``subscribe(fn) -> unsubscribe``.
 Derived state (docs/REDESIGN.md 5a): ``epoch()`` (moves wherever committed memory changes), ``det_epoch()``,
 ``changed_since(epoch) -> identities | None``, ``in_attempt()``, ``derived`` (the registry every cache lives in).
 Without the lock, ``flags`` / ``tracklet_of`` / ``det`` / ``n_det`` are the last committed arrays.
@@ -527,6 +530,15 @@ def unpack_dets(s: str) -> np.ndarray:
     return np.cumsum(np.frombuffer(zlib.decompress(base64.b64decode(s)), "<i8")).astype(np.int64)
 
 
+def pack_ints(x) -> str:
+    """An ordered list of ints (pairs kept in place, unlike pack_dets): little-endian int64, zlib, base64."""
+    return base64.b64encode(zlib.compress(np.asarray(x, "<i8").tobytes(), 9)).decode("ascii")
+
+
+def unpack_ints(s: str) -> np.ndarray:
+    return np.frombuffer(zlib.decompress(base64.b64decode(s)), "<i8").astype(np.int64)
+
+
 def statement_dets(payload: dict) -> np.ndarray:
     """The detections a verdict / reject row covers: its ``dets`` list, or the packed ``dets_z`` of a range verdict
     or whole-tracklet verdict (sorted ids)."""
@@ -587,6 +599,39 @@ class _Edge:
 
     def as_dict(self):
         return {k: getattr(self, k) for k in self.__slots__}
+
+
+def link_capacity(source: str, score) -> float:
+    """What a link weighs in every minimum cut: a human link cannot be cut (INF), a machine link weighs its score
+    (MACHINE_SCORE_DEFAULT when it has none), at least CUT_MIN_WEIGHT."""
+    if source == "human":
+        return INF
+    return max(config.MACHINE_SCORE_DEFAULT if score is None else score, config.CUT_MIN_WEIGHT)
+
+
+def min_separation(nodes, edges, S, T, weight, odd=None) -> list:
+    """The machine links of a minimum cut separating tracklets S from T: `edges` (u, v, e) with e.source / e.score;
+    there must be no human path from S to T. Of the two extreme minimum cuts: odd 'a' detaches the S side, 'b' the T
+    side, else the one moving fewer detections (`weight(tracklet)`). Pure (no State): State._min_separation and the
+    same-time rule (de2.sametime, computed outside the State's lock) use the same function."""
+    caps = [(u, v, link_capacity(e.source, e.score)) for u, v, e in edges]
+    _, small, large = min_cut(sorted(nodes, key=lambda x: (isinstance(x, tuple), x)), caps, S, T)
+    wt = {x: weight(x) for x in nodes}
+    total = sum(wt.values())
+
+    def minority(x):
+        s = sum(wt[y] for y in x)
+        return min(s, total - s)
+
+    if odd == "a":
+        side = small
+    elif odd == "b":
+        side = large
+    else:
+        side = small if minority(small) <= minority(large) else large
+    cut = [e for u, v, e in edges if (u in side) != (v in side)]
+    assert all(e.source != "human" for e in cut)
+    return cut
 
 
 def _conflict(kind, evidence=(), detail=None) -> dict:
@@ -654,6 +699,14 @@ class State:
 
     checks: list = []  # geometric checks: fn(state, tracklets_a, tracklets_b) -> conflict dict | None
     warnings: list = []  # the same signature, met by human merges only (a warning accept passes), never by the machine
+    # standing measurements an ANSWER's own human `same` links may not cross unseen (docs/REDESIGN.md 14, R4):
+    # fn(state, ctx) -> None | {'item': a geometry item, 'accepted': [[det, det], ...]} - met once per answer, after
+    # all its actions, whichever identities its links join (inside one identity too); `accept` 'geometry' passes it and
+    # the answer records `accepted` (result.answer.accepted_conflicts)
+    standing: list = []
+    # how a person's `different` inside one identity separates when it lies across a standing measurement (14.4):
+    # fn(state, ctx, identity, S, T) -> None (the ordinary settle) | {'kind': 'held', 'path'} | {'kind': 'cut', 'edges'}
+    separations: list = []
     _instances: dict = {}
     _instances_lock = threading.Lock()
 
@@ -784,6 +837,42 @@ class State:
         if fn not in cls.warnings:
             cls.warnings.append(fn)
         return fn
+
+    @classmethod
+    def register_separation(cls, fn):
+        """Register how a person's `different` across a standing measurement separates (see ``State.separations``)."""
+        if fn not in cls.separations:
+            cls.separations.append(fn)
+        return fn
+
+    @classmethod
+    def register_standing(cls, fn):
+        """Register a standing measurement an answer's human `same` links meet (see ``State.standing``)."""
+        if fn not in cls.standing:
+            cls.standing.append(fn)
+        return fn
+
+    def identity_links(self, identity: int) -> tuple[list, list, dict]:
+        """(members, active `same` links between two of its tracklets [(ta, tb, edge id, source, score, evidence)], usable
+        detections per member) of one identity, as it is (inside an attempt: the attempt's memory). For computations
+        done outside the lock on what this read returned (de2.sametime)."""
+        with self._lock:
+            members, edges = self._identity_graph(int(identity))
+            return (sorted(members), [(u, v, e.id, e.source, e.score, e.evidence) for u, v, e in edges],
+                    {t: self._tracklets[t].n_ok for t in members})
+
+    def answer_accepts(self) -> list:
+        """[[det, det], ...] of every answer in force that accepted crossing a measured conflict (its
+        ``result.answer.accepted_conflicts``; docs/REDESIGN.md 14)."""
+        with self._lock:
+            out = []
+            for (res,) in self._conn.execute(
+                    "SELECT result FROM evidence WHERE answer=id AND status IN ('applied','noop') "
+                    "AND result LIKE '%accepted_conflicts%'"):
+                ans = json.loads(res or "{}").get("answer") or {}
+                flat = unpack_ints(ans["accepted_conflicts_z"]).tolist() if ans.get("accepted_conflicts_z") else []
+                out += [[int(flat[k]), int(flat[k + 1])] for k in range(0, len(flat) - 1, 2)]
+            return out
 
     def subscribe(self, fn):
         """Call fn(outcome) after every operation. Returns a function that unsubscribes."""
@@ -1998,27 +2087,7 @@ class State:
     def _min_separation(self, nodes, edges, S, T, odd=None, weights=None) -> list:
         """Machine edges of a minimum cut separating S from T (human edges are infinite; there must be no human
         path). odd: 'a' detach the S side, 'b' the T side when tied; default the cut moving fewer detections."""
-        caps = [(u, v, INF if e.source == "human" else
-                 max(config.MACHINE_SCORE_DEFAULT if e.score is None else e.score, config.CUT_MIN_WEIGHT))
-                for u, v, e in edges]
-        _, small, large = min_cut(sorted(nodes, key=lambda x: (isinstance(x, tuple), x)), caps, S, T)
-        w = weights or (lambda x: self._tracklets[x].n_ok)
-        wt = {x: w(x) for x in nodes}
-        total = sum(wt.values())
-
-        def minority(x):
-            s = sum(wt[y] for y in x)
-            return min(s, total - s)
-
-        if odd == "a":
-            side = small
-        elif odd == "b":
-            side = large
-        else:
-            side = small if minority(small) <= minority(large) else large
-        cut = [e for u, v, e in edges if (u in side) != (v in side)]
-        assert all(e.source != "human" for e in cut)
-        return cut
+        return min_separation(nodes, edges, S, T, weights or (lambda x: self._tracklets[x].n_ok), odd)
 
     @staticmethod
     def _carried_along(edges, cut, side) -> list:
@@ -3717,6 +3786,35 @@ class State:
             S, T = sorted({e.ta for e in grp}), sorted({e.tb for e in grp})
             nodes, edges = self._identity_graph(i)
             path = self._statement_path(edges, S, T)
+            if path is None and e0.source == "human" and e0.evidence in ctx["own"] and self.separations \
+                    and ctx.get("cur_action") == "not_belong" and ctx["mode"] != "undo":
+                # across a standing measurement (14.4): not a per-pair cut and nothing carried along - the separation
+                # is the standing rule's ONE cut between the measured sides; an answer that still holds a measured
+                # pair is asked first (nothing is cut while a human path joins the sides)
+                sep = next((x for x in (fn(self, ctx, i, S, T) for fn in list(self.separations)) if x), None)
+                if sep is not None and sep["kind"] == "held" and sep.get("path"):
+                    item, others = self._obstacle(ctx, sep["path"], e0)
+                    give = self._resolve(ctx, item, others)
+                    if give is None:
+                        ctx["blocked"] = True
+                        return False
+                    sd = set()
+                    for s in give:
+                        sd |= self._supersede(s, eid, ctx)
+                    if not sd:
+                        raise RuntimeError(f"nothing gave way to statement {eid}")
+                    recompute(sd)
+                    continue
+                if sep is not None and sep["kind"] == "cut":
+                    ids = set(sep["edges"])
+                    cut = [e for _u, _v, e in edges if e.id in ids and e.source != "human"]
+                    if not cut:
+                        raise RuntimeError(f"no link to cut inside identity {i}")
+                    ctx["measured_cut"] = sorted(ids)
+                    for e in cut:
+                        self._set_active(e, False, eid)
+                    recompute({x for e in cut for x in (e.ta, e.tb)})
+                    continue
             if path is None:
                 cut = self._min_separation(nodes, edges, S, T, odd if e0.evidence in ctx["own"] else None)
                 if isolate and e0.evidence == eid and set(S) <= isolate:
@@ -3981,6 +4079,31 @@ class State:
                     or any(e.cut_by == eid for e in (self._edges[i] for i in self._trk["active"])) else "noop"
             ctx["actions"].append({"action": act["action"], "evidence": eid, "status": status})
             ctx["rows"].append((eid, status, extra))
+        self._standing_check(ctx)
+
+    def _standing_check(self, ctx) -> None:
+        """After all actions of an answer: its own human `same` links meet the standing measurements (State.standing,
+        docs/REDESIGN.md 14 R4) once, whichever identities they are in. Shown as ONE geometry item (none when a geometry
+        item of a join is already there: one warning per answer); accept 'geometry' passes it and the answer records
+        what it accepted; otherwise the answer is blocked (NeedsAccept)."""
+        if ctx["mode"] == "undo" or not self.standing:
+            return
+        if not any(self._edges[i].kind == "same" and self._edges[i].source == "human"
+                   for s in ctx["own"] for i in self._by_ev.get(s, ())):
+            return
+        for fn in list(self.standing):
+            got = fn(self, ctx)
+            if not got:
+                continue
+            ok = ctx["mode"] == "preview" or ctx["accept_all"] or "geometry" in ctx["accept"]
+            if not any(i["kind"] == "geometry" for i in ctx["against"]):
+                ok = self._resolve(ctx, got["item"], []) is not None
+            if not ok:
+                ctx["blocked"] = True
+                ctx["blocked_at"] = len(ctx["actions"])
+                return
+            if not (ctx["context"] or {}).get("reimport"):  # a re-import's replay never saw the measurement
+                ctx.setdefault("accepted_conflicts", []).extend(got.get("accepted") or [])
 
     BATCH = True  # tests switch it off to compare with the sequential plan
 
@@ -4245,6 +4368,11 @@ class State:
                                  "flipped": plan["flipped"], "against": [
                                      {k: v for k, v in i.items() if k in ("kind", "evidence", "relation", "check")}
                                      for i in plan["against"]]}
+                if ctx.get("accepted_conflicts"):  # measured conflicts this answer was accepted across (14, R4):
+                    # per pair the two detections of its strongest instant, packed like a range verdict's ids
+                    flat = [int(x) for pair in ctx["accepted_conflicts"] for x in pair]
+                    res["answer"]["accepted_conflicts_z"] = pack_ints(flat)
+                    res["answer"]["accepted_conflicts_n"] = len(flat) // 2
                 if undo_extra:
                     res.update(undo_extra)
                 if ctx["labels"] or any(lb is not None for lb, _ in self._trk["labels"].values()):  # for undo

@@ -878,6 +878,7 @@ def apply(state: State, plan_: Plan, author: str, accept=None, ident: str | None
     with_supporting = accept is None or "supporting" in accept  # the one line of links that change no identity
     wanted = None if accept is None else {int(x) for x in accept if x != "supporting"}
     started = time.perf_counter()
+    epoch0 = state.epoch()
     with hold(state, author, "reconcile", ident) as h:
         tag = AUTHOR_PREFIX + h.id
         changed = revalidate(state, plan_)
@@ -947,7 +948,16 @@ def apply(state: State, plan_: Plan, author: str, accept=None, ident: str | None
             record["written"].append({"evidence": row["evidence"], "op": "decide_unlink",
                                       "edges": len(row.get("edges", [])), "status": "applied"})
     record["decide"] = {k: v for k, v in decided.items() if k not in ("splits", "comparisons")}
-    if decided.get("bridges_withdrawn"):
+    # the standing same-time rule (de2.sametime, docs/REDESIGN.md 14) on the people this reconcile changed: the adds
+    # meet its check already; a removal or re-activation can still leave machine links holding two people at once.
+    # Its un-links are its own (machine:same_time), not this reconcile's: undoing the reconcile does not re-join them.
+    from . import sametime
+    changed = state.changed_since(epoch0)
+    st_rep = sametime.enforce(state, changed, author=sametime.AUTHOR) if changed is None or changed else None
+    record["same_time"] = None if st_rep is None else {
+        "withdrawn": [{"identity": w["identity"], "evidence": w["evidence"], "links": len(w["links"])}
+                      for w in st_rep["withdrawn"]], "held": len(st_rep["held"]), "odd": len(st_rep["odd"])}
+    if decided.get("bridges_withdrawn") or (st_rep and st_rep["withdrawn"]):
         after_ident, _ = _partition(state)
         record["effect"] = _effect(state, before_ident, after_ident, weight, lambda t: True)
     _write_record(path, record)

@@ -485,6 +485,9 @@ def apply_replace(state: State, plan: ReplacePlan, author: str, ident: str | Non
         if tracks3d.is_file():
             os.replace(tracks3d, tracks3d.with_name("tracks3d.gen0.npz"))
         _rewrite_caches(state, new_boxes, new_kps, changed, np.concatenate(keep_vec) if keep_vec else changed[:0])
+        # new observations change what a camera shows: the same-time rule over every person (docs/REDESIGN.md 14)
+        from . import sametime
+        sametime.enforce(state, None, author=sametime.AUTHOR)
         state.verify()
         ranges = _ranges(cols["t"], np.concatenate([changed, np.arange(n, len(cols["cam"]))]))
         record = {"id": ident, "author": author, "ts": _now(), "evidence": outcome.evidence_id, "counts": counts,

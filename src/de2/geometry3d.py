@@ -1065,6 +1065,9 @@ def _enough_vectors(state: State, tracklets) -> bool:
 
 def register() -> None:
     State.register_check(check)
+    from . import sametime  # the same-time rule: one camera, two poses at once, per tracklet pair (REDESIGN 14)
+    State.register_check(sametime.check)
+    sametime.register()
     from .grouping.decide import looks_different  # appearance: a warning to a person's join, never a machine refusal
     looks_different.quiet_unless = _enough_vectors
     State.register_warning(looks_different)

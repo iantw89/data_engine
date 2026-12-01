@@ -146,6 +146,11 @@ def rebase(p: Pipeline, author: str, log=print) -> dict:
     rplan = reconcile.plan(st, None, progress=None)
     record = reconcile.apply(st, rplan, f"generation:{author}")
     decided = record.get("decide") or {}  # the same join decision ran last inside reconcile.apply
+    # every instant may have moved: the same-time rule over every person (docs/REDESIGN.md 14), not only the people
+    # the reconcile touched
+    from .. import sametime
+    same_time = sametime.enforce(st, None, author=sametime.AUTHOR)
+    log(f"same-time rule: {len(same_time['withdrawn'])} people separated, {len(same_time['held'])} held by answers")
     st.verify()
     # the group stage is now up to date with its inputs (rebased, not regrouped)
     fp = core.fingerprint(p, "group")

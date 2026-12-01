@@ -326,6 +326,8 @@ ALLOWED = {
     "state.State._instances": "the process-wide open States themselves (the authority, not derived)",
     "state.State.checks": "registered check functions (code, not data)",
     "state.State.warnings": "registered warning functions (code, not data)",
+    "state.State.standing": "registered standing measurements an answer's links meet (code, not data)",
+    "state.State.separations": "registered separations across a standing measurement (code, not data)",
     "detstore.DetStore._by_root": "detection store handles per workspace; every observation is checked against "
                                   "detstore.content_key, the base table again whenever State.det_epoch moves",
     "detstore.DetStore._overlay": "observations keyed by detection AND its content key (checked on every read)",

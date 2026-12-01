@@ -76,8 +76,11 @@ export function roleHeight(role) { return IMAGE_SIZES[state.size][ROLES[role] ??
 // The height a crop of this role is requested at: shown height x devicePixelRatio, on the server's sizes.
 export function requestHeight(role) { return snap(Math.ceil(roleHeight(role) * (window.devicePixelRatio || 1))); }
 
-export function cropSource(recording, det, size, room = false) {
+// also: in the room view, a second detection of the same camera and moment highlighted too (GET .../room?also=: two
+// people one camera shows at once, docs/REDESIGN.md 14); ignored for a crop
+export function cropSource(recording, det, size, room = false, also = null) {
   const query = new URLSearchParams(room ? { det: String(det), w: String(snap(size)) } : { det: String(det), h: String(snap(size)) });
+  if (room && also !== null && also !== undefined && also !== '') query.set('also', String(also));
   return `${recordingPath(recording, room ? '/room' : '/crop')}?${query}`;
 }
 
@@ -356,9 +359,9 @@ function enlarge(crop) {
   const dpr = window.devicePixelRatio || 1;
   const show = () => {
     dialogSkeleton.set(null, room.checked);
-    image.src = room.checked ? cropSource(crop.recording, det, ROOM_W, true)
+    image.src = room.checked ? cropSource(crop.recording, det, ROOM_W, true, crop.also)
       : cropSource(crop.recording, det, Math.min(2048, innerHeight * 0.82 * dpr));
-    box.dataset.hi = room.checked ? cropSource(crop.recording, det, ROOM_W, true) : cropSource(crop.recording, det, 2048);
+    box.dataset.hi = room.checked ? cropSource(crop.recording, det, ROOM_W, true, crop.also) : cropSource(crop.recording, det, 2048);
     image.alt = t('crop.alt', { det });
     caption(crop.recording, det).then((info) => { if (info && info.pose) dialogSkeleton.set(info.pose, room.checked); });
   };
@@ -417,7 +420,7 @@ export function loadNear(img, src, { first = false } = {}) {
 export function loadingState() { return { flying: flying.size, waiting: waiting.size, max: LOAD_MAX }; } // (tests)
 
 class Crop extends HTMLElement {
-  static get observedAttributes() { return ['recording', 'det', 'size']; }
+  static get observedAttributes() { return ['recording', 'det', 'size', 'also']; }
 
   constructor() {
     super();
@@ -427,6 +430,7 @@ class Crop extends HTMLElement {
   get recording() { return this.getAttribute('recording') || ''; }
   get det() { return Number(this.getAttribute('det')); }
   get role() { const r = this.getAttribute('size'); return r in ROLES ? r : 'main'; }
+  get also() { return this.getAttribute('also'); }
   get inRoom() { return this.mode ? this.mode === 'room' : state.room; }
 
   connectedCallback() { this.paint(); }
@@ -450,7 +454,7 @@ class Crop extends HTMLElement {
     image.style.aspectRatio = room ? '4 / 3' : '3 / 5'; // keeps its place while it loads
     image.addEventListener('load', () => { image.style.aspectRatio = ''; });
     image.alt = t('crop.alt', { det });
-    loadNear(image, room ? cropSource(this.recording, det, Math.ceil(height * (4 / 3) * dpr), true)
+    loadNear(image, room ? cropSource(this.recording, det, Math.ceil(height * (4 / 3) * dpr), true, this.also)
       : cropSource(this.recording, det, Math.ceil(height * dpr)), { first: this.hasAttribute('priority') });
     image.addEventListener('error', () => {
       if (image.aborting || !image.getAttribute('src')) return; // cancelled on its way (it left the window)
@@ -460,7 +464,7 @@ class Crop extends HTMLElement {
       image.replaceWith(missing);
       button.disabled = true;
     });
-    attachLens(image, () => (room ? cropSource(this.recording, det, ROOM_W, true) : cropSource(this.recording, det, LENS_CROP_H)));
+    attachLens(image, () => (room ? cropSource(this.recording, det, ROOM_W, true, this.also) : cropSource(this.recording, det, LENS_CROP_H)));
     button.append(image);
     button.addEventListener('click', () => enlarge(this));
     const toggle = document.createElement('button');

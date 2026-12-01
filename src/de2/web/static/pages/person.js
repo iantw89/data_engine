@@ -70,7 +70,12 @@ export async function render(main, context) {
     const later = left.pending || (openReply && openReply.ready === false);
     if (later && tries < 60) leftRetry = setTimeout(() => { if (call === leftCall && root.isConnected) loadLeft(tries + 1); }, tries < 5 ? 2000 : 5000);
     const askItem = (q) => h('li', {}, h('a', { href: `/r/${encodeURIComponent(context.recording)}/work?prompt=${encodeURIComponent(q.id)}` }, say(q.sentence)),
-      q.reason ? h('span', { class: 'muted small-text' }, ' ', t(`tools.work.suspect.${q.reason}`), ' ', t('tools.work.suspect_stake', { dets: count('dets', q.at_stake) })) : null);
+      q.reason && q.kind === 'compare' ? h('span', { class: 'muted small-text' }, ' ', t(`tools.work.suspect.${q.reason}`)) : null);
+    // "is this one person?" from ONE source, in the unit of the decision (docs/REDESIGN.md 14, R7): the open prompts
+    // about two people one camera shows at once - the comparison after a machine separation, the measured pair an
+    // answer holds (or three people at once) - are the Pure item's entries; the other open prompts stay above
+    const pureAsks = asks.filter((q) => q.reason === 'same_time');
+    const otherAsks = asks.filter((q) => q.reason !== 'same_time');
     const c = left.checks;
     const item = (ok, title, kids) => h('li', { class: `check ${ok ? 'ok' : 'open'}` }, h('strong', {}, ok ? '✓ ' : '• ', title), kids && kids.length ? h('ul', { class: 'plain' }, kids) : null);
     // a tracklet that may change person: its split session here (the one entry path of the edit bar)
@@ -79,14 +84,14 @@ export async function render(main, context) {
       h('h2', {}, t('done.left.title'), ' ', h('span', { class: `badge status-${left.status}` }, t(`done.status.${left.status}`))),
       later ? h('p', { class: 'muted small-text left-pending' }, t('done.pending')) : null,
       h('ul', { class: 'plain checks' },
-        asks.length ? item(false, t('done.check.asked', { count: asks.length }), asks.slice(0, 8).map(askItem)) : null,
+        otherAsks.length ? item(false, t('done.check.asked', { count: otherAsks.length }), otherAsks.slice(0, 8).map(askItem)) : null,
         item(c.complete.ok, t('done.check.complete'), [
           ...c.complete.likeliest.map((x) => h('li', {}, t('done.likely', { name: t('identity.person', { n: String(x.identity) }), count: x.n_clear }), ' ',
             h('a', { href: `/r/${encodeURIComponent(context.recording)}/people/${x.identity}` }, t('tools.open')))),
           ...c.complete.questions.map(qlink)]),
-        item(c.pure.ok, t('done.check.pure'), [...c.pure.questions.map(qlink),
-          ...c.pure.suspicions.slice(0, 5).map((x) => h('li', {}, h('button', { type: 'button', class: 'linkish', onclick: () => V.reveal(x.tracklets[0], true) }, t('done.suspicion')))),
-          c.pure.suspicions.length > 5 ? h('li', { class: 'muted' }, t('tools.more_items', { count: c.pure.suspicions.length - 5 })) : null].filter(Boolean)),
+        item(c.pure.ok && !pureAsks.length, t('done.check.pure'), [...c.pure.questions.map(qlink), ...pureAsks.map(askItem),
+          // measured overlaps no open prompt is about yet (the rule is separating them, or they wait on the answer asked)
+          c.pure.suspicions.length && !pureAsks.length ? h('li', { class: 'muted' }, t('done.pure_measured', { count: c.pure.suspicions.length })) : null].filter(Boolean)),
         item(c.covered.ok, t('done.check.covered'), c.covered.gaps.map((g) => h('li', {},
           h('button', { type: 'button', class: 'button small', onclick: () => T.openGap({ t0: Math.round(g.from_s * ctx.hz), t1: Math.round(g.to_s * ctx.hz) }) },
             t('tools.gap.show', { from: fmt(g.from_s), to: fmt(g.to_s) }))))),

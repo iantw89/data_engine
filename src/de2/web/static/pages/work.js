@@ -526,22 +526,40 @@ export async function render(main, context) {
     const data = await personData(p.targets.identity);
     const restBox = h('div', { class: 'purity-rest' });
     const restShown = () => [...restBox.querySelectorAll('.img-cell[data-det]')].map((c) => Number(c.dataset.det));
-    const V = promptViewer(data, { openTracks: [], extraRest: restShown, onSelection: () => drawAllBtn() });
+    // a same-time prompt is about ONE measured pair: "Not this person" pre-ticks no look-alikes (13.2) - that is the unit
+    const V = promptViewer(data, { openTracks: [], extraRest: restShown, onSelection: () => drawAllBtn(),
+      ...(p.reason === 'same_time' ? { lookalikes: false } : {}) });
     const name = nameOf(data.person);
     const how = h('p', { class: 'muted small-text' });
     const pv = h('div', { class: 'pv-slot' });
     const allBtn = h('button', { type: 'button', class: 'button big primary', onclick: () => allThem() });
     const chosen = () => [...V.sel].filter((x) => sus.includes(x));
     function drawAllBtn() {
+      if (measured()) { fill(allBtn, kbd('Y'), t('tools.work.same')); return; }
       const n = chosen().length;
       fill(allBtn, kbd('Y'), n && n < sus.length ? t('tools.work.these_are', { count: n, name: nameOf(V.person) }) : t('tools.work.all_them', { name: nameOf(V.person) }));
     }
-    // the rest of the person: an image of each of its largest other tracklets
+    // the rest of the person: an image of each of its largest other tracklets. A same-time prompt (reason
+    // same_time, docs/REDESIGN.md 14) is about ONE measured pair: its "rest" is the other tracklet of the pair, shown at
+    // the measured moment beside the selected one's image there (each one's room view, C, highlights both boxes) - so
+    // "Not this person" says exactly "these two are two people" and "They are all" exactly "one person anyway".
+    const measured = () => (W.prompt && W.prompt.reason === 'same_time' && W.prompt.targets.rest) ? W.prompt.targets : null;
     function drawRest() {
+      const m = measured();
+      if (m) {
+        const [da, db] = m.measure.dets;
+        const other = m.rest.tracklets[0];
+        fill(restBox, [h('p', { class: 'muted small-text' }, t('tools.work.same_time_rest', { camera: m.measure.camera, time: m.measure.time })),
+          h('div', { class: 'crops' }, imageCell(da, 'small', { row: sus[0], also: db }), imageCell(db, 'small', { row: other, also: da })),
+          m.measure.open > 1 ? h('p', { class: 'muted small-text' }, t('tools.work.same_time_more', { count: m.measure.open - 1 })) : null]);
+        return;
+      }
       const rows = V.rows.filter((r) => !sus.includes(r.id) && r.samples && r.samples.length).sort((a, b) => b.n - a.n).slice(0, 6);
       fill(restBox, rows.length ? [h('p', { class: 'muted small-text' }, t('tools.work.purity_rest', { name: nameOf(V.person) })),
         h('div', { class: 'crops' }, rows.map((r) => imageCell(r.samples[Math.floor(r.samples.length / 2)], 'small', { row: r.id })))] : null);
     }
+    const howText = (n) => (measured() ? t('tools.work.same_time_how', { camera: measured().measure.camera, instants: measured().measure.instants })
+      : t('tools.work.purity_how', { name: nameOf(V.person), count: count('tracklets', n) }));
     // the suspects pre-selected and unfolded, the rest one line each; with `data` (a refresh) ONE redraw of the viewer
     function select(q, data = null) {
       const sus = subjectOf(q).tracklets.filter((x) => V.byId(x));
@@ -551,7 +569,7 @@ export async function render(main, context) {
       V.sel = new Set(sus);
       if (data) V.setData(data); else V.paintSelection();
       V.bar.selectionChanged();
-      fill(how, t('tools.work.purity_how', { name, count: count('tracklets', sus.length) }));
+      fill(how, howText(sus.length));
       return sus;
     }
     let sus = [];
@@ -579,9 +597,35 @@ export async function render(main, context) {
           else fill(pv);
         }, onCancel: () => fill(pv) })));
     };
-    fill(body, sentence(p), how, restBox, pv,
-      bottom([h('button', { type: 'button', class: 'button big', onclick: () => V.bar.choose('not_this') }, kbd('1'), t('edit.tracklet.not_this')), allBtn]),
-      V.el);
+    // a same-time prompt shows a PAIR, so its answers are the comparison's (docs/REDESIGN.md 14.4): X "Not the same" =
+    // a not_belong between exactly the two tracklets shown (it moves nothing: the preview says how the person divides
+    // by the cameras' measurement, and shows the earlier answer(s) that held them, one of which the person marks wrong);
+    // Y "Same" = "they are all" across the measurement (the geometry item, accepted)
+    const notSame = async () => {
+      const m = measured();
+      if (!m) return;
+      const [da, db] = m.measure.dets;
+      const req = { level: 'tracklet', action: 'not_this', targets: [sus[0]], seen: { [sus[0]]: [da] }, identity: data.person.id, rest: [db] };
+      const memo = {}; // the chain view's picks (which earlier answer is wrong) survive each new preview
+      const show = async () => {
+        const give = [...(memo.picks || [])];
+        const got = await preview({ ...req, accept: false, give_way: give });
+        if (got.error) { fill(pv, h('p', { class: 'error' }, t(got.error.code, got.error.values))); return; }
+        const v = againstView(got.preview, memo, { onChange: () => show() });
+        fill(pv, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el,
+          previewButtons({ ready: v.ready, pickText: v.pickText, onCommit: async () => {
+            const reply = await commit({ ...req, accept: got.preview.accept.length ? got.preview.accept : true, give_way: v.giveWay });
+            if (reply.error) fill(pv, h('p', { class: 'error' }, t(reply.error.code, reply.error.values)));
+            else fill(pv);
+          }, onCancel: () => fill(pv) })));
+      };
+      await show();
+    };
+    const sameTime = Boolean(measured());
+    const notBtn = sameTime ? h('button', { type: 'button', class: 'button big', onclick: () => notSame() }, kbd('X'), t('tools.work.not_same'))
+      : h('button', { type: 'button', class: 'button big', onclick: () => V.bar.choose('not_this') }, kbd('1'), t('edit.tracklet.not_this'));
+    if (sameTime) fill(allBtn, kbd('Y'), t('tools.work.same'));
+    fill(body, sentence(p), how, restBox, pv, bottom([notBtn, allBtn]), V.el);
     return {
       viewers: () => [V],
       refresh: async (q) => {
@@ -603,11 +647,12 @@ export async function render(main, context) {
           // the suspects left in view; their edit bar, under them, carries the line of what is still open
           V.el.querySelector(`.trk-row[data-row="${sus[0]}"]`)?.scrollIntoView({ block: 'center' });
         } else V.paintSelection();
-        fill(how, t('tools.work.purity_how', { name: nameOf(V.person), count: count('tracklets', sus.length) }));
+        fill(how, howText(sus.length));
         drawRest();
         drawAllBtn();
       },
-      keys: [{ keys: ['Y'], label: 'tools.work.k_all_them', at: () => allBtn,
+      keys: [...(sameTime ? [{ keys: ['X'], label: 'tools.work.not_same', at: () => notBtn, run: () => { notSame(); return true; } }] : []),
+        { keys: ['Y'], label: sameTime ? 'tools.work.same' : 'tools.work.k_all_them', at: () => allBtn,
         why: () => (chosen().length ? null : t('keys.why.select_suspects')), run: () => { allThem(); return true; } },
       // its preview's "Do it" (a disabled one says why: the text the button shows)
       { keys: ['Enter'], label: 'help.keys.enter', on: () => Boolean(pv.querySelector('.pv-commit')), at: () => pv.querySelector('.pv-commit'),

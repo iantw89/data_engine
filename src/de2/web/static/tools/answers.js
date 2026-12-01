@@ -7,7 +7,7 @@
 // folded); skip / not sure are noted there too (no Undo: they state nothing).
 // It never shows the follow-up of an answer ("Where do these go?"): that stays with the edit it belongs to
 // (followup.js, in the tool that made it).
-import { ctx, fill, get, h, kbd, onAnswer, say, t, toast, undo, when } from './kit.js';
+import { changed, ctx, fill, get, h, kbd, onAnswer, say, t, toast, undo, when } from './kit.js';
 import { global } from './keys.js';
 
 const MAX = 8;
@@ -62,15 +62,38 @@ export function noteRecent(sentence) {
   paint();
 }
 
+// The machine's same-time pass after an answer or undo (docs/REDESIGN.md 14) runs in the answer's follow-up job: the
+// reply does not wait for it (same_time_pending). Its line ("Then the machine separated ...") is added to that answer's
+// row here when it arrives (GET edit/follow-up), and the page re-reads what it shows if the machine changed something.
+async function sameTimeLine(id, row) {
+  for (let k = 0; k < 90; k += 1) {
+    let d;
+    try { d = await get(`/edit/follow-up?answer=${id}`, { quiet: true }); } catch (_) { return; }
+    const s = d && d.same_time;
+    if (!s || !s.pending) {
+      if (s && (s.notes || []).length) {
+        row.notes = [...(row.notes || []), ...s.notes];
+        save();
+        paint();
+        await changed({ sameTime: true });
+      }
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, k < 5 ? 700 : 2000));
+  }
+}
+
 onAnswer(({ reply, undo: done }) => {
   if (reply && reply.answer) {
     P.list = P.list.filter((x) => x.answer !== reply.answer);
     P.list.unshift({ answer: reply.answer, ts: new Date().toISOString(), in_force: true, sentence: reply.result, notes: reply.notes || [] });
     P.list = P.list.slice(0, MAX);
+    if (reply.same_time_pending) sameTimeLine(reply.answer, P.list[0]);
   }
   if (done) {
     const row = P.list.find((x) => x.answer === done.undid);
     if (row) { row.in_force = false; row.undone = done.result; row.problem = null; }
+    if (row && done.same_time_pending) sameTimeLine(done.answer, row);
   }
   save();
   paint();
