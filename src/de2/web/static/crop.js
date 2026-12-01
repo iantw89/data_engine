@@ -349,8 +349,9 @@ function enlarge(crop) {
   box.querySelector('.crop-close').textContent = t('crop.close');
   box.querySelector('.skeleton-toggle input').checked = state.skeleton;
   room.checked = crop.inRoom;
-  // an image for looking only (the chain view's: tools/detection.js `look`) stays one when enlarged
-  if (crop.closest('[data-look]')) box.dataset.look = '1'; else delete box.dataset.look;
+  // an image for looking only (the chain view's, a card's "More images": tools/detection.js `look`) stays one when
+  // enlarged, with its own sentence
+  if (crop.closest('[data-look]')) box.dataset.look = crop.closest('[data-look]').dataset.look; else delete box.dataset.look;
   const det = crop.det;
   const dpr = window.devicePixelRatio || 1;
   const show = () => {
@@ -366,6 +367,52 @@ function enlarge(crop) {
   show();
   modal(box, { remove: false });
 }
+
+// ------------------------------------------------------------------ loading: near the viewport, a few at a time
+// Crops are decoded on the server, which has few threads for it: a page never asks for an image that is not near the
+// window (LOAD_MARGIN), never has more than LOAD_MAX crops on the way, and an image that leaves the window before its
+// turn waits again (one still on its way is cancelled: its src is taken away) - so scrolling fast past a list queues
+// nothing, and the person's edits (previews, commits) are not stuck behind a burst of images. ONE loader for every
+// image of the tools (de-crop, kit.thumbImg); the enlarged image and the magnifier load at once (one at a time).
+const LOAD_MAX = 4;
+const LOAD_MARGIN = '300px 0px';
+const waiting = new Set(); // images near the window, in the order they came near
+const flying = new Set(); // images on their way
+const loader = new IntersectionObserver((entries) => {
+  for (const e of entries) {
+    const img = e.target;
+    img.near = e.isIntersecting;
+    if (e.isIntersecting) { if (!flying.has(img) && !img.loaded) waiting.add(img); continue; }
+    waiting.delete(img);
+    if (flying.has(img)) { flying.delete(img); img.aborting = true; img.removeAttribute('src'); }
+  }
+  pump();
+}, { rootMargin: LOAD_MARGIN });
+function pump() {
+  for (const img of [...flying]) if (!img.isConnected) flying.delete(img); // taken off the page meanwhile
+  for (const img of [...waiting]) {
+    if (flying.size >= LOAD_MAX) break;
+    waiting.delete(img);
+    if (!img.isConnected || !img.near) continue;
+    flying.add(img);
+    img.aborting = false;
+    img.src = img.dataset.src;
+  }
+}
+function landed(img) {
+  if (img.aborting) return;
+  img.loaded = true;
+  flying.delete(img);
+  loader.unobserve(img);
+  pump();
+}
+export function loadNear(img, src) {
+  img.dataset.src = src;
+  img.addEventListener('load', () => landed(img));
+  img.addEventListener('error', () => landed(img));
+  loader.observe(img);
+}
+export function loadingState() { return { flying: flying.size, waiting: waiting.size, max: LOAD_MAX }; } // (tests)
 
 class Crop extends HTMLElement {
   static get observedAttributes() { return ['recording', 'det', 'size']; }
@@ -396,15 +443,15 @@ class Crop extends HTMLElement {
     button.setAttribute('aria-label', t('crop.enlarge', { det }));
     const image = document.createElement('img');
     image.className = 'crop-img';
-    image.loading = 'lazy';
     image.decoding = 'async';
     image.draggable = false;
     image.style.aspectRatio = room ? '4 / 3' : '3 / 5'; // keeps its place while it loads
     image.addEventListener('load', () => { image.style.aspectRatio = ''; });
     image.alt = t('crop.alt', { det });
-    image.src = room ? cropSource(this.recording, det, Math.ceil(height * (4 / 3) * dpr), true)
-      : cropSource(this.recording, det, Math.ceil(height * dpr));
+    loadNear(image, room ? cropSource(this.recording, det, Math.ceil(height * (4 / 3) * dpr), true)
+      : cropSource(this.recording, det, Math.ceil(height * dpr)));
     image.addEventListener('error', () => {
+      if (image.aborting || !image.getAttribute('src')) return; // cancelled on its way (it left the window)
       const missing = document.createElement('span');
       missing.className = 'crop-missing';
       missing.textContent = t('crop.missing');

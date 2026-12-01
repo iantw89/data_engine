@@ -58,12 +58,14 @@ split, cut, groups, identities}, machine: {cut, reactivated, sentence | null}, a
 label, side}], needs_accept, needs_choice, blocked, flipped, accept: [what to send back to accept], split: null |
 {tracklet, camera, parts: [{k, first, last, n, t0, t1, stays, seen_by}], why: {code, values}}, notes: [{code,
 values}]}``. An item is one of
-``{kind: 'statement', evidence, author, ts, statement, said, seen: [{det, camera, t}], other_author, differing_views,
-offer_split: null | {tracklet, camera, between: [det, det], t: [t, t]}, gives_way}``,
+``{kind: 'statement', evidence, author, ts, statement, said, seen: [{det, camera, t}], equivalent, other_author,
+differing_views, offer_split: null | {tracklet, camera, between: [det, det], t: [t, t]}, gives_way}``,
 ``{kind: 'chain', tracklets: [{tracklet, camera, t0, t1, n, dets: [{det, camera, t}], cut_from, strip: {tracklet,
 camera, t0, t1, n, part} | null}], links: [{from, to, evidence, relation, author, ts, said, new, machine, cut, rule,
-also: [{rule, cut}], may_give_way, other_author, basis}], gives_way: [ids]}``
-(``also``: the other machine links between the same two tracklets, one per rule; link i joins tracklets[i] and
+also: [{rule, cut}], may_give_way, other_author, equivalent, basis}], gives_way: [ids]}``
+(``equivalent``: [{evidence, author, ts, said, other_author}], the statements a person's link (or a lone obstacle)
+stands for - itself first and every statement equivalent to it (State, 12.9): ONE choice; ``evidence`` is the first,
+any of them may be sent in ``give_way`` / ``accept``; ``basis.others``: the evidence of the others; ``also``: the other machine links between the same two tracklets, one per rule; link i joins tracklets[i] and
 tracklets[(i+1) % n]; the last one is the closing ``different``, back to tracklets[0]; every tracklet is described as
 it is inside the answer - ``cut_from``: a part the answer itself cuts off that tracklet; ``strip``: the tracklet that
 holds its detections now, for a strip of it; ``basis``: what the link was based on, see "the chain's evidence"),
@@ -73,7 +75,8 @@ a warning that ``accept`` passes like the geometry ones),
 ``{kind: 'other_author', evidence, author}``, ``{kind: 'flipped', times}``.
 
 Commit (``commit(state, request, user, admin=False, lang='en')``) returns as soon as the State commit is done:
-``{answer (id for Undo; null for not sure only), statements, superseded: [{evidence, author, ts, statement}], result:
+``{answer (id for Undo; null for not sure only), statements, superseded: [{evidence, author, ts, statement}],
+gave_way: [[ids]] (the superseded statements per equivalence set: one entry per earlier answer), result:
 {code, values}, effect, follow_up: [group], follow_up_pending, follow_ups_ready: [{answer, pending, groups,
 seconds}] (earlier answers' follow-ups finished since, each delivered once), asked: [asked row ids], version,
 prompt}``; group = ``{group (its identity), tracklets: [{id, camera, t0, t1, n, thumbs}], from, t0, t1, pending,
@@ -1077,16 +1080,31 @@ def _machine_basis(st, link: dict) -> dict:
     return {"kind": "machine", **main, "also": also}
 
 
+def _equivalent(st, item, user) -> list:
+    """The statements one link (or one obstacle) stands for - itself and the statements equivalent to it (12.9) -
+    each with who said it and when: [{evidence, author, ts, said, other_author}] in id order."""
+    eq = item.get("equivalent") or ([{"evidence": item["evidence"], "author": item.get("author"),
+                                      "ts": item.get("ts")}] if item.get("evidence") is not None else [])
+    out = []
+    for x in eq:
+        row = _row(st, x["evidence"])
+        out.append({"evidence": int(x["evidence"]), "author": x.get("author"), "ts": x.get("ts"),
+                    "said": describe_statement(row) if row else None, "other_author": x.get("author") != user})
+    return out
+
+
 def _against(st, item, user, plan, reqs=()) -> dict | None:
     kind = item["kind"]
     if kind == "statement":
         row = _row(st, item["evidence"]) or {"id": item["evidence"], "kind": item.get("statement"), "payload": {},
                                               "author": item.get("author"), "ts": item.get("ts"), "status": None,
                                               "source": None}
+        eq = _equivalent(st, item, user)
         out = {"kind": "statement", "evidence": int(item["evidence"]), "author": item.get("author"),
                "ts": item.get("ts"), "statement": item.get("statement"), "said": describe_statement(row),
-               "seen": dets_info(st, seen_of(row)[:config.EDIT_SEEN_SHOWN]),
-               "other_author": item.get("author") != user, "differing_views": bool(item.get("differing_views")),
+               "seen": dets_info(st, seen_of(row)[:config.EDIT_SEEN_SHOWN]), "equivalent": eq,
+               "other_author": any(x["other_author"] for x in eq) if eq else item.get("author") != user,
+               "differing_views": bool(item.get("differing_views")),
                "offer_split": None, "gives_way": bool(item.get("gives_way"))}
         look = item.get("look")
         if item.get("differing_views") and look:
@@ -1110,7 +1128,10 @@ def _against(st, item, user, plan, reqs=()) -> dict | None:
                 basis = _new_basis(reqs, st, ends)
             else:
                 basis = _human_basis(st, link.get("evidence"), ends)
-            links.append({"from": i, "to": (i + 1) % n, "evidence": link.get("evidence"),
+            eq = [] if machine or link.get("new") else _equivalent(st, link, user)
+            if len(eq) > 1:  # the equivalent statements' own evidence: who, when, where, and what each saw
+                basis["others"] = [_human_basis(st, x["evidence"], ends) for x in eq[1:]]
+            links.append({"from": i, "to": (i + 1) % n, "evidence": link.get("evidence"), "equivalent": eq,
                           "relation": link.get("relation"), "author": link.get("author"), "ts": link.get("ts"),
                           "said": describe_statement(row) if row else None, "new": bool(link.get("new")),
                           "machine": machine, "cut": bool(link.get("cut")) if machine else False,
@@ -1119,7 +1140,8 @@ def _against(st, item, user, plan, reqs=()) -> dict | None:
                           "also": [{"rule": _rule(x["machine"]), "cut": bool(x["cut"])} for x in link.get("also") or []]
                           if machine else [],
                           "may_give_way": not link.get("new") and not machine,
-                          "other_author": bool(not machine and not link.get("new") and link.get("author") != user),
+                          "other_author": bool(not machine and not link.get("new")
+                                               and (any(x["other_author"] for x in eq) or link.get("author") != user)),
                           "basis": basis})
         gives = item.get("gives_way")
         return {"kind": "chain", "machine": bool(item.get("machine")), "tracklets": tls, "links": links,
@@ -1290,6 +1312,11 @@ def present(st, plan: dict | None, reqs: list[dict], user: str, admin: bool = Fa
     if unsure:
         notes.append({"code": "edit.note.not_sure", "values": {"count": len(unsure)}})
     notes +=[_named(st, n, lang, labels) for n in _falloff_notes(fell or [], done)]
+    sup = plan.get("superseded") or []
+    if done and sup:  # what gave way: counted per earlier ANSWER (an equivalence set is one answer said n times)
+        gw = plan.get("gave_way") or [[s] for s in sup]
+        code = "edit.note.replaced_repeated" if len(sup) > len(gw) else "edit.note.replaced"
+        notes.append({"code": code, "values": {"count": len(gw), "statements": len(sup)}})
     out = {"version": _version(st), "sentence": sentence, "parts": parts if len(parts) > 1 else [],
            "effect": {"dets": int(eff.get("dets") or 0), "merged": len(eff.get("merged") or []),
                       "split": len(eff.get("split") or []), "cut": len(eff.get("cut") or []),
@@ -1556,7 +1583,8 @@ def commit(st: State, body, user: str, admin: bool = False, lang: str = "en") ->
                                "statement": row.get("kind")})
         items = [_blank_item(st, g) for g in groups]
         reply = {"answer": answer.answer if answer else None, "statements": list(answer.statements) if answer else [],
-                 "superseded": superseded, "result": out["sentence"], "parts": out["parts"],
+                 "superseded": superseded, "gave_way": (result_plan or {}).get("gave_way") or [],
+                 "result": out["sentence"], "parts": out["parts"],
                  "effect": out["effect"], "machine": out["machine"], "follow_up": [], "follow_up_pending": False,
                  "asked": asked, "notes": out["notes"], "falloff": out["falloff"], "raised": raised,
                  "version": _version(st), "prompt": top["prompt"]}
@@ -1598,6 +1626,16 @@ def _refill(st) -> None:
         eng._refill()
 
 
+def _answers_back(row: dict, restored) -> int:
+    """How many earlier ANSWERS an undo brings back: the restored statements counted per equivalence set that gave way
+    together (the answer's ``gave_way``; 12.9), so one answer said twice is one."""
+    restored = {int(x) for x in restored}
+    gw = (((row.get("result") or {}).get("answer") or {}).get("gave_way")) or []
+    groups = [g for g in ({int(x) for x in g} & restored for g in gw) if g]
+    inside = set().union(*groups) if groups else set()
+    return len(groups) + len(restored - inside)
+
+
 def undo(st: State, answer_id, user: str, admin: bool = False, lang: str = "en") -> dict:
     """Undo one answer (and the machine attaches of its follow-up, State.undo takes them along) in one step."""
     answer_id = _opt_int(answer_id, "answer")
@@ -1617,7 +1655,8 @@ def undo(st: State, answer_id, user: str, admin: bool = False, lang: str = "en")
                  "prompt": ((row.get("payload") or {}).get("context") or {}).get("prompt"),
                  "result": {"code": "edit.result.undone" if a.plan["effect"]["dets"] or restored
                             else "edit.result.undone_plain", "values": {"dets": int(a.plan["effect"]["dets"]),
-                                                                        "restored": len(restored)}},
+                                                                        "restored": _answers_back(row, restored),
+                                                                        "count": _answers_back(row, restored)}},
                  "restored": [_statement_item(st, r, user) for r in (st.evidence(x) for x in restored) if r],
                  "rejoined": len(extra.get("rejoined") or []), "machine_undone": int(extra.get("followup_edges") or 0),
                  "version": _version(st)}
@@ -1647,10 +1686,9 @@ def undo_preview(st: State, answer_id, user: str, admin: bool = False) -> dict:
             out["why"] = {"code": code, "values": {}}
             return out
         dets = int(plan["effect"].get("dets") or 0)
-        out.update(possible=True, restored=len(plan.get("restored") or []),
-                   machine_undone=len(plan.get("followups") or []),
-                   sentence={"code": "edit.undo_would", "values": {"dets": dets,
-                                                                   "restored": len(plan.get("restored") or [])}})
+        back = _answers_back(row, plan.get("restored") or [])
+        out.update(possible=True, restored=back, machine_undone=len(plan.get("followups") or []),
+                   sentence={"code": "edit.undo_would", "values": {"dets": dets, "restored": back, "count": back}})
     return out
 
 

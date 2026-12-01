@@ -40,6 +40,8 @@ Reads of the tools' pages (``de2.looks``; no score for a labeler, ``details`` fo
 * ``GET edit/unassigned?t0=&t1=&camera=&singles=&sort=size|time|camera&offset=&limit=`` -> ``{total, singles_hidden,
   cameras, people: [fragment]}``; fragment = ``{identity, label, n, n_clear, t0, t1, cameras, n_tracklets, tracklets:
   [{id, camera, t0, t1, n, det}], all_shown}``.
+* ``GET edit/more-images?identity=`` -> ``{identity, n, n_tracklets, tracklets_shown, images: [{det, camera, t,
+  tracklet}], more}`` (looks.more_images): a card's "More images", for looking.
 * ``GET edit/split-parts?tracklet=&at=&identity=`` -> ``{parts: [{k, first, t0, t1, n, label, thumbs}], labels: [{label,
   parts, suggestion: {kind: stays | person | unknown, identity?, brief?}, why}]}``.
 * ``GET edit/track-instant?tracklets=&t=`` -> ``{lanes: [{camera, det, t, tracklet, starts}], cuts: [det]}``.
@@ -433,6 +435,16 @@ def edit_unassigned(request: Request, dataset: str, t0: int | None = Query(None)
     """Everything below the size threshold, filtered and paged (looks.unassigned)."""
     st = api_state._state(request, dataset)
     return looks.unassigned(st, t0, t1, camera, singles, sort, offset, limit, min_clear)
+
+
+@router.get("/edit/more-images")
+def edit_more_images(request: Request, dataset: str, identity: int = Query(..., ge=0)) -> dict:
+    """More images of one person, for looking: a card's "More images" (looks.more_images)."""
+    st = api_state._state(request, dataset)
+    try:
+        return looks.more_images(st, identity)
+    except KeyError:
+        raise AppError(404, "person.unknown") from None
 
 
 @router.get("/edit/split-parts")

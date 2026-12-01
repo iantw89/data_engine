@@ -92,7 +92,7 @@ function makeStrip(row, S, opts) {
         h('span', { class: 'muted' }, first && last ? t('tools.sp.spread', { count: list.length, from: clock(first.t), to: clock(last.t), all: row.n }) : ''),
         h('button', { type: 'button', class: 'button small', disabled: !zoomed, onclick: () => { if (S.stack.length) { S.window = S.stack.pop(); draw(); } } }, t('tools.sp.zoom_out')),
         h('button', { type: 'button', class: 'button small', disabled: !zoomed, onclick: () => { S.window = { lo: 0, hi: row.n - 1 }; S.stack = []; draw(); } }, t('tools.sp.whole'))),
-      h('ol', { class: 'ss-strip' }, slots));
+      h('ol', { class: 'ss-strip', 'data-scroll': `${opts.marks ? 'session' : 'look'}:${row.id}` }, slots));
   }
   return { box, draw };
 }
@@ -461,9 +461,9 @@ export function openSession(o) {
     box.querySelector('.pv-will').append(' ', h('span', { class: 'pv-server' }, say(got.preview.sentence)));
     const v = againstView(got.preview, S.memo, { onChange: drawPreview });
     S.ready = v.ready && !unanswered();
-    S.why = !v.ready ? t('tools.pv.pick_first') : unanswered() ? t('keys.why.unanswered') : null;
+    S.why = !v.ready ? v.pickText || t('tools.pv.pick_first') : unanswered() ? t('keys.why.unanswered') : null;
     S.commitNow = () => doCommit(body, got.preview, v);
-    box.append(v.el, previewButtons({ ready: S.ready, commitText: v.commitText, onCommit: S.commitNow, onCancel: () => o.onCancel && o.onCancel(S) }));
+    box.append(v.el, previewButtons({ ready: S.ready, commitText: v.commitText, pickText: v.pickText, onCommit: S.commitNow, onCancel: () => o.onCancel && o.onCancel(S) }));
     box.querySelector('.pv-buttons').append(h('button', { type: 'button', class: 'button', onclick: () => { S.marks = []; S.paint = [0]; S.offer = null; S.touched = true; redraw(); } }, t('tools.sp.clear_marks')));
     fill(pvBox, box);
   }

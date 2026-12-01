@@ -565,8 +565,11 @@ def test_one_someone_else_mechanism_for_every_page():
     assert not any("setSomeoneElse" in s for s in js.values())
     assert "tools.not_here" not in CATALOG and not any("tools.not_here" in s for s in js.values())
     assert "someoneElse" in js["someone.js"] and "import('./someone.js')" in js["detection.js"]
-    for name in ("work.js", "person.js", "people.js", "identity.js"):
+    for name in ("work.js", "person.js", "people.js"):
         assert re.search(r"\bhost\(", js[name]), name
+    # a fragment card (Unassigned, the gap panel) is NO host since 12.10: it embeds no person viewer; "someone else" on
+    # one of its images opens that person's viewer in a dialog (someone.js inDialog)
+    assert not re.search(r"\bhost\(", js["identity.js"]) and "viewerWithBar" not in js["identity.js"]
     assert "imageCell" in js["log.js"]
     for key in ("tools.se.title_of", "tools.se.untracked", "tools.se.no_person"):
         assert key in CATALOG, key

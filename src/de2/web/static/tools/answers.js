@@ -49,7 +49,7 @@ window.addEventListener('de2-routed', hideRecent); // a page of a recording show
 
 function ensure() {
   if (P.el && P.el.isConnected) return P.el;
-  P.el = h('aside', { class: 'recent', 'aria-label': t('tools.recent.title'), 'aria-live': 'polite' });
+  P.el = h('aside', { class: 'recent', 'data-scroll': 'recent', 'aria-label': t('tools.recent.title'), 'aria-live': 'polite' });
   document.body.append(P.el);
   return P.el;
 }
