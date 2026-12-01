@@ -216,6 +216,12 @@ mechanisms deleted. As built (`de2/derived.py`, `state.py`):
   detection flags and tracklet membership, edges at tracklets - never from an outcome's lists; every operation, old
   path included, runs with a journal. A reload, a rebuild, a detection change or a reset records "everything".
   `changed_since(epoch)` -> the union since, or None (everything, or older than `config.STATE_CHANGE_LOG` epochs).
+  The same record is kept per identity (written by `_bump` with the log, 2026-11-30): `changed_any(ids, epoch)` (did any
+  of these change after `epoch`; True after a reload / rebuild / detection change / reset, or for an epoch older than
+  the log - so it keeps no stamp older than the log, at most the identities the log names) and
+  `changed_nothing_since(epoch)` answer what `changed_since` would, in O(len(ids)) / O(1) without building the union
+  (the per-identity check of every identity-stamped cache; enforced against `changed_since` at every past epoch).
+  `tracklet_epoch()`: the epoch of the last change of the detections' tracklets (`tracklet_of`), like `det_epoch()`.
 * **Readers.** Under the State's lock a reader sees the State as it is (inside an attempt, that thread's own memory: the
   checks). Without it, `State.flags`, `tracklet_of`, `det`, `n_det`, `tracklet_of_det`, `key_of_det` return the
   COMMITTED arrays, copied at `_bump` when an operation rewrote them; every other read (`dets_of`, summaries, edges,
@@ -223,8 +229,9 @@ mechanisms deleted. As built (`de2/derived.py`, `state.py`):
 * **One registry.** Everything derived lives in `state.derived` (closed with the State), bounded: content caches
   (keyed by what the value is computed from, hashed - valid forever, inside attempts too), identity caches (stamped
   with the epoch the computation began at and the identities the value depends on; valid while none of them is in
-  `changed_since(stamp)`, or by an exact rule a cache states), epoch caches (valid at one epoch), and the per-State
-  objects (geometry, proposers' index, questions' engine, follow-ups, appearance tables). Epoch- and identity-stamped
+  `changed_since(stamp)` - checked with `changed_any` - or by an exact rule a cache states; an exact rule may also bring
+  an entry up to date from what changed since its stamp, `stale_entry`), epoch caches (valid at one epoch), and the
+  per-State objects (geometry, proposers' index, questions' engine, follow-ups, appearance tables). Epoch- and identity-stamped
   caches describe committed states only: inside an attempt they are neither read nor written (`Registry.strict` makes
   that raise in tests). Advisory values only propose: every machine merge (attach, follow-up attach, grouping, recover,
   reconcile) goes through `add_machine_edges` with the State's checks computed fresh under the lock.
@@ -232,7 +239,9 @@ mechanisms deleted. As built (`de2/derived.py`, `state.py`):
   demand): every cached read equals a fresh computation from a reload after random edit sequences with background
   threads and forced interleavings; any content change moves the epoch and is named by `changed_since` (failure paths
   included); no container of derived state outside the registry (an AST scan with a justified allow-list of
-  content-keyed / immutable-input ones); checks inside attempts never touch stamped caches; the audit's reproductions.
+  content-keyed / immutable-input ones); checks inside attempts never touch stamped caches; the audit's reproductions;
+  the per-identity record says what `changed_since` says; the features of some rows are the full computation's; an
+  attach brought up to date equals one measured now; pooled sums brought up to date equal a rebuild's bit for bit.
 
 ## 6. Geometry  (`de2/geometry3d.py`)
 
@@ -246,7 +255,10 @@ Everything here is keyed by CONTENT (5a; 2026-11-30, replacing per-identity posi
 look-up tables that an edit attempt could alias): the memo by each instant's member detections (content key, bad_pose
 encoded; on disk), the torso-only memo of the checks (memory, bounded), and the positions of a GROUP of tracklets by a
 hash of its usable detections, their bad_pose bits and `det_epoch()` (registry `geometry.positions`, bounded by rows).
-A group is read in one locked read, so its key and its value come from one state. The checks compute from the State
+A group is read in one locked read, so its key and its value come from one state. `positions(identity)` keeps the
+group's content key per identity (registry `geometry.identity_key`, an identity cache stamped before the read: valid
+while the identity is not in `changed_since`), so an unchanged identity's positions are found without reading all its
+detections again; never inside an attempt (the group is read there). The checks compute from the State
 as it is, inside an attempt or not, from the memos alone (`seen_apart` / `inconsistent` over the groups' common
 span). The ray cache (per detection id) is dropped when `det_epoch()` moves.
 
@@ -263,15 +275,40 @@ Kept (5a): the proposers' index (registry `propose.index`: per identity span, cl
 position, appearance rows and pooled mean) - every row ONE function of the identity's content (`_Index._read`; the
 pooled sum is every usable vector of the identity in row order, in float64), brought up to date from
 `changed_since(index epoch)` (everything after a reload / detection change), so an updated index equals one built from
-scratch (2026-11-30: the first build had counted a tracklet again for each member without vectors before it).
+scratch (2026-11-30: the first build had counted a tracklet again for each member without vectors before it). An update
+costs what changed: the vectors' grouping by tracklet (int64 like the ids looked up in it - an int32 table was cast
+whole on every lookup, 3 ms each, most of a cold start: felix 600 s -> 45 s) is read again only when
+`tracklet_epoch()` moved, and whether a
+vector is usable is read for the rows of the identities read. With float16 vectors (the dense ranking copies; no
+component above 1) every pooled sum of fewer than 2**29 vectors is exact in float64 whatever the order, so a changed
+identity's sum is the kept one plus the vectors it gained minus those it lost - bit for bit the sum of all of them
+(enforced against a rebuild); other vectors are summed whole. The appearance descriptors next to a gap (one function of
+an identity's content and a window) are an identity cache (registry `propose.descriptors`, stamped with the epoch the
+index rows describe).
 `links_cached` (registry `propose.links`): a list stamped at epoch e is used while the identity, every identity the
 ranking examined, and no identity changed since whose new pair would now rank before the last listed one (or at all
 when the list is short) - a pair's features depend on its two rows only, so the rule misses nothing; it replaces "dirty
-only if a listed candidate was touched", which could not see someone else becoming a better candidate. `attach_cached`
-(registry `propose.attach`): valid while none of the identities it measured (and the tracklet's own) changed and no
-changed identity is alive during the tracklet's span. The questions' engine keeps what these gave per epoch and uses
-an older entry only when they confirm it is still exact (else it is stale: pages say `pending`, the background refill
-asks again).
+only if a listed candidate was touched", which could not see someone else becoming a better candidate. The check
+computes the features of the changed rows alone (`pair_features(rows=...)`: the full computation's per-row arithmetic,
+O(changed) not O(identities)); every feature is bit for bit the full one's - the similarity to a pooled mean too: it is
+`propose.pooled_similarity` (einsum, one per-row loop), never a BLAS product, whose float32 value for a row depended on
+how many rows were in it (also between two epochs of the full ranking) - so the comparison is exact. `attach_cached` (registry
+`propose.attach`): valid while none of the identities it measured (and the tracklet's own) changed and no changed
+identity is alive during the tracklet's span; an entry that is not valid is brought up to date - when the tracklet's
+own identity did not change - by measuring only the candidates that changed or are new (a candidate's result is a
+function of the tracklet, its identity and that candidate's detections; the kept results of the others are used - the
+entry keeps those that matched, the deps name every candidate measured), else measured whole. The questions' engine keeps what these gave per epoch and uses an older entry only
+when they confirm it is still exact (else it is stale: pages say `pending`, the background refill asks again). A page
+that takes the kept value either way (prompt/next, the progress figure while the refill runs) does not ask for the
+confirmation - the value is the same; confirming is the refill's, once per entry and epoch (2026-11-30: pages had
+re-checked every person's entries on every call after a commit, and rebuilt the lone tracklets' best attach for each
+reference; `_attach_best` is now kept per epoch and per state of the attach entries, `IdentityCache.gen`). A value
+returned with "settled" (a Person page's candidates, `done.of_identity`'s `pending`) is settled only when it was computed
+entirely inside one settled epoch: the epoch and what it depends on are read as exact BEFORE it is computed and the
+epoch is the same after (a refill finishing, or a commit, during the computation leaves it pending). The proposers'
+index is never brought up to date inside an edit attempt (`Registry.strict` raises). The refill
+asks first for the links of the people changed since the last settled state (a Person page computes its person's at
+once when they are not known yet), then every lone tracklet's attach, then every person's links.
 
 ## 8. Questions  (`de2/questions.py`)
 

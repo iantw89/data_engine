@@ -338,10 +338,14 @@ def of_identity(state: State, identity: int, wait: bool = True) -> dict:
             return _entry(state, identity, *_context(state))
     with state.lock:
         state.identity_summary(identity)
+        e0 = state.epoch()
     cands, settled = _known_candidates(state, identity)  # without the State's lock (it ranks one identity at most)
     with state.lock:
         state.identity_summary(identity)
         entry = _entry(state, identity, *_context(state), candidates=[dict(c) for c in cands])
+        # settled only when the candidates and every other check describe one state: nothing committed since before
+        # the candidates were asked for
+        settled = settled and state.epoch() == e0
     entry["pending"] = not settled
     return entry
 

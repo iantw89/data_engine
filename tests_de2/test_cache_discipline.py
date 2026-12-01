@@ -175,6 +175,8 @@ def test_every_cached_read_equals_a_fresh_computation_from_a_reload(tmp_path, mo
             release.clear()
             ops.append(_step(st, rng, answers))
             if step % 20 == 0:
+                inside_wanted[0] = False  # the forced interleaving is over for this step: the reader must not wait
+                release.set()             # in dets_of for an attempt that will not come while it is asked to pause
                 pause.set()
                 assert paused.wait(10)
                 _quiet(st)
@@ -464,3 +466,368 @@ def test_checks_inside_attempts_never_touch_stamped_caches(tmp_path, monkeypatch
                          "b": {"tracklets": [w.tracklets["s1"]], "seen": [d["s1"][0]]}}], USER)
     finally:
         State.checks.remove(nosy)
+
+
+# --------------------------------------------------------------------------- 5. the per-identity record, the row features
+def test_the_per_identity_record_answers_like_changed_since(tmp_path, monkeypatch):
+    """``State.changed_any`` / ``changed_nothing_since`` (what identity-stamped caches check, docs/REDESIGN.md 5a) say
+    exactly what ``changed_since`` says, for every identity at every past epoch, over random sequences (previews,
+    commits, undos, machine attaches), a rebuild and a reset."""
+    w = make_world(tmp_path, monkeypatch)
+    st = w.state
+    rng = np.random.default_rng(5)
+    answers, epochs, ids = [], [st.epoch()], set(identity_signatures(st))
+
+    def check():
+        for e in epochs:
+            rec = st.changed_since(e)
+            for i in ids:
+                assert st.changed_any([i], e) == (rec is None or i in rec), (e, i)
+            assert st.changed_any(sorted(ids), e) == (rec is None or bool(ids & rec)), e
+            assert st.changed_nothing_since(e) == (rec == set()), e
+
+    for _ in range(60):
+        _step(st, rng, answers)
+        ids |= set(identity_signatures(st))
+        epochs.append(st.epoch())
+        check()
+    st.rebuild()
+    epochs.append(st.epoch())
+    check()
+    st.notify_reset("test")
+    epochs.append(st.epoch())
+    check()
+
+
+def test_the_features_of_some_rows_are_the_full_computation(tmp_path, monkeypatch):
+    """``propose.pair_features(rows=...)`` (what ``_still_ranked`` checks a kept links list with) gives, for each row,
+    the full computation's features and score, every one bit for bit - after random edits, for every identity as the
+    query."""
+    w = make_world(tmp_path, monkeypatch)
+    st, g = w.state, w.geometry
+    rng = np.random.default_rng(13)
+    answers = []
+    for _ in range(25):
+        _step(st, rng, answers, mode=0.25 + 0.3 * rng.random())  # commits
+    idx = propose._index(st, g)
+    checked = 0
+    with st.lock:
+        slots = np.flatnonzero(idx.valid)
+        for r in st.identities():
+            _, q, full = propose.pair_features(st, r["id"], idx)
+            if q is None:
+                continue
+            for rows in (slots, np.sort(rng.choice(slots, max(1, len(slots) // 3), replace=False))):
+                _, _, part = propose.pair_features(st, r["id"], idx, rows=rows)
+                for name, arr in full.items():
+                    a, b = arr[rows], part[name]
+                    if a.dtype.kind == "f":
+                        assert np.array_equal(a, b, equal_nan=True), name
+                    else:
+                        assert np.array_equal(a, b), name
+                assert np.array_equal(propose.link_logit(full)[rows], propose.link_logit(part))
+                checked += 1
+    assert checked > 10
+
+
+def test_an_attach_brought_up_to_date_equals_one_measured_now(tmp_path, monkeypatch):
+    """``propose.attach_cached`` re-measures only the candidates that changed or are new when the tracklet's identity
+    did not change: after random commits every lone tracklet's kept attach equals one measured from a reload, and the
+    update path was taken (fewer candidates measured than a whole attach)."""
+    from cache_world import reload
+    w = make_world(tmp_path, monkeypatch)
+    st = w.state
+    rng = np.random.default_rng(17)
+    answers, partial = [], 0
+    calls = []
+    real = propose._measure
+
+    def counting(*a):
+        calls.append(a[-1])
+        return real(*a)
+
+    monkeypatch.setattr(propose, "_measure", counting)
+
+    def lone():
+        return [st.tracklets_of(r["id"])[0] for r in st.identities() if r["n_tracklets"] == 1]
+
+    for t in lone():
+        propose.attach_cached(st, t)
+    for step in range(1, 41):
+        _step(st, rng, answers, mode=0.25 + 0.3 * rng.random())
+        for t in lone():
+            n0 = len(calls)
+            propose.attach_cached(st, t)
+            whole = len(propose._overlapping(st, w.geometry, *_span(st, t))) if _span(st, t) else 0
+            partial += 0 < len(calls) - n0 < whole
+        if step % 10 == 0:
+            fs, _g2 = reload(w)
+            try:
+                for t in lone():
+                    assert propose.attach_cached(st, t) == propose.attach(fs, t), (step, t)
+            finally:
+                fs._conn.close()
+    assert partial, "no attach was brought up to date by re-measuring part of its candidates"
+
+
+def _span(st, t):
+    d, tt = propose._tracklet_obs(st, t)
+    return (int(tt[0]), int(tt[-1])) if len(tt) else None
+
+
+def test_pooled_sums_brought_up_to_date_are_the_sums_of_every_vector(tmp_path, monkeypatch):
+    """With float16 vectors (the dense pass's ranking copies) the proposers' index brings a changed identity's pooled sum
+    up to date from the vectors it gained and lost (``_Index._delta_sum``, exact in float64); after random commits every
+    kept sum and pooled mean is bit for bit the one an index built from a reload computes, and that path was taken."""
+    from cache_world import reload
+    from de2 import appearance
+    w = make_world(tmp_path, monkeypatch)
+    half = {m: (d, v.astype(np.float16)) for m, (d, v) in w.vectors.items()}
+    monkeypatch.setattr(appearance, "load", lambda state: {m: (d.copy(), v) for m, (d, v) in half.items()})
+    st, g = w.state, w.geometry
+    used = []
+    real = propose._Index._delta_sum
+
+    def counting(*a):
+        s = real(*a)
+        used.append(s is not None)
+        return s
+
+    monkeypatch.setattr(propose._Index, "_delta_sum", staticmethod(counting))
+    propose._index(st, g)
+    rng = np.random.default_rng(23)
+    answers = []
+    for _ in range(30):
+        _step(st, rng, answers, mode=0.25 + 0.3 * rng.random())
+        propose._index(st, g)
+    live = propose._index(st, g)
+    fs, _g2 = reload(w)
+    try:
+        fresh = propose._Index(fs, _g2)
+        fresh.refresh()
+        for m in fresh._pooled_vec:
+            assert set(live._pooled_vec[m]) == set(fresh._pooled_vec[m]), m
+            for i, v in fresh._pooled_vec[m].items():
+                assert np.array_equal(live._pooled_vec[m][i], v), (m, i)
+            assert set(live._sums[m]) == set(fresh._sums[m]), m
+            for i, s in fresh._sums[m].items():
+                assert np.array_equal(live._sums[m][i], s), (m, i)
+    finally:
+        fs._conn.close()
+    assert any(used), "no pooled sum was brought up to date"
+
+
+@pytest.mark.parametrize("dim", [256, 2048])
+def test_pooled_similarities_do_not_depend_on_the_other_rows(dim):
+    """At realistic sizes (felix: ~12,000 identities, 256-d ranking copies; 2048-d full vectors) a row's similarity is
+    bit for bit the same in the full product, in a subset, alone, and with another row count; a BLAS product (``@``)
+    fails this (its float32 blocking depends on the number of rows), and pair_features computes none."""
+    rng = np.random.default_rng(dim)
+    m = 12000 if dim == 256 else 3000
+    x = rng.normal(size=(m + 5, dim))
+    x /= np.linalg.norm(x, axis=1, keepdims=True)
+    mat = x.astype(np.float16).astype(np.float32)
+    q = mat[7]
+    full = propose.pooled_similarity(mat[:m], q)
+    rows = np.sort(rng.choice(m, m // 9, replace=False))
+    assert np.array_equal(full[rows], propose.pooled_similarity(mat[rows], q))
+    assert np.array_equal(full, propose.pooled_similarity(mat, q)[:m])
+    assert all(full[r] == propose.pooled_similarity(mat[r:r + 1], q)[0] for r in rows[:50])
+    tree = ast.parse((SRC / "propose.py").read_text(encoding="utf-8-sig"))
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "pair_features")
+    assert not any(isinstance(n, ast.MatMult) for n in ast.walk(fn)), "a matrix product in pair_features"
+
+def test_a_page_never_reports_a_list_built_from_stale_entries_as_settled(tmp_path, monkeypatch):
+    """``candidates_known`` (the Person page's "what is left") is settled only for a list computed inside one settled
+    epoch. Forced interleavings: the refill finishes while the list is being computed from stale attach entries; a change
+    is committed while it is computed. Neither may come back settled unless it equals the candidates now."""
+    monkeypatch.setattr(questions.Engine, "background", False)
+    w = make_world(tmp_path, monkeypatch, name="race")
+    st = w.state
+    eng = questions.Engine.of(st)
+    lone = eng._lone_now()
+    assert lone
+    x, xi, _ = lone[0]
+    ref = next(r["id"] for r in st.identities() if r["id"] != xi)
+    phase = [1]
+
+    def fake_attach(state, tl):
+        if phase[0] == 1 and tl == x:
+            return [{"identity": ref, "score": 0.9, "n_compared": 10, "n_match": 9, "n_overlap": 0, "anchor": None}]
+        return []
+
+    monkeypatch.setattr(questions, "_attach", fake_attach)
+    monkeypatch.setattr(questions, "_links", lambda state, i: [])
+    eng.warm()
+    out, settled = eng.candidates_known(ref)
+    assert settled and any(c.get("tracklet") == x for c in out)
+    real_candidates, real_refill = questions.Engine.candidates, questions.Engine._refill
+
+    # (a) the refill finishes during the computation
+    phase[0] = 2
+    st.notify_reset("test")
+    monkeypatch.setattr(eng, "_refill", lambda: None)  # not finished yet when the page starts
+
+    def then_refill(self, r, user, excluded=None):
+        got = real_candidates(self, r, user, excluded)
+        real_refill(self)
+        return got
+
+    monkeypatch.setattr(questions.Engine, "candidates", then_refill)
+    out, settled = eng.candidates_known(ref)
+    monkeypatch.setattr(questions.Engine, "candidates", real_candidates)
+    truth = eng.candidates(ref, None)
+    assert not settled or out == truth, "a stale list reported as settled"
+    assert eng.candidates_known(ref) == (truth, True)
+
+    # (b) a change committed during the computation
+    def then_change(self, r, user, excluded=None):
+        got = real_candidates(self, r, user, excluded)
+        st.notify_reset("test")
+        return got
+
+    monkeypatch.setattr(questions.Engine, "candidates", then_change)
+    _out, settled = eng.candidates_known(ref)
+    assert not settled
+    monkeypatch.setattr(questions.Engine, "candidates", real_candidates)
+    monkeypatch.setattr(done, "_known_candidates", lambda s, i: (st.notify_reset("test"), ([], True))[1])
+    assert done.of_identity(st, ref, wait=False)["pending"] is True
+
+
+def test_an_attempt_never_reaches_the_proposers_index_refresh(tmp_path, monkeypatch):
+    """The proposers' index (and its tracklet grouping, kept by State.tracklet_epoch) describes committed states only:
+    an index behind the State is not brought up to date from inside an edit attempt (it raises under Registry.strict,
+    is left as it is otherwise), so nothing an attempt holds in memory is filed under a committed epoch."""
+    w = make_world(tmp_path, monkeypatch)
+    st, g, d, t = w.state, w.geometry, w.dets, w.tracklets
+    suspects.install(st, suspects._vecs(st))
+    idx = propose._index(st, g)
+    nt = st.next_tracklet_id()
+    st.commit([{"action": "cut", "tracklet": t["p0c0"], "at": [d["p0c0"][20]]}], USER)  # the index is behind now
+    behind = idx.epoch
+    assert behind != st.epoch()
+    seen = []
+
+    def check(state, ta, tb):
+        if state is st:
+            seen.append(propose._index(st, g).epoch)
+        return None
+
+    State.checks.insert(0, check)
+    try:
+        acts = [{"action": "belong", "a": {"tracklets": [nt], "seen": [d["p0c0"][20]]},
+                 "b": {"tracklets": [t["p1c0"]], "seen": [d["p1c0"][0]]}}]
+        st.preview(acts, USER)
+        assert seen and set(seen) == {behind}, "the index was refreshed inside the attempt"
+        monkeypatch.setattr(Registry, "strict", True)
+        with pytest.raises(AttemptAccess):
+            st.preview(acts, USER)
+    finally:
+        State.checks.remove(check)
+        monkeypatch.setattr(Registry, "strict", False)
+    assert idx.epoch == behind
+    problems = compare(w, engine=False)
+    assert not problems, problems[:10]
+
+
+def test_the_per_identity_record_stays_within_the_log(tmp_path, monkeypatch):
+    """With a short change log (7 epochs) the per-identity record still says exactly what changed_since says (an epoch
+    older than the log is "everything") and keeps no stamp older than the log."""
+    from de2 import config
+    monkeypatch.setattr(config, "STATE_CHANGE_LOG", 7)
+    w = make_world(tmp_path, monkeypatch)
+    st = w.state
+    rng = np.random.default_rng(9)
+    answers, epochs, ids = [], [st.epoch()], set(identity_signatures(st))
+    for _ in range(40):
+        _step(st, rng, answers, mode=0.25 + 0.3 * rng.random())
+        ids |= set(identity_signatures(st))
+        epochs.append(st.epoch())
+        for e in epochs:
+            rec = st.changed_since(e)
+            for i in ids:
+                assert st.changed_any([i], e) == (rec is None or i in rec), (e, i)
+            assert st.changed_nothing_since(e) == (rec == set()), e
+        assert len(st._changed_at) <= 7 * 64 and min(st._changed_at.values(), default=st.epoch()) >= \
+            st._changes_log[0][0] - 7, "stamps older than the log are kept"
+
+
+@pytest.mark.parametrize("half", [False, True])
+def test_every_incremental_structure_equals_a_from_scratch_computation(tmp_path, monkeypatch, half):
+    """After every step of a random sequence (commits, previews, undos, machine attaches, skips, a rebuild, a reset),
+    with the questions' refill running in the background and pages reading through the Engine: the proposers' index
+    (pooled means, exact sums, vector rows, tracklet grouping) equals one built now on the same State; every kept
+    descriptors entry and geometry.identity_key entry that is valid equals a computation now; kept links and attach
+    equal a ranking / measurement now; the page path (Engine without confirmation, the kept _attach_best) gives what a
+    blocking computation gives, and a settled page list is the blocking one."""
+    from de2 import appearance, config
+    monkeypatch.setattr(questions.Engine, "background", True)
+    w = make_world(tmp_path, monkeypatch, name="inc")
+    if half:
+        hv = {m: (d, v.astype(np.float16)) for m, (d, v) in w.vectors.items()}
+        monkeypatch.setattr(appearance, "load", lambda state: {m: (d.copy(), v) for m, (d, v) in hv.items()})
+    st, g = w.state, w.geometry
+    suspects.install(st, suspects._vecs(st))
+    eng = questions.Engine.of(st)
+    eng.warm()
+    rng = np.random.default_rng(31 + half)
+    answers = []
+    lim = 2 * config.QUESTION_MAX_CANDIDATES
+    for step in range(1, 36):
+        if step == 12:
+            st.rebuild()
+        elif step == 24:
+            st.notify_reset("test")
+        else:
+            _step(st, rng, answers)
+        ids = [r["id"] for r in st.identities()]
+        refs = [r["id"] for r in st.identities(config.QUESTION_MIN_CLEAR)]
+        # the page path while the refill may still run: values only (no confirmation), and a settled list is exact
+        for i in refs[:4]:
+            out, settled = eng.candidates_known(i)
+            if settled:
+                with st.lock:
+                    assert out == eng.candidates(i, None), (step, i)
+        _quiet(st)
+        live = propose._index(st, g)
+        fresh = propose._Index(st, g)
+        fresh._MEMO = False
+        fresh.refresh()
+        with st.lock:
+            for i in ids:
+                for m in fresh._pooled_vec:
+                    for a, b in ((live._pooled_vec[m].get(i), fresh._pooled_vec[m].get(i)),
+                                 (live._sums.get(m, {}).get(i), fresh._sums.get(m, {}).get(i)),
+                                 (live.app[m].get(i), fresh.app[m].get(i))):
+                        assert (a is None) == (b is None) and (a is None or np.array_equal(a, b)), (step, m, i)
+            for m, b in fresh._groups.items():
+                a = live._groups[m]
+                assert np.array_equal(a[0], b[0]) and np.array_equal(a[2], b[2]), (step, m)
+            memo = st.derived.caches().get("propose.descriptors")
+            for key in (memo.keys() if memo is not None else []):
+                held = memo.get(key)
+                if held is not None and key[0] == fresh._vec_key:
+                    now = fresh.descriptors(*key[1:])
+                    assert set(held) == set(now) and all(np.array_equal(held[c], now[c]) for c in now), (step, key)
+            keys = st.derived.caches().get("geometry.identity_key")
+            for i in ids:
+                held = keys.get(i) if keys is not None else None
+                assert held is None or held == g._read(st.tracklets_of(i))[4], (step, i)
+        for t in [st.tracklets_of(r["id"])[0] for r in st.identities() if r["n_tracklets"] == 1]:
+            assert propose.attach_cached(st, t) == propose.attach(st, t), (step, t)
+        for i in ids:
+            got = propose.links_cached(st, i, limit=lim)
+            with st.lock:
+                assert got == propose._rank(st, fresh, i, lim)[0], (step, i)
+        # the Engine: kept values as a page takes them = as the refill confirmed them; the kept _attach_best = a build
+        for i in refs:
+            assert eng._kept(eng._links_c, i, lambda k: questions._links_known(st, k), confirm=False)[0] == \
+                eng._links_of(i, stale_ok=False), (step, i)
+        with st.lock:
+            kept_best = eng._attach_best()
+            built = {}
+            for tl, i, n in eng._lone():
+                c = eng._attach_of(tl, False)
+                if c and questions._exists(st, c[0]["identity"]):
+                    built.setdefault(c[0]["identity"], []).append((tl, i, n, c[0]))
+            assert kept_best == built, step

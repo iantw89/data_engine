@@ -44,6 +44,9 @@ JPEG_QUALITY = 86
 MEMORY_ITEMS = 1024        # rendered JPEGs kept in memory, all recordings together
 FRAME_CACHE = 16           # decoded frames kept per recording (a 2048x1536 frame is 9 MB)
 READERS = 32               # open video readers per recording (4 lanes per file)
+DECODER_THREADS = 4        # FFmpeg decoder threads per reader (OpenCV's default, one per CPU, held 47 threads and
+                           # ~181 MB per open reader: 1544 threads / 6.2 GB for one browsing session on felix; 4
+                           # measured as fast for bursts, seeks, strips and room views, 264 threads / 2.3 GB)
 TABLE_RECHECK_S = 2.0      # how often det.npz's modification time is looked at
 RUN_GAP_FRAMES = 30        # a batch's frames this close decode forward on one reader; farther ones are a new run
 BATCH_THREADS = 6          # runs of a batch rendered side by side
@@ -70,6 +73,18 @@ def load_det_table(path: Path) -> DetTable:
         gen = data["gen"] if "gen" in data.files else np.zeros(n, np.int16)
         return DetTable(np.asarray(data["cam"]), np.asarray(data["frame"]), np.asarray(data["idx"]), np.asarray(gen),
                         [str(c) for c in data["cameras"]], mtime)
+
+
+class _Reader(ExactReader):
+    """The old package's ExactReader, opened with DECODER_THREADS decoder threads (its own open uses OpenCV's default)."""
+
+    def _open(self) -> cv2.VideoCapture:
+        if self._capture is None:
+            capture = cv2.VideoCapture(self.path, cv2.CAP_FFMPEG, [cv2.CAP_PROP_N_THREADS, DECODER_THREADS])
+            if not capture.isOpened():
+                raise OSError(f"Cannot open {self.path}")
+            self._capture, self._position = capture, -1
+        return self._capture
 
 
 class _Frames(FrameSource):
@@ -113,7 +128,7 @@ class _Frames(FrameSource):
         with self._lock:
             reader = self._readers.get(key)
             if reader is None:
-                reader = self._readers[key] = ExactReader(path, times)
+                reader = self._readers[key] = _Reader(path, times)
             self._readers.move_to_end(key)
             while len(self._readers) > self._max_readers:
                 _, evicted = self._readers.popitem(last=False)

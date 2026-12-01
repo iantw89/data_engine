@@ -541,6 +541,7 @@ LINKS_CACHE_KEPT = 20000  # propose.links_cached entries (identities)
 ATTACH_CACHE_KEPT = 50000  # the questions' attach candidates of lone tracklets
 IDENTITY_CACHE_KEPT = 20000  # per-identity values (done, change pools, purity, prompts' crops)
 TRACKLET_CACHE_KEPT = 200000  # per-tracklet content-keyed values (appearance sums, change ranks)
+DESCRIPTORS_BYTES = 96 * 2**20  # the proposers' appearance descriptors next to a gap (a few KB each)
 
 # ---------------------------------------------------------------------------------------------------------------
 # pipeline/ (a new recording from its videos to a workspace a labeler can open; appended by the pipeline builder,

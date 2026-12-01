@@ -40,6 +40,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 
 _MISSING = object()
+NOTHING_CHANGED = object()  # IdentityCache.entry(still_valid=NOTHING_CHANGED): valid only while nothing changed at all
 
 
 class AttemptAccess(RuntimeError):
@@ -62,6 +63,7 @@ class _Bounded:
         self._d: OrderedDict = OrderedDict()
         self._w: dict = {}
         self.weight = 0
+        self._gen = 0
         self._lock = threading.Lock()
 
     def __len__(self) -> int:
@@ -69,6 +71,7 @@ class _Bounded:
 
     def clear(self) -> None:
         with self._lock:
+            self._gen += 1
             self._d.clear()
             self._w.clear()
             self.weight = 0
@@ -76,6 +79,7 @@ class _Bounded:
     def _store(self, key, value) -> None:
         w = 1 if self.weigh is None else int(self.weigh(value.value if isinstance(value, Entry) else value))
         with self._lock:
+            self._gen += 1
             self.weight -= self._w.pop(key, 0)
             self._d[key] = value
             self._d.move_to_end(key)
@@ -131,7 +135,11 @@ class IdentityCache(_Bounded):
     def entry(self, key, still_valid=None):
         """The entry when still valid (re-stamped at the current epoch), else None. ``still_valid(entry, changed)``
         (when given) decides whenever anything changed since the stamp: return True only when the value is exactly
-        what a computation now would give."""
+        what a computation now would give. ``still_valid=NOTHING_CHANGED``: valid only while no identity changed at
+        all since the stamp.
+
+        Without a rule the check is ``State.changed_any(deps, stamp)`` (the per-identity record of the same changes:
+        O(deps), no union of the log built)."""
         if not self.reg._usable(self.name):
             return None
         e = self._peek(key)
@@ -141,19 +149,31 @@ class IdentityCache(_Bounded):
         now = st.epoch()
         if e.epoch == now:
             return e
-        changed = st.changed_since(e.epoch)
-        if changed is None:
-            return None
-        if e.deps & changed:
-            if still_valid is None or not still_valid(e, changed):
+        if still_valid is None:
+            if st.changed_any(e.deps, e.epoch):
                 return None
-        elif still_valid is not None and changed and not still_valid(e, changed):
-            return None
+        elif still_valid is NOTHING_CHANGED:
+            if not st.changed_nothing_since(e.epoch):
+                return None
+        else:
+            changed = st.changed_since(e.epoch)
+            if changed is None:
+                return None
+            if e.deps & changed:
+                if not still_valid(e, changed):
+                    return None
+            elif changed and not still_valid(e, changed):
+                return None
         fresh = Entry(now, e.value, e.deps, e.extra)
         with self._lock:
             if self._d.get(key) is e:
                 self._d[key] = fresh
         return fresh
+
+    @property
+    def gen(self) -> int:
+        """How many values were stored so far (a memo of something built from this cache's values keys by it)."""
+        return self._gen
 
     def get(self, key, default=None, still_valid=None):
         e = self.entry(key, still_valid)
@@ -166,6 +186,14 @@ class IdentityCache(_Bounded):
             return
         d = frozenset(int(x) for x in (deps if deps is not None else (key,)) if x is not None)
         self._store(key, Entry(int(epoch), value, d, extra))
+
+    def stale_entry(self, key):
+        """The entry whatever its validity (its stamp says what changed since: a value brought up to date from it), or
+        None."""
+        if not self.reg._usable(self.name):
+            return None
+        e = self._peek(key)
+        return None if e is _MISSING else e
 
     def stale_value(self, key, default=None):
         """The value whatever its validity (a page that must answer at once and says it is pending)."""
@@ -207,8 +235,8 @@ class Registry:
     def epoch_cache(self, name: str, bound: int) -> EpochCache:
         return self._cache(EpochCache, name, bound)
 
-    def identity_cache(self, name: str, bound: int) -> IdentityCache:
-        return self._cache(IdentityCache, name, bound)
+    def identity_cache(self, name: str, bound: int, weigh=None) -> IdentityCache:
+        return self._cache(IdentityCache, name, bound, weigh)
 
     def caches(self) -> dict:
         with self._lock:

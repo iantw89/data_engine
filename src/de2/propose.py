@@ -21,6 +21,7 @@ from pathlib import Path
 import numpy as np
 
 from . import config
+from .derived import AttemptAccess, Registry
 from .geometry3d import BODY, INCH, Geometry, Positions, summary_of
 from .state import BAD_POSE, OUT, State
 
@@ -95,14 +96,19 @@ def attach_cached(state: State, tracklet: int, stale_ok: bool = False):
     """``attach(state, tracklet)`` kept per tracklet (the registry's ``propose.attach``), exactly what it gives now: an
     entry stamped at epoch e is used while none of the identities it measured (and the tracklet's own) changed since,
     and no identity that changed since is alive during the tracklet's span now (it could be a candidate: candidates
-    are the identities alive then). stale_ok: (entry value | None, exact now?) without measuring."""
+    are the identities alive then). stale_ok: (entry value | None, exact now?) without measuring.
+
+    An entry that is not exact any more is brought up to date rather than measured again whole when the tracklet's own
+    identity did not change since (``_attach`` with ``prior``): a candidate's result depends on the tracklet, its
+    identity and that candidate's own content only, so only the candidates that changed since and those that are new
+    are measured; every other candidate's result is the one kept."""
     cache = state.derived.identity_cache("propose.attach", config.ATTACH_CACHE_KEPT)
     key = int(tracklet)
 
     def still(entry, changed):
         if entry.deps & changed:
             return False
-        t0, t1 = entry.extra
+        t0, t1 = entry.extra[0]
         for j in changed:
             try:
                 s = state.identity_summary(j)
@@ -119,75 +125,102 @@ def attach_cached(state: State, tracklet: int, stale_ok: bool = False):
         if e is not None:
             return e.value
         epoch = state.epoch()
-    out, measured, span, own = _attach(state, key, 5)
+        prior = None
+        held = cache.stale_entry(key)
+        if held is not None:
+            _span, own_then, found = held.extra
+            changed = state.changed_since(held.epoch)
+            if changed is not None and own_then not in changed and state.has_tracklet(key) \
+                    and state.identity_of(key) == own_then:
+                prior = (found, held.deps, changed)  # deps: every candidate measured, and the own identity
+    out, measured, span, own, results = _attach(state, key, 5, prior=prior)
     if own is not None and span is not None:
-        cache.put(key, out, epoch, deps={own} | measured, extra=span)
+        # kept: the candidates that matched (those measured without a result are the deps without one)
+        cache.put(key, out, epoch, deps={own} | measured,
+                  extra=(span, own, {i: r for i, r in results.items() if r is not None}))
     return out
 
 
-def _attach(state: State, tracklet: int, limit: int = 5, candidates=None, exclude=()):
-    """(attach candidates, identities measured, the tracklet's span (t0, t1) or None, its identity)."""
+def _attach(state: State, tracklet: int, limit: int = 5, candidates=None, exclude=(), prior=None):
+    """(attach candidates, identities measured, the tracklet's span (t0, t1) or None, its identity, every measured
+    candidate's result {identity: dict | None}). ``prior``: (the results of an earlier computation that matched, every
+    candidate it measured, the identities changed since it began), given only when the tracklet's identity is not among
+    them (so neither the tracklet nor its identity changed): a candidate neither changed nor new keeps its earlier
+    result (None when it did not match), the others are measured."""
     g = Geometry.of(state)
     tracklet = int(tracklet)
     summary = state.tracklet_summary(tracklet)
     own = state.identity_of(tracklet)
     c = state.cameras.index(summary["camera"])
     if g.cams[c] is None:
-        return [], set(), None, own
+        return [], set(), None, own, {}
     d, t = _tracklet_obs(state, tracklet)
     if not len(d):
-        return [], set(), None, own
+        return [], set(), None, own, {}
     t0, t1 = int(t[0]), int(t[-1])
     cands = _overlapping(state, g, t0, t1) if candidates is None else list(candidates)
     skip = {int(x) for x in exclude}
     measured = {int(i) for i in cands if int(i) not in skip}
-    out = []
+    kept, before, changed = prior if prior is not None else ({}, set(), None)
+    results: dict = {}
     for i in cands:
-        if int(i) in skip:
+        i = int(i)
+        if i in skip:
+            continue
+        if changed is not None and i in before and i not in changed:
+            results[i] = kept.get(i)
             continue
         if PAUSE is not None:
             PAUSE()
-        if i == own:
-            rest = [x for x in state.tracklets_of(i) if x != tracklet]
-            if not rest:
-                continue
-            p = g.group_positions(rest, t0, t1)
-        else:
-            p = g.positions(i, t0, t1)
-        if not len(p):
-            continue
-        usable = np.isfinite(p.joints[:, BODY, 0]).sum(axis=1) >= config.ATTACH_MIN_BODY_JOINTS
-        common, ia, ib = np.intersect1d(t, p.t, assume_unique=True, return_indices=True)
-        if not len(common):
-            continue
-        theirs = p.dets[ib, c]
-        occupied = theirs >= 0
-        n_overlap = 0
-        if occupied.any():
-            o = np.flatnonzero(occupied)
-            double, gap = g.view_gap(d[ia[o]], theirs[o])
-            n_overlap = int((~double).sum())
-            if n_overlap >= config.APART_MIN_INSTANTS and float(np.median(gap[~double])) > config.VIEW_APART_HEIGHTS:
-                continue  # seen apart in this camera: two objects
-        sel = ~occupied & usable[ib]
-        if not sel.any():
-            continue
-        comparable, match = _vote(g, c, d[ia[sel]], p.joints[ib[sel]])
-        n_compared, n_match = int(comparable.sum()), int(match.sum())
-        if not n_compared:
-            continue
-        if _human_different(state, tracklet, own, i):
-            continue
-        k = np.flatnonzero(match)
-        anchor = None
-        if len(k):
-            row = ib[sel][k[len(k) // 2]]
-            other = [int(x) for x in p.dets[row] if x >= 0]
-            anchor = [int(d[ia[sel]][k[len(k) // 2]]), other[0]] if other else None
-        out.append({"identity": int(i), "score": round(n_match / n_compared, 4), "n_compared": n_compared,
-                    "n_match": n_match, "n_overlap": n_overlap, "anchor": anchor})
-    out.sort(key=lambda x: (-x["n_match"], -x["score"], x["identity"]))
-    return (out[:limit] if limit else out), measured, (t0, t1), own
+        results[i] = _measure(state, g, tracklet, own, c, d, t, t0, t1, i)
+    out = sorted((r for r in results.values() if r is not None),
+                 key=lambda x: (-x["n_match"], -x["score"], x["identity"]))
+    return (out[:limit] if limit else out), measured, (t0, t1), own, results
+
+
+def _measure(state: State, g: Geometry, tracklet: int, own, c: int, d, t, t0: int, t1: int, i: int) -> dict | None:
+    """One candidate identity of an attach (None: not a candidate): its projected 3D pose against the tracklet's
+    detections d (instants t, camera index c) - a function of the tracklet, its identity `own` and the candidate's own
+    detections in [t0, t1] (and the human statements between the two)."""
+    if i == own:
+        rest = [x for x in state.tracklets_of(i) if x != tracklet]
+        if not rest:
+            return None
+        p = g.group_positions(rest, t0, t1)
+    else:
+        p = g.positions(i, t0, t1)
+    if not len(p):
+        return None
+    usable = np.isfinite(p.joints[:, BODY, 0]).sum(axis=1) >= config.ATTACH_MIN_BODY_JOINTS
+    common, ia, ib = np.intersect1d(t, p.t, assume_unique=True, return_indices=True)
+    if not len(common):
+        return None
+    theirs = p.dets[ib, c]
+    occupied = theirs >= 0
+    n_overlap = 0
+    if occupied.any():
+        o = np.flatnonzero(occupied)
+        double, gap = g.view_gap(d[ia[o]], theirs[o])
+        n_overlap = int((~double).sum())
+        if n_overlap >= config.APART_MIN_INSTANTS and float(np.median(gap[~double])) > config.VIEW_APART_HEIGHTS:
+            return None  # seen apart in this camera: two objects
+    sel = ~occupied & usable[ib]
+    if not sel.any():
+        return None
+    comparable, match = _vote(g, c, d[ia[sel]], p.joints[ib[sel]])
+    n_compared, n_match = int(comparable.sum()), int(match.sum())
+    if not n_compared:
+        return None
+    if _human_different(state, tracklet, own, i):
+        return None
+    k = np.flatnonzero(match)
+    anchor = None
+    if len(k):
+        row = ib[sel][k[len(k) // 2]]
+        other = [int(x) for x in p.dets[row] if x >= 0]
+        anchor = [int(d[ia[sel]][k[len(k) // 2]]), other[0]] if other else None
+    return {"identity": int(i), "score": round(n_match / n_compared, 4), "n_compared": n_compared,
+            "n_match": n_match, "n_overlap": n_overlap, "anchor": anchor}
 
 
 def decisive(cands: list[dict]) -> bool:
@@ -278,6 +311,7 @@ class _Index:
         self.app: dict[str, dict] = {}  # model -> identity -> vector indices (time order)
         self._pooled_vec: dict[str, dict] = {}  # model -> identity -> unit pooled mean
         self._pooled_cache: dict = {}
+        self._sums: dict[str, dict] = {}  # model -> identity -> its pooled sum when exact (_set_appearance)
         self.tracks: dict = {}  # identity -> (instants, roots) where it was measured in 3D
         self._alloc(0)
 
@@ -341,6 +375,10 @@ class _Index:
         st = self.st
         if self.epoch == st.epoch():
             return
+        if st.in_attempt():  # the rows describe committed states only: an attempt's memory is never read into them
+            if Registry.strict:
+                raise AttemptAccess("the proposers' index refreshed inside an edit attempt")
+            return
         if st.lock._is_owned():  # a caller holding the State's lock never waits for another refresher (lock order:
             self._refresh()      # _refreshing, then the State's); two refreshers only repeat each other's reads
             return
@@ -360,6 +398,7 @@ class _Index:
                         self.app = {m: {} for m in vectors}
                         self._pooled_vec = {m: {} for m in vectors}
                         self._pooled_cache = {}
+                        self._sums = {m: {} for m in vectors}
                         self.tracks = {}
                         self._alloc(0)
                         self.epoch = -1
@@ -430,6 +469,7 @@ class _Index:
                 for m in self.vectors:
                     self.app[m].pop(i, None)
                     self._pooled_vec[m].pop(i, None)
+                    self._sums.get(m, {}).pop(i, None)
                 continue
             k = self._slot(i)
             self.valid[k] = True
@@ -443,42 +483,89 @@ class _Index:
         self._set_appearance(members)
 
     def _set_appearance(self, members: dict) -> None:
-        """Vector rows (time order) and unit pooled mean of each identity in `members` ({identity: tracklets})."""
+        """Vector rows (time order) and unit pooled mean of each identity in `members` ({identity: tracklets}).
+
+        The pooled sum is every usable vector of the identity summed in float64. Vectors stored as float16 with no
+        component above 1 in size are integer multiples of 2**-24 below 2**24 of them, so any sum of fewer than 2**29 of
+        them is exact in float64 whatever the order: such a sum is kept (``_sums``) and an identity that changed gets
+        the kept sum plus the vectors it gained minus those it lost (``_delta_sum``) - bit for bit the sum of all its
+        vectors, as the first build computes it. Otherwise (or the first time) every vector is summed, in row order."""
+        sums = getattr(self, "_sums", None)
         for model in self.vectors:
             self._grouping(model)
-            usable = self._usable(model)
             _, vec, _, t = self.vectors[model]
+            half = np.dtype(vec.dtype) == np.float16
+            kept = None if sums is None else sums.setdefault(model, {})
             for i, tls in members.items():
                 rows = self._rows_of(model, tls)
-                rows = np.sort(rows[usable[rows]])
+                rows = np.sort(rows[self._usable(model, rows)])
                 if not len(rows):
                     self.app[model].pop(i, None)
                     self._pooled_vec[model].pop(i, None)
+                    if kept is not None:
+                        kept.pop(i, None)
                     continue
-                # the pooled sum: every usable vector of the identity, in row order, in float64 - the same
-                # arithmetic in the first build and in every update
-                s = np.asarray(vec[rows], np.float64).sum(axis=0)
+                s = None
+                if half and kept is not None:
+                    s = self._delta_sum(vec, kept.get(i), self.app[model].get(i), rows)
+                exact = s is not None
+                if s is None:
+                    x = np.asarray(vec[rows], np.float64)
+                    s = x.sum(axis=0)
+                    exact = half and len(rows) < 2**29 and bool(np.abs(x).max() <= 1.0)
+                if kept is not None:
+                    if exact:
+                        kept[i] = s
+                    else:
+                        kept.pop(i, None)
                 self.app[model][i] = rows[np.argsort(t[rows], kind="stable")]
                 norm = float(np.linalg.norm(s))
                 if norm > 1e-9:
-                    self._pooled_vec[model][i] = s / norm
+                    # float32: the only reader (pooled) makes the matrix float32 from it - the same values
+                    self._pooled_vec[model][i] = (s / norm).astype(np.float32)
                 else:
                     self._pooled_vec[model].pop(i, None)
             self._pooled_cache.pop(model, None)
 
+    @staticmethod
+    def _delta_sum(vec, held, old, rows):
+        """The exact pooled sum over `rows` from the exact sum `held` over the rows `old` (float16 vectors, see
+        _set_appearance), or None (nothing held, or as much to read as summing every row, or a vector out of range)."""
+        if held is None or old is None:
+            return None
+        added = np.setdiff1d(rows, old, assume_unique=True)
+        removed = np.setdiff1d(old, rows, assume_unique=True)
+        if len(added) + len(removed) >= len(rows) or len(old) + len(added) >= 2**29:
+            return None
+        a = np.asarray(vec[added], np.float64)
+        r = np.asarray(vec[removed], np.float64)
+        if (len(a) and not np.abs(a).max() <= 1.0) or (len(r) and not np.abs(r).max() <= 1.0):
+            return None
+        return held + a.sum(axis=0) - r.sum(axis=0)
+
     def _grouping(self, model: str):
-        """The model's vectors grouped by the tracklet their detection is in now (regrouped when a cut moved one)."""
+        """The model's vectors grouped by the tracklet their detection is in now (regrouped when a cut moved one).
+        Read again only when the detections' tracklets changed since (``State.tracklet_epoch``): the same table, the
+        same grouping."""
+        held = self._groups.get(model)
+        te = self.st.tracklet_epoch()
+        if held is not None and held[3] == te:
+            return held
         det = self.vectors[model][0]
         tl_of = self.st.tracklet_of
-        tl = np.where(det < len(tl_of), tl_of[np.minimum(det, max(len(tl_of) - 1, 0))], -1)  # ids removed since: none
-        held = self._groups.get(model)
+        # (int64 like the tracklet ids _rows_of looks up: a search of int64 ids in an int32 table casts the whole table
+        # to int64 on every call - 3 ms a call on felix, most of a cold start's warm-up)
+        tl = np.where(det < len(tl_of), tl_of[np.minimum(det, max(len(tl_of) - 1, 0))], -1).astype(np.int64)
         if held is None or not np.array_equal(held[0], tl):
             order = np.argsort(tl, kind="stable")
-            held = self._groups[model] = (tl, order, tl[order])
+            held = (tl, order, tl[order], te)
+        else:
+            held = held[:3] + (te,)
+        self._groups[model] = held
         return held
 
     def _rows_of(self, model: str, tracklets) -> np.ndarray:
-        _, order, sorted_tl = self._groups[model]
+        _, order, sorted_tl, _ = self._groups[model]
         x = np.unique(np.asarray(list(tracklets), np.int64))
         lo, hi = np.searchsorted(sorted_tl, x, "left"), np.searchsorted(sorted_tl, x, "right")
         n = hi - lo
@@ -488,30 +575,51 @@ class _Index:
         starts = np.repeat(lo - np.r_[0, np.cumsum(n)[:-1]], n)
         return order[starts + np.arange(int(n.sum()))]
 
-    def _usable(self, model: str) -> np.ndarray:
+    def _usable(self, model: str, rows: np.ndarray) -> np.ndarray:
+        """Which of these vector rows are usable now (instant known, detection without a flag that takes it out)."""
         det, _, _, t = self.vectors[model]
+        d, tt = det[rows], t[rows]
         fl = self.st.flags
-        safe = np.minimum(det, max(len(fl) - 1, 0))
-        return (t >= 0) & (det < len(fl)) & ((fl[safe] & OUT) == 0)
+        safe = np.minimum(d, max(len(fl) - 1, 0))
+        return (tt >= 0) & (d < len(fl)) & ((fl[safe] & OUT) == 0)
+
+    _MEMO = True  # descriptors kept (below); not for _Groups
 
     def descriptors(self, model: str, identity: int, t0: int, t1: int) -> dict:
         """{camera index: unit mean vector} of the identity's vectors with instant in [t0, t1]
-        (data_engine.solve.link_ranking.descriptors over its window)."""
+        (data_engine.solve.link_ranking.descriptors over its window). Kept per identity and window (registry
+        ``propose.descriptors``, an identity cache keyed by the vector set, the identity and the window, stamped with
+        the epoch the rows describe: one function of the identity's content, valid while it is not in changed_since -
+        every ranking and check asks for the same windows of the people who did not change)."""
+        st, e, memo = self.st, self.epoch, None
+        if self._MEMO and e >= 0 and not st.in_attempt():
+            memo = st.derived.identity_cache("propose.descriptors", config.DESCRIPTORS_BYTES,
+                                             weigh=_descriptor_bytes)
+            key = (self._vec_key, model, int(identity), int(t0), int(t1))
+            held = memo.get(key)
+            if held is not None:
+                return held
         idx = self.app.get(model, {}).get(int(identity))
-        if idx is None:
-            return {}
-        _, vec, cam, t = self.vectors[model]
-        ti = t[idx]  # idx is in time order
-        sel = idx[np.searchsorted(ti, t0, "left"):np.searchsorted(ti, t1, "right")]
-        if not len(sel):
-            return {}
         out = {}
-        for c in np.unique(cam[sel]).tolist():
-            s = np.asarray(vec[sel[cam[sel] == c]], np.float64).sum(axis=0)
-            norm = float(np.linalg.norm(s))
-            if norm > 1e-9:
-                out[c] = s / norm
+        if idx is not None:
+            _, vec, cam, t = self.vectors[model]
+            ti = t[idx]  # idx is in time order
+            sel = idx[np.searchsorted(ti, t0, "left"):np.searchsorted(ti, t1, "right")]
+            for c in np.unique(cam[sel]).tolist():
+                s = np.asarray(vec[sel[cam[sel] == c]], np.float64).sum(axis=0)
+                norm = float(np.linalg.norm(s))
+                if norm > 1e-9:
+                    out[c] = s / norm
+        if memo is not None:
+            memo.put(key, out, e, deps={int(identity)})
         return out
+
+
+def _descriptor_bytes(d: dict) -> int:
+    """What a kept descriptors entry holds: the arrays and their headers, the dict, the key tuple, the Entry, the LRU slot
+    (tracemalloc: 540 bytes per entry for the Entry, key, deps and LRU slots, ~190 for the dict, 112 per array header).
+    """
+    return 730 + sum(v.nbytes + 112 for v in d.values())
 
 
 def _vectors_key(state: State):
@@ -584,31 +692,37 @@ FEATURES = ["motion", "motion_known", "same_time", "log_gap", "sim_recording", "
             "samecam_recording", "sim_generic", "known_generic", "samecam_generic"]
 
 
-def pair_features(state: State, identity: int, idx=None, only=None) -> tuple:
+def pair_features(state: State, identity: int, idx=None, rows=None) -> tuple:
     """(Index, query position q, dict of arrays over every identity of the index): relation (``same``, ``after``,
     ``before``), ``gap_s``, ``dist`` (m, NaN unknown), ``reach_bad``, ``apart`` and the model FEATURES. ``idx``: an
     index over other groups of tracklets (``_Groups``, fit_links) in place of the identities'. Every feature of a
-    candidate row depends on the query's row and that row only. ``only``: candidate rows whose features are wanted
-    (the per-pair loops - positions at common instants, appearance next to the gap - run for those alone; every other
-    value is computed as for all, so a row's features are exactly the full computation's)."""
+    candidate row depends on the query's row and that row only.
+
+    ``rows``: only these candidate rows (index positions; ``_still_ranked``): every array is then over them alone
+    (``F[name][j]`` is row ``rows[j]``), computed by the same per-row arithmetic as the full computation, so every
+    value is the full computation's bit for bit (the pooled similarities too: ``pooled_similarity``)."""
     from data_engine.solve.link_ranking import similarity
 
     if idx is None:
         idx = _index(state, Geometry.of(state))
-    sel = None
-    if only is not None:
-        sel = np.zeros(len(idx.ids), bool)
-        sel[np.asarray(only, np.int64)] = True
     q = idx.pos_of.get(int(identity))
     if q is None:
         return idx, None, None
-    n = len(idx.ids)
-    others = idx.valid & (np.arange(n) != q)
+    if rows is None:
+        pos = np.arange(len(idx.ids))
+        valid, t0, t1, first_t, last_t, first, last = idx.valid, idx.t0, idx.t1, idx.first_t, idx.last_t, idx.first, \
+            idx.last
+    else:
+        pos = np.asarray(rows, np.int64)
+        valid, t0, t1, first_t, last_t, first, last = (a[pos] for a in (idx.valid, idx.t0, idx.t1, idx.first_t,
+                                                                         idx.last_t, idx.first, idx.last))
+    n = len(pos)
+    others = valid & (pos != q)
     q_t0, q_t1 = idx.t0[q], idx.t1[q]
     # tracked at the same time: the spans overlap by more than LINK_OVERLAP_S (a hand-off overlap is "after"); the
     # measured spans where both were measured in 3D (a single-camera tail does not make two tracks simultaneous)
-    both = (idx.first_t >= 0) & (idx.first_t[q] >= 0)
-    s0, s1 = np.where(both, idx.first_t, idx.t0), np.where(both, idx.last_t, idx.t1)
+    both = (first_t >= 0) & (idx.first_t[q] >= 0)
+    s0, s1 = np.where(both, first_t, t0), np.where(both, last_t, t1)
     r0, r1 = np.where(both, idx.first_t[q], q_t0), np.where(both, idx.last_t[q], q_t1)
     overlap = np.minimum(s1, r1) - np.maximum(s0, r0)
     same = others & (overlap > config.LINK_OVERLAP_S * config.SYNC_HZ)
@@ -618,37 +732,35 @@ def pair_features(state: State, identity: int, idx=None, only=None) -> tuple:
     motion, known = np.zeros(n), np.zeros(n)
     gap_s = np.zeros(n)
     dist = np.full(n, np.nan)
-    gap_s[after] = np.maximum(idx.t0[after] - q_t1, 0) / config.SYNC_HZ
-    gap_s[before] = np.maximum(q_t0 - idx.t1[before], 0) / config.SYNC_HZ
+    gap_s[after] = np.maximum(t0[after] - q_t1, 0) / config.SYNC_HZ
+    gap_s[before] = np.maximum(q_t0 - t1[before], 0) / config.SYNC_HZ
     reach_bad = np.zeros(n, bool)
     if idx.last_t[q] >= 0:  # motion between measured ends (where both were measured)
         for m, mgap, d in (
-                (after & (idx.first_t >= 0), lambda m: (idx.first_t[m] - idx.last_t[q]) / config.SYNC_HZ,
-                 lambda m: np.linalg.norm(idx.first[m] - idx.last[q], axis=1)),
-                (before & (idx.last_t >= 0), lambda m: (idx.first_t[q] - idx.last_t[m]) / config.SYNC_HZ,
-                 lambda m: np.linalg.norm(idx.first[q] - idx.last[m], axis=1))):
+                (after & (first_t >= 0), lambda m: (first_t[m] - idx.last_t[q]) / config.SYNC_HZ,
+                 lambda m: np.linalg.norm(first[m] - idx.last[q], axis=1)),
+                (before & (last_t >= 0), lambda m: (idx.first_t[q] - last_t[m]) / config.SYNC_HZ,
+                 lambda m: np.linalg.norm(idx.first[q] - last[m], axis=1))):
             gap_m, dist[m] = np.maximum(mgap(m), 0.0), d(m)
             reach_bad[m] = dist[m] > config.LINK_MAX_SPEED_MPS * gap_m + config.LINK_SLACK_M
             near = np.flatnonzero(m)[gap_m <= config.LINK_MOTION_MAX_GAP_S]
             motion[near] = motion_llr(gap_m[gap_m <= config.LINK_MOTION_MAX_GAP_S], dist[near])
             known[near] = 1.0
     # same time: median distance at common measured instants (one object tracked twice is within LINK_TWICE_M)
-    same_ids = np.flatnonzero(same & (idx.first_t >= 0)) if idx.first_t[q] >= 0 else np.zeros(0, np.int64)
-    if sel is not None:
-        same_ids = same_ids[sel[same_ids]]
+    same_ids = np.flatnonzero(same & (first_t >= 0)) if idx.first_t[q] >= 0 else np.zeros(0, np.int64)
     apart = np.zeros(n, bool)
     if len(same_ids):
         tq, rq = idx.measured(int(identity))
-        for k in same_ids.tolist():
-            tk, rk = idx.measured(int(idx.ids[k]), int(q_t0), int(q_t1))
+        for j in same_ids.tolist():
+            tk, rk = idx.measured(int(idx.ids[pos[j]]), int(q_t0), int(q_t1))
             common, ia, ib = np.intersect1d(tq, tk, assume_unique=True, return_indices=True)
             if len(common) >= config.APART_MIN_INSTANTS:
                 med = float(np.median(np.linalg.norm(rq[ia] - rk[ib], axis=1)))
-                dist[k] = med
+                dist[j] = med
                 if med > config.LINK_TWICE_M:
-                    apart[k] = True
+                    apart[j] = True
                 else:
-                    motion[k], known[k] = float(motion_llr(0.0, med)), 1.0
+                    motion[j], known[j] = float(motion_llr(0.0, med)), 1.0
     F.update(gap_s=gap_s, dist=dist, reach_bad=reach_bad, apart=apart, motion=motion, motion_known=known,
              same_time=same.astype(float), log_gap=np.log1p(gap_s))
     # appearance per model: the vectors next to the gap (LINK_WINDOW_S; the common time when at the same time) for
@@ -661,26 +773,42 @@ def pair_features(state: State, identity: int, idx=None, only=None) -> tuple:
             ks, mat = pooled
             row = np.flatnonzero(ks == q)
             if len(row):
-                sim[ks] = mat @ mat[row[0]]
-                kn[ks] = 1.0
-                near = ks[~same[ks] & (gap_s[ks] <= config.LINK_MOTION_MAX_GAP_S) & others[ks]]
-                if sel is not None:
-                    near = near[sel[near]]
-                mine_end = idx.descriptors(model, identity, q_t1 - w, q_t1)
-                mine_start = idx.descriptors(model, identity, q_t0, q_t0 + w)
-                for k in near.tolist():
+                if rows is None:
+                    sim[ks] = pooled_similarity(mat, mat[row[0]])
+                    has = ks
+                else:  # the pooled rows of these candidates (each row's value as in the full product)
+                    inv = np.full(len(idx.ids), -1, np.int64)
+                    inv[ks] = np.arange(len(ks))
+                    has = np.flatnonzero(inv[pos] >= 0)
+                    sim[has] = pooled_similarity(mat[inv[pos[has]]], mat[row[0]])
+                kn[has] = 1.0
+                near = has[~same[has] & (gap_s[has] <= config.LINK_MOTION_MAX_GAP_S) & others[has]]
+                mine = {}  # the query's own windows (its end, its start), read when a near candidate needs one
+                for j in near.tolist():
+                    k = int(pos[j])
                     i = int(idx.ids[k])
-                    if after[k]:
-                        a, b = mine_end, idx.descriptors(model, i, idx.t0[k], idx.t0[k] + w)
+                    end = bool(after[j])
+                    if end not in mine:
+                        mine[end] = idx.descriptors(model, identity, q_t1 - w, q_t1) if end else \
+                            idx.descriptors(model, identity, q_t0, q_t0 + w)
+                    if end:
+                        a, b = mine[end], idx.descriptors(model, i, idx.t0[k], idx.t0[k] + w)
                     else:
-                        a, b = mine_start, idx.descriptors(model, i, idx.t1[k] - w, idx.t1[k])
+                        a, b = mine[end], idx.descriptors(model, i, idx.t1[k] - w, idx.t1[k])
                     found = similarity(a, b)
                     if found is not None:
-                        sim[k] = found["similarity"]
-                        sc[k] = float(found["mode"] == "same_camera")
+                        sim[j] = found["similarity"]
+                        sc[j] = float(found["mode"] == "same_camera")
         F[f"sim_{model}"], F[f"known_{model}"], F[f"samecam_{model}"] = sim * kn, kn, sim * kn * sc
     return idx, q, F
 
+
+def pooled_similarity(mat: np.ndarray, q: np.ndarray) -> np.ndarray:
+    """mat @ q, each row's value computed by the same arithmetic whatever the other rows (`np.einsum` without
+    optimize: a per-row loop). A BLAS product (`@`) blocks rows by how many there are, so a row's float32 value
+    depended on the row set (795 of 7232 rows differed between a subset and the full product): an unchanged pair then
+    scored differently at the next epoch, and checking a kept list on the changed rows alone was not exact."""
+    return np.einsum("ij,j->i", mat, q)
 
 def link_logit(F: dict, model: dict | None = None) -> np.ndarray:
     """Log-odds of 'same object' from the features (config.LINK_MODEL: a logistic model fitted on human answers)."""
@@ -786,18 +914,21 @@ def _still_ranked(state: State, idx, identity: int, entry, changed: set) -> bool
     if identity in changed or entry.deps & changed:
         return False
     last, full = entry.extra
-    rows = [idx.pos_of[j] for j in changed if j in idx.pos_of and idx.valid[idx.pos_of[j]]]
+    rows = sorted(idx.pos_of[j] for j in changed if j in idx.pos_of and idx.valid[idx.pos_of[j]])
     if not rows:
         return True
-    _, q, F = pair_features(state, identity, idx, only=np.asarray(rows, np.int64))
+    # the changed rows' features alone (O(changed), not O(identities)): the full computation's per-row arithmetic, bit
+    # for bit (test_cache_discipline), so each row's place in the ranking is exactly the full ranking's
+    _, q, F = pair_features(state, identity, idx, rows=rows)
     if q is None:
         return False
     z = link_logit(F)
     ok = F["others"] & ~F["reach_bad"] & ~F["apart"]
-    for k in rows:
-        if not ok[k]:
+    for j, k in enumerate(rows):
+        if not ok[j]:
             continue
-        if not full or last is None or _sort_key(z, F, idx, k) < last:
+        key = (-float(z[j]), float(F["gap_s"][j]), -int(idx.n_clear[k]), int(k))  # _sort_key of row k
+        if not full or last is None or key < last:
             return False  # it would now be listed (or examined before the last listed one)
     return True
 
@@ -807,6 +938,8 @@ def _still_ranked(state: State, idx, identity: int, entry, changed: set) -> bool
 class _Groups(_Index):
     """The links index over given groups of tracklets (key -> tracklets) in place of the state's identities: the
     features as they would be if these groups were the identities (``fit_links``: before the human answers)."""
+
+    _MEMO = False  # its rows are groups, not the State's identities: nothing of it is kept in the registry
 
     def __init__(self, state: State, g: Geometry, groups: dict, vectors: dict):
         self.st, self.g = state, g
