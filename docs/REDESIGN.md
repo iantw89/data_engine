@@ -780,10 +780,187 @@ few more images per chip". As built (`tools/identity.js fragmentCard`, `pages/pe
   verdict whose neighbours open a split session, opens that person's viewer in a dialog (the existing path for a page
   with no host of the person, 12.7 rule 3) - the full-width viewer, closed after the commit; the list behind it, its
   selection and expanded boxes stay. The gap panel of the Person page ("What might be missing here?") uses the same box.
-* **Later: suggested groups of boxes** (not built; measured elsewhere). Nothing here ties a box to one place: a box is
-  rendered from its fragment and the page's `view.fragSel` / `view.looks` maps keyed by identity, so a future "these
-  boxes may be one person" can pre-tick several boxes (13: suggested selection, rows tagged "suggested") or draw a group
-  frame around boxes without a new selection model; the bar's requests already take any set of boxes.
+* **Suggested groups of boxes**: built in 12.11 (a frame around boxes, keyed by identity in the same `view.fragSel` /
+  `view.looks`; no new selection model).
+
+### 12.11 Suggested groups in Unassigned: one single-camera track, one decision (built 2026-11-30, branch `groups`)
+
+Owner (2026-11-30): "The fragments finding is great, we should apply it." The finding (investigator, golden @refix):
+1,761 unassigned people, 1,644 with no clear detection, 91 % without an appearance vector - below every existing
+mechanism's size floor (`UNATTACHED_MIN_CLEAR`, `QUESTION_MIN_CLEAR` 20, `ATTACH_MIN_INSTANTS` 5,
+`moves_and_looks_alike`), so each was one box and one decision. Many of them are pieces of ONE single-camera track
+(BoT-SORT) that the tracklet partition cut (box jumps, gaps): presented together they are one decision. The cut rule is
+NOT changed (the version that removes most cuts mixes people 15 % of the time). Modules: `de2/groups.py` (new),
+`web/static/tools/groups.js` (new), `pages/people.js` (the Unassigned list), `api_edit.py` (`GET edit/unassigned`,
+`GET edit/unassigned-refresh`), `config.GROUPS_*`, `edits.MAX_REQUESTS`.
+
+**Nothing here is a machine join.** A group and its suggested person are SUGGESTIONS a person confirms through the
+existing edit path; a confirmed suggestion is recorded exactly like today's "These belong to..." (one `identity
+same_as` request per member, all in ONE answer, ONE undo). No new statement kind: none is needed - "these boxes are
+Person 4" is what the existing statement says. The machine records nothing.
+
+**What the person sees** (People -> Unassigned, order "Suggested groups first", the new default):
+* A **group** is a frame around its boxes. Header: "One single-camera track · golden-2 · 7:05–7:08 · 19 unassigned
+  people · 19 tracklets · 30 detections", "Show every box ▸", and why: "Grouped because the camera's tracker followed
+  them as one object (gaps under 2 s). Each image is one unassigned person; untick any that is someone else."
+  COLLAPSED (default): one image per member in time order (the middle clear view of its largest tracklet; at most 24,
+  then "+N more: Show every box"), each with its own tick, name (opens the Person page in a new tab), time and size; on
+  the right, the suggested person's images to COMPARE: the image of that person's track right before / right after the
+  group on the same tracker id, or the 3D match at the same moment, each captioned (for looking: K C L, enlarge; the
+  verdict keys say why not). EXPANDED: the members' ordinary boxes (four images, More images), inside the frame.
+* The **suggestion line**: "Suggested: Person 4 [strong | medium | weak suggestion: look closely] · Person 4's track in
+  this camera runs right before and right after these · 3D position matches Person 4 at 6 of 6 moments", or "No
+  suggestion: the signs point at different people. the track says Person 4 · 3D says Person 1", or "No suggestion.
+  nothing measured points at a person"; "3D fits Person 1 and Person 4 alike (people in a line seen from this camera)"
+  when it does; "· checking 3D…" while that part is computed (asked again every 2.5 s, redrawn in place, never moved).
+* **Actions** (on the group's ticked members, or all of them when none is ticked): "These are Person 4" (Y),
+  "Another person…" (the chooser, the suggestion first), "Not Person 4" (X), "Not a person". Each becomes the bar's
+  ordinary pending edit (the selection is set to those members; boxes chosen elsewhere are let go and the bar says so;
+  when the pending edit already holds a destination for another selection, the bar asks first: Keep it (Enter) /
+  Discard it (D), 12.7 rule 2); the preview, then Enter: one answer. A **lone box** with a suggestion has the same line
+  under its images (Y "This is Person 12", X).
+* **Keys** (keys.js, scope `page`, on the entry under the pointer, else the current one; read from the catalogue so
+  that none means something else here): Y = these are the suggested person (Y is a prompt's yes / a compare card's
+  Same), X = not the suggested person (X is "not the same" everywhere), N / Shift+N = next / previous entry (N is a
+  prompt's Skip: "go on"); the bar's 1, 2, Enter, Esc unchanged; the image keys F P M B U O V , . on the strip's images
+  as on any box's. An unavailable key says why ("There is no suggested person here: …"). Enter / Space never go to a
+  clicked control (12.7 rule 4).
+
+**Decisions and why.**
+* *Rejection records `not_belong`* ("Not Person 4" = identity `apart` per member, one answer). It is a statement about
+  the objects (the person looked and says these are not Person 4), so it belongs in the evidence, exactly like a
+  compare card's "Not the same" and the gap panel's "Not the same"; and the suggestion is computed with every person
+  a member was said not to be left out, so the same suggestion never comes back (and a later merge cannot bring it
+  back silently: the `different` edge travels with the tracklets). A skip in `asked` would be "not sure" - about the
+  decision, not the objects - and per user; it is not offered here: leaving a group alone is the not-sure (see "not
+  done").
+* *The group is judged as one object.* Group member purity against the truth is 1.000 (below); a member's own 3D
+  over 1-3 moments is right ~70 % of the time in golden's bicycle row. So the suggestion is the group's (signals summed
+  over its members), no per-member suggestion, no automatic split; a member whose neighbours name another person makes
+  the group's neighbour signal "between Person 1 and Person 4" (no suggestion); the person unticks what is someone
+  else, and that member stays unassigned (alone, or in what is left of its chain) after the commit.
+* *Which members are said to be seen.* A member of a collapsed group is "seen" by its strip image only; a member past
+  the strip's 24 is not seen, so an action that includes it says "N chosen boxes are not on the screen: Show every box
+  first"; "Not a person" needs an image of every tracklet as before ("Show every box", then "More images").
+* *Order "Suggested groups first"*: the tracker neighbour on both sides first (rank 0), then on one side (1), then
+  groups (2), then boxes alone (3), each by detections. Only what is exact at the epoch WITHOUT waiting decides the
+  order (the chains and the neighbours), so pages fetched at one epoch never overlap or skip, and 3D arriving later
+  changes a suggestion in place, never its position. Strength is not used for the order because 3D / appearance are
+  not known for every entry at once (felix: hours of CPU, below).
+* *Bands* (`GROUPS_BANDS`, by which signals agree; measured): strong = appearance agrees with another signal; medium =
+  the tracker neighbour on both sides (with or without 3D), one side + 3D, 3D alone; weak = the rest. "Medium" is NOT
+  called confident: it measured 0.94 (members 0.92), under the ~0.95 a confident band needs.
+
+**Where it is computed** (the one registry, 5a).
+* The tracker's ids: an immutable input (`tracklets/<camera>.npz` column `tracker`, by raw store row: the old workspace's
+  for an imported recording, `inputs/tracklets/` for a pipeline one); det id = camera offset + row for generation 0,
+  store 0 (checked per camera: one contiguous range as long as the file); later generations / recovered detections
+  have none. Content cache `groups.tracker` keyed by `det_epoch()`. A recording without the files: no groups, the head
+  says "This recording has no single-camera tracks: the boxes are not grouped.", lone suggestions (3D, appearance) only.
+* The chains: epoch cache `groups.chains` (valid at its epoch only, so exact after any commit, undo, reload). A snapshot
+  of the committed State under its lock (tracklet / flag / instant arrays, identities, active human `different` links;
+  felix 0.1 s), the rest outside the lock (felix ~0.3-0.9 s once per epoch, golden 0.1 s). Inside an edit attempt it is
+  never computed (`_snapshot` refuses; the registry's epoch caches refuse too).
+* 3D: `propose.attach_cached` per member tracklet (registry `propose.attach`, exact by its rule), the members' 8
+  largest; a page never waits: entries whose 3D is not exact say `pending` and the registry object `groups.worker`
+  (one thread per recording, pausing for answers via `propose.PAUSE`) computes them; the page asks
+  `edit/unassigned-refresh` again. Appearance: `looks.vectors` / `looks.mean_vector` (content-keyed) and the persons'
+  means per epoch (`groups.means`). The suggested person's brief: identity cache `groups.brief` (deps: that person).
+* Tested: `cache_world.compare` (the differential test of 5a) compares `groups.chains` and the suggestions with a
+  fresh computation from a reload after random edit sequences; a check inside an attempt refuses; undo brings a group
+  back with the same key (`tests_de2/test_groups.py`).
+
+**The rule.** Runs = consecutive detections of one tracker id (time order) in one identity (flagged detections and
+those in no tracklet left out). Two runs of two different unassigned people that follow each other, with nothing of
+that id between them, <= `GROUPS_CHAIN_GAP_S` = 2 s apart, are linked (never across an active human `different`; a
+chain that would hold such a pair is not formed). A person's run right before / after an unassigned person's run on the
+same id, <= `GROUPS_NEIGHBOUR_GAP_S` = 0.3 s apart and box jump <= `GROUPS_NEIGHBOUR_JUMP` = 0.5, is its tracker
+neighbour. The suggestion's signals: neighbours (one person on both sides `both`, one side `before` / `after`, two
+people -> none), 3D (attach summed per person over the members; names a person only when its share of matching
+moments leads the runner-up's matches over its comparisons by `GROUPS_3D_MARGIN` = 0.2, else "fits A and B alike"),
+appearance (members' mean vector vs people seen within 10 s and not in the same camera at the same time; >=
+`LOOK_SUGGEST_MIN_SIM`, `GROUPS_LOOKS_MARGIN` ahead). Signals naming different people: no suggestion, both said.
+
+**States and transitions** (what the person sees; one pending edit in the bar, 12.7):
+
+| state | action | next state |
+|---|---|---|
+| nothing chosen | Y / "These are P" on a group | its members chosen (all, or the ticked ones), bar: "→ P", preview; Enter commits ONE answer |
+| nothing chosen | X / "Not P" | members chosen, bar: "≠ P · Records that these N … will not be suggested as P again", preview; Enter: one answer (identity apart per member) |
+| some members of the group ticked | Y / X / Another / Not a person | acts on the ticked ones only |
+| boxes chosen elsewhere (no destination yet) | Y on a group | the selection becomes the group's members; the bar says "N boxes chosen elsewhere were let go" |
+| a pending edit with a destination on another selection | Y / X / … on a group | the bar asks: "You have an unsaved answer: … Discarding it starts the new one" - Enter keep / D discard |
+| a member already chosen alone (its own tick) | Y on its group | acts on the group's ticked members (that one included); tick the others or untick all first to take the whole group |
+| pending group edit | untick / tick a member (strip, box, "choose all") | the edit FOLLOWS the selection: preview asked again (12.7 table, "the edit follows the selection") |
+| pending group edit | "Show every box" | the members' seen images change: preview asked again |
+| group of more than 24 members, collapsed | Y | bar: "4 chosen boxes are not on the screen … Show every box first" (nothing seen is never stated) |
+| preview with a conflict (an earlier human statement, a chain, geometry) | - | the existing preview (12.2, 12.8, 12.9): accept / choose the link / split; the geometry warning (golden cameras 5/6 calibration fault included) unchanged |
+| preview shown | Enter | commit; members leave Unassigned; the list is read again as far as it was loaded, page height kept meanwhile, the boxes looked at (or their nearest surviving neighbours) stay at their pixel (12.7 rule 6): the next entry takes the group's place and becomes current; expanded boxes stay expanded; Recent answers: "N changes were made as one answer (M detections changed person)" with Undo |
+| after commit, members left unticked | - | they stay unassigned; their chain is computed again (alone, or a smaller group; a neighbour now = P) |
+| after commit | Z / Undo | the group comes back as it was (same members, same key: expanded / current state keyed by it survive); the window stays on what was looked at |
+| a suggestion that changed while the page was open (another tab's edit) | refresh / commit | `unassigned-refresh` returns `gone` or other members: "This changed since the list was read. Read the list again"; a commit naming an identity that no longer holds the seen detections is refused `edit.stale` (existing) |
+| pending 3D | wait | "checking 3D…"; the line is redrawn in place when known (may become a disagreement: then no suggestion); a pending edit made from it is previewed again |
+| no geometry (no calibration) | - | 3D never pending; neighbours and appearance only |
+| any | N / Shift+N | current entry moves, scrolled to the top; Y / X then act on it when the pointer is not over another entry |
+
+**Measured** (scratch copies of golden @refix and felix 12-23, 2026-11-30, with this code; `scratchpad/grp/measure.py`).
+Truth: golden's reference (persons 14 and 16 excluded; a unit's reference purity >= 0.99) and human answers (the person
+a human joined a unit to); felix 12-23 has 19 units a human placed, felix 12-22 none, so the precision below is
+golden's. Two populations: PROD = what the Unassigned page shows now (truth: reference only); EVAL = the investigator's
+units (machine-only components below `PEOPLE_MIN_CLEAR`, 1,885 on golden; truth: human, else reference), labels =
+units, persons' appearance means without any unit's detections (no leakage).
+
+| | golden | felix 12-23 |
+|---|---|---|
+| unassigned people / boxes shown before | 1,761 / 705 | 13,742 / 6,940 |
+| groups / their members (shown boxes + single images now shown in a group) | 270 / 1,371 (541 + 830) | 2,363 / 10,372 (5,151 + 5,221) |
+| entries shown now (one decision each) | 434 | 4,152 |
+| unassigned detections inside groups | 88 % | 69 % |
+| group size median / max / over 24 | 3 / 37 / 3 | 3 / 81 / 17 |
+| group member purity | PROD 1.000 (164 members with truth, 32 groups with 2+); EVAL 1.000 (192, 45 groups with 2+) | EVAL 1.000 (4 members) |
+| chains per epoch / snapshot under the lock | 0.1 s / < 0.05 s | 0.4-0.9 s / ~0.1 s; peak ~140-200 MB while computing |
+| 3D per member tracklet (one thread) | 31 ms | ~75 ms once the people's positions are in memory; up to ~10 s each while they are not (a fresh process before the warm-up has read them: 350 ms average over a 1,488-tracklet sample) |
+| `edit/unassigned` page of 40 entries (warm, in process / on the server) | 0.2 s / 0.2 s | 0.17-0.5 s / 0.8-1.5 s (4.3 s first call) |
+| preview of a group accept (on the server) | 16-23 members 0.17-0.28 s, 37 members 0.59 s | 81 members 6.6 s (server busy with the 3D worker) |
+
+Suggestion precision (entries: suggested person = the majority truth of the entry; members: per member with truth):
+
+| band | golden PROD | golden EVAL | felix 12-23 EVAL (human) |
+|---|---|---|---|
+| strong | 3/3 (members 4/4) | 26/26 (34/34; Wilson lower bound 0.87) | 1/1 |
+| medium | 65/69 = 0.94 (131/142 = 0.92) | 94/100 = 0.94 (166/180 = 0.92) | 2/3 |
+| weak | 1/4 | 12/16 = 0.75 | 1/3 |
+| entries per band, shown | strong 7, medium 212, weak 37, disagree 76, none 102 | | sample of 500: strong 10, medium 210, weak 78, disagree 81, none 121 |
+
+By signature (golden PROD + EVAL): both 82/87 (members 203/209), both+3d 31/33 (members 44/60: one 27-member group in
+the bicycle row where the tracker and 3D both say Person 1 and the reference says Person 4), 3d 41/44, after+3d 5/5,
+before+3d 1/5, after 3/3, before 3/5, any agreement with appearance 29/29, appearance alone 6/7. The 3D margin rule
+removed the bicycle row's wrong 3D "tops" (Person 1 10/10 vs Person 4 9/9); golden PROD still has 76 entries where
+the signals disagree (no suggestion, both said).
+
+Clicks: a group accepted is Y + Enter instead of ticking each box, 1, a pick and Enter: golden's 270 groups (mean 5.1
+members) save ~4 actions each and put 830 single images that were hidden into a decision at all.
+
+**The Work page** (proposed, NOT built): a confident group could be served as a prompt by leverage (detections settled
+per expected second). Golden PROD: the strong band is 7 entries holding 62 detections (felix sample: 10 of 500 entries,
+618 detections); medium 212 entries holding 1,806 detections (~8.5 per decision). Work serves only what is worth a
+person's attention without looking around; medium (0.94) is not confident and the strong band holds a handful, so
+groups stay in Unassigned only. To revisit when a confident band holds more (more vectors: appearance is the signal
+that makes suggestions strong).
+
+**Against the investigator's numbers.** The chain rule here is stricter than the investigator's (which linked a
+fragment's end to the next fragment start on the id whatever lay between): a person's run between two unassigned
+people breaks the chain (they are then that person's tracker neighbours, i.e. a suggestion, not a group). EVAL: 785
+shown units -> 413 entries (223 groups, 190 alone) at member purity 1.000, against the investigator's 280 entries at
+0.975 (bicycle row 0.96).
+
+**Not done / open.**
+* No "not sure" for a group: leaving it alone is the non-answer, so an unsure group stays where the order puts it. If
+  that turns out to clutter the top, the existing `asked` "not sure" (identity `not_sure` with `other`, per user) is the
+  model's place for it.
+* felix 12-23 has almost no truth for small people (19 units): its precision row is anecdotal; golden is the evidence.
+* The order does not use strength (see above); strong entries are not pulled to the top.
+* The 3D of a whole recording is not computed ahead: only what a page shows is asked of the worker.
 
 ## 13. Suggested selections: neighbours, look-alikes, purity hints (built 2026-11-29)
 

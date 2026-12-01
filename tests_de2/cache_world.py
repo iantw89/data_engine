@@ -56,6 +56,12 @@ def make_world(tmp_path, monkeypatch, name: str = "cw") -> World:
         v /= np.linalg.norm(v, axis=1, keepdims=True)
         vectors[model] = (keep, v)
     monkeypatch.setattr(appearance, "load", lambda state: {m: (d.copy(), v) for m, (d, v) in vectors.items()})
+    try:  # the single-camera tracker's ids for de2.groups (code before the groups has no such module)
+        from de2 import groups
+        monkeypatch.setattr(groups, "_load_tracker", lambda state: (np.asarray(state.det["cam"], np.int64) << 32)
+                            | (np.asarray(state.det["frame"], np.int64) // 40))
+    except ImportError:
+        pass
     g = sc.geometry
     return World(st, g, sc.cams, g.boxes.arr, g.kp.arr, vectors, sc.tracklets, sc.dets)
 
@@ -284,6 +290,22 @@ def compare(w: World, engine: bool = True) -> list:
                     problems.append(("looks_" + fn, i))
             if looks.purity(st, i) != looks.purity(fs, i):
                 problems.append(("looks_purity", i))
+        # suggested groups of unassigned people (de2.groups): the chains kept at the epoch and the suggestions from them
+        try:
+            from de2 import groups
+        except ImportError:
+            groups = None
+        if groups is not None:
+            cg, fg = groups.chains(st), groups._compute(fs)
+            if (cg.groups, cg.neigh, sorted(cg.small), cg.forbid) != (fg.groups, fg.neigh, sorted(fg.small), fg.forbid):
+                problems.append(("groups_chains", None))
+            else:
+                ents = cg.groups + [[m] for m in sorted(cg.small) if m not in cg.group_of]
+                for g_ in ents[:8]:
+                    a = groups.decide(groups.signals(st, cg, g_, wait=True))
+                    b = groups.decide(groups.signals(fs, fg, g_, wait=True))
+                    if (a["person"], a["signature"], a["disagree"]) != (b["person"], b["signature"], b["disagree"]):
+                        problems.append(("groups_suggestion", tuple(g_)))
         lk, lk2 = decide.looks_of(st), decide.looks_of(fs)
         for i in ids:
             ma, na = lk.group("recording", st.tracklets_of(i))

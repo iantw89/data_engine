@@ -26,10 +26,13 @@ import { imageCell } from '../tools/detection.js';
 import { chooser, choiceName } from '../tools/chooser.js';
 import { againstView, previewButtons } from '../tools/preview.js';
 import { cardImages, fragmentCard } from '../tools/identity.js';
+import { compareImages, groupFrame, personChoice, suggestionBlock } from '../tools/groups.js';
 import { host, viewerWithBar } from '../tools/someone.js';
 
 const PAGE = 50;
-const FRAG_PAGE = 60;
+const FRAG_PAGE = 40; // entries (a group counts once) per request
+const STRIP_MAX = 24; // a collapsed group shows one image of each of its first 24 members; more: "Show every box"
+const PENDING_MS = 2500; // suggestions still being computed are asked again after this long
 let detach = null;
 
 export function progressText(progress) {
@@ -43,8 +46,10 @@ export async function render(main, context) {
   await loadCatalogue();
   const params = new URLSearchParams(location.search);
   const view = { tab: params.get('view') === 'unassigned' ? 'unassigned' : 'people', sort: 'size', shown: PAGE, selected: new Map(),
-    frag: { sort: 'size', camera: '', from: '', to: '', singles: false }, fragSel: new Map(), pending: null,
-    looks: { open: new Set(), data: new Map() } }; // the Unassigned cards expanded ("More images") and what they loaded
+    frag: { sort: 'suggested', camera: '', from: '', to: '', singles: false }, fragSel: new Map(), pending: null,
+    looks: { open: new Set(), data: new Map() }, // the Unassigned cards expanded ("More images") and what they loaded
+    entries: new Map(), entryOf: new Map(), // the loaded entries by key {e, page}; identity -> its entry's key
+    open: new Set(), current: null, after: null, ask: null }; // groups shown box by box; the current entry; the one after it
   const root = h('div', { class: 'tools people-page' }, h('p', { class: 'muted' }, t('app.loading')));
   main.append(root);
   let data = null;
@@ -186,8 +191,9 @@ export async function render(main, context) {
         t('people.more', { count: data.total - data.people.length })) : null);
   }
 
-  // ---------------------------------------------------------------- the unassigned fragments (windowed)
-  const frag = { pages: [], total: 0, hidden: 0, cameras: [], loading: false, box: h('div', { class: 'frag-pages' }), sentinel: h('div', { class: 'frag-sentinel' }), measured: {} };
+  // ---------------------------------------------------------------- the unassigned people (windowed): entries = suggested
+  // groups (groups.js groupFrame) and lone boxes (identity.js fragmentCard + the suggestion line), docs/REDESIGN.md 12.11
+  const frag = { pages: [], total: 0, entries: 0, groups: 0, tracked: true, hidden: 0, cameras: [], loading: false, box: h('div', { class: 'frag-pages' }), sentinel: h('div', { class: 'frag-sentinel' }), measured: {} };
   function fragQuery(offset) {
     const f = view.frag;
     const q = new URLSearchParams({ sort: f.sort, offset: String(offset), limit: String(FRAG_PAGE) });
@@ -203,33 +209,180 @@ export async function render(main, context) {
     if (!m) return null;
     return (m[2] === undefined ? Number(m[1]) * 60 : Number(m[1]) * 60 + Number(m[2])) * ctx.hz;
   }
-  async function loadFragPage() {
-    if (frag.loading) return;
-    const offset = frag.pages.reduce((a, p) => a + p.items.length, 0);
-    if (frag.pages.length && offset >= frag.total) return;
+  const loadedEntries = () => frag.pages.reduce((a, p) => a + p.items.length, 0);
+  async function loadFragPage({ follow = true } = {}) {
+    if (frag.loading) return false;
+    const offset = loadedEntries();
+    if (frag.pages.length && offset >= frag.entries) return false;
     frag.loading = true;
     const startedAt = performance.now();
     let got;
-    try { got = await get(`/edit/unassigned?${fragQuery(offset)}`, { quiet: true }); } catch (_) { frag.loading = false; return; }
+    try { got = await get(`/edit/unassigned?${fragQuery(offset)}`, { quiet: true }); } catch (_) { frag.loading = false; return false; }
     timings.push({ what: 'unassigned page', ms: Math.round(performance.now() - startedAt) });
     frag.loading = false;
     frag.total = got.total;
+    frag.entries = got.n_entries ?? got.people.length;
+    frag.groups = got.groups || 0;
+    frag.tracked = got.tracked !== false;
     frag.hidden = got.singles_hidden;
     frag.cameras = got.cameras;
-    const page = { items: got.people, el: null, spacer: null };
+    // a server that predates the entries: every person alone
+    const entries = got.entries || got.people.map((f) => ({ key: `s${f.identity}`, kind: 'single', members: [f.identity], suggestion: null }));
+    const frags = new Map(got.people.map((f) => [f.identity, f]));
+    const page = { items: entries, frags, el: null, spacer: null };
+    for (const e of entries) { view.entries.set(e.key, { e, page }); for (const m of e.members) view.entryOf.set(m, e.key); }
     frag.pages.push(page);
     drawFragHead();
-    page.el = h('div', { class: 'frag-page' }, got.people.map((f) => card(f)));
+    page.el = h('div', { class: 'frag-page' }, entries.map((e) => entrySlot(e, page)));
     frag.box.append(page.el);
     recycle();
+    askPending();
     // keep loading while the end is in view
-    requestAnimationFrame(() => { if (frag.sentinel.getBoundingClientRect().top < innerHeight + 400) loadFragPage(); });
+    if (follow) requestAnimationFrame(() => { if (frag.sentinel.getBoundingClientRect().top < innerHeight + 400) loadFragPage(); });
+    return true;
   }
-  function card(f) {
-    return fragmentCard(f, { selectable: true, selected: view.fragSel.has(f.identity), looks: view.looks,
+  function card(f, entry = null) {
+    const c = fragmentCard(f, { selectable: true, selected: view.fragSel.has(f.identity), looks: view.looks,
       // more images of a chosen card may complete what "Not a person" needs: the pending edit is drawn again
       onLooks: (x) => { if (view.fragSel.has(x.identity) && view.pending && view.pending.action === 'not_person') { view.pending.server = undefined; drawBar(); } },
-      onToggle: (x, on) => { if (on) view.fragSel.set(x.identity, x); else view.fragSel.delete(x.identity); view.pending = null; root.querySelector(`.frag-card[data-identity="${x.identity}"]`)?.classList.toggle('on', on); drawBar(); } });
+      onToggle: (x, on) => tick(x, on) });
+    // a lone box's suggestion (the group's is on its frame)
+    if (entry && entry.kind === 'single' && entry.suggestion && (entry.suggestion.person || entry.suggestion.disagree)) {
+      c.append(suggestionBlock(entry.suggestion, { single: true, onAccept: () => startEntry(entry, 'accept'), onOther: () => startEntry(entry, 'other'),
+        onApart: () => startEntry(entry, 'apart'), stale: entry.stale, onReload: () => reloadFrag() }), compareImages(entry.suggestion));
+    }
+    return c;
+  }
+  // ---------------------------------------------------------------- entries: one slot each (redrawn through fill)
+  function entrySlot(e, page) {
+    const slot = h('div', { class: `entry-slot${e.kind === 'group' ? ' entry-group' : ''}`, 'data-entry': e.key });
+    drawEntry(slot, e, page);
+    return slot;
+  }
+  function drawEntry(slot, e, page) {
+    const current = view.current === e.key;
+    if (e.kind === 'group') {
+      fill(slot, groupFrame(e, { frags: page.frags, selected: view.fragSel, open: view.open.has(e.key), current, recording: context.recording, stale: e.stale,
+        stripMax: STRIP_MAX, cardFor: (f) => card(f), onTick: (f, on) => tick(f, on),
+        onTickAll: (on) => { for (const id of e.members) { const f = page.frags.get(id); if (!f) continue; if (on) view.fragSel.set(id, f); else view.fragSel.delete(id); } selectionChanged([e.key]); },
+        // what the person sees of the members changes (their seen images): a pending edit about them is previewed again
+        onExpand: () => { if (view.open.has(e.key)) view.open.delete(e.key); else view.open.add(e.key); view.current = e.key; redrawEntries([e.key]);
+          if (view.pending && e.members.some((id) => view.fragSel.has(id))) { view.pending.server = undefined; drawBar(); } },
+        onAccept: () => startEntry(e, 'accept'), onOther: () => startEntry(e, 'other'), onApart: () => startEntry(e, 'apart'), onNotPerson: () => startEntry(e, 'not_person'),
+        onReload: () => reloadFrag() }));
+    } else {
+      const f = page.frags.get(e.members[0]);
+      fill(slot, f ? card(f, e) : null);
+      slot.firstChild?.classList.toggle('current', current);
+    }
+  }
+  function redrawEntries(keys) {
+    for (const k of new Set(keys)) {
+      const got = view.entries.get(k);
+      const slot = got && got.page.el ? got.page.el.querySelector(`.entry-slot[data-entry="${CSS.escape(k)}"]`) : null;
+      if (slot) drawEntry(slot, got.e, got.page);
+    }
+  }
+  // a tick on a box (in a group's strip, its expanded boxes, or alone): the selection changes; a pending edit FOLLOWS the
+  // selection (12.7: its preview is asked again), it is not dropped
+  function tick(f, on) {
+    if (on) view.fragSel.set(f.identity, f); else view.fragSel.delete(f.identity);
+    selectionChanged([view.entryOf.get(f.identity)]);
+  }
+  function selectionChanged(keys) {
+    if (view.pending) { view.pending.server = undefined; if (!view.fragSel.size) view.pending = null; }
+    for (const c of root.querySelectorAll('.frag-card[data-identity]')) {
+      const on = view.fragSel.has(Number(c.dataset.identity));
+      c.classList.toggle('on', on);
+      const box = c.querySelector(':scope > .frag-head input[type=checkbox]');
+      if (box) box.checked = on;
+    }
+    redrawEntries(keys.filter(Boolean).filter((k) => view.entries.get(k)?.e.kind === 'group'));
+    drawBar();
+  }
+  // the group actions (and a lone box's suggestion): on the entry's ticked members, or all of them when none is ticked.
+  // A selection elsewhere is replaced (said in the bar); when a pending edit already holds a destination for another
+  // selection, the bar asks first: keep it (Enter) or discard it (D) - 12.7 rule 2
+  function entryTargets(e) {
+    const frags = view.entries.get(e.key)?.page.frags || new Map();
+    const mine = e.members.filter((id) => view.fragSel.has(id));
+    return (mine.length ? mine : e.members).map((id) => frags.get(id)).filter(Boolean);
+  }
+  function startEntry(e, what, { confirmed = false } = {}) {
+    const targets = entryTargets(e);
+    const outside = [...view.fragSel.keys()].filter((id) => !e.members.includes(id));
+    const p = view.pending;
+    if (!confirmed && p && (p.choice || p.action === 'not_person') && outside.length) {
+      view.ask = { text: t('groups.ask_discard', { what: pendingText(p), count: targets.length }), go: () => startEntry(e, what, { confirmed: true }) };
+      drawBar();
+      return;
+    }
+    view.ask = null;
+    const before = [...view.fragSel.keys()].map((id) => view.entryOf.get(id));
+    view.fragSel.clear();
+    for (const f of targets) view.fragSel.set(f.identity, f);
+    const s = e.suggestion;
+    const choice = s && s.person ? personChoice(s) : null;
+    if (what === 'accept' && choice) view.pending = { action: 'belongs', memo: {}, choice, entry: e.key, replaced: outside.length };
+    else if (what === 'apart' && choice) view.pending = { action: 'apart', memo: {}, choice, entry: e.key, replaced: outside.length };
+    else if (what === 'not_person') view.pending = { action: 'not_person', memo: {}, entry: e.key, replaced: outside.length };
+    else view.pending = { action: 'belongs', memo: {}, choice: null, entry: e.key, replaced: outside.length, suggested: choice ? [{ ...choice, why: (s.reasons || [])[0] }] : null };
+    view.current = e.key;
+    view.after = nextKey(e.key);
+    selectionChanged([...before, e.key, view.current]);
+  }
+  function pendingText(p) {
+    const n = view.fragSel.size;
+    if (p.action === 'not_person') return t('groups.pending_not_person', { count: n });
+    if (p.action === 'apart') return t('groups.pending_apart', { count: n, name: choiceName(p.choice) });
+    return t('tools.frag.unsaved', { count: n, name: choiceName(p.choice) });
+  }
+  // ---------------------------------------------------------------- the current entry (N / Shift+N, Y, X)
+  function entryEls() { return [...frag.box.querySelectorAll('.entry-slot[data-entry]')]; }
+  function nextKey(key, step = 1) {
+    const els = entryEls();
+    const i = els.findIndex((x) => x.dataset.entry === key);
+    const j = i < 0 ? (step > 0 ? 0 : els.length - 1) : i + step;
+    return els[j] ? els[j].dataset.entry : null;
+  }
+  function setCurrent(key, { scroll = false } = {}) {
+    const old = view.current;
+    view.current = key;
+    redrawEntries([old, key].filter(Boolean));
+    if (scroll && key) frag.box.querySelector(`.entry-slot[data-entry="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'start', behavior: 'instant' });
+  }
+  function entryHere() {
+    // the entry under the pointer, else the current one (keys route by the pointer, never by focus: 12.7 rule 4)
+    const hovered = [...frag.box.querySelectorAll('.entry-slot:hover')].pop();
+    const key = hovered ? hovered.dataset.entry : view.current;
+    return key ? view.entries.get(key)?.e || null : null;
+  }
+  // ---------------------------------------------------------------- suggestions still being computed: asked again
+  let pendingTimer = null;
+  function askPending() {
+    if (pendingTimer) return;
+    const keys = [...view.entries.values()].filter((x) => x.page.el && x.e.suggestion && x.e.suggestion.pending).map((x) => x.e.key).slice(0, 60);
+    if (!keys.length) return;
+    pendingTimer = setTimeout(async () => {
+      pendingTimer = null;
+      if (!root.isConnected || view.tab !== 'unassigned') return;
+      let got;
+      try { got = await get(`/edit/unassigned-refresh?keys=${encodeURIComponent(keys.join(','))}`, { quiet: true }); } catch (_) { return; }
+      const changedKeys = [];
+      for (const [k, x] of Object.entries(got.entries || {})) {
+        const held = view.entries.get(k);
+        if (!held) continue;
+        const same = x.members && x.members.length === held.e.members.length && x.members.every((m) => held.e.members.includes(m));
+        if (x.gone || !same) { held.e.stale = true; held.e.suggestion = { ...(held.e.suggestion || {}), pending: false }; } else held.e.suggestion = x.suggestion;
+        changedKeys.push(k);
+      }
+      redrawEntries(changedKeys);
+      if (view.pending && changedKeys.includes(view.pending.entry) && view.pending.choice && view.pending.choice.suggested) {
+        // the suggestion the pending edit came from changed while it waited: its preview is asked again (nothing saved)
+        view.pending.server = undefined; drawBar();
+      }
+      askPending();
+    }, PENDING_MS);
   }
   // pages more than two windows away become spacers of their height (and come back when they near the window)
   function recycle() {
@@ -244,7 +397,7 @@ export async function render(main, context) {
         p.el.replaceWith(p.spacer);
         p.el = null;
       } else if (!far && !p.el && p.spacer) {
-        p.el = h('div', { class: 'frag-page' }, p.items.map((f) => card(f)));
+        p.el = h('div', { class: 'frag-page' }, p.items.map((e) => entrySlot(e, p)));
         p.spacer.replaceWith(p.el);
         p.spacer = null;
       }
@@ -263,7 +416,7 @@ export async function render(main, context) {
   const fragHead = h('div', { class: 'frag-head-bar' });
   function drawFragHead() {
     const f = view.frag;
-    const sort = h('select', { 'aria-label': t('people.sort') }, ['size', 'time', 'camera'].map((s) => h('option', { value: s, selected: s === f.sort }, t(`tools.frag.sort.${s}`))));
+    const sort = h('select', { 'aria-label': t('people.sort') }, ['suggested', 'size', 'time', 'camera'].map((s) => h('option', { value: s, selected: s === f.sort }, t(`tools.frag.sort.${s}`))));
     sort.addEventListener('change', () => { f.sort = sort.value; resetFrag(); });
     const cam = h('select', { 'aria-label': t('tools.frag.camera') }, h('option', { value: '' }, t('tools.frag.any_camera')),
       frag.cameras.map((c) => h('option', { value: c, selected: c === f.camera }, c)));
@@ -281,14 +434,39 @@ export async function render(main, context) {
         h('label', { class: 'field inline' }, h('span', {}, t('tools.frag.to')), to),
         h('button', { type: 'button', class: 'button small', onclick: apply }, t('tools.frag.apply')),
         h('label', { class: 'inline-check' }, singles, ' ', t('tools.frag.singles', { count: frag.hidden }))),
-      h('p', { class: 'muted small-text' }, t('tools.frag.total', { count: frag.total }), ' ', t('tools.frag.how')));
+      h('p', { class: 'muted small-text' }, t('tools.frag.total', { count: frag.total }), ' ',
+        frag.tracked ? t('groups.total', { count: frag.groups }) : t('groups.untracked'), ' ', t('tools.frag.how')),
+      h('p', { class: 'muted small-text' }, t('groups.keys')));
+  }
+  function forgetEntries() {
+    frag.pages = [];
+    frag.total = 0;
+    frag.entries = 0;
+    view.entries.clear();
+    view.entryOf.clear();
   }
   function resetFrag() {
     view.looks.data.clear(); // what the expanded cards show is read again (they stay expanded)
-    frag.pages = [];
-    frag.total = 0;
+    forgetEntries();
     frag.box.replaceChildren();
     loadFragPage();
+  }
+  // after a commit or an undo (the change bus, inside kit.keepPlace): the list is read again as far as it was loaded,
+  // the page keeping its height meanwhile, so that keepPlace puts the boxes looked at - or their nearest surviving
+  // neighbours - back where they were (12.7 rule 6); the selection's boxes that are still unassigned stay chosen
+  async function reloadFrag() {
+    const had = loadedEntries();
+    const keepH = frag.box.offsetHeight;
+    frag.box.style.minHeight = `${keepH}px`;
+    view.looks.data.clear();
+    forgetEntries();
+    frag.box.replaceChildren();
+    let guard = 0;
+    while (guard++ < 40 && (await loadFragPage({ follow: false })) && loadedEntries() < had) { /* the next page */ }
+    frag.box.style.minHeight = '';
+    if (view.current && !view.entries.has(view.current)) view.current = view.after && view.entries.has(view.after) ? view.after : null;
+    redrawEntries([view.current].filter(Boolean));
+    requestAnimationFrame(() => { if (frag.sentinel.getBoundingClientRect().top < innerHeight + 400) loadFragPage(); });
   }
   function drawUnassigned() {
     fill(listBox, fragHead, frag.box, frag.sentinel);
@@ -307,27 +485,43 @@ export async function render(main, context) {
       ? [h('button', { type: 'button', class: 'button', 'aria-pressed': String(Boolean(p)), disabled: sel.length < 2, onclick: () => { view.pending = { action: 'same', memo: {} }; drawBar(); } }, kbd('1'), t('people.same'))]
       : [h('button', { type: 'button', class: 'button', 'aria-pressed': String(Boolean(p && p.action === 'belongs')), onclick: () => { view.pending = { action: 'belongs', memo: {}, choice: null }; drawBar(); } }, kbd('1'), t('tools.frag.belong')),
         h('button', { type: 'button', class: 'button', 'aria-pressed': String(Boolean(p && p.action === 'not_person')), onclick: () => { view.pending = { action: 'not_person', memo: {} }; drawBar(); } }, kbd('2'), t('edit.tracklet.not_person'))];
+    // an unsaved edit with a destination, and a new one asked for on another selection: keep it (Enter) / discard (D)
+    const ask = view.ask ? h('div', { class: 'ask-line warn' }, h('span', {}, view.ask.text), ' ',
+      h('button', { type: 'button', class: 'button small primary', onclick: () => { view.ask = null; drawBar(); } }, t('tools.bar.keep'), kbd('Enter')),
+      h('button', { type: 'button', class: 'button small', onclick: () => { const go = view.ask.go; view.ask = null; go(); } }, t('tools.bar.discard'), kbd('D'))) : null;
     fill(bar, h('div', { class: 'dock-top' },
       h('span', { class: 'sel-text' }, people ? t('tools.people.selected', { count: sel.length }) : t('tools.frag.selected', { count: sel.length, dets: count('dets', dets) })),
       h('button', { type: 'button', class: 'linkish clear-sel', 'aria-label': t('tools.sel.clear'), onclick: clearSel }, '✕', kbd('Esc')),
       h('div', { class: 'acts' }, acts)),
+    ask,
+    !people && p && p.replaced ? h('p', { class: 'muted small-text' }, t('groups.replaced', { count: p.replaced })) : null,
     p ? pendingBody(p, sel, people) : null);
   }
   function clearSel() {
-    view.selected.clear(); view.fragSel.clear(); view.pending = null;
+    const keys = [...view.fragSel.keys()].map((id) => view.entryOf.get(id));
+    view.selected.clear(); view.fragSel.clear(); view.pending = null; view.ask = null;
     for (const c of root.querySelectorAll('.frag-card.on, .lane.on')) c.classList.remove('on');
     for (const c of root.querySelectorAll('.frag-card input[type=checkbox], .lane > input[type=checkbox]')) c.checked = false;
+    redrawEntries(keys.filter(Boolean).filter((k) => view.entries.get(k)?.e.kind === 'group'));
     drawBar();
   }
-  // what the person saw of a card, per tracklet: its own images and, while it is expanded, its more images
+  // what the person saw of a box, per tracklet: a member of a COLLAPSED group, its image in the group's strip; any other
+  // box, its own images and, while it is expanded, its more images
   function seenOf(f) {
     const out = new Map();
     const add = (tl, det) => { if (det === null || det === undefined) return; if (!out.has(tl)) out.set(tl, []); if (!out.get(tl).includes(det)) out.get(tl).push(det); };
+    const held = view.entries.get(view.entryOf.get(f.identity));
+    if (held && held.e.kind === 'group' && !view.open.has(held.e.key)) {
+      const shown = (held.e.strip || []).filter((x) => held.page.frags.has(x.identity)).slice(0, STRIP_MAX);
+      for (const x of shown) if (x.identity === f.identity) add(x.tracklet, x.det);
+      return out;
+    }
     for (const x of cardImages(f)) add(x.tracklet, x.det);
     const more = view.looks.open.has(f.identity) ? view.looks.data.get(f.identity) : null;
     for (const x of (more && more.images) || []) add(x.tracklet, x.det);
     return out;
   }
+  const inCollapsedGroup = (f) => { const held = view.entries.get(view.entryOf.get(f.identity)); return Boolean(held && held.e.kind === 'group' && !view.open.has(held.e.key)); };
   const fragSeen = (f) => [...seenOf(f).values()].flat();
   const allSeen = (f) => seenOf(f).size >= f.n_tracklets; // an image of every tracklet was on the screen
   function requestFor(p, sel, people) {
@@ -342,6 +536,10 @@ export async function render(main, context) {
     }
     const c = p.choice;
     if (!c || c.kind === 'unknown') return null;
+    if (p.action === 'apart') { // "Not <name>" (a group's or a box's suggestion): identity apart = not_belong, per box
+      return { requests: sel.map((f) => ({ level: 'identity', action: 'apart', targets: [f.identity], seen: fragSeen(f),
+        other: { identity: c.identity, tracklets: null, seen: (c.thumbs || []).slice(0, 3) } })) };
+    }
     if (c.kind === 'new') {
       if (sel.length < 2) return null;
       const [first, ...rest] = sel;
@@ -354,13 +552,20 @@ export async function render(main, context) {
   function pendingBody(p, sel, people) {
     const wrap = h('div', { class: 'pending' });
     if (!people && p.action === 'not_person' && sel.some((f) => !allSeen(f))) {
-      wrap.append(h('p', { class: 'warn' }, t('tools.frag.open_first')));
+      wrap.append(h('p', { class: 'warn' }, t(sel.some((f) => !allSeen(f) && inCollapsedGroup(f)) ? 'groups.open_first' : 'tools.frag.open_first')));
       return wrap;
     }
+    // a member of a collapsed group beyond its strip was not on the screen: nothing may be said about it unseen
+    if (!people && sel.some((f) => !fragSeen(f).length)) {
+      wrap.append(h('p', { class: 'warn' }, t('groups.unseen_members', { count: sel.filter((f) => !fragSeen(f).length).length })));
+      return wrap;
+    }
+    if (!people && p.action === 'apart') wrap.append(h('div', { class: 'group-line' }, h('strong', {}, '≠ ', choiceName(p.choice)), ' ',
+      h('span', { class: 'muted small-text' }, t('groups.apart_line', { count: sel.length, name: choiceName(p.choice) }))));
     if (!people && p.action === 'belongs' && (!p.choice || p.open)) {
       const t0 = Math.min(...sel.map((f) => f.t0).filter((x) => x >= 0));
       const t1 = Math.max(...sel.map((f) => f.t1));
-      const ch = chooser({ title: t('tools.frag.belong_who', { count: sel.length }), noUnknown: true, noNew: sel.length < 2,
+      const ch = chooser({ title: t('tools.frag.belong_who', { count: sel.length }), noUnknown: true, noNew: sel.length < 2, suggested: p.suggested || undefined,
         about: { tracklets: sel.flatMap((f) => f.tracklets.map((x) => x.id)).slice(0, 300), t0, t1, exclude: sel.map((f) => f.identity) },
         picked: p.choice, onPick: (c) => { p.choice = c; p.open = false; p.server = undefined; drawBar(); }, onCancel: () => { view.pending = null; drawBar(); } });
       wrap.append(ch);
@@ -427,7 +632,7 @@ export async function render(main, context) {
   const off = onChanged(async () => {
     await loadPeople();
     if (view.tab === 'people') drawPeople();
-    else resetFrag();
+    else await reloadFrag();
     loadDone();
     open = null;
     markOpen();
@@ -440,6 +645,23 @@ export async function render(main, context) {
       why: () => { const go = bar.querySelector('.pv-commit'); return go && go.disabled ? go.textContent.trim() || t('keys.why.loading') : null; },
       run: () => { bar.querySelector('.pv-commit').click(); return true; } },
     { keys: ['1', '2'], label: 'help.keys.list_acts', run: (e) => { const b = bar.querySelectorAll('.acts .button')[Number(e.key) - 1]; if (!b || b.disabled) return false; b.click(); return true; } },
+  ] });
+  // an unsaved edit and a new one asked for (12.7 rule 2): Enter keeps it, D discards it (keys.js scope question)
+  layer({ scope: 'question', el: root, when: () => Boolean(view.ask), keys: [
+    { keys: ['Enter', 'Escape'], label: 'tools.bar.keep', run: () => { view.ask = null; drawBar(); return true; } },
+    { keys: ['D'], label: 'tools.bar.discard', run: () => { const go = view.ask.go; view.ask = null; go(); return true; } },
+  ] });
+  // the Unassigned list's groups and suggestions (scope page; the entry under the pointer, else the current one):
+  // Y = "These are <the suggested person>" (Y is a prompt's "yes / same" elsewhere), X = "Not <the suggested person>"
+  // (X is "not the same" everywhere), N / Shift+N = next / previous entry (N is "skip" in a prompt)
+  const noSuggestion = () => { const e = entryHere(); return !e ? t('groups.key_no_entry') : !(e.suggestion && e.suggestion.person) ? t('groups.key_no_suggestion') : null; };
+  layer({ scope: 'page', el: root, when: () => view.tab === 'unassigned', keys: [
+    { keys: ['Y'], label: 'groups.key_accept', why: noSuggestion, at: () => frag.box.querySelector('.entry-slot:hover .grp-accept, .grp-frame.current .grp-accept, .frag-card.current .grp-accept'),
+      run: () => { startEntry(entryHere(), 'accept'); return true; } },
+    { keys: ['X'], label: 'groups.key_apart', why: noSuggestion, at: () => frag.box.querySelector('.entry-slot:hover .grp-apart, .grp-frame.current .grp-apart, .frag-card.current .grp-apart'),
+      run: () => { startEntry(entryHere(), 'apart'); return true; } },
+    { keys: ['N'], label: 'groups.key_next', run: () => { const k = nextKey(view.current, 1); if (!k) return false; setCurrent(k, { scroll: true }); return true; } },
+    { keys: ['Shift+N'], label: 'groups.key_previous', run: () => { const k = nextKey(view.current, -1); if (!k) return false; setCurrent(k, { scroll: true }); return true; } },
   ] });
   // leaving with a chosen destination for the selection asks first (kit.js guardLeave, 12.7: "leave and lose it?" when
   // the pending edit holds content); a bare selection is not asked about - the cards' names open in a new tab anyway

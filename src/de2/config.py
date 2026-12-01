@@ -649,3 +649,33 @@ DECIDE_ALIKE_LEVERAGE = 2.0
 # The split rows are applied to a fixed point (a half that splits again is cut in the next round); felix 12-22: one round
 # left 1 split of a half behind (a second pass cut it), so a rerun was not a no-op; at most this many rounds.
 DECIDE_MAX_ROUNDS = 5
+
+# ---------------------------------------------------------------------------------------------------------------
+# GROUPS_*: suggested groups of unassigned people and their suggested person (de2/groups.py, docs/REDESIGN.md 12.11;
+# measured on scratch copies of golden @refix and felix 12-23, 2026-11-30: see the spec section). Suggestions only:
+# nothing here joins anything.
+# ---------------------------------------------------------------------------------------------------------------
+# Two unassigned people that follow each other on one single-camera tracker id with nothing else of that id between
+# them, at most this far apart (seconds), are one group (the investigator's looser chains: 0.3 s 0.995 purity but many
+# more groups, unlimited 0.915; with this rule 2 s measured 1.000 on golden: 164 + 192 members with truth in two populations).
+GROUPS_CHAIN_GAP_S = 2.0
+# A person's run right before / after an unassigned person's run on the same tracker id is its tracker neighbour when
+# at most this far apart (seconds) and the box jumps at most this much (centre shift in box heights + |log height
+# ratio|, de2.grouping.partition.jump).
+GROUPS_NEIGHBOUR_GAP_S = 0.3
+GROUPS_NEIGHBOUR_JUMP = 0.5
+# The 3D check measures at most this many of the members' tracklets (the largest).
+GROUPS_ATTACH_TRACKLETS = 8
+# 3D names a person only when its share of matching moments leads the runner-up's matches (over its comparisons) by
+# this much (propose.decisive's rival rule; golden's bicycle row: 3D fits Person 1 and Person 4 alike, 10/10 and 9/9).
+GROUPS_3D_MARGIN = 0.2
+# Appearance names a person only this much ahead of the next one (cosine of mean vectors; LOOK_SUGGEST_MIN_SIM too).
+GROUPS_LOOKS_MARGIN = 0.05
+# The strength of a suggestion by which signals agree (the rest: weak). Measured precision per signature: spec 12.11.
+# Golden @refix (the only truth with numbers; felix 12-23 has 19 units a person placed): appearance agreeing with another
+# signal 29 of 29 right; the tracker neighbour on both sides 82 / 87 (members 203 / 209); with 3D agreeing 31 / 33 but
+# members 44 / 60 (one 27-member group in the bicycle row where tracker and 3D confuse Person 1 and Person 4); 3D alone
+# 41 / 44; one side + 3D 5 / 5 after, 1 / 5 before; one side alone 3 / 3 after, 3 / 5 before; appearance alone 6 / 7.
+GROUPS_BANDS = {"both+looks": "strong", "both+3d+looks": "strong", "3d+looks": "strong", "after+looks": "strong",
+                "before+looks": "strong", "after+3d+looks": "strong", "before+3d+looks": "strong",
+                "both": "medium", "both+3d": "medium", "after+3d": "medium", "3d": "medium"}

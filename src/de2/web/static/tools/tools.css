@@ -66,6 +66,39 @@ main:has(> .tools) { max-width: 92rem; }
 .frag-name { color: inherit; }
 .frag-more-btn { margin-left: auto; white-space: nowrap; }
 .frag-spacer { width: 100%; }
+/* suggested groups of unassigned people (groups.js, docs/REDESIGN.md 12.11): a frame around a group's boxes */
+.entry-slot { min-width: 0; }
+.entry-slot.entry-group { grid-column: 1 / -1; }
+.frag-card.current, .grp-frame.current { outline: 3px solid var(--focus); outline-offset: 1px; }
+.grp-frame { padding: .4rem .55rem; border: 2px solid var(--line); border-left: 6px solid var(--accent); border-radius: var(--radius);
+  background: color-mix(in srgb, var(--accent) 4%, var(--panel)); scroll-margin-top: 4rem; }
+.grp-frame.on { border-color: var(--accent); }
+.grp-head { display: flex; flex-wrap: wrap; gap: .2rem .7rem; align-items: center; font-size: .92rem; }
+.grp-all { display: inline-flex; align-items: center; gap: .25rem; font-size: .85rem; }
+.grp-all input, .grp-member input { width: 1.05rem; height: 1.05rem; margin: 0; vertical-align: middle; }
+.grp-expand { margin-left: auto; white-space: nowrap; }
+.grp-why { margin: .1rem 0 .25rem; }
+.grp-row { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: flex-start; }
+.grp-strip { display: flex; flex-wrap: wrap; gap: .3rem; align-items: flex-end; flex: 1 1 24rem; min-width: 0; }
+.grp-member, .grp-fig { margin: 0; display: flex; flex-direction: column; align-items: flex-start; gap: .1rem; }
+.grp-member { padding: 2px; border: 2px solid transparent; border-radius: 6px; }
+.grp-member.on { border-color: var(--accent); background: var(--sel); }
+.grp-member, .grp-fig { width: min-content; }
+.grp-member figcaption, .grp-fig figcaption { line-height: 1.15; font-size: .74rem; min-width: 5.5rem; }
+.grp-strip de-crop, .grp-compare de-crop { --h: calc(var(--img-small, 100px) * .55); }
+.grp-compare { border-left: 3px dashed var(--line); padding-left: .6rem; }
+.grp-compare-title { display: block; }
+.grp-compare-crops { display: flex; flex-wrap: wrap; gap: .3rem; }
+.grp-members { margin-top: .3rem; }
+.grp-more { align-self: center; }
+.grp-sugg { margin-top: .35rem; padding-top: .3rem; border-top: 1px dashed var(--line); }
+.grp-sugg-line { display: flex; flex-wrap: wrap; gap: .2rem .5rem; align-items: center; }
+.grp-band { margin-left: 0; }
+.grp-band.band-strong { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+.grp-band.band-medium { color: var(--accent); border-color: var(--accent); }
+.grp-reasons { margin: .15rem 0; }
+.grp-acts { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .25rem; }
+.ask-line { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin: .3rem 0; }
 .frag-head-bar .controls { margin: .3rem 0 .2rem; align-items: center; }
 .inline-check { display: inline-flex; align-items: center; gap: .25rem; font-size: .85rem; }
 .list-tabs { display: flex; gap: .3rem; border-bottom: 1px solid var(--line); margin: .6rem 0 .4rem; }

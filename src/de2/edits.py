@@ -204,6 +204,9 @@ STATE_ACTIONS = {**{("detection", v): ("verdict", "verdict_range") for v in VERD
 RULE_REASONS = {"machine:import:assoc": "edit.reason.assoc", "machine:import:link": "edit.reason.link",
                 "machine:attach": "edit.reason.attach"}
 LABEL_MAX = 60
+# requests in one edit (one answer): a suggested group of unassigned people is accepted as one request per member, and
+# single-camera tracks hold up to 81 of them on felix 12-23 (docs/REDESIGN.md 12.11)
+MAX_REQUESTS = 200
 
 
 def catalogue() -> dict:
@@ -331,7 +334,7 @@ def parse(body) -> tuple[list[dict], dict]:
         raise EditError("edit.bad_request", field="request")
     if "requests" in body:
         items = body["requests"]
-        if not isinstance(items, list) or not items or len(items) > 50:
+        if not isinstance(items, list) or not items or len(items) > MAX_REQUESTS:
             raise EditError("edit.bad_request", field="requests")
         reqs = [_parse_one(r) for r in items]
     else:

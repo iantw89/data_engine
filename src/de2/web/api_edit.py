@@ -37,9 +37,13 @@ Reads of the tools' pages (``de2.looks``; no score for a labeler, ``details`` fo
 * ``GET edit/suggest?tracklets=&exclude=`` -> ``{suggested: [brief + why]}``: where these tracklets may go.
 * ``GET edit/people?q=&t0=&t1=&camera=&exclude=&offset=&limit=`` -> ``{total, people: [brief]}``: the chooser's pool.
 * ``GET edit/gap?identity=&t0=&t1=`` -> ``{candidates: [fragment + reasons], total}``: fragments that may fill a gap.
-* ``GET edit/unassigned?t0=&t1=&camera=&singles=&sort=size|time|camera&offset=&limit=`` -> ``{total, singles_hidden,
-  cameras, people: [fragment]}``; fragment = ``{identity, label, n, n_clear, t0, t1, cameras, n_tracklets, tracklets:
-  [{id, camera, t0, t1, n, det}], all_shown}``.
+* ``GET edit/unassigned?t0=&t1=&camera=&singles=&sort=suggested|size|time|camera&offset=&limit=`` -> ``{total,
+  singles_hidden, cameras, people: [fragment], entries: [{key, kind: group | single, members, n, n_tracklets, t0, t1,
+  cameras, header, strip, suggestion}], n_entries, groups, tracked, epoch}`` (de2.groups, docs/REDESIGN.md 12.11);
+  fragment = ``{identity, label, n, n_clear, t0, t1, cameras, n_tracklets, tracklets: [{id, camera, t0, t1, n, det}],
+  all_shown, entry}``; suggestion = ``{person: {identity, label, thumbs, compare: [{det, camera, t, why}]} | null, band:
+  strong | medium | weak | null, reasons: [{code, values}], disagree, pending, said_not}``.
+* ``GET edit/unassigned-refresh?keys=`` -> ``{entries: {key: {members, suggestion} | {gone: true}}, epoch}``.
 * ``GET edit/more-images?identity=`` -> ``{identity, n, n_tracklets, tracklets_shown, images: [{det, camera, t,
   tracklet}], more}`` (looks.more_images): a card's "More images", for looking.
 * ``GET edit/split-parts?tracklet=&at=&identity=`` -> ``{parts: [{k, first, t0, t1, n, label, thumbs}], labels: [{label,
@@ -85,7 +89,7 @@ import logging
 import numpy as np
 from fastapi import APIRouter, Body, Query, Request
 
-from .. import config, edits, looks, questions
+from .. import config, edits, groups, looks, questions
 from ..questions import BadAnswer, Engine
 from ..questions import Stale as QuestionStale
 from ..state import BAD_POSE, MIXED, NOT_OBJECT, UNUSABLE, EditError, NeedsAccept, NeedsChoice, Stale
@@ -430,11 +434,20 @@ def edit_gap(request: Request, dataset: str, identity: int = Query(..., ge=0), t
 @router.get("/edit/unassigned")
 def edit_unassigned(request: Request, dataset: str, t0: int | None = Query(None), t1: int | None = Query(None),
                     camera: str | None = Query(None, max_length=80), singles: bool = Query(False),
-                    sort: str = Query("size", pattern="^(size|time|camera)$"), offset: int = Query(0, ge=0),
+                    sort: str = Query("size", pattern="^(suggested|size|time|camera)$"), offset: int = Query(0, ge=0),
                     limit: int = Query(60, ge=1, le=200), min_clear: int | None = Query(None, ge=0)) -> dict:
-    """Everything below the size threshold, filtered and paged (looks.unassigned)."""
+    """Everything below the size threshold, as entries (suggested groups and lone boxes, each with its suggested
+    person), filtered and paged (groups.unassigned)."""
     st = api_state._state(request, dataset)
-    return looks.unassigned(st, t0, t1, camera, singles, sort, offset, limit, min_clear)
+    return _clean(groups.unassigned(st, t0, t1, camera, singles, sort, offset, limit, min_clear, _admin(request)))
+
+
+@router.get("/edit/unassigned-refresh")
+def edit_unassigned_refresh(request: Request, dataset: str, keys: str = Query(..., max_length=4000)) -> dict:
+    """The named Unassigned entries as they are now (a page refreshing suggestions that were pending)."""
+    st = api_state._state(request, dataset)
+    wanted = [k for k in keys.split(",") if k and len(k) <= 24][:200]
+    return _clean(groups.refresh(st, wanted, _admin(request)))
 
 
 @router.get("/edit/more-images")
