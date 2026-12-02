@@ -18,7 +18,7 @@ const ROUTES = [
   { pattern: /^\/r\/([^/]+)\/people\/(\d+)$/, load: page('person'), tab: 'people' },
   { pattern: /^\/r\/([^/]+)\/log$/, load: page('log'), tab: 'log' },
   { pattern: /^\/r\/([^/]+)\/admin$/, load: page('admin'), tab: 'admin' },
-  { pattern: /^\/r\/([^/]+)\/publish$/, load: page('publish'), tab: 'publish' },
+  { pattern: /^\/r\/([^/]+)\/publish$/, load: page('publish'), tab: 'admin' },
   { pattern: /^\/r\/([^/]+)\/help$/, load: page('help'), tab: 'help' },
 ];
 const TABS = ['work', 'people', 'log', 'help'];
@@ -67,7 +67,7 @@ function header(recording, tab) {
     left.push(h('span', { class: 'progress', id: 'progress', hidden: true, 'aria-label': t('header.progress') }));
   }
   const tabs = recording
-    ? TABS.concat(user && user.role === 'admin' ? ['admin', 'publish'] : []).map((name) => h('a', { href: `/r/${encodeURIComponent(recording)}/${name}`, 'aria-current': name === tab ? 'page' : false }, t(`nav.${name}`)))
+    ? TABS.concat(user && user.role === 'admin' ? ['admin'] : []).map((name) => h('a', { href: `/r/${encodeURIComponent(recording)}/${name}`, 'aria-current': name === tab ? 'page' : false }, t(`nav.${name}`)))
     : [h('a', { href: '/', 'aria-current': location.pathname === '/' ? 'page' : false }, t('nav.recordings')),
       h('a', { href: '/help', 'aria-current': location.pathname === '/help' ? 'page' : false }, t('nav.help'))];
   const who = context.dev

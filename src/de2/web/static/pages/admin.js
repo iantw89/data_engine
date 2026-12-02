@@ -382,11 +382,24 @@ const SECTIONS = ['pipeline', 'alignment', 'calibration', 'reconcile'];
 const JOINT_COLOR = { 5: '#f59e0b', 6: '#fde047', 9: '#ef4444', 10: '#f472b6', 15: '#22d3ee', 16: '#3b82f6' };
 const BONES = [[5, 7], [7, 9], [6, 8], [8, 10], [5, 6], [5, 11], [6, 12], [11, 12], [11, 13], [13, 15], [12, 14], [14, 16]];
 
-function sectionNav(recording, current, available) {
+// Publish is a section of Admin with a page of its own (pages/publish.js, /r/<recording>/publish).
+export function sectionNav(recording, current, available) {
+  const href = (name) => `/r/${encodeURIComponent(recording)}/${name === 'publish' ? 'publish' : `admin?section=${name}`}`;
   return h('nav', { class: 'actions', 'aria-label': t('admin.sections') }, available.map((name) => h('a', {
-    class: name === current ? 'button primary' : 'button', href: `/r/${encodeURIComponent(recording)}/admin?section=${name}`,
+    class: name === current ? 'button primary' : 'button', href: href(name),
     'aria-current': name === current ? 'page' : false,
   }, t(`admin.section.${name}`))));
+}
+
+// The Admin sections this recording has. A recording still in preparation has no state to publish.
+export async function adminSections(context) {
+  let status = null;
+  try {
+    status = await api(recordingPath(context.recording, '/admin/pipeline'), { quiet: true });
+  } catch (_) { status = null; }
+  // an imported recording (no pipeline): Reconcile and its Calibration (de2.recalibrate, docs 16)
+  const available = status ? (status.ready ? SECTIONS.concat('publish') : SECTIONS.slice(0, 3)) : ['reconcile', 'recalibration', 'publish'];
+  return { status, available };
 }
 
 export async function render(main, context) {
@@ -394,14 +407,10 @@ export async function render(main, context) {
     main.append(h('p', {}, t('auth.admin_only')));
     return;
   }
-  let status = null;
-  try {
-    status = await api(recordingPath(context.recording, '/admin/pipeline'), { quiet: true });
-  } catch (_) { status = null; }
-  // an imported recording (no pipeline): Reconcile and its Calibration (de2.recalibrate, docs 16)
-  const available = status ? (status.ready ? SECTIONS : SECTIONS.slice(0, 3)) : ['reconcile', 'recalibration'];
+  const { status, available } = await adminSections(context);
+  const own = available.filter((name) => name !== 'publish');
   const wanted = new URLSearchParams(location.search).get('section');
-  const section = available.includes(wanted) ? wanted : (status && !status.ready ? 'pipeline' : (status ? available[available.length - 1] : 'reconcile'));
+  const section = own.includes(wanted) ? wanted : (status && !status.ready ? 'pipeline' : (status ? own[own.length - 1] : 'reconcile'));
   if (available.length > 1) main.append(sectionNav(context.recording, section, available));
   if (section === 'reconcile') return renderReconcile(main, context);
   if (section === 'recalibration') {

@@ -11,6 +11,7 @@ import { api, h, recordingPath } from '../api.js';
 import { language, t } from '../i18n.js';
 import { kbd, setContext, thumbImg } from '../tools/kit.js';
 import { layer } from '../tools/keys.js';
+import { adminSections, sectionNav } from './admin.js';
 
 const POLL_MS = 3000;
 
@@ -83,6 +84,9 @@ function whyText(row) {
 
 export async function render(main, context) {
   setContext({ recording: context.recording, admin: true, user: context.user, prompt: null });
+  // Publish is a section of Admin: the same section buttons as on the Admin page
+  const { available } = await adminSections(context);
+  if (available.includes('publish')) main.append(sectionNav(context.recording, 'publish', available));
   const root = h('div', { class: 'publish-page' });
   main.append(root);
   const ui = { sort: 'interest', offset: 0, tail: false, tailOffset: 0, tag: null, acks: new Set(), calibration: null, focus: null, compare: null };
