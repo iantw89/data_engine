@@ -1226,12 +1226,14 @@ def _against(st, item, user, plan, reqs=()) -> dict | None:
                     "gives_way": bool(item.get("gives_way"))}
         if item.get("check") == "inconsistent":
             # two images of two DIFFERENT cameras at one instant whose views of this person do not agree on one
-            # position (geometry3d's pooled two-view test); the cameras themselves (calibration, timing) may be why
+            # position (geometry3d.measure's two-view part, one camera pair); the cameras themselves (calibration,
+            # timing) may be why
             cam = st.det["cam"]
             pair = ([a[0]] if a else []) + ([b[0]] if b else [])
             names = [st.cameras[int(cam[x])] for x in pair]
             values = {"camera_a": names[0] if names else "-", "camera_b": names[1] if len(names) > 1 else "-",
-                      "time": clock(detail.get("t")), "samples": int(detail.get("samples") or 0)}
+                      "time": clock(detail.get("t")), "samples": int(detail.get("samples") or 0),
+                      "seconds": int(detail.get("seconds") or 0)}
             return {"kind": "geometry", "check": "inconsistent",
                     "sentence": {"code": "edit.geometry.inconsistent", "values": values},
                     "t": detail.get("t"), "camera": None, "dets": dets_info(st, pair),

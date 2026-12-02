@@ -61,13 +61,14 @@ class Scene3D:
     person_of_tracklet: dict = field(default_factory=dict)
 
 
-def build_scene(tmp_path, name="geo", seed=0, T=60, extra=(), join=True) -> Scene3D:
+def build_scene(tmp_path, name="geo", seed=0, T=60, extra=(), join=True, hidden=None) -> Scene3D:
     """Four cameras at the corners of a room. People (inches):
     p0 walks from (-60, -40) to (0, -40) over t 0..29, seen by cams 0-3 (cam 3 as its own tracklet 'p0c3');
     p1 stands at (50, 60) over t 0..59, seen by cams 0-2;
     p2 stands at (2, -40) over t 32..59 (p0's continuation after a 0.3 s gap), seen by cams 0-2.
     `extra`: more single-camera tracklets (name, camera, person, t0, t1, jitter_px). With `join`, the tracklets of
-    p0 (except 'p0c3'), of p1 and of p2 are joined by machine edges (three identities)."""
+    p0 (except 'p0c3'), of p1 and of p2 are joined by machine edges (three identities). `hidden`: {tracklet name:
+    joints} reported with confidence 0 (occluded) in that tracklet."""
     rng = np.random.default_rng(seed)
     cams = [look_at((-150, -150, 110)), look_at((150, -150, 110)), look_at((150, 150, 110)),
             look_at((-150, 150, 110))]
@@ -87,6 +88,7 @@ def build_scene(tmp_path, name="geo", seed=0, T=60, extra=(), join=True) -> Scen
             pix = cams[c].project(truth[p][t])
             pix = pix + rng.normal(0, 0.5, pix.shape) + jitter
             kp = np.column_stack([pix, np.full(17, 0.9)])
+            kp[list((hidden or {}).get(nm, ())), 2] = 0.0
             lo, hi = pix.min(axis=0), pix.max(axis=0)
             pad = 0.05 * (hi - lo)
             rows.append((c, t, k, kp, np.r_[lo - pad, hi + pad, 0.9 - 0.01 * (jitter != 0)]))
@@ -245,6 +247,95 @@ def test_two_poses_in_one_view_and_double_detection(tmp_path):
     assert c and c["kind"] == "two_poses" and c["detail"]["camera"] == "cam0"
     assert g.seen_apart([s.tracklets["d"]], p0) is None  # a double detection is no evidence of two objects
     s.geometry.close()
+
+
+def test_hips_occluded_on_one_side_is_not_apart(tmp_path):
+    """Golden's Person-3 shape: one group sees the hips, the other only the shoulders. The old root (hip centre vs
+    shoulder centre) put them 0.51 m apart; the same joints on both sides are together."""
+    from de2.geometry3d import root_of
+    extra = [("y2", 2, 1, 0, 59, 0), ("y3", 3, 1, 0, 59, 0)]
+    s = build_scene(tmp_path, extra=extra, hidden={"y2": [11, 12], "y3": [11, 12]})
+    st, g = s.state, s.geometry
+    x, y = st.tracklets_of(ident(s, "p1c0")), [s.tracklets["y2"], s.tracklets["y3"]]
+    px, py = g.group_positions(x), g.group_positions(y)
+    old = np.median(np.linalg.norm(root_of(px.joints) - root_of(py.joints), axis=1))
+    assert old > config.APART_M  # what the root comparison measured
+    m = g.measure(x, y)
+    assert m["verdict"] == "together" and m["parts"]["three_d"]["verdict"] == "together"
+    assert m["parts"]["three_d"]["detail"]["distance_m"] < 0.05
+    assert g.seen_apart(x, y) is None
+    from de2 import geometry3d
+    assert geometry3d.check(st, x, y) is None
+    s.geometry.close()
+
+
+def _two_view_scene(tmp_path, extra):
+    """p1 standing (0..139); a3: p1 seen by camera 3 alone; groups of single-camera tracklets never triangulated."""
+    return build_scene(tmp_path, T=140, extra=[("a3", 3, 1, 0, 139, 0)] + list(extra), join=False)
+
+
+def test_one_disagreeing_camera_pair_does_not_fire(tmp_path):
+    # b0 (camera 0, t 0..69) agrees with a3; b2 (camera 2, t 70..139, shifted 80 px: a miscalibrated pair) does not
+    s = _two_view_scene(tmp_path, [("b0", 0, 1, 0, 69, 0), ("b2", 2, 1, 70, 139, 80.0)])
+    st, g = s.state, s.geometry
+    a, b0, b1 = [s.tracklets["a3"]], [s.tracklets["b0"]], [s.tracklets["b2"]]
+    alone = g.measure(a, b1)  # the disagreeing pair alone measures two people
+    assert alone["verdict"] == "apart" and alone["kind"] == "inconsistent"
+    assert alone["detail"]["seconds"] >= config.APART_MIN_SECONDS
+    assert g.measure(a, b0)["parts"]["two_view"]["verdict"] == "consistent" and g.measure(a, b0)["verdict"] is None
+    m = g.measure(a, b0 + b1)  # one pair agrees, one disagrees: not two people
+    pairs = m["parts"]["two_view"]["pairs"]
+    assert sorted(p["verdict"] for p in pairs.values()) == ["apart", "consistent"]
+    assert m["verdict"] is None and g.seen_apart(a, b0 + b1) is None
+    s.geometry.close()
+
+
+def test_few_seconds_do_not_fire(tmp_path):
+    # the same disagreement over 3 seconds only (30 instants): too few independent samples to conclude
+    s = _two_view_scene(tmp_path, [("b2", 2, 1, 70, 99, 80.0)])
+    m = s.geometry.measure([s.tracklets["a3"]], [s.tracklets["b2"]])
+    pair = next(iter(m["parts"]["two_view"]["pairs"].values()))
+    assert pair["seconds"] == 3 and pair["median_u"] > config.APART_TWO_VIEW_U and pair["verdict"] is None
+    assert m["verdict"] is None
+    s.geometry.close()
+
+
+def test_parts_cannot_disagree_in_the_result(tmp_path):
+    """Whatever the groups, a result of two people never coexists with a part that measures them together."""
+    extra = [("y2", 2, 1, 0, 59, 0), ("y3", 3, 1, 0, 59, 0), ("q", 0, 1, 0, 29, 500.0), ("b1", 1, 1, 0, 59, 80.0)]
+    s = build_scene(tmp_path, extra=extra, hidden={"y2": [11, 12], "y3": [11, 12]})
+    st, g = s.state, s.geometry
+    names = list(s.tracklets)
+    groups = [[s.tracklets[n]] for n in names] + [st.tracklets_of(ident(s, n)) for n in ("p0c0", "p1c0", "p2c0")] \
+        + [[s.tracklets["y2"], s.tracklets["y3"]]]
+    seen = set()
+    for i, ga in enumerate(groups):
+        for gb in groups[i + 1:]:
+            if set(ga) & set(gb):
+                continue
+            m = g.measure(ga, gb)
+            parts = {k: p.get("verdict") for k, p in m["parts"].items()}
+            seen.add(m["verdict"])
+            if parts.get("three_d") == "together":  # one body, measured in 3D: nothing else concludes
+                assert m["verdict"] == "together" and g.seen_apart(ga, gb) is None
+            if m["verdict"] == "apart":
+                assert parts.get("three_d") != "together"
+                part = {"seen_apart": "three_d", "two_poses": "view", "inconsistent": "two_view"}[m["kind"]]
+                assert parts[part] == "apart"
+            if parts.get("two_view") == "consistent":  # camera pairs that disagree conclude nothing themselves
+                assert m["kind"] != "inconsistent"
+    assert {"apart", "together"} <= seen
+    s.geometry.close()
+
+
+def test_measurement_version_makes_kept_plans_stale(sc, monkeypatch):
+    """docs/REDESIGN.md 5a: plans that hold the check's refusals (reconcile, recalibration, the same-time admin plan)
+    are kept under reconcile.fingerprint, which names the measurement's version: another version is stale."""
+    from de2 import geometry3d, reconcile
+    before = reconcile.fingerprint(sc.state)
+    assert reconcile.fingerprint(sc.state) == before
+    monkeypatch.setattr(geometry3d, "MEASURE_VERSION", geometry3d.MEASURE_VERSION + 1)
+    assert reconcile.fingerprint(sc.state) != before
 
 
 def test_where_and_reach(sc):

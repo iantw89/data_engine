@@ -236,9 +236,13 @@ def _evidence_rows(state: State) -> list[dict]:
 
 
 def fingerprint(state: State, rows: list[dict] | None = None) -> str:
-    """Changes with every statement (new rows, and status changes of retried / retracted rows)."""
+    """Changes with every statement (new rows, and status changes of retried / retracted rows) and with the version
+    of the geometric measurement (``geometry3d.MEASURE_VERSION``): a plan whose refusals were measured by another
+    version of the check is stale by construction (reconcile, recalibration and the same-time admin plans use it)."""
+    from .geometry3d import MEASURE_VERSION
     rows = _evidence_rows(state) if rows is None else rows
     h = hashlib.sha1()
+    h.update(f"measure:{MEASURE_VERSION};".encode())
     for r in rows:
         h.update(f"{r['id']}:{r['status']};".encode())
     return h.hexdigest()

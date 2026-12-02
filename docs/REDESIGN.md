@@ -248,11 +248,68 @@ mechanisms deleted. As built (`de2/derived.py`, `state.py`):
 Reuses `data_engine.geometry` and `data_engine.solve.tracks3d` (gated N-view triangulation; nothing
 interpolated) with the calibration and sync table named in `source.json`.
 `positions(identity, t0=None, t1=None)` -> per sync instant the root position and the joints.
-`seen_apart(tracklets_a, tracklets_b)` -> the two groups are measured at >= `config.APART_MIN_INSTANTS` common instants
-more than `config.APART_M` apart (0.5 m), or a camera shows both at the same instants with different poses (not a double
-detection). Registers itself in `State.checks`, together with the same-time rule's per-pair view test
-(`sametime.check`, section 14: a merge that would put two tracklets one camera shows as two people at once in one
-identity).
+`seen_apart(tracklets_a, tracklets_b)` -> `{kind, detail}` when the measurement of 6.1 finds the two groups to be two
+people (kind `seen_apart` / `two_poses` / `inconsistent`: the part that decided), else None. `geometry3d.check` (the
+State check) is `seen_apart` on the parts of the two groups that overlap in time. Registers itself in `State.checks`,
+together with the same-time rule's per-pair view test (`sametime.check`, section 14: a merge that would put two
+tracklets one camera shows as two people at once in one identity).
+
+### 6.1 The measurement: are these two groups measurably two people? (`Geometry.measure`, `MEASURE_VERSION` 2)
+
+One function serves every use: machine admission (`State._run_checks` via `geometry3d.check`: grouping, attach,
+follow-ups, reconcile's adds and re-admission), a person's join (the geometry warning of 12.2), proposal exclusions
+(`propose._rank`), reconcile's reason detail, recalibration's "human answers the geometry measures apart"
+(`recalibrate`, via `check`) and every kind in `grouping.decide.MEASURED_APART` that comes from it. Its meaning is
+unchanged: "apart" = not machine-joined, surfaced through ordinary questions; a human answer is never altered.
+
+At the groups' common instants every instant is measured once, by the best measurement it allows:
+* **3D** (both groups triangulated at the instant). Compared like for like: the torso joints (shoulders, hips) that BOTH
+  sides have, at least `APART_MIN_JOINTS` (2); d = the distance between their centres. Judged against its own
+  uncertainty: each side's joint covariance is the inverse of the information of its cameras' rays,
+  sum over cameras of (I - r r^T) / (sigma z / f)^2 (r the unit ray to the triangulated joint, z its depth, f the focal
+  length in 1280-scale px, sigma the larger of the detection's keypoint noise max(5 px, 0.025 x box height) - the
+  two-view unit - and that ray's own observed residual: a camera is trusted no more than it fits); the centre's
+  covariance is the mean of its joints' (not divided by their number: one detection's joint errors are correlated),
+  the two sides' summed; s = its standard deviation along the separation. z = (d - `APART_M`) / s, `APART_M` = 0.5 m
+  being the least distance between two different people's torso centres. With >= `APART_MIN_INSTANTS` instants the
+  median z decides: > `APART_SIGMAS` (2) apart, < -2 together, else unknown.
+* **Two views** (the other common instants: a group not triangulated there). Each pair (a detection of one group, one
+  of the other, of two different cameras, same instant) is a `two_view` sample: the median ray residual of their common
+  body joints in keypoint-noise units (an implausible sample - behind a camera, below the floor, outside the room -
+  counts as `TWO_VIEW_U_CLIP`; a sample whose rays are nearer parallel than `MIN_RAY_ANGLE_DEG` measures nothing and is
+  no sample). Decided PER CAMERA PAIR (unordered), over its effective sample size: the distinct `APART_BUCKET_S`
+  (1 s) windows with a sample, at least `APART_MIN_SECONDS` (5). Median <= `APART_TOGETHER_U` (2) consistent, >
+  `APART_TWO_VIEW_U` (4) apart, else unknown. Any camera pair consistent: the part concludes nothing (its camera pairs
+  disagree among themselves - a pair's calibration or timing, not two people); else any apart: apart. Two views
+  measure only across the epipolar plane, so agreement there is consistency, never "one body": it does not overrule
+  the 3D or one-view part (measured: letting it do so dropped felix 12-23's caught different identities from 283 to 224
+  of 348, and golden's from 69 to 63 of 208). At most `CONSISTENT_MAX_INSTANTS` common instants are read (evenly spread).
+* **One view** (`two_poses`): one camera shows a detection of each at >= `APART_MIN_INSTANTS` instants that are not
+  double detections, median hip-centre gap above `VIEW_APART_HEIGHTS` body heights (the same-time rule's measurement).
+
+Verdict: `together` if the 3D part measures together (the one part that measures all three dimensions, so the one
+that can say "one body"); else `apart` if any part measures apart (kind: the first of `seen_apart`, `two_poses`,
+`inconsistent`); else unknown. The parts therefore cannot contradict each other in the result: a pair measured as one
+body is never two people, and camera pairs that disagree conclude nothing.
+
+Measured (scratch copies, 2026-12-02, CPU; `h.py`/`an.py`/`var.py` of the builder's scratchpad), new calibration:
+3D, golden same-person group pairs of the reconcile replay: like-for-like d median 0.08 m, max 0.59 m; z max +0.11
+(none over +2; the root comparison flagged 3 of 22). Different identities (human `different`): d >= 0.95 m, z >= +7.8
+(margin about 5.7 standard deviations). Human-same tracklet pairs flagged: golden 0 of 139 (old measurement 2);
+felix 12-23 1 of 424, a one-view (same-time) pair one camera shows 1.6 body heights apart at 69 instants (unchanged).
+Caught (new / old measurement): golden different identities 69 / 71 of 208, human-different tracklet pairs 102 / 125
+of 207; felix 12-23 different identities 283 / 287 of 348, tracklet pairs 512 / 627 of 908 (the loss is the
+effective-size minimum: two-view samples within one second are not independent). Human answers the geometry measures
+apart: golden 0 (old 2; old calibration 3); felix 12-23 2 (old 2), both over tracklets 33067/33068, which one camera
+shows as two people at once.
+Golden reconcile re-admission refuses 1 of the 10 owner-confirmed links (old measurement: 10): person 13, tracklet 727
+(camera 0 alone, box 122 px) against camera 2, median 5.99 units over exactly 5 s, in the region where the calibration
+of cameras 0 and 2 is weak (another person there measures median 1.97 units, 28% beyond 4, where pairs elsewhere
+measure about 0.3). Calibration quality per region is not yet part of the noise model (open: a regional residual of
+the camera pair, from content-keyed one-body samples).
+Not yet decided by the measurement: the proposers' "tracked twice" feature (`propose.pair_features`: root distance
+<= `LINK_TWICE_M`) and the re-identification negatives (`reid_train`: root distance > `APART_M`) still compare roots;
+they rank and sample, they do not decide whether a link is admitted.
 Everything here is keyed by CONTENT (5a; 2026-11-30, replacing per-identity positions, summaries, torso rows and
 look-up tables that an edit attempt could alias): the memo by each instant's member detections (content key, bad_pose
 encoded; on disk), the torso-only memo of the checks (memory, bounded), and the positions of a GROUP of tracklets by a
@@ -261,7 +318,7 @@ A group is read in one locked read, so its key and its value come from one state
 group's content key per identity (registry `geometry.identity_key`, an identity cache stamped before the read: valid
 while the identity is not in `changed_since`), so an unchanged identity's positions are found without reading all its
 detections again; never inside an attempt (the group is read there). The checks compute from the State
-as it is, inside an attempt or not, from the memos alone (`seen_apart` / `inconsistent` over the groups' common
+as it is, inside an attempt or not, from the memos alone (`measure`, 6.1, over the groups' common
 span). The ray cache (per detection id) is dropped when `det_epoch()` moves.
 
 ## 7. Proposers  (`de2/propose.py`)
@@ -1219,8 +1276,11 @@ only through the existing prompt kinds, actions, views and keys.
   detections (`one_pose`) and whose median hip-centre gap at those instants is above `config.VIEW_APART_HEIGHTS` (1.0)
   body heights - the view test of `Geometry.seen_apart`, per tracklet pair. A function of the two tracklets' detections
   and flags only (content-cached: `sametime.pair` keyed by both tracklets' detections + OUT bits + `det_epoch`), never of
-  the identity they are in. It is what `done.pure` lists (one source: `done._suspicions` now reads it). The 3D distance
-  and the two-view test never make a pair (R6: confirmation only); no box-size guard; nothing special for any camera.
+  the identity they are in. It is what `done.pure` lists (one source: `done._suspicions` now reads it). The 3D and
+  two-view parts of the group measurement (6.1) never make a pair and never unmake one (R6): a same-time pair is the
+  one-view measurement of two tracklets alone. Those parts decide only the GROUP verdict of `Geometry.measure` - where the
+  3D part measures the two groups together it also keeps the one-view part from concluding "two people" for the group -
+  which vetoes a merge everywhere it is used (6.1); no box-size guard; nothing special for any camera.
 * **Human path / "a human path joins the two sides"**: the identity's active human `same` links (any source `human` or
   `import:human`, any statement status in force) partition its tracklets into human-link components. A pair is
   **held** when both its tracklets are in one component: a chain of people's answers says they are one. The answers
