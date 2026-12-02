@@ -4,7 +4,11 @@ Run with the AUTOFIT interpreter from the Autofit repo root (flat imports, .env.
 
     cd C:/Users/iantw/git/Autofit
     CUDA_VISIBLE_DEVICES= .venv/Scripts/python.exe C:/Users/iantw/git/data_engine/experiments/autofit/run_autofit.py \
-        --workspace C:/data_engine_data/<ws> --calibration <pseudo3d json> --variant kept
+        --workspace C:/data_engine_data/<ws> --dataset <dataset id> --calibration-version <version id> --variant kept
+
+The calibration comes from data_management, its single holder: ``--dataset`` + ``--calibration-version`` (Autofit's
+``dm_calibration`` resolves them in data_management's interpreter, ``$DATA_MANAGEMENT_PYTHON``). ``--calibration FILE``
+remains for a calibration data_management does not hold yet (a de2 candidate decision before its publication).
 
 Only numpy/json are used to read engine artifacts (no data_engine import). CPU only.
 
@@ -160,7 +164,11 @@ def load_camera(root: Path, camera: str):
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--workspace", type=Path, required=True)
-    parser.add_argument("--calibration", type=Path, required=True)
+    parser.add_argument("--calibration", type=Path, default=None,
+                        help="a calibration file data_management does not hold yet (de2 candidate); else --dataset")
+    parser.add_argument("--dataset", default=None, help="data_management dataset id: the calibration is resolved there")
+    parser.add_argument("--calibration-version", default=None,
+                        help="data_management calibration version id (default: the dataset's active version)")
     parser.add_argument("--variant", choices=["kept", "score25", "kept25"], default="kept")
     parser.add_argument("--t-start", type=int, default=0)
     parser.add_argument("--t-end", type=int, default=None, help="exclusive sync index")
@@ -179,6 +187,12 @@ def main() -> int:
     parser.add_argument("--dump-tracks", type=Path,
                         help="also write the tracker's tracks (what the global merger reads) to this pickle")
     args = parser.parse_args()
+    from dm_calibration import calibration_file  # Autofit's resolver (stdlib only): data_management's interpreter
+    try:
+        args.calibration, calibration_source = calibration_file(args.dataset, args.calibration_version,
+                                                                args.calibration)
+    except ValueError as exc:
+        parser.error(str(exc))
     hints_file = dict(np.load(args.hints)) if args.hints else None
     relations, bind = None, False
     if hints_file is not None:
@@ -398,7 +412,7 @@ def main() -> int:
     final = snapshots[-1] if snapshots else {}
     meta = {
         "workspace": ws.name, "variant": args.variant, "t_range": [args.t_start, T], "cameras": [names[i] for i in used],
-        "calibration": str(args.calibration), "calibration_sha256": cal_hash, "tracker_config": config,
+        "calibration": str(args.calibration), "calibration_sha256": cal_hash, "calibration_source": calibration_source, "tracker_config": config,
         "frames": T - args.t_start, "tracking_wall_s": round(wall_tracking, 1), "merger_wall_s": round(merger_s, 1),
         "mean_s_per_frame": round(float(np.mean(frame_times)), 4), "p95_s_per_frame": round(float(np.percentile(frame_times, 95)), 4),
         "detections_fed": int(sum(det_counts)), "tracker_ids": len(track_frames), "assigned_detections": len(assignments),

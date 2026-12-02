@@ -4,7 +4,7 @@ confirmed publication.
 The owner publishes whole recordings only. A draft is built and validated (``build_draft``, ``check_draft``); it is
 published only through ``confirm_publish`` - an admin's explicit confirmation naming the sets, on a fresh draft, with
 every open of-interest identity acknowledged - into the store given by configuration (``de2.dm_adapter``). Publishing
-into data_management's real store also needs ``config.PUBLISH_REAL_STORE_CLEARED`` and the store reporting that it
+into data_management's real store also needs the site setting ``publish_real_store_cleared`` and the store reporting that it
 takes the export's format. There is no undo: a correction is a newer version.
 
 Formats and rules are the old publish worker's (``data_engine.workers.publish_dm``), reused by import where they are
@@ -127,13 +127,13 @@ def publish(state: State, *args, **kwargs):
     raise Refused("publish.needs_confirmation")
 
 
-def _write_back(state: State, labels_store, calibration_store) -> dict | None:
-    """After publication: a pipeline workspace's confirmed alignment generation and calibration decision go back to
-    data_management (``de2.pipeline.writeback``)."""
+def _write_back(state: State, store) -> dict | None:
+    """After publication: a pipeline workspace's confirmed alignment generation goes back to data_management through
+    the store it was published into (``de2.pipeline.writeback``; the calibration went with the publication itself)."""
     from .pipeline.core import Pipeline
     from .pipeline.writeback import write_back
     p = Pipeline(state.ws.dataset, state.ws.root.parent)
-    return write_back(p, labels_store, calibration_store, real=True) if p.exists() else None
+    return write_back(p, store, real=True) if p.exists() else None
 
 
 # --------------------------------------------------------------------------- inputs from source.json
@@ -150,8 +150,9 @@ def _inputs(state: State) -> dict:
     alignment = json.loads((old / "alignment" / "alignment.json").read_text(encoding="utf-8"))
     prov = old / "alignment" / "provenance.json"
     # the calibration is source.json's (what the Geometry reads; a recalibration changes it), never the old
-    # workspace's file: one source of truth (build_draft asserts the Geometry used the same file)
-    calibration = Path(src["calibration"]["path"]) if src.get("calibration") else None
+    # workspace's file: one source of truth (build_draft asserts the Geometry used the same file); its verified file
+    from .geometry3d import calibration_path
+    calibration = calibration_path(src, state.ws.root.parent) if src.get("calibration") else None
     return {"src": src, "old": old, "cameras": cameras, "native": native, "aligned_time": aligned_time,
             "alignment": alignment, "alignment_provenance": json.loads(prov.read_text(encoding="utf-8"))
             if prov.is_file() else None, "calibration_path": calibration,
@@ -159,28 +160,29 @@ def _inputs(state: State) -> dict:
 
 
 def calibration_identity(src: dict) -> dict:
-    """Which calibration made the labels, from source.json's descriptor (the file the Geometry read): ``file`` (its
-    name), ``sha256``, ``label`` (the provenance sidecar ``<stem>.provenance.json`` beside it: its ``label``, else its
-    ``file``, used only when the sidecar's sha256 is this file's), and ``standard_calibration``: the standard the file
-    derives from when it carries the old stage's ``data_engine`` note, else the file's own name (a v12 file has no note:
-    it read "unknown" before)."""
+    """Which calibration made the labels, from source.json's descriptor (what the Geometry read): ``version`` (the
+    data_management version id; None for a de2 candidate or a file recorded before the boundary), ``sha256`` (the
+    version's), ``match`` (``sha256``: the recording's file IS the version; ``content``: the recording's file is the
+    version plus de2's decision note - ``file_sha256`` then names the recording's own file), ``base_version`` (a
+    candidate's), ``file`` (the local file's name), ``label`` / ``standard_calibration`` (the version id; for an older
+    descriptor without a version: the standard its old-stage note names, else the file's stem)."""
     desc = src.get("calibration") or {}
-    if not desc.get("path"):
+    if not desc.get("path") and not desc.get("version"):
         return {}
-    path = Path(desc["path"])
-    out = {"file": path.name, "sha256": desc.get("sha256"), "label": None}
-    side = path.with_name(path.stem + ".provenance.json")
+    path = Path(desc["path"]) if desc.get("path") else None
+    out = {"file": path.name if path else None, "sha256": desc.get("sha256"), "version": desc.get("version"),
+           "match": desc.get("match") or ("sha256" if desc.get("version") else None),
+           "file_sha256": desc.get("file_sha256") or desc.get("sha256"), "base_version": desc.get("base_version"),
+           "candidate": bool(desc.get("candidate")), "label": desc.get("version")}
+    if desc.get("version"):
+        out["standard_calibration"] = desc["version"]
+        return out
     try:
-        note = (json.loads(path.read_text(encoding="utf-8")).get("data_engine") or {}).get("source")
-    except (OSError, ValueError):
-        note = None
-    try:
-        meta = json.loads(side.read_text(encoding="utf-8")) if side.is_file() else {}
-    except (OSError, ValueError):
-        meta = {}
-    if meta and meta.get("sha256") in (None, desc.get("sha256")):
-        out["label"] = meta.get("label") or meta.get("file")
-    out["standard_calibration"] = Path(str(note).replace("\\", "/")).stem if note else path.stem
+        note = (json.loads(path.read_text(encoding="utf-8")).get("data_engine") or {})
+    except (OSError, ValueError, AttributeError):
+        note = {}
+    std = note.get("source_version") or (Path(str(note["source"]).replace("\\", "/")).stem if note.get("source") else None)
+    out["standard_calibration"] = desc.get("base_version") or std or (path.stem if path else None)
     return out
 
 
@@ -455,20 +457,20 @@ def next_tag(dataset: str, existing_sets: list) -> str:
 
 
 def calibration_version(src: dict, versions: list) -> str | None:
-    """The data_management version id of the recording's calibration file: the store's version with the same sha256
-    when there is one, else a new id - the file's label (provenance sidecar) or standard name, with ``_<sha8>`` when
-    that id is taken by other content."""
-    import re
-    ident = calibration_identity(src)
-    sha = ident.get("sha256")
+    """The data_management version id of the recording's calibration: the version source.json names; for a de2
+    candidate (a decision that changed a camera) the id it will be registered under, ``<base version>.<dataset>.
+    <sha12>`` (data_management's own naming of a derived version); for an older descriptor without a version: the
+    store's version with the same sha256, else None (the draft then names no version and cannot be published until the
+    recording is migrated: ``python -m de2 dm-migrate``)."""
+    desc = src.get("calibration") or {}
+    if desc.get("version"):
+        return desc["version"]
+    sha = desc.get("sha256")
     if not sha:
         return None
-    for v in versions:
-        if v.get("sha256") == sha:
-            return v["version"]
-    base = re.sub(r"[^A-Za-z0-9._+-]+", "_", str(ident.get("label") or ident.get("standard_calibration") or "calibration"))
-    base = (base[:-5] if base.lower().endswith(".json") else base).lstrip("._+-") or "calibration"
-    return base if base not in {v["version"] for v in versions} else f"{base}_{sha[:8]}"
+    if desc.get("candidate") and desc.get("base_version"):
+        return f"{desc['base_version']}.{desc.get('dataset') or ''}.{sha[:12]}"
+    return next((v["version"] for v in versions if v.get("sha256") == sha), None)
 
 
 # --------------------------------------------------------------------------- building
@@ -664,6 +666,10 @@ def build_draft(state: State, out: Path | None = None, stride: int | None = None
             "notes": notes, "generations": inputs.get("generations"), "basis": basis,
             "calibration": {"version": cal_version, "sha256": basis["calibration_sha256"],
                             "file": calibration_identity(inputs["src"]).get("file"),
+                            "match": calibration_identity(inputs["src"]).get("match"),
+                            "file_sha256": calibration_identity(inputs["src"]).get("file_sha256"),
+                            "candidate": bool((inputs["src"].get("calibration") or {}).get("candidate")),
+                            "base_version": (inputs["src"].get("calibration") or {}).get("base_version"),
                             "path": str(inputs["calibration_path"]) if inputs["calibration_path"] else None},
             "supersedes": _supersedes(dataset, existing)}
     publish_dm.write_json(work / "draft.json", spec)
@@ -1039,12 +1045,15 @@ def preconditions(state: State, tag: str, store, calibration_choice: str | None 
         fmt = store.format()
         if not fmt["ok"]:
             blocked.append({"code": "publish.blocked.format", "values": {"missing": fmt["missing"]}})
-        if store.real and not config.PUBLISH_REAL_STORE_CLEARED:
+        if store.real and not config.publish_real_store_cleared():
             blocked.append({"code": "publish.blocked.real_store_not_cleared", "values": {}})
         existing = store.sets(spec["dataset"])
         taken = sorted(set(spec["names"].values()) & {s["name"] for s in existing})
         if taken or next_tag(spec["dataset"], existing) != tag:
             blocked.append({"code": "publish.stale_draft", "values": {"what": ["version"], "taken": taken}})
+        if cal["recording"]["sha256"] and not cal["recording"]["version"]:
+            blocked.append({"code": "publish.blocked.calibration_unregistered",
+                            "values": {"sha256": cal["recording"]["sha256"][:12]}})
         if cal["recording"]["sha256"]:
             active = store.calibration(spec["dataset"])
             cal["active"] = active and {k: active.get(k) for k in ("version", "sha256")}
@@ -1110,7 +1119,7 @@ def confirm_publish(state: State, tag: str, author: str, typed: str, acknowledge
         raise Refused("publish.failed", error=record["error"]) from exc
     if isinstance(store, dm_adapter.DMStore):
         try:
-            record["write_back"] = bool(_write_back(state, store.root or dm_adapter.real_label_root(), None))
+            record["write_back"] = bool(_write_back(state, store))
         except Exception as exc:  # the sets are published; the write-back's failure is reported, not hidden
             record["write_back_error"] = str(exc)[:500]
     record.update(status="published", finished=_now())
@@ -1132,12 +1141,15 @@ def _publish_sets(store, d: Path, spec: dict, author: str, cal: dict, step) -> l
     Returns the set names made."""
     dataset = spec["dataset"]
     version = (cal.get("recording") or {}).get("version")
-    if version and spec.get("calibration", {}).get("path"):
+    if version and spec.get("calibration", {}).get("candidate"):
+        # only a de2 candidate is new to data_management; a version it already holds is never registered again
         step("calibration", 0, 1)
         known = {v["version"] for v in store.calibration_versions(dataset)}
         if version not in known:
             store.register_calibration(dataset, spec["calibration"]["path"], version,
-                                       {"by": author, "from": "de2 export", "workspace_tag": spec["tag"]})
+                                       {"by": author, "from": "de2 calibration decision, published with the labels",
+                                        "workspace_tag": spec["tag"], "accepted_by": author},
+                                       base_version=spec["calibration"].get("base_version"))
     for record in spec["provenances"].values():
         store.register_provenance(record)
     made: list[str] = []

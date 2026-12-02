@@ -41,16 +41,32 @@ def main_channel_stream(catalog, cam):
     return stream
 
 
-def resolve(dataset_id: str, video_root: str) -> Dataset:
+def find_time_range(dataset_id: str, video_root: str | None = None):
+    """The dataset's catalogue time range, probed. Without ``video_root`` (de2): data_management finds it itself
+    (``dataset_api.time_range``: its registered datasets, then its own recordings root) - the caller knows no path of
+    data_management. With ``video_root`` (the old engine's stages): that folder is scanned, as before."""
     from data_management import catalog
-    from data_management.recorded_capture import calibration_id_for
 
     key = parse_dataset_id(dataset_id)
+    if video_root is None:
+        from data_management import dataset_api
+        tr = dataset_api.time_range(dataset_id.split("@", 1)[0], probe=True)
+        if tr is None or tuple(tr.key) != key:
+            raise SystemExit(f"Dataset {dataset_id}: not in data_management's catalogue (recordings root offline?)")
+        return tr
     ranges = catalog.scan_dataset(video_root, probe=True).time_ranges + catalog.load_extra_datasets(probe=True)
     matches = [tr for tr in ranges if tuple(tr.key) == key]
     if len(matches) != 1:
         raise SystemExit(f"Dataset {dataset_id}: {len(matches)} catalog matches")
-    tr = matches[0]
+    return matches[0]
+
+
+def resolve(dataset_id: str, video_root: str | None = None) -> Dataset:
+    from data_management import catalog
+    from data_management.recorded_capture import calibration_id_for
+
+    key = parse_dataset_id(dataset_id)
+    tr = find_time_range(dataset_id, video_root)
     dataset = Dataset(dataset_id, *key)
     for camera_id, cam in sorted(tr.cameras.items()):
         notes = []
@@ -102,7 +118,8 @@ def export_frame_index(dataset: Dataset, directory: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", required=True)
-    parser.add_argument("--video-root", required=True)
+    parser.add_argument("--video-root", default=None,
+                        help="scan this folder (old engine); default: data_management finds the recording itself")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
     dataset = resolve(args.dataset, args.video_root)

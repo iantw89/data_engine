@@ -274,7 +274,9 @@ class Geometry:
             return g
         try:
             return cls.of(state)
-        except (FileNotFoundError, KeyError, ValueError, TypeError) as error:
+        except (FileNotFoundError, KeyError, ValueError, TypeError, RuntimeError) as error:
+            # RuntimeError: de2.dm_adapter.StoreError (dm.hash_mismatch / dm.unreachable / dm.unknown_version): the
+            # recording's calibration version could not be read as it was recorded - no geometry, never another file
             log.warning("no geometry for %s: %r", state.ws.root, error)
             state.derived.set_failed("geometry")
             return None
@@ -1102,8 +1104,28 @@ def cameras_of(state: State, src: dict) -> list:
     names = state.cameras
     widths = {dataset.cameras[c].calibration_id: float(dataset.cameras[c].width) for c in names
               if dataset.cameras[c].calibration_id is not None}
-    calib = load_calibration(Path(src["calibration"]["path"]), widths)
+    calib = load_calibration(calibration_path(src, state.ws.root.parent), widths)
     return [calib.get(dataset.cameras[c].calibration_id) for c in names]
+
+
+def calibration_path(src: dict, data_root=None) -> Path:
+    """The recording's calibration as a verified local file: the data_management version source.json names (its
+    cached copy, re-resolved through de2.dm_adapter when missing), or a de2 candidate / legacy file - its bytes must be
+    the recorded sha256 (StoreError ``dm.hash_mismatch`` otherwise)."""
+    from . import dm_adapter
+    return dm_adapter.calibration_file(src["calibration"], data_root=data_root)
+
+
+def memo_identity(src: dict) -> dict | None:
+    """What the memo is keyed by: source.json's calibration descriptor - except right after the data_management
+    migration (de2.dm_migrate), where the descriptor names the version of the SAME file the memo was computed with
+    (``file_sha256`` = the earlier descriptor's sha256: the same bytes, or the same calibration plus the old engine's
+    note): then the earlier descriptor, so a migration does not throw away positions computed with that calibration."""
+    cal = src.get("calibration") or None
+    before = (src.get("calibration_file_before_dm") or {}).get("calibration")
+    if cal and before and cal.get("version") and cal.get("file_sha256") and cal["file_sha256"] == before.get("sha256"):
+        return before
+    return cal
 
 
 def memo_folder(ws, src: dict) -> Path:
@@ -1113,7 +1135,7 @@ def memo_folder(ws, src: dict) -> Path:
     or the key format invalidate them."""
     cache = Path(ws.cache) / "positions"
     cache.mkdir(parents=True, exist_ok=True)
-    fingerprint = {"calibration": src["calibration"], "key": MEMO_KEY_FORMAT,
+    fingerprint = {"calibration": memo_identity(src), "key": MEMO_KEY_FORMAT,
                    "gates": [config.JOINT_PEAK, config.MIN_RAY_ANGLE_DEG, config.MAX_REPROJECTION_PX]}
     meta = cache / "memo.json"
     if not meta.is_file() or json.loads(meta.read_text(encoding="utf-8")) != fingerprint:

@@ -39,6 +39,7 @@ CODES = (
     "publish.busy", "publish.needs_confirmation", "publish.no_draft", "publish.confirm_mismatch",
     "publish.needs_acknowledgement", "publish.stale_draft", "publish.blocked.check", "publish.blocked.format",
     "publish.blocked.real_store_not_cleared", "publish.blocked.calibration", "publish.blocked.store",
+    "publish.blocked.calibration_unregistered", "dm.unreachable", "dm.unknown_version", "dm.hash_mismatch",
     "publish.blocked.open_of_interest", "publish.blocked.reconcile", "publish.blocked.verify", "publish.real_store",
     "publish.store_failed", "publish.store_invalid", "publish.failed", "publish.no_undo", "edit.bad_interest",
     # the edit tools (api_edit.py; de2.edits and the State's EditError codes)

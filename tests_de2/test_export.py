@@ -240,7 +240,8 @@ def _calibrated(sc, tmp_path, monkeypatch):
     cal = tmp_path / "v12_static_S9all.json"
     cal.write_text(json.dumps({"cameras": {}, "convention": "test"}))
     src = sc.state.ws.source()
-    src["calibration"] = recalibrate.describe(cal)
+    # the recording names a data_management version (import / migration), its local copy verified by sha256
+    src["calibration"] = {**recalibrate.describe(cal), "version": "v12_static_S9all", "dataset": "geo"}
     sc.state.ws.source_json.write_text(json.dumps(src))
     sc.geometry.calibration = dict(src["calibration"])
     return old, src["calibration"]["sha256"]
@@ -284,6 +285,8 @@ def test_the_draft_carries_provenance_identities_and_the_calibration(sc, tmp_pat
 # --------------------------------------------------------------------------- confirmation and publication
 def _draft_in_workspace(sc, tmp_path, monkeypatch, store=None):
     _calibrated(sc, tmp_path, monkeypatch)
+    if store is not None:  # data_management holds the version the recording names (not active for the dataset yet)
+        store.register_calibration("geo", tmp_path / "v12_static_S9all.json", "v12_static_S9all", {"by": "test"})
     s = publish.build_draft(sc.state, check=False, geometry=sc.geometry, store=store)
     summary = json.loads((sc.state.ws.root / "drafts" / s["tag"] / "summary.json").read_text())
     summary["check"] = {"ok": True, "error_count": 0}  # (the real check runs data_management: test_publish)

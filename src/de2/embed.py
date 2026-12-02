@@ -280,14 +280,16 @@ def _depths(ws, c: int, name: str, raw_to_local, log) -> np.ndarray | None:
         cal_id = dataset.cameras[name].calibration_id
         if cal_id is None:
             return None
-        cam = load_calibration(Path(src["calibration"]["path"]), {cal_id: float(dataset.cameras[name].width)}).get(cal_id)
+        from .geometry3d import calibration_path
+        cam = load_calibration(calibration_path(src, Path(ws.root).parent),
+                               {cal_id: float(dataset.cameras[name].width)}).get(cal_id)
         if cam is None:
             return None
         with np.load(path) as z:
             if [str(x) for x in z["cameras"]] and str(z["cameras"][c]) != name:
                 return None
             rows, root = z["rows"][:, c].astype(np.int64), z["root"]
-    except (OSError, KeyError, ValueError, IndexError) as exc:
+    except (OSError, KeyError, ValueError, IndexError, RuntimeError) as exc:
         log(f"embed: no depth order for {name} ({type(exc).__name__}: {exc}); the lower box is in front")
         return None
     used = np.flatnonzero((rows >= 0) & np.isfinite(root).all(axis=1))

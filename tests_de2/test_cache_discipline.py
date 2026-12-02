@@ -333,6 +333,8 @@ def test_readers_without_the_lock_see_committed_arrays_only(tmp_path, monkeypatc
 # input's version (or hold no derived state at all). Each entry: why.
 ALLOWED = {
     "state.State._instances": "the process-wide open States themselves (the authority, not derived)",
+    "dm_adapter._ROOTS": "data_management's own default store directories as it reports them (configuration of the "
+                         "machine, not derived from any State; used only to recognise the real store)",
     "state.State.checks": "registered check functions (code, not data)",
     "state.State.warnings": "registered warning functions (code, not data)",
     "state.State.standing": "registered standing measurements an answer's links meet (code, not data)",

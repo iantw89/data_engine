@@ -1,7 +1,7 @@
 """An alignment generation with data_management's shared alignment (``data_management.alignment``, the contract in
 data_management/docs/ALIGNMENT.md). Runs in data_management's interpreter.
 
-    propose  --dataset-json D --store S --calibration C --index-dir I --out GEN_DIR
+    propose  --dataset-json D --store S (--dataset ID --calibration-version V | --calibration C) --index-dir I --out GEN_DIR
     correct  ... --out GEN_DIR --alignment PARENT/alignment.json --solved FIRST/alignment.json --camera CAM --first W
              --last W --offset O|none
 
@@ -43,6 +43,26 @@ def git_identity(path: Path) -> dict:
         return {"repository": path.name, "error": str(exc)}
 
 
+def _dm_repo() -> Path:
+    """data_management's repository, as its own package says (no path of ours)."""
+    import data_management
+    return Path(data_management.__file__).resolve().parents[2]
+
+
+def calibration_path(args) -> Path:
+    """``--calibration-version`` (with ``--dataset``): the version's stored file, resolved by data_management's
+    calibration_store; ``--calibration``: a de2 candidate file."""
+    if (args.calibration is None) == (args.calibration_version is None):
+        raise SystemExit("give --dataset D --calibration-version V, or --calibration FILE")
+    if args.calibration is not None:
+        return args.calibration
+    from data_management import calibration_store
+    r = calibration_store.get_calibration(args.dataset, args.calibration_version,
+                                          **({"root": args.calibration_root} if args.calibration_root else {}))
+    print(f"calibration {r.version} ({r.sha256[:12]}) from data_management", flush=True)
+    return Path(r.path)
+
+
 def load(dataset_json: Path, store: Path, calibration: Path, index_dir: Path):
     """data_management's recorded-evidence builder: ({camera: CameraEvidence}, clocks, frame indices)."""
     from data_management.alignment_evidence import evidence_from_dataset_json
@@ -68,7 +88,7 @@ def write(out: Path, alignment, clocks, keeps, extra: dict) -> None:
     stretches = {c: [s.to_dict() for s in alignment.stretches(c)] for c in alignment.cameras}
     files = {"alignment.json": alignment.to_dict(), "stretches.json": stretches, "run.json": extra,
              "settings.json": asdict(alignment.settings),
-             "library.json": {"data_management": git_identity(SRC.parents[1] / "data_management"),
+             "library.json": {"data_management": git_identity(_dm_repo()),
                               "data_engine_worktree": git_identity(SRC.parent)}}
     for name, value in files.items():
         tmp = out / (name + ".tmp")
@@ -81,7 +101,10 @@ def main() -> int:
     parser.add_argument("mode", choices=("propose", "correct"))
     parser.add_argument("--dataset-json", type=Path, required=True)
     parser.add_argument("--store", type=Path, required=True)
-    parser.add_argument("--calibration", type=Path, required=True)
+    parser.add_argument("--calibration", type=Path, default=None, help="a de2 candidate calibration file")
+    parser.add_argument("--dataset", default=None, help="data_management dataset id (with --calibration-version)")
+    parser.add_argument("--calibration-version", default=None, help="data_management calibration version id")
+    parser.add_argument("--calibration-root", default=None, help="data_management calibration store (tests)")
     parser.add_argument("--index-dir", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--alignment", type=Path, help="correct: the parent generation's alignment.json")
@@ -96,7 +119,7 @@ def main() -> int:
     from data_management.alignment import Alignment, SolverSettings, check_correction, solve_recording
 
     started = time.time()
-    evidence, clocks, keeps = load(args.dataset_json, args.store, args.calibration, args.index_dir)
+    evidence, clocks, keeps = load(args.dataset_json, args.store, calibration_path(args), args.index_dir)
     print(f"loaded {len(evidence)} cameras in {time.time() - started:.1f} s", flush=True)
     t0 = time.time()
     if args.mode == "propose":

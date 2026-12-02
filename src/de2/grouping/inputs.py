@@ -87,9 +87,16 @@ def from_pipeline(p) -> Inputs:
                   Path(src["detection_store"]["path"]), Path(src["tracklets"]["path"]),
                   Path(autofit["forward"]["path"]),
                   Path(autofit["backward"]["path"]) if autofit.get("backward") else None,
-                  Path(src["calibration"]["path"]))
+                  _calibration(src, p))
     inputs.source = {**src, "grouped_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
     return inputs
+
+
+def _calibration(src: dict, p) -> Path:
+    """The decided calibration as a verified local file (the data_management version's cached copy, or a de2
+    candidate): de2.dm_adapter.calibration_file."""
+    from .. import dm_adapter
+    return dm_adapter.calibration_file(src["calibration"], data_root=p.data_root)
 
 
 def from_old_workspace(old_dir, autofit_dir=None) -> Inputs:

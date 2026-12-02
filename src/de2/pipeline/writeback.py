@@ -1,22 +1,21 @@
-﻿"""Publication's write-back: the recording's CONFIRMED alignment generation and calibration decision go back to
-data_management when the label set is published (owner, 2026-11-28: "... then written back to data_management when we
-publish the label set").
+"""Publication's write-back: the recording's CONFIRMED alignment generation goes back to data_management when the label
+set is published (owner, 2026-11-28: "... then written back to data_management when we publish the label set").
 
-Publication (``de2.publish.confirm_publish``, behind the admin's confirmation) calls ``write_back`` after the sets are
-published into data_management's store (not for the local fake). ``write_back`` refuses data_management's real stores unless ``real=True`` (publication's own call) and runs
-``workers/writeback_dm.py`` in data_management's interpreter, which makes data_management's one call for it:
-``label_sets.alignment_record.save_confirmed(dataset, Alignment.from_dict(<generation's alignment.json>),
-clocks=, frame_indices= (the generation's timeline.npz), confirmed_by=, confirmed_at=, evidence={generation,
-statements, sync table digest, library commit}, calibration={path, produced_by, reasons, provenance, excluded} - only
-when the decision changed a camera - store_dir=, calibration_root=)``.
+Publication (``de2.publish.confirm_publish``, behind the admin's confirmation) calls ``write_back(p, store)`` with the
+store it published into (``de2.dm_adapter``): the store's ``save_alignment`` makes data_management's one call,
+``label_sets.alignment_record.save_confirmed(dataset, Alignment.from_dict(<generation's alignment.json>), clocks=,
+frame_indices= (the generation's timeline.npz), confirmed_by=, confirmed_at=, evidence={generation, statements, sync
+table digest, library commit}, calibration=None)``. The calibration is NOT written here: ``save_confirmed`` with a
+calibration registers AND activates it, an activation nobody chose. A calibration reaches data_management only through
+the publication itself - registered when new, activated only when the admin chose the recording's own (``publish.
+_publish_sets``). Writing into the real store needs a store opened writable for it (``open_store(real_ok=True)``, the
+confirmed publication's); any other refuses (``writeback.real_store``).
 """
 from __future__ import annotations
 
-import json
-import tempfile
 from pathlib import Path
 
-from .core import WORKERS, Pipeline, child_env, read_json, run_process, write_json
+from .core import Pipeline, read_json
 
 
 class Refused(RuntimeError):
@@ -42,60 +41,23 @@ def plan(p: Pipeline) -> dict:
     confirmed_by = sorted({v["by"] for v in status["stretches"].values() if v.get("by")})
     confirmed_at = max(v["at"] for v in status["stretches"].values() if v.get("at"))
     notes = sorted({str((s.get("shown") or {}).get("note")) for s in said if (s.get("shown") or {}).get("note")})
-    cal = None
-    decision = src.get("calibration_decision") or {}
-    if src.get("calibration"):
-        note = (read_json(Path(src["calibration"]["path"])) or {}).get("data_engine") or {}
-        changed = {c: v for c, v in (note.get("cameras") or {}).items() if v.get("applied") in ("corrected", "excluded")}
-        if changed:
-            cal = {"path": src["calibration"]["path"], "excluded": bool(note.get("excluded_cameras")),
-                   "produced_by": "de2 calibration decision",
-                   "reasons": {str(v["calibration_id"]): {"camera": c, **{k: v.get(k) for k in (
-                       "status", "median_shift_px", "rotation_deg", "residual_px", "applied", "decided_by",
-                       "statement")}} for c, v in changed.items()},
-                   "provenance": {"workspace": p.dataset, "decision": decision}}
     return {"dataset": p.source_dataset, "alignment": str(d / "alignment.json"), "timeline": str(d / "timeline.npz"),
             "confirmed_by": ", ".join(confirmed_by), "confirmed_at": confirmed_at, "notes": " | ".join(notes),
             "evidence": {"de2_generation": gen["generation"], "made_by": status.get("made_by"),
                          "statements": [s["id"] for s in said], "sync_table_sha256": status.get("sync_table_sha256"),
                          "library": status.get("library")},
-            "calibration": cal, "generation": gen["generation"]}
+            "calibration": None, "generation": gen["generation"]}
+
 
 def _statements(p: Pipeline) -> list:
     from .alignment import statements
     return statements(p)
 
 
-def _real_stores() -> tuple[Path, Path]:
-    from data_engine.config import load_site
-    dm = load_site().repo("data_management")
-    return (dm / "data" / "labels").resolve(), (dm / "data" / "calibrations").resolve()
-
-
-def write_back(p: Pipeline, labels_store: Path, calibration_store: Path | None = None, *, real: bool = False,
-               interpreter: Path | None = None) -> dict:
-    """Write the plan into the given stores (data_management's interpreter). The real stores only with ``real``."""
-    labels_store = Path(labels_store).resolve()
-    calibration_store = Path(calibration_store).resolve() if calibration_store is not None else None
-    real_labels, real_cal = _real_stores()
-    if not real and (labels_store == real_labels or calibration_store == real_cal):
+def write_back(p: Pipeline, store, *, real: bool = False) -> dict:
+    """Save the plan through ``store`` (de2.dm_adapter). The real store only with ``real`` (publication's own call) and
+    a store opened writable for it."""
+    if getattr(store, "real", False) and not (real and getattr(store, "writable", True)):
         raise Refused("writeback.real_store")
     value = plan(p)
-    if interpreter is None:
-        from data_engine.config import load_site
-        interpreter = load_site().interpreter("data_management")
-    with tempfile.TemporaryDirectory(prefix="de2_writeback_") as tmp:
-        plan_path = Path(tmp) / "plan.json"
-        write_json(plan_path, value)
-        cmd = [interpreter, WORKERS / "writeback_dm.py", "--plan", plan_path, "--labels-store", labels_store]
-        if calibration_store is not None:
-            cmd += ["--calibration-store", calibration_store]
-        env = child_env()
-        env.pop("PYTHONPATH", None)
-        log = p.dir / "logs" / "writeback.log"
-        code, last = run_process(cmd, log, 600, env=env)
-        if code != 0:
-            raise RuntimeError(f"write-back failed (exit {code}): {last}")
-        lines = [x for x in log.read_text(encoding="utf-8").splitlines() if x.startswith("{")]
-    result = json.loads(lines[-1])
-    return {"plan": value, "written": result}
+    return {"plan": value, "written": store.save_alignment(value)}

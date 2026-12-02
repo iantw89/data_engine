@@ -115,9 +115,13 @@ def test_writeback_refuses_without_a_confirmed_generation_and_the_real_store(ws,
     with pytest.raises(writeback.Refused) as e:
         writeback.plan(p)
     assert e.value.code == "writeback.no_alignment"
-    real_labels, _ = writeback._real_stores()
+    from de2 import dm_adapter
+    reader = dm_adapter.DMStore(None, real=True, writable=False)  # the real store, opened for reading (no call made)
     with pytest.raises(writeback.Refused) as e:
-        writeback.write_back(p, real_labels)
+        writeback.write_back(p, reader, real=True)
+    assert e.value.code == "writeback.real_store"
+    with pytest.raises(writeback.Refused) as e:
+        writeback.write_back(p, dm_adapter.DMStore(None, real=True, writable=True))  # not publication's own call
     assert e.value.code == "writeback.real_store"
 
 
@@ -134,8 +138,9 @@ def test_writeback_into_a_temporary_label_store(tmp_path, monkeypatch):
     from data_engine.config import load_site
     if not Path(load_site().interpreter("data_management")).is_file():
         pytest.skip("data_management's interpreter is not here")
+    from de2 import dm_adapter
     store = tmp_path / "labels"
-    out = writeback.write_back(p, store)
+    out = writeback.write_back(p, dm_adapter.DMStore(store, real=False, calibration_root=tmp_path / "cal"))
     written = Path(out["written"]["alignment_set"])
     assert store.resolve() in written.resolve().parents and out["written"]["calibration"] is None
     data = json.loads(next((store / "data").rglob("alignment.json")).read_text(encoding="utf-8"))
