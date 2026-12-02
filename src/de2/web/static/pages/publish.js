@@ -22,19 +22,28 @@ const pct = (x) => `${Math.round((x || 0) * 1000) / 10}%`;
 const num = (x) => new Intl.NumberFormat(language()).format(x ?? 0);
 const mmss = (s) => (s === null || s === undefined ? '–' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`);
 
-// a floor heatmap on the extent shared by every row (comparable between people)
-function floorMap(cells, ext) {
-  const W = 120;
-  const c = h('canvas', { class: 'heat floor', width: W, height: W, title: t('publish.people.floor') });
-  if (!cells || !ext) return c;
+// a floor heatmap on the extent shared by every row (comparable between people): the long side of the floor runs
+// across (the same for every row), at least 2 px per 25 cm cell; grey = where anyone on this page was measured, so a
+// person's area is seen in the room; red = this person, darker where they were more often
+const FLOOR_LONG_PX = 200;
+function floorMap(cells, ext, footprint) {
+  if (!cells || !ext) return h('canvas', { class: 'heat floor', width: 2, height: 2 });
+  const across = ext.nx >= ext.ny; // floor x across when it is the long side, else floor y across
+  const cols = across ? ext.nx : ext.ny;
+  const rows = across ? ext.ny : ext.nx;
+  const s = Math.max(2, Math.floor(FLOOR_LONG_PX / cols));
+  const c = h('canvas', { class: 'heat floor', width: cols * s, height: rows * s, title: t('publish.people.floor') });
   const g = c.getContext('2d');
-  const s = W / Math.max(ext.nx, ext.ny);
+  const at = (x, y) => (across ? [x * s, (ext.ny - 1 - y) * s] : [y * s, x * s]);
+  g.fillStyle = 'rgba(128,128,128,0.12)';
+  g.fillRect(0, 0, cols * s, rows * s);
+  g.fillStyle = 'rgba(128,128,128,0.35)';
+  for (const key of footprint || []) { const [x, y] = key.split(',').map(Number); const [px, py] = at(x, y); g.fillRect(px, py, s, s); }
   const max = Math.max(...cells.map((x) => x[2]));
-  g.fillStyle = 'rgba(128,128,128,0.15)';
-  g.fillRect(0, 0, ext.nx * s, ext.ny * s);
   for (const [x, y, n] of cells) {
-    g.fillStyle = `rgba(220,60,30,${0.35 + 0.65 * Math.log1p(n) / Math.log1p(max)})`;
-    g.fillRect(x * s, (ext.ny - 1 - y) * s, Math.max(s, 1), Math.max(s, 1));
+    g.fillStyle = `rgba(220,50,20,${0.45 + 0.55 * Math.log1p(n) / Math.log1p(max)})`;
+    const [px, py] = at(x, y);
+    g.fillRect(px - 1, py - 1, s + 2, s + 2); // a little larger than the cell: a few instants stay visible
   }
   return c;
 }
@@ -110,9 +119,9 @@ export async function render(main, context) {
     if (strip) strip.replaceChildren(...row.seen.map((d) => thumbImg(d, 'publish-thumb')));
   }
 
-  function personRow(row, floor) {
+  function personRow(row, floor, footprint = null) {
     const strip = h('div', { class: 'thumbs' });
-    const heat = row.floor ? floorMap(row.floor, floor) : imageMap(context.recording, row.image);
+    const heat = row.floor ? floorMap(row.floor, floor, footprint) : imageMap(context.recording, row.image);
     const toggle = h('input', { type: 'checkbox', checked: row.of_interest, 'aria-label': t('publish.people.toggle'), onchange: () => setInterest(row, toggle.checked) });
     const source = row.source === 'human'
       ? t('publish.people.set_by', { name: row.statement.author, when: when(row.statement.ts) })
@@ -154,7 +163,8 @@ export async function render(main, context) {
     } catch (_) { return; }
     const sorter = h('select', { 'aria-label': t('publish.people.sort'), onchange: () => { ui.sort = sorter.value; ui.offset = 0; paintPeople(); } },
       ['interest', 'detections', 'span', 'share_3d', 'status'].map((s) => h('option', { value: s, selected: s === ui.sort }, t(`publish.people.sort.${s}`))));
-    const rows = list.rows.map((r) => personRow(r, list.floor));
+    const footprint = new Set(list.rows.flatMap((r) => (r.floor || []).map(([x, y]) => `${x},${y}`)));
+    const rows = list.rows.map((r) => personRow(r, list.floor, footprint));
     const pager = list.total > list.limit ? h('div', { class: 'pager' },
       h('button', { type: 'button', class: 'button', disabled: ui.offset === 0, onclick: () => { ui.offset = Math.max(0, ui.offset - list.limit); paintPeople(); } }, t('log.newer')),
       h('span', {}, t('log.range', { from: ui.offset + 1, to: Math.min(list.total, ui.offset + list.limit), count: list.total })),
