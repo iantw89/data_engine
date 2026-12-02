@@ -241,6 +241,121 @@ function sameTimePanel(context) {
   return box;
 }
 
+// ===================================================================================== a new calibration (imported)
+// docs/REDESIGN.md 16, de2/recalibrate.py. The calibration in use (file, hash), a path for the new file, "Show the
+// plan" (computed on a copy in the background: nothing changes), then "Apply exactly this plan" with the plan's
+// fingerprint (refused when anything was answered since). Undo = a recalibration back to the previous file.
+// API: GET /api/r/{dataset}/admin/recalibration -> {current: {calibration, imported, pipeline, last}, locked, job}
+//      POST .../recalibration/plan {path} -> {job};  POST .../recalibration/apply {fingerprint} -> {job}
+const KINDS = ['seen_apart', 'two_poses', 'inconsistent', 'said_different', 'not_proposed', 'redundant', 'attach', 'kept_rule', 'same_time'];
+function kindText(kind) { return t(`recal.kind.${KINDS.includes(kind) ? kind : 'other'}`); }
+function countsText(obj) {
+  const parts = Object.entries(obj || {}).map(([k, n]) => `${kindText(k)} ${n}`);
+  return parts.length ? parts.join(', ') : '–';
+}
+function shortSha(d) { return d && d.sha256 ? d.sha256.slice(0, 12) : '–'; }
+function fileName(d) { return d && d.path ? d.path : '–'; }
+
+async function renderRecalibration(root, context) {
+  const path = (rest) => recordingPath(context.recording, `/admin/recalibration${rest}`);
+  let timer = null;
+  const stop = () => { if (timer) { clearTimeout(timer); timer = null; } };
+  window.addEventListener('popstate', stop, { once: true });
+  const input = h('input', { type: 'text', class: 'wide', spellcheck: 'false', 'aria-label': t('recal.path') });
+  let error = null;
+
+  async function send(rest, body) {
+    error = null;
+    try { await api(path(rest), { method: 'POST', body, quiet: true }); } catch (e) { error = { code: e.code || 'recalibration.failed', values: e.values || {} }; }
+    await paint();
+  }
+
+  function planView(p) {
+    const m = p.measures || {};
+    const b = m.before || {};
+    const a = m.after || {};
+    const idn = p.identities || {};
+    const links = p.links || {};
+    const out = [
+      h('p', {}, t('recal.files', { old: fileName(p.old), old_sha: shortSha(p.old), new: fileName(p.new), new_sha: shortSha(p.new) })),
+      h('p', {}, t('recal.links', { removed: links.removed ?? 0, reasons: countsText(links.remove_by_reason), added: links.added ?? 0,
+        rules: countsText(links.add_by_rule), same_time: links.same_time_withdrawn ?? 0, sup_add: links.supporting_add ?? 0, sup_remove: links.supporting_remove ?? 0 })),
+      h('p', {}, t('recal.people', { splits: (idn.splits || []).length, merges: (idn.merges || []).length, dets: idn.dets_changing ?? 0,
+        identities: idn.identities_changing ?? 0, alone: idn.newly_alone ?? 0 })),
+    ];
+    const why = Object.entries(idn.why || {});
+    if (why.length) out.push(h('ul', { class: 'reconcile-items' }, why.slice(0, 30).map(([i, c]) =>
+      h('li', {}, t('recal.split_why', { identity: i, why: Object.entries(c).map(([k, n]) => `${kindText(k.split(':').pop())} ${n}`).join(', ') })))));
+    const opened = Object.entries((p.prompts || {}).opened || {});
+    out.push(h('p', {}, opened.length ? t('recal.prompts', { count: opened.reduce((s, [, n]) => s + n, 0), kinds: opened.map(([k, n]) => `${k.split(':')[0]} ${n}`).join(', ') }) : t('recal.prompts_none')));
+    out.push(h('p', {}, t('recal.measures', { before: b.positions ?? '–', after: a.positions ?? '–', share_before: b.people_share_median ?? '–',
+      share_after: a.people_share_median ?? '–', jumps_before: b.jumps ?? '–', jumps_after: a.jumps ?? '–' })));
+    const cams = Object.keys(b.reprojection || {});
+    const cell = (r) => (r && r.median_px !== null && r.median_px !== undefined ? `${r.median_px} / ${r.p90_px}` : '–');
+    out.push(h('h3', {}, t('recal.reproj_title')), h('table', { class: 'align-table' },
+      h('thead', {}, h('tr', {}, ['camera', 'before', 'after'].map((k) => h('th', {}, t(`recal.col.${k}`))))),
+      h('tbody', {}, cams.map((c) => h('tr', {}, h('td', {}, c), h('td', {}, cell(b.reprojection[c])), h('td', {}, cell((a.reprojection || {})[c])))))));
+    const people = m.people || [];
+    if (people.length) {
+      out.push(h('details', {}, h('summary', {}, t('recal.person_title')), h('table', { class: 'align-table' },
+        h('thead', {}, h('tr', {}, ['person', 'before', 'after'].map((k) => h('th', {}, t(`recal.col.${k}`))))),
+        h('tbody', {}, people.map((r) => h('tr', {}, h('td', {}, r.label || String(r.identity)),
+          h('td', {}, r.before ?? '–'), h('td', {}, r.after ?? '–')))))));
+    }
+    const ha = p.human_apart || {};
+    out.push(h('p', { class: (ha.new || []).length ? 'badge warn' : '' }, (ha.new || []).length
+      ? t('recal.human_apart', { count: ha.new.length, ids: ha.new.slice(0, 20).join(', ') }) : t('recal.human_apart_none')));
+    out.push(h('p', { class: 'muted' }, t('recal.time', { seconds: (p.timings || {}).plan_s ?? '–' })));
+    return out;
+  }
+
+  async function paint() {
+    stop();
+    const data = await api(path(''));
+    const cur = data.current || {};
+    const job = data.job;
+    const parts = [h('h1', {}, t('recal.title')), h('p', {}, t('recal.why')), h('p', { class: 'muted' }, t('recal.how'))];
+    if (cur.pipeline) {
+      root.replaceChildren(...parts, h('p', {}, t('recal.pipeline')));
+      return;
+    }
+    if (data.locked) parts.push(h('p', { class: 'badge warn' }, t('reconcile.locked', { by: data.locked.by || '', what: data.locked.what || '' })));
+    parts.push(h('p', {}, t('recal.current', { file: fileName(cur.calibration), sha: shortSha(cur.calibration) })));
+    if (cur.imported && cur.calibration && cur.imported.sha256 !== cur.calibration.sha256) {
+      parts.push(h('p', { class: 'muted' }, t('recal.imported', { file: fileName(cur.imported), sha: shortSha(cur.imported) })));
+    }
+    const running = job && job.status === 'running';
+    parts.push(h('div', { class: 'controls' },
+      h('label', { class: 'field' }, h('span', {}, t('recal.path')), input),
+      h('button', { type: 'button', class: 'button', disabled: running || Boolean(data.locked),
+        onclick: () => send('/plan', { path: input.value.trim() }) }, t('recal.plan'))));
+    if (error) parts.push(h('p', { class: 'badge warn' }, t(error.code, error.values)));
+    if (job) {
+      const p = job.progress || {};
+      if (running) {
+        parts.push(h('p', { role: 'status' }, t(`recal.running.${job.kind}`, { stage: p.stage, done: p.done, total: p.total })),
+          h('progress', { max: String(p.total || 1), value: String(p.done || 0) }));
+        timer = setTimeout(paint, 2000);
+      } else if (job.status === 'failed') {
+        const e = job.error || {};
+        parts.push(h('p', { class: 'badge warn' }, t(e.code || 'recalibration.failed', e.values || { what: '' })));
+      } else if (job.status === 'done' && job.kind === 'plan' && job.result) {
+        parts.push(...planView(job.result), h('div', { class: 'actions' },
+          h('button', { type: 'button', class: 'button primary', disabled: Boolean(data.locked),
+            onclick: () => send('/apply', { fingerprint: job.result.fingerprint }) }, t('recal.apply'))));
+      }
+    }
+    const last = cur.last;
+    if (last) {
+      parts.push(h('p', { role: 'status' }, t('recal.applied', { by: last.by, when: when(last.ts), old: fileName(last.old), new: fileName(last.new),
+        exact: t(last.exact ? 'recal.exact' : 'recal.not_exact'), backup: last.backup || '–' })));
+      parts.push(h('p', { class: 'muted' }, t('recal.undo', { file: fileName(last.old) })));
+    }
+    root.replaceChildren(...parts);
+  }
+  await paint();
+}
+
 // ===================================================================================================== the pipeline
 const SECTIONS = ['pipeline', 'alignment', 'calibration', 'reconcile'];
 // colours of the joints whose epipolar curves are drawn (shoulders, wrists, ankles; left / right)
@@ -263,11 +378,17 @@ export async function render(main, context) {
   try {
     status = await api(recordingPath(context.recording, '/admin/pipeline'), { quiet: true });
   } catch (_) { status = null; }
-  const available = status ? (status.ready ? SECTIONS : SECTIONS.slice(0, 3)) : ['reconcile'];
+  // an imported recording (no pipeline): Reconcile and its Calibration (de2.recalibrate, docs 16)
+  const available = status ? (status.ready ? SECTIONS : SECTIONS.slice(0, 3)) : ['reconcile', 'recalibration'];
   const wanted = new URLSearchParams(location.search).get('section');
-  const section = available.includes(wanted) ? wanted : (status && !status.ready ? 'pipeline' : available[available.length - 1]);
+  const section = available.includes(wanted) ? wanted : (status && !status.ready ? 'pipeline' : (status ? available[available.length - 1] : 'reconcile'));
   if (available.length > 1) main.append(sectionNav(context.recording, section, available));
   if (section === 'reconcile') return renderReconcile(main, context);
+  if (section === 'recalibration') {
+    const box = h('div', { class: 'admin-page' });
+    main.append(box);
+    return renderRecalibration(box, context);
+  }
   const root = h('div', { class: 'admin-page' });
   main.append(root);
   if (section === 'pipeline') return renderPipeline(root, context);

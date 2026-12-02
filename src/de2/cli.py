@@ -258,6 +258,14 @@ def _reconcile_parsers(commands, common) -> None:
     command.add_argument("new_store", type=Path)
     command.add_argument("--plan-only", action="store_true")
     command.add_argument("--author", default="cli")
+    # recalibrate DATASET CALIBRATION [--apply] [--author A] [--backup-root DIR]   (de2.recalibrate, docs 16)
+    command = commands.add_parser("recalibrate", parents=[common],
+                                  help="a new calibration for an imported recording: show the plan; --apply applies it")
+    command.add_argument("dataset")
+    command.add_argument("calibration", type=Path)
+    command.add_argument("--apply", action="store_true", help="apply the plan just shown (exactly; after a backup)")
+    command.add_argument("--author", default="cli")
+    command.add_argument("--backup-root", type=Path, default=None, help="default: <data root>/_backups")
 
 
 def _reconcile(args) -> int:
@@ -297,7 +305,35 @@ def _replace_detections(args) -> int:
     return 0
 
 
-RECONCILE = {"reconcile": _reconcile, "replace-detections": _replace_detections}
+def _recalibrate(args) -> int:
+    import json
+
+    from . import recalibrate
+    from .state import State
+    st = State.open(Workspace.of(args.dataset, args.data_root))
+    last = [0.0]
+
+    def progress(stage, done, total):
+        import time
+        if time.perf_counter() - last[0] > 15:
+            last[0] = time.perf_counter()
+            print(f"  {stage} {done}/{total}", file=sys.stderr)
+    try:
+        shown = recalibrate.plan(st, args.calibration, args.author, progress=progress)
+    except recalibrate.RecalError as exc:
+        print(f"refused: {exc.code} {exc.values}", file=sys.stderr)
+        return 3
+    print(json.dumps(shown, indent=1, default=str))
+    if not args.apply:
+        print(f"to apply exactly this plan: python -m de2 recalibrate {args.dataset} {args.calibration} --apply",
+              file=sys.stderr)
+        return 0
+    record = recalibrate.apply(st, shown["fingerprint"], args.author, backup_root=args.backup_root, progress=progress)
+    print(json.dumps({k: record[k] for k in ("id", "exact", "backup", "apply_s", "new")}, indent=1, default=str))
+    return 0 if record["exact"] else 4
+
+
+RECONCILE = {"reconcile": _reconcile, "replace-detections": _replace_detections, "recalibrate": _recalibrate}
 
 
 # --------------------------------------------------------------------------- embed / fit-links (appended)

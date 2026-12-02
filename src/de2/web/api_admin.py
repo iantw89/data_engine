@@ -210,6 +210,64 @@ def same_time_apply(request: Request, dataset: str, body: SameTimeApply) -> dict
                        what=str(exc.marker.get("what", ""))) from None
 
 
+# --------------------------------------------------------------------------- a new calibration (imported recordings)
+# (de2.recalibrate, docs/REDESIGN.md 16). Plan on a copy (the recording stays usable), apply exactly as shown.
+#   GET  recalibration                 -> {current: {calibration, imported, pipeline, last}, locked, job}
+#   POST recalibration/plan {path}     -> {job}: the plan computed in the background (job.result: the summary with its
+#                                         fingerprint); 409 recalibration.<why> when the file is refused at once
+#   POST recalibration/apply {fingerprint} -> {job}: applied in the background under the recording lock (job.result:
+#                                         the record: exact, backup, ...); the job fails with recalibration.stale /
+#                                         no_plan / file_changed / busy or recording.locked
+class RecalPlan(BaseModel):
+    path: str = Field(..., min_length=3, max_length=1000)
+
+
+class RecalApply(BaseModel):
+    fingerprint: str = Field(..., min_length=8, max_length=80, pattern="^[0-9a-f]+$")
+
+
+def _recal_error(exc) -> AppError:
+    return AppError(409, exc.code, **{k: str(v)[:300] for k, v in exc.values.items()})
+
+
+@router.get("/recalibration")
+def recalibration(request: Request, dataset: str) -> dict:
+    from .. import recalibrate
+    st, _ = _state(request, dataset)
+    job = recalibrate.Job.of(st)
+    return {"current": recalibrate.current(st), "locked": _marker(st), "job": job.view() if job else None}
+
+
+@router.post("/recalibration/plan")
+def recalibration_plan(request: Request, dataset: str, body: RecalPlan) -> dict:
+    from .. import recalibrate
+    st, user = _state(request, dataset)
+    if reconcile.is_locked(st):
+        raise AppError(409, "recording.locked", by="", what="recalibrate")
+    try:
+        recalibrate.validate(st, body.path)  # refused at once (the file, the recording); the plan re-validates
+        job = recalibrate.Job.start(st, "plan", user["name"],
+                                    lambda progress: recalibrate.plan(st, body.path, user["name"], progress=progress))
+    except recalibrate.RecalError as exc:
+        raise _recal_error(exc) from None
+    return {"job": job.view()}
+
+
+@router.post("/recalibration/apply")
+def recalibration_apply(request: Request, dataset: str, body: RecalApply) -> dict:
+    from .. import recalibrate
+    st, user = _state(request, dataset)
+    kept = st.derived.peek("recalibrate.plan")
+    if not kept or kept["fingerprint"] != body.fingerprint:
+        raise AppError(404, "recalibration.no_plan")
+    try:
+        job = recalibrate.Job.start(st, "apply", user["name"], lambda progress: recalibrate.apply(
+            st, body.fingerprint, user["name"], progress=progress))
+    except recalibrate.RecalError as exc:
+        raise _recal_error(exc) from None
+    return {"job": job.view()}
+
+
 # --------------------------------------------------------------------------- the pipeline of a new recording
 # (appended by the pipeline builder; de2.pipeline, docs/REDESIGN.md section 2). Admin only, like everything here; these
 # routes work on a recording the pipeline is still PREPARING (no State yet, invisible to labelers), so they check the

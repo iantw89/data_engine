@@ -51,6 +51,11 @@ CODES = (
     "alignment.unknown_generation", "alignment.unknown_stretch", "alignment.superseded", "alignment.stale_generation",
     "alignment.rejected_stretch", "alignment.not_confirmed",
     "calibration.bad_choice", "calibration.unknown_camera", "calibration.no_correction", "calibration.not_confirmed",
+    # a new calibration for an imported recording (api_admin.py; de2.recalibrate)
+    "recalibration.pipeline", "recalibration.pending", "recalibration.no_file", "recalibration.unreadable",
+    "recalibration.other_frame", "recalibration.missing_cameras", "recalibration.bad_cameras",
+    "recalibration.same_file", "recalibration.stale", "recalibration.no_plan", "recalibration.busy",
+    "recalibration.file_changed", "recalibration.running", "recalibration.failed", "recalibration.use_panel",
 )
 
 _BY_STATUS = {404: "error.not_found", 405: "error.method", 401: "auth.required", 403: "auth.admin_only"}

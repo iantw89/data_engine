@@ -370,3 +370,49 @@ def test_publish_inputs_take_the_calibration_from_source_json(tmp_path, monkeypa
         assert publish._inputs(sc.state)["calibration_path"] == mine.resolve()
     finally:
         sc.geometry.close()
+
+
+# --------------------------------------------------------------------------- the Admin routes
+def test_admin_routes_plan_then_apply(rec, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from de2.web.app import create_app
+    from de2.web.auth import Book
+    password = "correct horse battery"
+    with Book(tmp_path) as book:
+        book.add_user("boss", password, "admin")
+        book.add_user("ana", password, "labeler")
+    post = {"X-Requested-With": "de2"}
+    ds = rec.state.ws.dataset
+    with TestClient(create_app(tmp_path), follow_redirects=False) as c:
+        assert c.post("/api/login", json={"name": "ana", "password": password}, headers=post).status_code == 200
+        assert c.get(f"/api/r/{ds}/admin/recalibration").status_code == 403
+        c.post("/api/logout", headers=post)
+        assert c.post("/api/login", json={"name": "boss", "password": password}, headers=post).status_code == 200
+        got = c.get(f"/api/r/{ds}/admin/recalibration").json()
+        assert got["current"]["calibration"]["sha256"] == recalibrate.describe(rec.a)["sha256"] and got["job"] is None
+        r = c.post(f"/api/r/{ds}/admin/recalibration/plan", json={"path": str(tmp_path / "none.json")}, headers=post)
+        assert r.status_code == 409 and r.json()["code"] == "recalibration.no_file"
+
+        def wait():
+            for _ in range(600):
+                job = c.get(f"/api/r/{ds}/admin/recalibration").json()["job"]
+                if job["status"] != "running":
+                    return job
+                time.sleep(0.1)
+            raise AssertionError("job did not finish")
+        r = c.post(f"/api/r/{ds}/admin/recalibration/plan", json={"path": str(rec.b)}, headers=post)
+        assert r.status_code == 200, r.text
+        job = wait()
+        assert job["status"] == "done" and job["kind"] == "plan", job
+        fp = job["result"]["fingerprint"]
+        r = c.post(f"/api/r/{ds}/admin/recalibration/apply", json={"fingerprint": "0" * 40}, headers=post)
+        assert r.status_code == 404 and r.json()["code"] == "recalibration.no_plan"
+        r = c.post(f"/api/r/{ds}/admin/recalibration/apply", json={"fingerprint": fp}, headers=post)
+        assert r.status_code == 200, r.text
+        job = wait()
+        assert job["status"] == "done" and job["result"]["exact"], job
+        got = c.get(f"/api/r/{ds}/admin/recalibration").json()
+        assert got["current"]["calibration"]["sha256"] == recalibrate.describe(rec.b)["sha256"]
+        assert got["current"]["last"]["old"]["sha256"] == recalibrate.describe(rec.a)["sha256"]
+        assert got["locked"] is None
