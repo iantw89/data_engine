@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DATA_ROOT = Path(os.environ.get("DE2_DATA_ROOT", r"C:\data_engine_data\_next"))
-OLD_DATA_ROOT = Path(os.environ.get("DE2_OLD_DATA_ROOT", r"C:\data_engine_data"))
 
 
 @dataclass(frozen=True)

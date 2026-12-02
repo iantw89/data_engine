@@ -337,7 +337,7 @@ def test_reconcile_on_a_grouped_workspace_reruns_the_grouping(tmp_path, monkeypa
     from de2 import reconcile
 
     st, report, person, inp = group_tmp(tmp_path, name="r")
-    # rerun needs the Autofit passes by detection id: give them through the source (as from_old_workspace does)
+    # rerun needs the Autofit passes by detection id: give them through the source
     fwd_path = tmp_path / "af_forward.npz"
     bwd_path = tmp_path / "af_reverse.npz"
     lengths = np.bincount(inp.det["cam"], minlength=4)

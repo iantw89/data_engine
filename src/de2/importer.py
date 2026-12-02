@@ -1,21 +1,25 @@
-"""Import a workspace of the current engine into de2 (docs/REDESIGN.md, sections 2-5 and 10).
+"""Rebuild of a recording imported from the retired engine (golden @refix, felix 12-23), and helpers shared with the
+rest of de2 (docs/REDESIGN.md sections 12.6, 19.3).
 
-``extract(old_dir, round=None) -> Imported`` reads the old workspace strictly read-only and returns plain arrays:
+New recordings are no longer imported (owner, 2026-12-02: "no more imports"); they come from the pipeline
+(``de2.pipeline``), which may adopt an existing detection store. What stays:
 
-* the detection table (section 3) for every detection of the raw store;
-* ``tracklet_of``: one tracklet per (camera, old ``atom_<cam>`` id); detections the old solve attached by projection
-  (a ``component_<cam>`` but no atom) become tracklets of runs of consecutive frames per (camera, old component);
-  everything else -1;
-* machine ``same`` edges reproducing the old grouping: inside an old component a maximum spanning tree over the
-  number of common instants (rule ``import:assoc``), between the components of one old linked track a chain in time
-  order (rule ``import:link``). ``Imported.grouping`` says whether the edges reproduce the old grouping exactly;
-* the old human answers that map exactly onto docs/REDESIGN.md 12.1 (rule of 12.6, ``classify``), in the order they
-  were given; every other answer is dropped with its reason (``Imported.dropped``, counted in ``Imported.counts``);
-* appearance vectors of the old cluster index, and the paths / fingerprints for ``source.json``.
+* ``reimport(dataset)`` (``python -m de2 reimport``): rebuilds an imported recording's state from its old workspace
+  under the exact-only rule and replays every statement made in de2, keeping the previous state as a dated backup -
+  the one way to rebuild such a recording's state from its evidence. It uses ``extract`` and ``load``:
+* ``extract(old_dir, round=None) -> Imported`` reads the old workspace strictly read-only: the detection table
+  (section 3) for every detection of the raw store; ``tracklet_of`` (one tracklet per (camera, old ``atom_<cam>``
+  id); detections the old solve attached by projection become tracklets of runs of consecutive frames per (camera,
+  old component); everything else -1); machine ``same`` edges reproducing the old grouping (inside an old component a
+  maximum spanning tree over the number of common instants, rule ``import:assoc``; between the components of one old
+  linked track a chain in time order, rule ``import:link``); the old human answers that map exactly onto 12.1 (rule of
+  12.6, ``classify``), every other answer dropped with its reason; appearance vectors of the old cluster index, and
+  the paths / fingerprints for ``source.json``.
+* ``load(imported, workspace)`` creates the State with the old grouping as machine links and replays the exact
+  statements (dropping those whose sides no longer lie in one identity, and every pair that collides).
+* Shared at run time: ``clear_views`` (the clear-view rule: grouping inputs, recovery, redetect), ``RULE_SIMULTANEOUS``
+  (the import rules' kind, for ``grouping.rules.simultaneous``), ``warm`` (``python -m de2 warm``).
 
-``load(imported, workspace)`` creates the State with the old grouping as machine links and replays the exact
-statements (dropping those whose sides no longer lie in one identity, and every pair that collides); ``run(dataset)``
-does both. ``reimport(dataset)`` rebuilds an existing workspace that way and replays the statements made in de2.
 Old field names (atom, component, linked track) appear here only to name the old files' fields.
 """
 from __future__ import annotations
@@ -40,7 +44,7 @@ from data_engine.solve import link_ranking
 from data_engine.store import load_camera, parse_det_key
 
 from . import config
-from .workspace import OLD_DATA_ROOT, Workspace
+from .workspace import Workspace
 
 # thresholds: de2/config.py, block IMPORT_*
 ASSOC_CAP_INSTANTS = config.IMPORT_ASSOC_CAP_INSTANTS
@@ -1164,29 +1168,6 @@ def load(imported: Imported, workspace: Workspace, replay_statements: bool = Tru
                  "dropped": dropped})
     _write_json(workspace.imported / "report.json", report)
     state.close()
-    return report
-
-
-def run(dataset: str, round: int | None = None, data_root=None) -> dict:  # noqa: A002 - the CLI's name
-    """``python -m de2 import DATASET``: extract the old workspace, create the de2 workspace, replay, verify."""
-    old_dir = OLD_DATA_ROOT / dataset
-    workspace = Workspace.of(dataset, data_root)
-    if workspace.db.exists():
-        raise FileExistsError(f"{workspace.root} already holds a state; remove it to import again")
-    imported = extract(old_dir, round)
-    report = load(imported, workspace)
-    s = report["extract"]
-    totals = report["imported"]["totals"]
-    print(f"{dataset}: round r{imported.round:03d}, {s['detections']} detections, {s['tracklets']} tracklets, "
-          f"{sum(s['edges'].values())} machine links; grouping reproduced: "
-          f"{s['grouping']['components']['equal'] and s['grouping']['linked_tracks']['equal']}")
-    print(f"  old answers: {totals.get('exact', 0)} imported exactly; dropped "
-          f"{ {k: v for k, v in totals.items() if k != 'exact'} } (old ids in import/dropped.json)")
-    for kind, value in report["replay"].items():
-        print(f"  {kind}: {value}")
-    print(f"  verify {report['verify']}; {report['total_s']} s in {len(report['passes'])} pass(es)")
-    from .state import State
-    report["warm"] = warm(State.open(workspace))
     return report
 
 

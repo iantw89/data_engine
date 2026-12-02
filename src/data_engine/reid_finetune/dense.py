@@ -1,6 +1,6 @@
 """A vector for every kept detection of a recording, in one pass.
 
-What a tracker that uses appearance needs (``experiments/reid_tracking``): not the few thousand clear views the
+What a tracker that uses appearance needs (measured in the retired engine's experiments, git history before the prune): not the few thousand clear views the
 fine-tune and the questions use (``model.embedder``, crops kept on disk), but every detection - 1.4 million for an
 hour of seven cameras, far too many crops to keep (0.2 MB each). So this pass streams:
 

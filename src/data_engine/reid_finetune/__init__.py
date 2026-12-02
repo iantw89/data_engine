@@ -1,7 +1,7 @@
 """A re-identification model fine-tuned on one recording (``data-engine reid-finetune DATASET``).
 
 Why: a general ReID model compares the detection box, and two people who overlap share their boxes. On the
-recordings measured (``experiments/part_appearance/REPORT.md``, ``experiments/reid_finetune/REPORT.md``) a copy of
+recordings measured (REDESIGN 19.2) a copy of
 the engine's fast-reid model, fine-tuned for a few minutes on what the engine already knows about THIS recording
 and shown each person with the other people's bodies blanked out, tells the recording's people apart far better
 than the general model does.

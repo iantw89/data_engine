@@ -2,7 +2,7 @@
 
 Embeddings are advisory evidence for unknowns the geometry cannot decide (identity across a gap,
 rival tie-breaks). Nothing here changes linked tracks by itself; ``decide_best`` is the calibrated
-accept rule the experiments in ``experiments/reid`` evaluate against the golden reference.
+accept rule the retired engine's experiments evaluated against the golden reference (git history before the prune).
 
 Model: official OSNet x1_0 (Market-1501) from deep-person-reid, loaded with plain torch from a
 directory that holds ``osnet.py`` and ``osnet_market1501.pth`` (sha256 pinned below). Preprocessing

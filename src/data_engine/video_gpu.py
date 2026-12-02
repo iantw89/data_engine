@@ -1,6 +1,6 @@
 """Frames decoded on the GPU (NVDEC) that are, byte for byte, the frames of the CPU readers - and stay on the GPU.
 
-Two facts make that possible (``experiments/throughput/RESULTS.md``, GPU decoding):
+Two facts make that possible (REDESIGN 19.2, GPU decoding):
 
 * **Decoding H.264 is specified bit-exactly.** The hardware decoder's Y and UV planes equal the software
   decoder's (checked on every recording tried). What differs between decoders is only what happens afterwards.
@@ -32,7 +32,7 @@ import numpy as np
 from .video import FORWARD, FrameFeed
 
 # Versions of PyNvVideoCodec whose "Decode Error occurred for picture N" line ``ErrorWatch`` was checked against
-# (experiments/throughput/verify_gpu.py damaged): the one signal that a GPU frame may differ from the CPU's.
+# (measured as "damaged" by the retired engine's GPU verification, git history before the prune): the one signal that a GPU frame may differ from the CPU's.
 VERIFIED = ("2.2.4",)
 _TABLES = None
 _TABLES_LOCK = threading.Lock()

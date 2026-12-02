@@ -27,16 +27,8 @@ def _venv_python(repo: Path) -> Path:
 
 
 SITE_DEFAULTS: dict[str, Any] = {
-    # Stages the engine does not run on this machine until they are taken off the list (``engine.local.json``:
-    # e.g. ["recover"] while the GPU is needed for something else). A held stage is skipped and the round goes on;
-    # what it produced before stays as it is. ``--force`` does not override a hold.
-    "hold_stages": [],
-    # The web server starts the engine's round by itself when a labeler has finished a step and answers wait
-    # (web/app.py: conduct), one round at a time on this machine. False: a dataset then waits at "engine" until an
-    # admin presses "Run next round". What a round may use stays with hold_stages.
-    "auto_rounds": True,
     # How much of the machine the engine's heavy passes take. None of these changes a result - only how soon it
-    # is there and how much memory is held meanwhile (docs/DESIGN.md, 2026-11-23).
+    # is there and how much memory is held meanwhile (measured in the retired engine, 2026-11-23).
     #   decoders          threads that decode video side by side (recovery, re-id crops); each holds one 9.4 MB
     #                     frame of a 2048x1536 recording, plus 16 to 64 queued items
     #   accept_processes  processes that judge the recovery's cases side by side (about 0.2 GB each); 1 = none
@@ -74,19 +66,19 @@ SITE_DEFAULTS: dict[str, Any] = {
         # The pose refiner of datasets that have no detections yet. A workspace keeps the model its detections were
         # made with (pose_model.py); one from before that record reads with vitpose_onnx_legacy.
         # ViTPose+-H fine-tuned on curated v8 since 2026-11-23 (owner: "Let's use the larger model (huge). Machine
-        # time is much less expensive than people time."; experiments/vitpose_h/REPORT.md section 9).
+        # time is much less expensive than people time."; REDESIGN 19.2).
         # Since 2026-11-25 the face-fixed release (owner approved): the first release left the five head joints
         # unsupervised (73-80% of them outside the box); this one keeps body PCK level and puts the face back
         # (0.3-1.4% outside the box), trained with face targets from the pretrained ViTPose+-H.
         # Since 2026-11-26 its v2 (owner approved): v1 left faces the teacher could not see unsupervised, so on small
         # boxes it put a confident face at the crop edge (often another person's head); v2 supervises every face
         # channel at the teacher's confidence (empty outside the crop) and does not distill teacher faces far from the
-        # labelled head. experiments/vitpose_h/vp_face.py --face-targets soft --gate 3; manifest face_metrics_note.
+        # labelled head (the release's manifest, face_metrics_note).
         "vitpose_onnx": r"C:\data_engine_data\_models\vitpose\vitpose-plus-huge-curated-v8-face2-f62d7c94f813\model.onnx",
         "vitpose_onnx_legacy": str(GIT_ROOT / "data_management" / "models" / "vitpose-curated-v6.onnx"),
         # The person detector (detector.py, stages/detect.py) of every workspace since 2026-11-24 (owner: "Let's
         # officially switch detections over to rf-detr 2xl w/ native resolution and vitpose-h"; "everything is
-        # rf-detr"; experiments/rfdetr/RESULTS.md section 11): person boxes by the fine-tuned 2xlarge checkpoint on
+        # rf-detr"; REDESIGN 19.2): person boxes by the fine-tuned 2xlarge checkpoint on
         # the frame's centred 2040x1520 crop (interpreter with ``rfdetr``), then ViTPose inside them. ``floor``:
         # candidates kept in the raw store (below every score threshold of RECIPE["detector_scores"]). ``onnx``: the
         # same weights exported at batch 8 for the crop; when the file exists the stage runs both models in one pass
@@ -122,7 +114,7 @@ RECIPE: dict[str, Any] = {
     # on the golden comparison): RF-DETR runs with the YOLO-scale values. The values matched by false positives per
     # validation image (post-filter 0.392; BoT-SORT .428/.318/.703; Autofit .595/.318/.788) gave fewer fragments and
     # questions without human answers, but with the reference's linked tracks as answers they mixed people (golden
-    # @refix: purity 99.90% -> 97.96%, wrong cross-camera pairs 201 -> 1,426); docs/DESIGN.md decision log.
+    # @refix: purity 99.90% -> 97.96%, wrong cross-camera pairs 201 -> 1,426); REDESIGN 19.2.
     # An empty section is not an input of any stage (engine.EMPTY_MEANS_ABSENT).
     "detector_scores": {},
     "postfilter": {
@@ -163,21 +155,21 @@ RECIPE: dict[str, Any] = {
         # .025 box height, runner-up margin >= .05. NEW: evidence is accumulated per pair.
         "min_shared_frames": 10, "accept_p80_px": 5.0, "accept_p80_rel": 0.025,
         "review_p80_px": 10.0, "review_p80_rel": 0.05, "margin": 0.05, "margin_f2": 0.25,
-        # NEW 2026-11-22 (solve/pipeline.one_pose_test, experiments/reasks): a person's "same" joins two groups
+        # NEW 2026-11-22 (solve/pipeline.one_pose_test, measured in the retired engine's experiments, git history before the prune): a person's "same" joins two groups
         # of tracklets although one camera shows both at some instants, when at every such instant the two
         # detections show one pose - the detector reported the person twice while the single-camera tracker
         # handed over from one box to the other. The measure and both numbers are those publication uses for
         # two readings of one pose (workers/publish_dm.same_pose): median distance of the body joints both
         # detections found, as a share of the (smaller) box height. Golden: of 15,326 pairs of two different
-        # people with overlapping boxes in one frame none is within 10% (closest 11%; experiments/reasks/
-        # pose_gate.py). Felix, round 19: of the 33 overlaps behind held answers, 1 to 8 frames long, 5 are
+        # people with overlapping boxes in one frame none is within 10% (closest 11%; measured in the retired engine's experiments,
+        # git history before the prune). Felix, round 19: of the 33 overlaps behind held answers, 1 to 8 frames long, 5 are
         # within 5% at every frame, 15 within 10%, 26 within 20% - the others are joined by the identity
         # step only (the tracklet carries the linked track, stages/solve.identified). Machine links are not
         # affected: for them one camera at one instant is still one person.
         "double_detection": {"pose_tolerance": 0.05, "min_joints": 4},
     },
     "refine": {
-        # NEW, adopted 2026-11-18 on the golden bench (see docs/DESIGN.md decision log).
+        # NEW, adopted 2026-11-18 on the golden bench (the retired engine's decision log, git history before the prune).
         # A tracked person's measured pose is compared with single-camera tracklets up to 1 s away
         # (a stationary person who drops to one view); tracker hand-offs at one spot are merged.
         "temporal_reach_frames": 10, "merge_handoffs": True,
@@ -196,7 +188,7 @@ RECIPE: dict[str, Any] = {
         # above grows to 10 m over 5 s; golden only exercised it up to 1.39 m (10 links, all right). On
         # the felix hour 18 of 115 links spanned more than 2 m, and of the 7 viewed beyond 3.5 m six join
         # two different people: the earlier person was still there, no longer tracked, and the only track
-        # born within the radius was somebody else's (experiments/coverage/link_sheets.py --measured).
+        # born within the radius was somebody else's (measured in the retired engine's experiments, git history before the prune).
         # Farther candidates still count as competitors; they are just never accepted automatically.
         "auto_max_distance_m": 1.5,
         # NEW, adopted 2026-11-18 on the golden bench: someone measured again at the same spot
@@ -210,7 +202,7 @@ RECIPE: dict[str, Any] = {
         "apart_min_common": 5, "apart_m": 0.5,
     },
     "swap_check": {
-        # NEW 2026-11-18 (solve/swap_check.py, experiments/switches): did two tracks exchange people?
+        # NEW 2026-11-18 (solve/swap_check.py, measured in the retired engine's experiments, git history before the prune): did two tracks exchange people?
         # Pairs ever within radius_m are examined step by step. A step is unambiguous when
         # exchanging the labels would cost margin_m more movement than keeping them (more per
         # second without a common measurement); it is an "exchange" when keeping them costs
@@ -224,7 +216,7 @@ RECIPE: dict[str, Any] = {
         # "use_recovered": True would add the coverage recovery's positions to the measured ones. Evaluated
         # 2026-11-19 on the felix hour and left off (key absent = off): 19 crossings stop being ambiguous by
         # continuity, but they were already verified by the cues, and the open questions go 38 -> 42
-        # (experiments/switches/REPORT.md section 3c).
+        # (measured in the retired engine's experiments, git history before the prune).
         # A cue says "swap" above flag, "stay" below stay. Units: heading m/s, body within-person
         # sigma, appearance cosine. Body and appearance were fitted on the golden recording
         # (flag = 98th percentile of untouched encounters, stay = 2nd percentile of injected
@@ -234,7 +226,7 @@ RECIPE: dict[str, Any] = {
         "tracklet_contradictions": 1, "tracklet_agreements": 2,
     },
     "autofit_refresh": {
-        # NEW 2026-11-19 (autofit_refresh.py, experiments/autofit/augmented.py): recovered poses that are
+        # NEW 2026-11-19 (autofit_refresh.py, measured in the retired engine's experiments, git history before the prune): recovered poses that are
         # not a detection of the raw store are given to Autofit as detections (no linked tracks), then the
         # round takes a lap: Autofit -> solve -> recover. Golden: 2,240 such poses (0.7% of Autofit's
         # input) took its track ids per labelled person from 45 to 39 and the solve from 31 to 27
@@ -248,14 +240,14 @@ RECIPE: dict[str, Any] = {
         "min_gain": 0.02,
     },
     "relink": {
-        # NEW 2026-11-19 (stages/recover.py, experiments/coverage/links_after_recovery.py): the recovery moves
+        # NEW 2026-11-19 (stages/recover.py, measured in the retired engine's experiments, git history before the prune): the recovery moves
         # where and when a track is first and last known. When that makes the linking rule above accept
         # links it could not accept on the measured positions (felix hour: 8), the round takes an identity
         # lap: the solve decides the linked tracks again on its kept association (seconds, not minutes), and the
         # recovery looks again only around the tracks that were joined. Laps repeat while they join tracks.
         #
         # "apply": False (2026-11-19): the eight links this added on the felix hour were viewed
-        # (experiments/coverage/link_sheets.py): two join two different people. In both the earlier person
+        # (measured in the retired engine's experiments, git history before the prune): two join two different people. In both the earlier person
         # is still there, no longer tracked, and somebody else's track begins nearby - the rule takes a
         # unique feasible continuation for the same person. So these links are PROPOSED: the candidate is
         # shown first in the re-identification question and nothing is joined. With "apply": True they are
@@ -264,12 +256,12 @@ RECIPE: dict[str, Any] = {
     },
     # Settings of Autofit's tracker that replace the values of its configs/trackers/botsort_3d.yaml (stages/
     # autofit.py: TRACKER_SETTINGS; both the native and the Python tracker get them). EMPTY = Autofit's own
-    # configuration, which is what is adopted. Searched on golden 2026-11-23 (experiments/autofit_search/
-    # RESULTS.md): Autofit's values sit on a flat optimum; the one candidate is {"match_thresh": 30} (25 in
+    # configuration, which is what is adopted. Searched on golden 2026-11-23 (measured in the retired engine's experiments,
+    # git history before the prune): Autofit's values sit on a flat optimum; the one candidate is {"match_thresh": 30} (25 in
     # Autofit) - proposed there, not adopted.
     "autofit_tracker": {},
     "autofit_replay": {
-        # NEW 2026-11-21 (autofit_hints.py, stages/autofit.py, experiments/autofit/REPLAY.md): Autofit is
+        # NEW 2026-11-21 (autofit_hints.py, stages/autofit.py, measured in the retired engine's experiments, git history before the prune): Autofit is
         # replayed whenever reviewer answers change instead of being run once.
         # hints: rejected detections are left out, and detections reviewers called different people are kept
         # out of one track - the judged detection and its "safe range" along its single-camera raw tracklet
@@ -283,7 +275,7 @@ RECIPE: dict[str, Any] = {
         "hints": True, "backward": True, "safe_overlap": 0.2, "max_gap_frames": 5,
     },
     "task_images": {
-        # NEW 2026-11-20 (solve/view_choice.py, experiments/images/REPORT.md): which frame of a tracklet
+        # NEW 2026-11-20 (solve/view_choice.py, measured in the retired engine's experiments, git history before the prune): which frame of a tracklet
         # a question shows. With prefer_clear, the detection the question's own rule picks (nearest to a
         # track's end, a crossing, ...) is exchanged for the nearest clear view (link_ranking's rule) of the
         # SAME tracklet of the SAME camera's raw tracklet, within the time the rule may choose in. Cameras and
@@ -292,7 +284,7 @@ RECIPE: dict[str, Any] = {
         "prefer_clear": True, "control_share": 0.2,
     },
     "link_ranking": {
-        # NEW 2026-11-19 (solve/link_ranking.py, experiments/links/REPORT.md): the order in which the earlier
+        # NEW 2026-11-19 (solve/link_ranking.py, measured in the retired engine's experiments, git history before the prune): the order in which the earlier
         # tracks that could be a newly appearing person are shown in a re-identification question. Nothing
         # here joins, excludes or closes anything: it is the order of the candidates, four at a time.
         # Appearance is compared on crops from the 10 s of each track next to the gap, and only on CLEAR
@@ -306,7 +298,7 @@ RECIPE: dict[str, Any] = {
         # Motion: the same person stayed (displacement about stay_m) or walked (walk_m + walk_mps x gap); a
         # different person's track ended anywhere within room_m. Round numbers, checked not fitted.
         "motion": {"stay": 0.5, "stay_m": 0.3, "walk_m": 0.5, "walk_mps": 0.5, "room_m": 8.0},
-        # NEW 2026-11-22 (reid_finetune/, experiments/reid_finetune/REPORT.md): where the workspace has its own
+        # NEW 2026-11-22 (reid_finetune/, REDESIGN 19.2): where the workspace has its own
         # fine-tuned model (the operator ran `data-engine reid-finetune`), that model orders the candidates instead
         # of fast-reid: same clear views ("views" may override the gate; an "any view" gate was measured and was not
         # better), each person shown with the others blanked, on the similarity curve fitted for such a model on
@@ -316,7 +308,7 @@ RECIPE: dict[str, Any] = {
                             "appearance": {"same_camera": [24.0, 0.40], "cross_camera": [12.0, 0.39], "limit": 6.0}},
     },
     "reid_finetune": {
-        # NEW 2026-11-22 (reid_finetune/, experiments/part_appearance and experiments/reid_finetune): a copy of the
+        # NEW 2026-11-22 (reid_finetune/, REDESIGN 19.2): a copy of the
         # fast-reid model fine-tuned on one recording, from what the engine knows about it. Nothing here decides
         # a label: the model only orders candidates and offers guesses.
         # Training detections: tracked linked tracks on every step_frames-th sync frame, clear enough to trust the
@@ -325,7 +317,7 @@ RECIPE: dict[str, Any] = {
         # (temporal: apart_min_common, apart_m - the solve's test) or a reviewer said so. 2026-11-23 (owner:
         # "overlapping tracks can be legitimate if the cameras that saw the tracks aren't the same"): before,
         # tracked at the same time was taken for "two people" - on felix that made training negatives of pairs
-        # that are one person tracked twice (experiments/identity_rules/RESULTS.md).
+        # that are one person tracked twice (REDESIGN 19.2).
         # A track that a machine join (reid_join) holds together is never training data as one person: it is cut
         # back into the parts that people and geometry vouch for (reid_finetune/sample.py; owner, 2026-11-23).
         # apart_heights (solve/same_time.py): where only one of two such tracks has a 3D position, or one camera
@@ -342,7 +334,7 @@ RECIPE: dict[str, Any] = {
         "blank_share": 0.5,
     },
     "head": {
-        # NEW 2026-11-22 (solve/head.py, experiments/head_first/REPORT.md): what the solve stage measures about the
+        # NEW 2026-11-22 (solve/head.py, measured in the retired engine's experiments, git history before the prune): what the solve stage measures about the
         # "head" - clear views (link_ranking's rule above) of people seen by 2+ cameras - and which open questions
         # count as head questions. No label depends on it: it is a measure of how far people are settled.
         # A head question puts at least min_detections head detections at stake (10 s of clear multi-view footage
@@ -353,7 +345,7 @@ RECIPE: dict[str, Any] = {
         "long_s": [60.0, 300.0, 1200.0],
     },
     "live": {
-        # NEW 2026-11-24 (tasks/live.py, docs/DESIGN.md): answers count the moment they are given; questions the
+        # NEW 2026-11-24 (the retired tasks/live.py, git history before the prune): answers count the moment they are given; questions the
         # live state answers are closed and held-back ones opened between rounds; a round is suggested when
         # solving again would pay off (any of the min_* below). background: the refresh after an answer runs in
         # a thread of the server (False: in the request). track_slack: sync instants within which a track
@@ -373,7 +365,7 @@ RECIPE: dict[str, Any] = {
         "min_chance": 0.05, "gap_s": 30.0, "shown": 5,
     },
     "triage_rule": {
-        # NEW 2026-11-22 (tasks/triage_rule.py, experiments/answer_generalisation/REPORT.md 3b, 4): single-camera
+        # NEW 2026-11-22 (tasks/triage_rule.py, measured in the retired engine's experiments, git history before the prune): single-camera
         # tracklets ("is this a real person?") are closed by rule as what a reviewer's "a person" means - a person
         # seen by one camera, identity unknown - once the recording itself has shown that this is the answer.
         # warmup: agreeing reviewer answers in a row, without an exception, before the rule starts. With 0
@@ -387,7 +379,7 @@ RECIPE: dict[str, Any] = {
         "enabled": True, "version": 1, "warmup": 60, "audit_share": 0.1, "max_border_cut_share": 0.2,
     },
     "cluster": {
-        # NEW 2026-11-22 (solve/cluster_index.py, tasks/cluster.py, experiments/cluster_build/REPORT.md): "build a
+        # NEW 2026-11-22 (solve/cluster_index.py, tasks/cluster.py, measured in the retired engine's experiments, git history before the prune): "build a
         # person" screens. An anchor - the largest group of tracks not finished - and the `candidates` tracks most
         # similar to it by the recording's own model (`score`: how the crops of two groups are compared) among those
         # never seen apart from it at the same time (2026-11-23; before: never tracked at the same time - a
@@ -409,7 +401,7 @@ RECIPE: dict[str, Any] = {
         "replaces_reidentify": True,
     },
     "inconsistency": {
-        # NEW 2026-11-23 (tasks/inconsistency.py, experiments/inconsistencies/RESULTS.md): "Suspected
+        # NEW 2026-11-23 (tasks/inconsistency.py, measured in the retired engine's experiments, git history before the prune): "Suspected
         # inconsistencies" on the task page. All of this chooses what a person is shown; no label depends on any
         # of it - a resolution is a new explicit human answer on the crops shown.
         # kinds: which suspicions are listed (measured hit rates in RESULTS.md).
@@ -428,8 +420,8 @@ RECIPE: dict[str, Any] = {
         # NEW 2026-11-23, ON for recordings created from new_recordings_from (owner, 2026-11-23: "Yes let's
         # switch it on for the next recording"; tasks/reid_join.enabled - workspaces made before that date, felix
         # and golden, stay off unless an operator runs `data-engine reid-join DATASET --enable`; no stage reads
-        # this section, so nothing goes stale). tasks/reid_join.py, experiments/reid_join/RESULTS.md,
-        # experiments/reid_tracking/CHECK.md section 3.
+        # this section, so nothing goes stale). tasks/reid_join.py; measured in the retired engine's
+        # experiments (git history before the prune).
         # The owner lifted the rule that appearance never joins ("If we can safely use re-id
         # to join or cut, then we should do it"). An audited machine rule that joins two groups of tracks of the
         # Build-people index across a gap when BOTH models call every pair of their tracks alike: the recording's
@@ -457,7 +449,7 @@ RECIPE: dict[str, Any] = {
         "max_rejected": 0, "evidence_crops": 6,
     },
     "preselect": {
-        # NEW 2026-11-22 (stages/tasks.py: preselected, experiments/answer_generalisation/REPORT.md 3b): a
+        # NEW 2026-11-22 (stages/tasks.py: preselected, measured in the retired engine's experiments, git history before the prune): a
         # cross-camera match whose only candidate was found by projecting a tracked person's 3D pose, compared on
         # at least min_frames frames with at least min_share of them matching, was confirmed 92 of 92 times on
         # felix and 11 of 11 on golden. Such a question shows its candidate pre-selected as "same"; the reviewer
@@ -465,7 +457,7 @@ RECIPE: dict[str, Any] = {
         "cross_view": {"enabled": True, "version": 1, "min_frames": 10, "min_share": 0.5},
     },
     "coverage": {
-        # NEW 2026-11-18 (solve/coverage.py, experiments/coverage): recover positions inside and next
+        # NEW 2026-11-18 (solve/coverage.py, measured in the retired engine's experiments, git history before the prune): recover positions inside and next
         # to tracks by reading poses where the person must be. A neighbouring measured pose within
         # reach_frames says where to look (never what the position is); end_frames beyond each end of
         # a track are tried too. A camera is asked when at least min_body_in_view body joints and

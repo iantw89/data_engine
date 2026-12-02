@@ -1,67 +1,42 @@
 # Data Engine agent guidance
 
-Read [README.md](README.md) and [docs/DESIGN.md](docs/DESIGN.md) first.
+This repository is de2 (`src/de2`, tests in `tests_de2`), the system of record for labelling multi-camera
+recordings, plus `src/data_engine`, the support library de2 runs from the retired old engine. Read
+[README.md](README.md) and the spec [docs/REDESIGN.md](docs/REDESIGN.md) first; its section 0 has the ground rules
+and the owner's nomenclature (detection, tracklet, track, identity - do not drift).
 
 ## Rules
 
-- Platform agnostic (Windows and Unix). Run Python from the repository root with the
-  repository `.venv`; workers under `src/data_engine/workers/` run in another repository's
-  interpreter (see `config.SITE_DEFAULTS["interpreters"]`) and must only import
-  `data_engine.dataset`, `data_engine.video` helpers and that repository.
-- Never invent labels: no interpolation, extrapolation or default identity. What cannot be
-  measured is an unknown or NaN. A stage reports the complete open set of every unknown
-  kind it owns.
-- Human evidence is append-only and keyed by detection keys (`camera/frame/index`). Never
-  key anything durable on raw tracklet, tracklet, component or linked-track numbers. Never weaken or bypass
-  a human `different`; supersede only with a later explicit human answer.
-- The raw detection store is immutable. Filtering, rejection and suppression are
-  assignments (`kept`, `tracklet = -1`, `not_person`), never deletions.
-- A machine rule that closes questions on the strength of reviewers' answers
-  (`tasks/triage_rule.py`) records its decisions with source `machine:<rule>:v<n>`, never as
-  `human`, keeps an audit sample asked, and gives way to any human answer. It may record only
-  what the human answer it stands for records; its state and evidence are an `adoptions` row.
-- Every threshold that can change a label lives in `config.RECIPE`. Changing one is a
-  recipe change: record it in the decision log of `docs/DESIGN.md`. The post-filter and
-  tracker settings must stay equal to `cvat_labeling/prelabel_policy.json`.
-- Do not modify `data_management`, `cvat_labeling` or `Autofit` from this repository's
-  work unless the user asks. Alignment logic belongs to
-  `data_management.alignment_generator`; fine-tuning of the detector and pose
-  models belongs to `cvat_labeling/finetuning`. The one model trained here is the recording's own
-  re-identification model (`src/data_engine/reid_finetune/`, owner's decision 2026-11-22): it is
-  trained only on what the engine knows about that recording. As adopted today it only orders
-  candidates and offers guesses. That is the state of the evidence, not a principle (owner,
-  2026-11-23: "If we can safely use re-id to join or cut, then we should do it. It's not a universal
-  rule."): appearance may join or cut where a measurement against golden's reference and against
-  human answers shows it is safe - as a recipe change with a decision-log entry, recorded with a
-  machine source (never as `human`), and always giving way to a human answer.
-- A workspace reads with the pose model its detections were made with (`pose_model.py`): a stage that runs
-  the refiner asks `pose_model.resolve(workspace)`, never `site.model("vitpose_onnx")`, and fails rather than
-  read with another model. A model's identity covers every weight file next to its `.onnx`.
-- A machine join is never feedback (owner, 2026-11-23): not training data of the recording's model
-  (`reid_finetune/sample.py` cuts a linked track that a machine join holds together back into the parts
-  that people and geometry vouch for; those parts are unknown to each other - neither positives nor
-  negatives), and not evidence for a later rule or for a rule's own warm-up and audit. Only human
-  answers and measured geometry are.
-- Two tracks at the same time are two people only when they are SEEN APART (`solve/same_time.py`:
-  measured apart in 3D, or apart in a view). Being tracked at the same time alone proves nothing:
-  one person is sometimes tracked twice by cameras whose views were not merged (owner, 2026-11-23).
-- Questions follow the state, not the round (owner, 2026-11-24): an answer of any type counts the moment it
-  is given (`tasks/live.py`, `cluster.state_of`), questions the state answers are closed and held-back ones
-  opened between rounds, and a round is suggested and started only on `live.signal`. A new answer type or
-  question type must say what it records (`apply.outcome`) and, where it can, when the state answers it
-  (`live.settle`); never write evidence to close a question.
-- "Done" for a person is `tasks/done.py`: complete, pure, covered, solved, and seen the whole recording (owner,
-  2026-11-24). A person seen only part of the time is at most "settled within its time": never report it as done
-  for its whole range (a person who left the view and came back looking different is not caught). Never report
-  Build people's "finished" or the settled share as a person being done.
-- Labels are published only through the data_management label store
-  (`stages/publish.py`), never by writing files into `data/labels`. Publication to the real
-  store is an explicit operator action; machine provenance needs a commit of this repo.
-- Do not start GPU jobs or kill processes you did not start without asking; the detector
-  stage is resumable and can be re-run.
-- The web application is reachable from outside (a tunnel). Every route is behind the sign-in
-  (`web/access.py`); a route is the admin's unless it is listed in `WORKER_API`, and a dataset route
-  for workers takes the `Scope` dependency and checks the task type against it. Nothing a labeler or
-  validator can fetch may carry file paths, engine internals or another person's work. Never log,
-  print or return a password or a session token; tests use throwaway accounts in a temporary directory.
-- Tests: `.venv\Scripts\python.exe -m pytest tests -q` (no GPU or recordings needed).
+- Human evidence is append-only and keyed by detection ids. A human statement is superseded only by a later
+  explicit human statement (a retract, or an answer to a conflict). Only what a person asserted is recorded as a
+  human statement; anything a machine rule records carries a machine source (`machine:...`) and gives way to any
+  human answer.
+- Never invent labels: no interpolation, no default identity (the one owner's exception, export gap filling, is in
+  REDESIGN section 17.4).
+- Never publish into the real data_management label store without the admin's explicit confirmation (REDESIGN
+  section 17: typed tag, every gate passed, the site setting `publish_real_store_cleared`).
+- Every read and write of data_management goes through `de2/dm_adapter.py`. No data path of data_management
+  (recordings, labels, calibrations, catalogue) in de2 or in the old-engine code it runs; `tests_de2/test_dm_boundary.py`
+  scans for them.
+- GPU work only through the owner's gpuq queue (see the global GPU allocation rules). The pipeline only writes the
+  queue lines; `python -m de2 gpu-stage` refuses to run outside `gpuq run`.
+- Do not modify `data_management`, `cvat_labeling` or `Autofit` from this repository's work unless the owner asks.
+- `src/data_engine/stages/ingest.py`, `stages/tracklets.py`, `workers/ingest_dm.py`, `workers/calibration_dm.py` and
+  `workers/autofit_tracks.py` are fingerprinted by the pipeline: an edit makes that stage stale on every recording
+  (REDESIGN 19.1). Change them only on purpose.
+- Every de2 threshold lives in `de2/config.py`, with where its value comes from.
+- Checkouts:
+  - `C:\Users\iantw\git\data_engine-live` (branch `live`) is the STABLE checkout the owner's server (port 8610) runs
+    from. `live` moves only by fast-forward to a `redesign` commit that passed the full suite, when the owner says he
+    is about to restart. Never edit it, and never stop or restart the server: the owner restarts it himself - say when
+    a restart is needed.
+  - `C:\Users\iantw\git\data_engine-next` (branch `redesign`) is the builders' main. Each builder works in its own
+    git worktree on a branch made from `redesign`.
+  - `C:\Users\iantw\git\data_engine` (the main checkout) holds the shared `.venv` and `engine.local.json` and is
+    not worked in.
+- Python: `C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe` with `PYTHONPATH=<checkout>\src`. Never create a
+  venv, a `.venv` junction or a symlink in a worktree, and never run `git worktree remove` or `git clean` near one (a
+  forced remove once followed a junction and deleted part of the shared venv).
+- Real workspaces under `C:\data_engine_data\_next` and the old engine's workspaces under `C:\data_engine_data` are
+  read only for builders; work on scratch copies.
+- Tests: `-m pytest tests_de2 -q -p no:cacheprovider` (CPU, about five minutes).

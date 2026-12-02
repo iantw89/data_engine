@@ -68,8 +68,8 @@ def load_scene(workspace: Workspace, *, joint_peak: float, calibration: Path | N
     dataset = workspace.dataset
     camera_names, native, aligned_time = load_sync(workspace)
     calibration_path = calibration or workspace.path("calibration", "calibration.json")
-    if not Path(calibration_path).is_file():
-        calibration_path = Path(workspace.site["calibration"])
+    if not Path(calibration_path).is_file():  # no site-wide calibration any more (data_management resolves it)
+        raise FileNotFoundError(f"no calibration: {calibration_path}")
     widths = {dataset.cameras[c].calibration_id: float(dataset.cameras[c].width) for c in camera_names
               if dataset.cameras[c].calibration_id is not None}
     cams = load_calibration(Path(calibration_path), widths)

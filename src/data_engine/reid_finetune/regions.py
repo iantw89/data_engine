@@ -3,7 +3,7 @@
 A detection's box often holds parts of other people. The pose says where they are: every skeleton of the frame
 is drawn as a body region (limbs as thick lines, head and feet as discs, sized by the torso length), and in the
 crop of one detection the regions of the others are replaced by the mean colour - except where the person's own
-region lies. The background stays. (Measured in ``experiments/part_appearance``: this, not the model, is what
+region lies. The background stays. (Measured in the retired engine's experiments, git history before the prune: this, not the model, is what
 keeps a comparison right when another person covers more than half of the box.)
 
 Parts (left and right merged): 0 head, 1 torso, 2 upper arms, 3 forearms, 4 thighs, 5 shins, 6 feet.

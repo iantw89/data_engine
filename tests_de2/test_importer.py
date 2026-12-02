@@ -284,23 +284,6 @@ def test_golden_extraction():
                 assert all(0 <= d < imported.n for d in op[name])
 
 
-@pytest.mark.skipif(not GOLDEN.is_dir(), reason="golden workspace not present")
-def test_golden_clear_equals_old_head_table():
-    from data_engine.config import RECIPE
-    from data_engine.solve import head
-    from data_engine.solve.scene import load_scene
-    from data_engine.workspace import Workspace as OldWorkspace
-
-    imported = importer.extract(GOLDEN)
-    scene = load_scene(OldWorkspace(GOLDEN.name, root=GOLDEN), joint_peak=RECIPE["geometry"]["joint_peak"], rays=False)
-    table = head.table(head.View.from_round(scene, imported.round_dir), RECIPE["link_ranking"])
-    for c, camera in enumerate(scene.cameras):
-        lo, hi = imported.cam_offset[c], imported.cam_offset[c + 1]
-        used = table.used[c]
-        assert np.array_equal(imported.det["clear"][lo:hi][used], table.clear[c][used])
-        assert np.array_equal(imported.det["t"][lo:hi], camera.t)
-
-
 # --------------------------------------------------------------------------- load and replay
 
 def test_load_replays_into_state(tmp_path):

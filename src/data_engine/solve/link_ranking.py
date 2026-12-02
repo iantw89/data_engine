@@ -10,7 +10,7 @@ fewer rounds of "none of these" are needed. Two independent kinds of evidence ar
   tracks have *clear views*: a detection with most of the skeleton found, not cut by the image
   border and not overlapped by another person's box. A partial skeleton or a crop shared with
   somebody else carries no usable appearance; then the evidence is "unknown" (zero), never
-  "different" (``experiments/links/REPORT.md``).
+  "different" (measured in the retired engine's experiments, git history before the prune).
 
 Each kind is expressed as a log-likelihood ratio (same person against a different person), so
 "unknown" is zero, and the two can be added. The parameters are in ``RECIPE["link_ranking"]``.

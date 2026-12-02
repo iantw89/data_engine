@@ -4,24 +4,24 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "data_engine"
-version = "0.1.0"
-description = "Recursive, human-in-the-loop label engine: time alignment, 2D detections/tracklets and 3D tracks for multi-camera recordings."
+version = "0.2.0"
+description = "de2: human-in-the-loop labelling of multi-camera recordings (detections, tracklets, tracks, identities), with the support library it runs from the retired old engine."
 requires-python = ">=3.10"
-dependencies = ["numpy", "scipy", "opencv-python", "networkx", "fastapi", "uvicorn", "jinja2", "av>=14"]
+dependencies = ["numpy", "scipy", "opencv-python", "fastapi", "uvicorn", "av>=14"]
 
 [project.optional-dependencies]
 models = ["torch", "torchvision", "ultralytics", "transformers", "lap"]
 dev = ["pytest", "httpx"]
 
 [project.scripts]
-data-engine = "data_engine.cli:main"
+de2 = "de2.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-data_engine = ["web/static/*", "web/templates/*"]
+de2 = ["web/static/*", "web/static/pages/*", "web/static/tools/*"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests_de2"]
 pythonpath = ["src"]
