@@ -13,9 +13,10 @@ Owner's decisions are in the "Redesign in progress" section of the Data Engine h
   an old file's field in the importer).
 * Never publish labels into the real data_management label store without the admin's explicit confirmation (section
   17: typed tag, every gate passed, the site setting `publish_real_store_cleared`). Never print or commit credentials.
-* Do not stop or start processes you did not start. The web server on port 8600 and every workspace under
-  `C:\data_engine_data\<dataset>` belong to the current engine: READ ONLY. Never write there. The old package
-  `src/data_engine` in this worktree is frozen at commit 6d8f18f: do not edit it; you may import from it.
+* Do not stop or start processes you did not start. The old engine is retired (its web server, rounds, solver and
+  task screens were removed 2026-12-02); its workspaces under `C:\data_engine_data\<dataset>` stay READ ONLY (de2
+  imports from them and reads their detection stores in place). `src/data_engine` is now only the support library
+  de2 runs (section 19); five of its files are fingerprinted by the pipeline and must not change (19.1).
 * No GPU work of any kind (the machine's GPU is managed by a queue; nothing here needs it).
 * Human evidence is append-only and keyed by detection ids. A human statement is only ever superseded by a
   later explicit human statement (a `retract` row, or an answer to a conflict question).
@@ -2020,3 +2021,63 @@ and calibration version identifier".
 * **Tests.** `tests_de2/test_dm_boundary.py` (fake store; data_management's own code on temporary stores; the path scan;
   migration dry run / apply / idempotence / never writing data_management; hash mismatch refused; stage arguments, no model
   run); `test_recalibrate.py` (the panel by version).
+
+## 19. What de2 still runs of the old engine (`src/data_engine`, pruned 2026-12-02)
+
+The old engine (rounds, solver, task screens, its web application on port 8600, `data-engine` CLI) was removed on
+2026-12-02 (owner: "you can now remove all old defunct code"); git history has it, including `docs/DESIGN.md` and
+`experiments/`. What remains in `src/data_engine` is the code de2 imports or launches, unchanged in behaviour. It is a
+package of its own (not moved under `de2/`) because the workers below run in other repositories' interpreters and
+import `data_engine.*` from `src/` by their own path, and because the pipeline fingerprints file contents (19.1).
+
+| Part | Used by |
+|---|---|
+| `dataset.py`, `video.py`, `video_gpu.py`, `overlap.py`, `store.py` | the recording's catalog and frame index, exact frame reading (CPU, and NVDEC giving the CPU reader's frames), the raw detection store: everywhere |
+| `config.py` (`RECIPE`, `load_site`, `engine.local.json` / `$DATA_ENGINE_CONFIG`) | site settings (repositories, interpreters, models, data root, `publish_real_store_cleared`) and the inherited recipe sections de2 reads |
+| `geometry.py`, `solve/scene.py`, `solve/link_ranking.py`, `solve/same_time.py`, `solve/coverage.py` | calibration loading, triangulation, the clear-view rule, `hip_centre`, the recovery's acceptance (`de2.recover`) |
+| `workspace.py`, `db.py`, `engine.py` (`Context`, `StageResult`), `stages/` | the old stage functions the pipeline calls on an `OldView` (`de2/pipeline/oldview.py`): `ingest.verify_boundaries`, `tracklets.run`, `detect.run_rfdetr`, `calibration.reusable_mount_check` / `describe`, `autofit.tracker_settings` / `native_worker` |
+| `pose_model.py`, `detector.py` | the pose model a workspace's detections were made with (pinned; a resumed detect never mixes models) |
+| `appearance.py`, `reid.py`, `reid_finetune/` (`regions`, `context`, `dense`, `train`), `evaluation.py` | the generic fast-reid model, crops with the others blanked, the recording's model (`de2.embed`, `de2.reid_train`) |
+| `accounts.py`, `render.py`, `provenance.py` | sign-in and roles (`de2.web.auth`), crop windows (`de2.web.images`), the code identity in manifests and provenance |
+| `workers/publish_dm.py` | export formats and provenance records (`de2.publish`, `compare_ref`), run inside data_management's interpreter for validation |
+| `workers/ingest_dm.py`, `calibration_dm.py` | ingest and the mount check (data_management's interpreter) |
+| `workers/detect_rfdetr_trt.py` (+ `detect_rfdetr_boxes.py`, `detect_rfdetr_pose.py`, `detect_trt.py`), `recover_trt.py` | the `detect` GPU job and the recovery's pose reads (data_management's interpreter; the two-phase box worker in `models.rfdetr.interpreter`; only under gpuq) |
+| `workers/autofit_tracks.py` | Autofit's Python tracker (Autofit's interpreter, through `de2/pipeline/workers/autofit_shim.py`) |
+| `solve/head.py`, `solve/recover.py`, `solve/identity.py`, `solve/tracks3d.py` | only `tests_de2/test_importer.py::test_golden_clear_equals_old_head_table` (the importer against the old head table on golden) |
+
+### 19.1 Fingerprinted files
+
+`de2/pipeline/stages.py` hashes the contents of `data_engine/stages/ingest.py`, `stages/tracklets.py`,
+`workers/ingest_dm.py`, `workers/calibration_dm.py` and `workers/autofit_tracks.py` into its stage fingerprints. Any
+edit makes that stage stale on every recording. `stages/ingest.py` still holds the old stage's `run`, which reads the
+removed site setting `video_root` and is never called; it stays until a deliberate fingerprint change.
+
+### 19.2 Inherited decisions that still hold (from the old decision log)
+
+* **Detector and pose model** (owner, 2026-11-24: "Let's officially switch detections over to rf-detr 2xl w/ native
+  resolution and vitpose-h"; "everything is rf-detr"): RF-DETR 2XLarge fine-tuned on curated v8 at native 2040x1520
+  (no resize), then ViTPose+-H (body, curated v8, the face-fixed release of 2026-11-25) inside its boxes; one TensorRT
+  pass when `models.rfdetr.onnx` is set (both workers' shard format is the same, so either path resumes the other).
+  Measured then: RF-DETR found +9.9 points of the gaps of tracked people on felix and +5.3 on golden against YOLO
+  retrained on the same images; ViTPose+-H had 2.9% of joints off by >10% of the box against 5.4% for the old B.
+* **Score thresholds**: `RECIPE["detector_scores"]` is empty: the post-filter, BoT-SORT and Autofit keep their
+  YOLO-scale values from `cvat_labeling/prelabel_policy.json` (the tracklets stage refuses when RECIPE and the policy
+  differ). Thresholds matched by false positives were measured and rejected: with human answers they mixed people on
+  golden (purity 97.96% against 99.90%). The raw store's candidate floor is 0.15, below every threshold.
+* **A workspace keeps its pose model** (2026-11-23): detect pins it (`detections/pose_model.json`); detect (resumed)
+  and recover read with the pinned model or fail. A model's identity covers every weight file next to its `.onnx`.
+* **GPU decoding gives the CPU reader's frames** (2026-11-23): NVDEC's planes equal libavcodec's and the colour
+  conversion is libswscale's own table; a damaged picture is reported and the worker falls back to the CPU (exit 3).
+  `throughput.decode` defaults to `"cpu"`.
+* **Autofit** (2026-11-21, 2026-11-25): forward and backward passes, no global merger (its ids were never used); the
+  native C++ tracker wherever it is built (parity is Autofit's own `native/tests`), `RECIPE["autofit_replay"]["native"]
+  = False` keeps the Python reference.
+* **File boundaries** (2026-11-18): a camera file that repeats the previous file's last frames is measured by pixels
+  (exact, unique repeat of >= 2 frames, `Part.overlap`); the frames stay in the frame index and are taken off the
+  timeline. A catalog that mixes main and sub stream is rebuilt from channel 0.
+* **Mount corrections are never applied on their own**: only an explicit admin decision (sections 2.1, 18).
+* **Re-identification** (owner, 2026-11-22/23): the recording's own fast-reid model is trained here only on what is
+  known about that recording; a machine join is never training data or evidence for a rule; appearance may join or
+  cut only where measured safe against golden's reference and human answers, with a machine source, always giving way
+  to a human answer. "Tracked at the same time" alone is not two people: they must be SEEN APART (section 14).
+* **Units**: the calibration and the old code work in inches (`INCH = 0.0254` m); de2's `*_M` settings are metres.
