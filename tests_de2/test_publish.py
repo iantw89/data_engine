@@ -49,6 +49,12 @@ def fake_old_workspace(tmp_path, sc, monkeypatch):
     return old
 
 
+@pytest.fixture(autouse=True)
+def everyone(monkeypatch):
+    """These tests are about the formats with every identity exported (the scope of test_export_scope.py is off)."""
+    monkeypatch.setattr(config, "PUBLISH_ONLY_OF_INTEREST", False)
+
+
 @pytest.fixture
 def sc(tmp_path):
     s = build_scene(tmp_path)

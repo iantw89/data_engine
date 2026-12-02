@@ -1853,7 +1853,8 @@ definitions.
 
 ### 17.2 What is exported for which identity
 
-Every identity is exported, of interest or not. In 2D every detection keeps its identity, also one seen by one camera
+**Scope (owner, 2026-12-02, "for now"; `config.PUBLISH_ONLY_OF_INTEREST` = True): only the identities of interest at
+draft time are exported** (17.10). With the constant off, every identity is exported, of interest or not, as follows. In 2D every detection keeps its identity, also one seen by one camera
 only (`PUBLISH_REQUIRE_3D` now means only: 3D tracks are made for identities with 3D positions). The `identities` set has
 one row per identity with published members: members (camera, tracklet, frame range), `track_id` (its 3D track, null
 when it has no measured 3D position), `class`, `of_interest`, `interest_note` (where the mark comes from: "set by <who>
@@ -1967,6 +1968,47 @@ people of interest were measured (98% of their positions), the long side across,
 112 px), grey = where anyone on the page was measured. Identity list 0.46 s
 cold, 0.01 s warm. Felix 12-23: 42 of interest by default; identity list 2.5 s cold, 0.08 s warm (181 rows, 13,670
 small single-camera identities folded into the tail).
+
+### 17.10 Only the people of interest (built 2026-12-02, branch `export2`; `config.PUBLISH_ONLY_OF_INTEREST`)
+
+Owner: "for now let's only export the identities that are marked of interest. The vast majority of the people are just
+short 2d fragments that we didn't associate ... and they don't add to 3d coverage. That noise will corrupt the model."
+
+* **What a publication holds.** The identities of interest at draft time (`interest.effective`: a person's statement,
+  else the machine default): their 2D detections (two_d_tracklets; recovered ones included), their `identities` rows,
+  their 3D tracks and positions. Every other detection - of an identity not of interest, or of no identity - is left out
+  of all four sets (`kept` is cleared for it before the per-camera file is built, so the dense tracklet numbering, the
+  members and their frame ranges come out of the filtered rows alone and stay consistent; data_management's validator
+  passes). Nobody of interest: no draft (`publish.nobody_of_interest`). Every exported identity / track has
+  `of_interest` true; the field and `interest_note` (who set it, or the machine default) stay, so the format is unchanged.
+* **The sets say so.** Each set's production notes begin with the scope sentence (`publish.SCOPE_TEXT`): "Scope:
+  of_interest_only - only the identities of interest are labeled ...; the images also show people who are NOT labeled in
+  this set ...: a missing label is not evidence of absence, and an unlabeled person in a frame is not a negative", with
+  the counts left out; the state's machine provenance carries the same sentence and `config.scope`. `draft.json` /
+  `summary.json` carry `scope` = {kind, identities exported (ids, draft.json only), exported {identities, detections},
+  left_out {identities, detections}, previous {tag, kind}, differs_from_previous}.
+* **Staleness.** The basis also holds `of_interest_set` (`interest.membership`: who is of interest now, statements and
+  defaults alike): a default whose outcome moved (new answers changing a person's span, a threshold) makes the draft stale
+  even when no interest statement changed (`publish.stale.of_interest_set`).
+* **The screen.** The confirmation leads with "N of M people are exported (of interest); K people and D detections are
+  left out" and that the sets say so; the toggle reads "Export this person" (I / N: export / do not export); the folded
+  tail says its people are not exported; the intro says only the people of interest are exported.
+* **Blockers.** Unchanged: only open people of interest hold publication back. Nothing else iterates over identities that
+  are not exported: the validator sees only the filtered sets (identities depend on tracklets that are in two_d).
+* **Comparison.** A reference detection that matches none of the draft's is matched against the detections the draft
+  left out (read from the state: `compare_ref.left_out_boxes`); a reference track whose person is not exported is
+  `not_exported` (with that person), never `unmatched` / missing. The previous-publication comparison says when the scope
+  differs; a later publication of another scope is still a newer version (`supersedes` the previous de2 sets).
+* **Measured** (scratch copy of golden @refix, v12_static_S9all, 2026-12-02): everyone / of interest only:
+  identities 1,707 / 18 (1,689 left out); detections 401,406 / 357,169 (44,237 left out; per camera golden-0..6 left out
+  14,898 / 1,059 / 9,746 / 7,280 / 2,711 / 7,628 / 915); human-reviewed share 45.2% / 49.0%; share in 3D tracks 89.0% /
+  100%; 3D tracks 18 / 18, positions 83,706 / 83,706 (134 interpolated, 693 without root); draft 242 MB / 221 MB; build
+  15.6 s / 11.4 s, check 66.0 s / 61.5 s, both 0 errors. Against cvat_identity: all 17 reference tracks mapped (none not
+  exported), 60,781 of 64,385 reference detections matched (62,293 with everyone: the rest are in fragments not exported).
+* **Tests** (`test_export_scope.py`): only p1's detections, rows and track in the sets, dense tracklets, members in two_d,
+  the counts and the notes / provenance; nobody of interest -> no draft; a moved default -> stale (`of_interest_set`);
+  the comparison says `not_exported`; a later publication of the other scope is v2, supersedes v1, says the scope
+  differs; data_management's check passes on a scoped draft.
 
 ## 18. Boundary with data_management (built 2026-12-02, branch `dmapi`; `de2/dm_adapter.py`, `de2/dm_migrate.py`)
 

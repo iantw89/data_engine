@@ -99,20 +99,25 @@ def _native_positions(tracks: dict, alignment: dict, camera: str) -> dict:
     return out
 
 
-def compare_sets(draft: Path, ref: dict, min_iou: float | None = None) -> dict:
+def compare_sets(draft: Path, ref: dict, min_iou: float | None = None, left_out: dict | None = None) -> dict:
+    """``left_out``: {camera: {frame: (boxes, identities)}} of the detections a scoped draft left out (people not of
+    interest): a reference detection that matches none of the draft's is matched against these, so a reference track
+    whose person is simply not exported is reported as ``not_exported`` (with that person), never as missing."""
     min_iou = config.PUBLISH_MATCH_IOU if min_iou is None else float(min_iou)
+    left_out = left_out or {}
     draft = Path(draft)
     ours_ids = _read(draft / "identities" / "identities.json")["identities"]
     ours_tracks = _read(draft / "three_d_tracks" / "tracks.json")
     our_owner = _owner(ours_ids, "identity_id")
     ref_owner = _owner(ref["tracks"].get("tracks", []), "track_id")
     votes: dict = {}
+    out_votes: dict = {}  # (left-out identity, reference track) -> detections
     n_ours = n_ref = matched = 0
     ref_dets_per_track: dict = {}
     per_camera = {}
-    for p in sorted((draft / "two_d_tracklets" / "cameras").glob("*.json")):
-        camera = p.stem
-        a = _boxes_by_frame(_read(p))
+    files = {p.stem: p for p in (draft / "two_d_tracklets" / "cameras").glob("*.json")}
+    for camera in sorted(set(files) | set(ref["two_d"])):
+        a = _boxes_by_frame(_read(files[camera])) if camera in files else {}
         b = _boxes_by_frame(ref["two_d"].get(camera, {})) if camera in ref["two_d"] else {}
         ca = sum(len(v[1]) for v in a.values())
         cb = sum(len(v[1]) for v in b.values())
@@ -122,13 +127,20 @@ def compare_sets(draft: Path, ref: dict, min_iou: float | None = None) -> dict:
                 rt = ref_owner.get((camera, t))
                 if rt is not None:
                     ref_dets_per_track[rt] = ref_dets_per_track.get(rt, 0) + 1
-            if f not in a:
-                continue
-            ba, ta = a[f]
-            for i, j in match_frame(ba, bb, min_iou):
-                cm += 1
-                key = (our_owner.get((camera, int(ta[i]))), ref_owner.get((camera, int(tb[j]))))
-                votes[key] = votes.get(key, 0) + 1
+            hit = set()
+            if f in a:
+                ba, ta = a[f]
+                for i, j in match_frame(ba, bb, min_iou):
+                    cm += 1
+                    hit.add(j)
+                    key = (our_owner.get((camera, int(ta[i]))), ref_owner.get((camera, int(tb[j]))))
+                    votes[key] = votes.get(key, 0) + 1
+            lo = (left_out.get(camera) or {}).get(f)
+            rest = [j for j in range(len(tb)) if j not in hit]
+            if lo is not None and rest:
+                for i, k in match_frame(lo[0], bb[rest], min_iou):
+                    key = (int(lo[1][i]), ref_owner.get((camera, int(tb[rest[k]]))))
+                    out_votes[key] = out_votes.get(key, 0) + 1
         per_camera[camera] = {"draft": ca, "reference": cb, "matched": cm}
         n_ours, n_ref, matched = n_ours + ca, n_ref + cb, matched + cm
     # one-to-one mapping, largest vote first
@@ -144,7 +156,11 @@ def compare_sets(draft: Path, ref: dict, min_iou: float | None = None) -> dict:
         mine = {o: n for (o, rr), n in votes.items() if rr == r}
         total = sum(mine.values())
         o, n = pairs.get(r, (None, 0))
-        rows.append({"reference_track": r, "identity": o, "matched": total, "in_identity": n,
+        gone = {i: v for (i, rr), v in out_votes.items() if rr == r}
+        top = max(gone.items(), key=lambda kv: kv[1]) if gone else (None, 0)
+        status = "mapped" if o is not None and n >= top[1] else "not_exported" if top[1] else "unmatched"
+        rows.append({"reference_track": r, "status": status, "identity": o, "matched": total, "in_identity": n,
+                     "not_exported_identity": top[0], "in_not_exported": sum(gone.values()),
                      "share": round(n / total, 4) if total else 0.0,
                      "in_other_identities": sum(v for k, v in mine.items() if k is not None and k != o),
                      "in_no_identity": mine.get(None, 0), "reference_detections": ref_dets_per_track.get(r, 0)})
@@ -174,7 +190,9 @@ def compare_sets(draft: Path, ref: dict, min_iou: float | None = None) -> dict:
             "detections": {"draft": n_ours, "reference": n_ref, "matched": matched,
                            "share_of_reference": round(matched / n_ref, 4) if n_ref else 0.0,
                            "share_of_draft": round(matched / n_ours, 4) if n_ours else 0.0, "per_camera": per_camera},
-            "tracks": {"reference": len(ref_ids), "mapped": len(pairs),
+            "tracks": {"reference": len(ref_ids), "mapped": sum(r["status"] == "mapped" for r in rows),
+                       "not_exported": sum(r["status"] == "not_exported" for r in rows),
+                       "unmatched": sum(r["status"] == "unmatched" for r in rows),
                        "identities_in_draft": len(ours_ids), "rows": rows},
             "positions": pos}
 
@@ -206,6 +224,36 @@ def reference_of(store, dataset: str) -> dict | None:
             "alignment": alignment or {}}
 
 
+def left_out_boxes(state, exported) -> dict:
+    """{camera: {frame: (boxes (n, 4), identities (n,))}} of the kept detections a scoped draft left out: those of
+    every identity not in `exported` (-1: a detection in no identity)."""
+    from .detstore import DetStore
+    from .state import OUT
+    det = state.det
+    keep = det["kept"] & ((state.flags & OUT) == 0)
+    tl = state.tracklet_of.astype(np.int64)
+    who = np.full(len(tl), -1, np.int64)
+    sel = keep & (tl >= 0)
+    keys = np.unique(tl[sel])
+    with state.lock:
+        vals = np.array([-1 if state.identity_of(int(t)) is None else state.identity_of(int(t)) for t in keys.tolist()],
+                        np.int64)
+    if len(keys):
+        who[sel] = vals[np.searchsorted(keys, tl[sel])]
+    rows = np.flatnonzero(keep & ~np.isin(who, np.asarray(list(exported or []), np.int64)))
+    if not len(rows):
+        return {}
+    boxes, _ = DetStore.of(state.ws, state).observations(rows)
+    out: dict = {}
+    cams, frames = det["cam"][rows], det["frame"][rows]
+    order = np.lexsort((frames, cams))
+    for k in order.tolist():
+        cam = state.cameras[int(cams[k])]
+        out.setdefault(cam, {}).setdefault(int(frames[k]), []).append((boxes[k, :4], who[rows[k]]))
+    return {c: {f: (np.array([b for b, _ in v], np.float64), np.array([w for _, w in v], np.int64))
+                for f, v in fs.items()} for c, fs in out.items()}
+
+
 def cached_report(state, draft_dir: Path, store=None) -> dict:
     """{reference: compare_sets | None, previous: publish.compare against the newest earlier PUBLISHED de2 draft of
     this workspace | None}, kept in ``compare.json`` (key: the draft's digest, the reference's name and time)."""
@@ -221,13 +269,18 @@ def cached_report(state, draft_dir: Path, store=None) -> dict:
     except dm_adapter.StoreError as exc:
         store, ref_meta = None, None
         out["reference_error"] = exc.code
-    key = {"digest": summary.get("digest"), "reference": ref_meta and [ref_meta["name"], ref_meta.get("produced_at")]}
+    log = state.log(limit=1)
+    key = {"digest": summary.get("digest"), "reference": ref_meta and [ref_meta["name"], ref_meta.get("produced_at")],
+           "evidence": int(log[0]["id"]) if log else 0}  # (who a left-out detection belongs to is read from the state)
     held = publish._read_json(d / "compare.json")
     if held and held.get("key") == key:
         return held["report"]
     if store is not None and ref_meta is not None:
         ref = reference_of(store, summary["dataset"])
-        out["reference"] = {"name": ref["name"], **compare_sets(d, ref)}
+        spec = _read(d / "draft.json")
+        scope = spec.get("scope") or {"kind": "all"}
+        left = left_out_boxes(state, scope["identities"]) if scope.get("kind") == "of_interest_only" else None
+        out["reference"] = {"name": ref["name"], "scope": scope.get("kind"), **compare_sets(d, ref, left_out=left)}
     prev = None
     for p in sorted((d.parent).glob("de2_*_v*"), key=lambda x: x.stat().st_mtime, reverse=True):
         rec = publish._read_json(p / publish.PUBLISH_RECORD)
@@ -235,7 +288,9 @@ def cached_report(state, draft_dir: Path, store=None) -> dict:
             prev = p
             break
     if prev is not None:
-        out["previous"] = {"tag": prev.name, **publish.compare(d, prev)}
+        kinds = [((_read(x / "draft.json").get("scope") or {}).get("kind") or "all") for x in (d, prev)]
+        out["previous"] = {"tag": prev.name, "scope": kinds[0], "previous_scope": kinds[1],
+                           "scope_differs": kinds[0] != kinds[1], **publish.compare(d, prev)}
     tmp = d / "compare.json.tmp"
     tmp.write_text(json.dumps({"key": key, "report": out}, default=str), encoding="utf-8")
     __import__("os").replace(tmp, d / "compare.json")

@@ -15,6 +15,12 @@ from test_geometry3d import build_scene, ident
 from test_publish import fake_old_workspace
 
 
+@pytest.fixture(autouse=True)
+def everyone(monkeypatch):
+    """Every identity exported (the scope "of interest only" is tested in test_export_scope.py)."""
+    monkeypatch.setattr(config, "PUBLISH_ONLY_OF_INTEREST", False)
+
+
 @pytest.fixture
 def sc(tmp_path):
     s = build_scene(tmp_path)

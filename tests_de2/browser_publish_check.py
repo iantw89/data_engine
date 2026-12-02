@@ -57,6 +57,11 @@ with sync_playwright() as p:
     # the confirmation
     page.wait_for_selector("section.confirm .set-names", timeout=60000)
     res["set_names"] = page.locator("section.confirm .set-names li").all_inner_texts()
+    # the scope (17.10), impossible to miss: who is exported and who is left out
+    res["scope_line"] = page.locator("section.confirm .scope-line").inner_text() if page.locator(
+        "section.confirm .scope-line").count() else page.locator("section.confirm > p.muted").first.inner_text()
+    res["toggle_label"] = page.locator(".people-list > .person-row .toggle").first.inner_text()
+    res["tail_says"] = res.get("tail_line")
     go = page.locator("section.confirm button.danger")
     res["go_disabled_before"] = go.is_disabled()
     tag = page.locator("section.confirm .type-to-confirm input").get_attribute("placeholder")

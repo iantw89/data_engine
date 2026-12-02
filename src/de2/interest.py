@@ -61,6 +61,16 @@ def fingerprint(st: State) -> str:
     return h.hexdigest()
 
 
+def membership(eff: dict) -> str:
+    """A fingerprint of WHO is of interest (statements and machine defaults alike, ``effective``): with
+    ``config.PUBLISH_ONLY_OF_INTEREST`` it decides who is exported, so a draft is stale once it moves - also when only a
+    default's outcome changed (e.g. new answers changed a person's span)."""
+    h = hashlib.sha1()
+    for i in sorted(i for i, e in eff.items() if e["of_interest"]):
+        h.update(f"{i};".encode())
+    return h.hexdigest()
+
+
 def _identity_of_det(st: State, d: int) -> int | None:
     if not 0 <= d < st.n_det:
         return None
@@ -401,6 +411,7 @@ def listing(st: State, sort: str = "interest", offset: int = 0, limit: int | Non
     n_of_interest = sum(1 for f, d, s in rows if (s["of_interest"] if s else d["of_interest"]))
     return {"rows": out, "total": len(rows), "offset": offset, "limit": limit, "sort": sort, "floor": ext,
             "of_interest": n_of_interest, "human_statements": len(said),
+            "scope": "of_interest_only" if config.PUBLISH_ONLY_OF_INTEREST else "all",
             "tail": {"identities": tail_n, "clear": tail_clear, "detections": tail_dets},
             "thresholds": {"min_3d_instants": config.INTEREST_MIN_3D_INSTANTS, "min_span_s": config.INTEREST_MIN_SPAN_S,
                            "min_clear": config.INTEREST_MIN_CLEAR}}

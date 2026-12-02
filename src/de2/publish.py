@@ -394,7 +394,7 @@ def _human_identities(state: State) -> set:
     return out
 
 
-def _provenance_state(state: State, code: dict, inputs: dict, counts: dict) -> dict:
+def _provenance_state(state: State, code: dict, inputs: dict, counts: dict, scope: str = "all") -> dict:
     from data_engine.workers import publish_dm
     body = {"kind": "machine",
             "description": ("Data Engine (de2) state of the recording: detections partitioned into single-camera "
@@ -410,11 +410,11 @@ def _provenance_state(state: State, code: dict, inputs: dict, counts: dict) -> d
                             "measured position is never changed; source 'interpolated', n_views 0). Identities are provisional unless a person confirmed them; 'of_interest' is a "
                             "person's statement where one was made, else the machine default (3D for >= "
                             f"{config.INTEREST_MIN_3D_INSTANTS} instants, >= {config.INTEREST_MIN_SPAN_S:g} s, >= "
-                            f"{config.INTEREST_MIN_CLEAR} clear detections). " + HUMAN_REVIEWED),
+                            f"{config.INTEREST_MIN_CLEAR} clear detections). " + HUMAN_REVIEWED + " " + SCOPE_TEXT[scope]),
             "reproduction": {"steps": [f"python -m de2 import {state.ws.dataset}",
                                        f"python -m de2 publish {state.ws.dataset} --draft"],
                              "code": code,
-                             "config": {"evidence_last_id": counts["last_evidence"], "imported_round":
+                             "config": {"scope": scope, "evidence_last_id": counts["last_evidence"], "imported_round":
                                         (inputs["src"].get("round") or {}).get("number"),
                                         "geometry": {"joint_peak": config.JOINT_PEAK,
                                                      "min_ray_angle_deg": config.MIN_RAY_ANGLE_DEG,
@@ -473,6 +473,29 @@ def calibration_version(src: dict, versions: list) -> str | None:
     return next((v["version"] for v in versions if v.get("sha256") == sha), None)
 
 
+SCOPE_TEXT = {
+    "all": "Scope: every identity of the recording is labeled (of_interest marks the people worth full supervision).",
+    "of_interest_only": ("Scope: of_interest_only - only the identities of interest are labeled (their detections, "
+                         "tracklets and tracks); the images also show people who are NOT labeled in this set (short "
+                         "fragments, incidental people): a missing label is not evidence of absence, and an unlabeled "
+                         "person in a frame is not a negative."),
+}
+
+
+def _previous_scope(state: State, tag: str) -> dict | None:
+    """The scope of the newest earlier PUBLISHED de2 draft of this workspace: {tag, kind} or None."""
+    root = state.ws.root / DRAFTS_DIR
+    best = None
+    for d in root.glob("de2_*_v*") if root.is_dir() else []:
+        rec = _read_json(d / PUBLISH_RECORD)
+        if d.name == tag or not rec or rec.get("status") != "published":
+            continue
+        spec = _read_json(d / "draft.json") or {}
+        if best is None or (rec.get("at") or "") > best[0]:
+            best = (rec.get("at") or "", {"tag": d.name, "kind": (spec.get("scope") or {}).get("kind", "all")})
+    return best[1] if best else None
+
+
 # --------------------------------------------------------------------------- building
 def build_draft(state: State, out: Path | None = None, stride: int | None = None, check: bool = True,
                 geometry=None, interpreter: Path | None = None, progress=None, store=None) -> dict:
@@ -523,8 +546,15 @@ def build_draft(state: State, out: Path | None = None, stride: int | None = None
     eff = interest.effective(state, g)
     basis = {"evidence_last_id": counts["last_evidence"],
              "calibration_sha256": (inputs["src"].get("calibration") or {}).get("sha256"),
-             "interest": interest.fingerprint(state)}
+             "interest": interest.fingerprint(state), "of_interest_set": interest.membership(eff)}
     human_tl = human_tracklets(state)
+    only = bool(config.PUBLISH_ONLY_OF_INTEREST)  # the scope (owner, 2026-12-02): only the people of interest
+    exported = sorted(i for i, e in eff.items() if e["of_interest"]) if only else None
+    if only and not exported:  # nobody to export: no draft (empty sets would say nothing, and the store refuses them)
+        shutil.rmtree(work, ignore_errors=True)
+        raise Refused("publish.nobody_of_interest")
+    ex_arr = np.array(exported if only else [], np.int64)
+    scope = {"kind": "of_interest_only" if only else "all", "identities": exported}
 
     aligned, shift = publish_dm.aligned_indices(inputs["aligned_time"], native, cameras, inputs["alignment"])
     published = (aligned % stride == 0) if stride > 1 else np.ones(len(aligned), bool)
@@ -542,12 +572,15 @@ def build_draft(state: State, out: Path | None = None, stride: int | None = None
     if align_prov is None:
         raise FileNotFoundError("alignment/provenance.json of the old workspace is missing")
     detect = publish_dm.detect_provenance(inputs["old"], code)
-    solve = _provenance_state(state, code, inputs, counts)
+    solve = _provenance_state(state, code, inputs, counts, scope["kind"])
     human_prov = _provenance_human()
     provenances = {p["name"]: p for p in (align_prov, detect, solve, human_prov)}
 
     step("positions", 0, 1)
     tracks = _positions(state, g, published)
+    if only:  # the positions of the identities exported only
+        keep = np.isin(tracks["identity"], ex_arr)
+        tracks = {k: v[keep] for k, v in tracks.items()}
     solved.tracks = tracks
     has_3d = set(np.unique(tracks["identity"]).tolist())
     alignment_payload, agreement = publish_dm.build_alignment(
@@ -572,7 +605,8 @@ def build_draft(state: State, out: Path | None = None, stride: int | None = None
     classes = {int(r["id"]): r["cls"] for r in state.identities()}
     plain = all(c == "person" for c in classes.values()) and config.DEFAULT_CLS == "person"
     dense, frame_of_row, linked_of, per_camera, rec_members = {}, {}, {}, {}, {}
-    total = in_3d = human_rows = kept_total = 0
+    total = in_3d = human_rows = kept_total = left_dets = 0
+    left_ids: set = set()
     for c, camera in enumerate(cameras):
         lo, hi = (int(x) for x in np.searchsorted(shared_cam, [c, c + 1]))
         dets = load_camera(Path(inputs["src"]["detection_store"]["path"]), camera, ds.cameras[camera].frame_count)
@@ -582,9 +616,21 @@ def build_draft(state: State, out: Path | None = None, stride: int | None = None
         step("cameras", c, len(cameras))
         with state.lock:
             kept, atom, ident = _row_tables(state, c, hi - lo, lo)
-        linked_of[camera] = ident  # every identity keeps its identity in 2D, 3D or not
+        left = np.zeros(len(kept), bool)
+        if only:  # every other identity's detections (and those of no identity) are left out of the publication
+            mine = np.isin(ident, ex_arr)
+            left = kept & ~mine
+            left_ids |= set(np.unique(ident[left & (ident >= 0)]).tolist())
+            kept = kept & mine
+            atom = np.where(kept, atom, -1)
+            ident = np.where(mine, ident, -1)
+        linked_of[camera] = ident  # every exported identity keeps its identity in 2D, 3D or not
         mask = publish_dm.published_frame_mask(dets.frame_count, native, c, published, stride)
         extra = recover.published_rows(state, store_rec, rec, c, mask, published)
+        if only and extra is not None:
+            keep = np.isin(extra["identity"], ex_arr)
+            extra = {k: (v[keep] if k in ("frame", "box", "keypoints", "score", "identity") else v)
+                     for k, v in extra.items()} if keep.any() else None
         info = ds.cameras[camera]
         payload, dense[camera], stats = publish_dm.build_camera_tracklets(
             camera, dataset, dets, kept, atom, ident, mask, (info.width, info.height), detect["name"], solve["name"],
@@ -602,6 +648,8 @@ def build_draft(state: State, out: Path | None = None, stride: int | None = None
         human_rows += int(reviewed.sum())
         stats["human_reviewed"] = int(reviewed.sum())
         kept_total += int(kept.sum())
+        stats["left_out"] = int(left.sum())
+        left_dets += int(left.sum())
         per_camera[camera] = stats
         if payload is not None:
             sizes[f"two_d_tracklets/cameras/{camera}.json"] = publish_dm.write_json(
@@ -656,7 +704,11 @@ def build_draft(state: State, out: Path | None = None, stride: int | None = None
     with state.lock:
         a = done.assess(state, config.PUBLISH_MIN_CLEAR, ranges=False)
     blocks = can_publish(state, a, eff)
-    notes = _notes(state, counts, total, in_3d, human_rows, stride, a["summary"], len(rec["det"]), interpolated)
+    scope.update(left_out={"identities": len(left_ids), "detections": left_dets},
+                 exported={"identities": id_stats["identities"], "detections": total},
+                 previous=_previous_scope(state, final.name))
+    notes = _notes(state, counts, total, in_3d, human_rows, stride, a["summary"], len(rec["det"]), interpolated,
+                   scope)
     dependencies = {"frame_alignment": [], "two_d_tracklets": [names["frame_alignment"]],
                     "three_d_tracks": [names["two_d_tracklets"], names["frame_alignment"]],
                     "identities": [names["two_d_tracklets"], names["three_d_tracks"], names["frame_alignment"]]}
@@ -671,7 +723,7 @@ def build_draft(state: State, out: Path | None = None, stride: int | None = None
                             "candidate": bool((inputs["src"].get("calibration") or {}).get("candidate")),
                             "base_version": (inputs["src"].get("calibration") or {}).get("base_version"),
                             "path": str(inputs["calibration_path"]) if inputs["calibration_path"] else None},
-            "supersedes": _supersedes(dataset, existing)}
+            "supersedes": _supersedes(dataset, existing), "scope": scope}
     publish_dm.write_json(work / "draft.json", spec)
     positions_total = int(track_stats["positions"])
     summary = {"dataset": dataset, "workspace": state.ws.dataset, "tag": tag, "stride": stride, "shift": shift,
@@ -689,6 +741,8 @@ def build_draft(state: State, out: Path | None = None, stride: int | None = None
                "identities": id_stats, "alignment": agreement,
                "calibration": spec["calibration"] | {"identity": calibration_identity(inputs["src"])},
                "store": store_note, "supersedes": spec["supersedes"],
+               "scope": {k: v for k, v in scope.items() if k != "identities"} | {
+                   "differs_from_previous": bool(scope["previous"] and scope["previous"]["kind"] != scope["kind"])},
                "done": a["summary"], "blocked_by": blocks,
                "provenance": {"names": list(provenances), "code": code,
                               "commit_problem": publish_dm.commit_problem(code)},
@@ -812,9 +866,14 @@ def _set_classes(payload: dict, dense: np.ndarray, ident: np.ndarray, classes: d
                 d["class"] = cls
 
 
-def _notes(state, counts, total, in_3d, human_rows, stride, done_summary, recovered, interpolated=0) -> dict:
+def _notes(state, counts, total, in_3d, human_rows, stride, done_summary, recovered, interpolated=0,
+           scope: dict | None = None) -> dict:
     sample = "every sync instant (10 Hz)" if stride == 1 else f"every {stride}th sync instant"
-    common = (f" DRAFT built by de2 from workspace {state.ws.dataset} at evidence {counts['last_evidence']}: "
+    scope = scope or {"kind": "all"}
+    lead = " " + SCOPE_TEXT[scope["kind"]] + ((f" Left out: {scope['left_out']['identities']} identities, "
+                                                f"{scope['left_out']['detections']} detections.")
+                                               if scope["kind"] == "of_interest_only" else "")
+    common = lead + (f" DRAFT built by de2 from workspace {state.ws.dataset} at evidence {counts['last_evidence']}: "
               f"{counts['human']} human statement(s) applied. Published detections: {total}, of which {in_3d} belong to "
               f"an identity's 3D track; {human_rows} have a human-reviewed identity assignment. Identities done: "
               f"{done_summary['done']} of {done_summary['assessed']} with >= {done_summary['min_clear']} clear "
@@ -971,6 +1030,7 @@ def drafts(state: State) -> list[dict]:
                     "identities": s.get("identities"), "sets": s.get("sets"), "order": s.get("order"),
                     "calibration": {k: (s.get("calibration") or {}).get(k) for k in ("version", "sha256", "file")},
                     "supersedes": s.get("supersedes") or [], "digest": s.get("digest"),
+                    "scope": s.get("scope") or {"kind": "all"},
                     "seconds_to_build": s.get("seconds_to_build"),
                     "published": ({k: rec.get(k) for k in ("status", "by", "at", "sets", "error")} if rec else None)})
     return out
@@ -999,14 +1059,15 @@ def draft_dir(state: State, tag: str) -> Path:
     return d
 
 
-def basis_now(state: State) -> dict:
+def basis_now(state: State, eff: dict | None = None) -> dict:
     """What a draft's ``basis`` is compared with: the state's last evidence id, the calibration in use, the
-    of-interest statements."""
+    of-interest statements, and WHO is of interest now (statements and machine defaults: ``interest.membership``)."""
     from . import interest
     log = state.log(limit=1)
+    eff = interest.effective(state) if eff is None else eff
     return {"evidence_last_id": int(log[0]["id"]) if log else 0,
             "calibration_sha256": (state.ws.source().get("calibration") or {}).get("sha256"),
-            "interest": interest.fingerprint(state)}
+            "interest": interest.fingerprint(state), "of_interest_set": interest.membership(eff)}
 
 
 def preconditions(state: State, tag: str, store, calibration_choice: str | None = None, eff=None,
@@ -1019,7 +1080,9 @@ def preconditions(state: State, tag: str, store, calibration_choice: str | None 
     from . import dm_adapter
     d = draft_dir(state, tag)
     summary, spec = _read_json(d / "summary.json"), _read_json(d / "draft.json")
+    from . import interest
     blocked = []
+    eff = interest.effective(state) if eff is None else eff
     state_blocks = can_publish(state, done_result, eff)
     acknowledge = []
     for b in state_blocks:
@@ -1027,8 +1090,9 @@ def preconditions(state: State, tag: str, store, calibration_choice: str | None 
             acknowledge = open_of_interest(state, eff, done_result)
         else:
             blocked.append(b)
-    now, then = basis_now(state), spec.get("basis") or {}
-    moved = [k for k in ("evidence_last_id", "calibration_sha256", "interest") if now.get(k) != then.get(k)]
+    now, then = basis_now(state, eff), spec.get("basis") or {}
+    moved = [k for k in ("evidence_last_id", "calibration_sha256", "interest", "of_interest_set")
+             if now.get(k) != then.get(k)]
     if summary.get("digest") != draft_digest(d):
         moved.append("files")
     if moved:
@@ -1068,7 +1132,8 @@ def preconditions(state: State, tag: str, store, calibration_choice: str | None 
         blocked.append({"code": "publish.blocked.store", "values": {"error": exc.code}})
     return {"tag": tag, "blocked": blocked, "acknowledge": acknowledge, "calibration": cal,
             "sets": spec["names"], "order": list(KINDS), "supersedes": spec.get("supersedes") or [],
-            "format": fmt, "real": bool(getattr(store, "real", False)), "digest": summary.get("digest")}
+            "format": fmt, "real": bool(getattr(store, "real", False)), "digest": summary.get("digest"),
+            "scope": summary.get("scope") or {"kind": "all"}}
 
 
 def confirm_publish(state: State, tag: str, author: str, typed: str, acknowledged=(), calibration_choice=None,
@@ -1322,7 +1387,7 @@ def main_draft(dataset: str, data_root=None, out=None, stride=None, check=True, 
                         store=store)
     except Exception as exc:
         if progress_file:
-            _write_progress(Path(progress_file), {"stage": "failed", "error": type(exc).__name__,
+            _write_progress(Path(progress_file), {"stage": "failed", "error": getattr(exc, "code", type(exc).__name__),
                                                   "seconds": round(time.time() - started, 1)})
         raise
     if progress_file:

@@ -199,6 +199,11 @@ PUBLISH_COMPARE_TOLERANCE_IN = 1.0
 # with or without 3D, keeps its identity in 2D and is a row of the `identities` set (owner, 2026-12-02: single-camera
 # identities are no longer published without identity). False: one 3D track per identity.
 PUBLISH_REQUIRE_3D = True
+# Scope of a publication. True: only the identities of interest at draft time are exported (their 2D detections, their
+# identities rows, their 3D tracks); every other identity's detections are left out of all four sets, and the sets say
+# so (scope "of_interest_only"). Owner's decision of 2026-12-02, "for now": "The vast majority of the people are just
+# short 2d fragments that we didn't associate ... That noise will corrupt the model." False: everyone, with the mark.
+PUBLISH_ONLY_OF_INTEREST = True
 # Export (docs/REDESIGN.md 17, owner's decisions of 2026-12-02).
 # "Of interest" machine default: an identity with >= INTEREST_MIN_3D_INSTANTS measured 3D instants, living >=
 # INTEREST_MIN_SPAN_S seconds (first to last instant) with >= INTEREST_MIN_CLEAR clear detections. Measured on golden /

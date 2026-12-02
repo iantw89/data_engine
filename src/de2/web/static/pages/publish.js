@@ -126,14 +126,14 @@ export async function render(main, context) {
   function personRow(row, floor, footprint = null) {
     const strip = h('div', { class: 'thumbs' });
     const heat = row.floor ? floorMap(row.floor, floor, footprint) : imageMap(context.recording, row.image);
-    const toggle = h('input', { type: 'checkbox', checked: row.of_interest, 'aria-label': t('publish.people.toggle'), onchange: () => setInterest(row, toggle.checked) });
+    const toggle = h('input', { type: 'checkbox', checked: row.of_interest, 'aria-label': t(ui.scope === 'of_interest_only' ? 'publish.people.export_this' : 'publish.people.toggle'), onchange: () => setInterest(row, toggle.checked) });
     const source = row.source === 'human'
       ? t('publish.people.set_by', { name: row.statement.author, when: when(row.statement.ts) })
       : t('publish.people.suggested');
     const status = row.status ? t(`publish.people.status.${row.status.status}`) + (row.status.pending ? ' …' : '') : '';
     const el = h('div', { class: `person-row ${row.of_interest ? 'interest' : ''}`, tabindex: '0', 'data-identity': String(row.identity),
       onfocus: () => { ui.focus = row; }, onmouseenter: () => { ui.focus = row; } },
-    h('label', { class: 'toggle' }, toggle, ' ', t('publish.people.of_interest'), ' ', kbd('I'), ' / ', kbd('N')),
+    h('label', { class: 'toggle' }, toggle, ' ', t(ui.scope === 'of_interest_only' ? 'publish.people.export_this' : 'publish.people.of_interest'), ' ', kbd('I'), ' / ', kbd('N')),
     h('div', { class: 'who' },
       h('strong', {}, row.label || t('identity.person', { n: row.identity })),
       h('div', { class: 'small-text' }, whyText(row)),
@@ -165,6 +165,7 @@ export async function render(main, context) {
     try {
       list = await api(recordingPath(context.recording, `/publish/identities?sort=${ui.sort}&offset=${ui.offset}`));
     } catch (_) { return; }
+    ui.scope = list.scope;
     const sorter = h('select', { 'aria-label': t('publish.people.sort'), onchange: () => { ui.sort = sorter.value; ui.offset = 0; paintPeople(); } },
       ['interest', 'detections', 'span', 'share_3d', 'status'].map((s) => h('option', { value: s, selected: s === ui.sort }, t(`publish.people.sort.${s}`))));
     const footprint = new Set(list.rows.flatMap((r) => (r.floor || []).map(([x, y]) => `${x},${y}`)));
@@ -174,13 +175,13 @@ export async function render(main, context) {
       h('span', {}, t('log.range', { from: ui.offset + 1, to: Math.min(list.total, ui.offset + list.limit), count: list.total })),
       h('button', { type: 'button', class: 'button', disabled: ui.offset + list.limit >= list.total, onclick: () => { ui.offset += list.limit; paintPeople(); } }, t('log.older'))) : null;
     const tail = h('details', { class: 'tail', open: ui.tail, ontoggle: () => { ui.tail = tail.open; if (tail.open) paintTail(tailBody); } },
-      h('summary', {}, t('publish.people.tail', { count: num(list.tail.identities), clear: num(list.tail.clear) })));
+      h('summary', {}, t(list.scope === 'of_interest_only' ? 'publish.people.tail_scoped' : 'publish.people.tail', { count: num(list.tail.identities), clear: num(list.tail.clear) })));
     const tailBody = h('div', {});
     tail.append(tailBody);
     if (ui.tail) paintTail(tailBody);
     people.replaceChildren(...[
       h('h2', {}, t('publish.people.title')),
-      h('p', { class: 'muted' }, t('publish.people.intro', { count: list.of_interest, total: list.total + list.tail.identities, ...list.thresholds })),
+      h('p', { class: list.scope === 'of_interest_only' ? 'warn' : 'muted' }, t(list.scope === 'of_interest_only' ? 'publish.people.intro_scoped' : 'publish.people.intro', { count: list.of_interest, total: list.total + list.tail.identities, ...list.thresholds })),
       h('label', {}, t('publish.people.sort'), ' ', sorter),
       ...rows, pager, list.tail.identities ? tail : null,
     ].filter(Boolean));
@@ -216,13 +217,14 @@ export async function render(main, context) {
     const stage = job.stage ? h('p', { role: 'status' }, t('publish.progress', {
       stage: t(`publish.stage.${job.stage}`) + (job.stage === 'cameras' && job.total ? ` ${job.done + 1}/${job.total}` : ''),
       seconds: job.seconds ?? 0 })) : null;
+    const jobError = job.stage === 'failed' && job.error === 'publish.nobody_of_interest' ? h('p', { class: 'error' }, t(job.error)) : null;
     const pub = state.publishing || {};
     const pubLine = pub.stage ? h('p', { role: 'status', class: pub.error ? 'error' : '' },
       pub.error ? said(pub.error) : t('publish.publishing', { tag: pub.tag, stage: t(`publish.pstage.${pub.stage}`) })) : null;
     top.replaceChildren(...[
       h('h2', {}, t('publish.gate')), gate,
       h('h2', {}, t('publish.drafts')),
-      h('div', { class: 'actions' }, build, cancel), stage, pubLine,
+      h('div', { class: 'actions' }, build, cancel), stage, jobError, pubLine,
       state.drafts.length ? null : h('p', { class: 'muted' }, t('publish.drafts_none')),
     ].filter(Boolean));
     if (!ui.tag && state.drafts.length) ui.tag = state.drafts[0].tag;
@@ -278,7 +280,8 @@ export async function render(main, context) {
       cmpBox.replaceChildren(...compareView(ui.compare));
     } }, t('publish.compare.show'));
     confirmBox.replaceChildren(...[
-      h('h2', {}, t('publish.confirm.title')), picker, summary,
+      h('h2', {}, t('publish.confirm.title')), picker,
+      scopeLine(pre.scope), summary,
       h('h3', {}, t('publish.confirm.sets')), sets,
       pre.supersedes.length ? h('p', { class: 'muted small-text' }, t('publish.confirm.supersedes', { sets: pre.supersedes.join(', ') })) : null,
       blocks, calBox, acks,
@@ -289,6 +292,16 @@ export async function render(main, context) {
     refresh();
   }
 
+  // the scope, impossible to miss: who is exported and who is left out
+  function scopeLine(s) {
+    if (!s || s.kind !== 'of_interest_only') return h('p', { class: 'muted' }, t('publish.scope.all'));
+    const total = (s.exported.identities || 0) + (s.left_out.identities || 0);
+    return h('div', { class: 'warn scope-line' },
+      h('strong', {}, t('publish.scope.line', { exported: num(s.exported.identities), total: num(total), left: num(s.left_out.identities), dets: num(s.left_out.detections) })),
+      h('div', { class: 'small-text' }, t('publish.scope.consumer')),
+      s.differs_from_previous && s.previous ? h('div', { class: 'small-text' }, t('publish.scope.differs', { tag: s.previous.tag, kind: t(`publish.scope.kind.${s.previous.kind}`) })) : null);
+  }
+
   function compareView(c) {
     const out = [];
     if (c.reference) {
@@ -296,8 +309,11 @@ export async function render(main, context) {
       out.push(h('h4', {}, t('publish.compare.reference', { name: r.name })),
         h('p', {}, t('publish.compare.detections', { matched: num(r.detections.matched), ref: num(r.detections.reference), share: pct(r.detections.share_of_reference), mine: pct(r.detections.share_of_draft), iou: r.min_iou })),
         h('p', {}, t('publish.compare.tracks', { mapped: r.tracks.mapped, ref: r.tracks.reference })),
+        r.tracks.not_exported ? h('p', {}, t('publish.compare.not_exported', { count: r.tracks.not_exported })) : null,
         h('table', { class: 'compare-table' }, h('tr', {}, ['publish.compare.col.track', 'publish.compare.col.person', 'publish.compare.col.share', 'publish.compare.col.other', 'publish.compare.col.none'].map((k) => h('th', {}, t(k)))),
-          r.tracks.rows.map((x) => h('tr', {}, h('td', {}, String(x.reference_track)), h('td', {}, x.identity === null ? '–' : String(x.identity)), h('td', {}, pct(x.share)), h('td', {}, num(x.in_other_identities)), h('td', {}, num(x.in_no_identity))))),
+          r.tracks.rows.map((x) => h('tr', {}, h('td', {}, String(x.reference_track)),
+            h('td', {}, x.status === 'not_exported' ? t('publish.compare.person_not_exported', { id: x.not_exported_identity }) : (x.identity === null ? '–' : String(x.identity))),
+            h('td', {}, x.status === 'not_exported' ? '–' : pct(x.share)), h('td', {}, num(x.in_other_identities)), h('td', {}, num(x.in_no_identity))))),
         h('p', {}, r.positions.compared ? t('publish.compare.positions', { compared: num(r.positions.compared), median: r.positions.median_in, p90: r.positions.p90_in, within: num(r.positions.within_tolerance), tol: r.positions.tolerance_in, camera: r.positions.camera }) : t('publish.compare.no_positions')));
     } else {
       out.push(h('p', { class: 'muted' }, c.reference_error ? t(c.reference_error) : t('publish.compare.no_reference')));
@@ -305,12 +321,13 @@ export async function render(main, context) {
     if (c.previous) {
       const p = c.previous;
       out.push(h('h4', {}, t('publish.compare.previous', { tag: p.tag })),
+        p.scope_differs ? h('p', { class: 'warn' }, t('publish.compare.scope_differs', { now: t(`publish.scope.kind.${p.scope}`), before: t(`publish.scope.kind.${p.previous_scope}`) })) : null,
         h('p', {}, t('publish.compare.prev_tracks', { paired: p.tracks.paired, same: p.tracks.same_members, only_new: p.tracks.only_new, only_old: p.tracks.only_old })),
         h('p', {}, t('publish.compare.prev_positions', { compared: num(p.positions.compared), within: num(p.positions.within_tolerance), median: p.positions.median_in ?? '–' })));
     } else {
       out.push(h('p', { class: 'muted' }, t('publish.compare.no_previous')));
     }
-    return out;
+    return out.filter(Boolean);
   }
 
   await paintTop();
