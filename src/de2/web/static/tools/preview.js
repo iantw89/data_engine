@@ -148,9 +148,18 @@ function othersView(oth, items, memo, { onChange, onTick, chainOf }) {
     h('h4', {}, t('edit.others.title')),
     h('p', { class: 'muted small-text' }, t('edit.others.intro', { identity_name: name })));
   const choices = {};
+  const keys = new Set(oth.groups.map((g) => g.key));
+  const lost = Object.keys(memo.others).filter((k) => !keys.has(k));
+  if (lost.length) { // a choice whose group is not there any more is never applied silently: said
+    for (const k of lost) delete memo.others[k];
+    sec.append(h('p', { class: 'warn', role: 'alert' }, '⚠ ', t('edit.others.lost', { count: lost.length })));
+  }
   // groups that change nothing (they stay, by default, all of them with the person) are one folded line: what moves
   // is what the person must see (a large default is never folded: it moves something)
-  const quiet = (g) => g.choice === 'stay' && g.default === 'stay' && !((g.outcome || {}).alone || {}).tracklets && !g.conflict;
+  // (never a "linked" group that carries detections: measured, it is the moved person about half the time - owner's
+  // decision 2026-12-01: shown, with its images, so the person looks at it)
+  const quiet = (g) => g.choice === 'stay' && g.default === 'stay' && !((g.outcome || {}).alone || {}).tracklets && !g.conflict
+    && !(g.reason === 'linked' && g.dets > 0);
   const loud = oth.groups.filter((g) => !quiet(g));
   const calm = oth.groups.filter(quiet);
   for (const g of calm) choices[g.key] = g.choice;
@@ -170,14 +179,19 @@ function othersView(oth, items, memo, { onChange, onTick, chainOf }) {
     const bar = h('div', { class: 'oth-choice', role: 'radiogroup' });
     for (const c of CHOICES) {
       const ok = (g.options || []).includes(c);
-      const label = c === 'stay' ? t('edit.others.choice.stay', { name })
-        : c === 'unassoc' && g.reason === 'rest_split' ? t('edit.others.choice.apart') : t(`edit.others.choice.${c}`);
+      const split = g.reason === 'rest_split';
+      const label = c === 'stay' ? t(split ? 'edit.others.choice.still' : 'edit.others.choice.stay', { name })
+        : c === 'unassoc' && split ? t('edit.others.choice.apart') : t(`edit.others.choice.${c}`);
+      const why = split && c === 'stay' && g.still_why ? t(`edit.others.still_why.${g.still_why}`, { name }) : t(`edit.others.cant.${c}`);
       bar.append(h('button', { type: 'button', role: 'radio', 'aria-checked': String(g.choice === c), disabled: !ok,
-        class: `button small${g.choice === c ? ' primary' : ''}`, title: ok ? '' : t(`edit.others.cant.${c}`),
+        class: `button small${g.choice === c ? ' primary' : ''}`, title: ok ? '' : why,
         onclick: () => { if (g.choice === c) return; memo.others[g.key] = c; onChange && onChange(); } },
       label, c === g.default ? h('span', { class: 'muted small-text' }, ` (${t('edit.others.default')})`) : null));
     }
     box.append(bar);
+    if (g.reason === 'rest_split') { // why "Still" is (not) possible, said in place (12.7 rule 4: an unavailable action explains itself)
+      box.append(h('p', { class: 'muted small-text' }, g.still_why ? t(`edit.others.still_why.${g.still_why}`, { name }) : t('edit.others.still_hint', { name })));
+    }
     const alone = (g.outcome || {}).alone;
     if (g.choice === 'follow' && alone && alone.tracklets) box.append(h('p', { class: 'muted small-text' }, t('edit.others.alone', { tracklets: alone.tracklets })));
     if ((g.held_by || []).length) {
@@ -190,6 +204,7 @@ function othersView(oth, items, memo, { onChange, onTick, chainOf }) {
         box.append(h('div', { class: 'warn-box', role: 'note' },
           h('h4', {}, '⚠ ', t('tools.pv.earlier_title')),
           h('p', {}, t('tools.pv.earlier_said', { who: item.author, when: when(item.ts), said: say(item.said) })),
+          item.choice ? h('p', {}, h('strong', {}, t(`tools.pv.chain_choice.${item.choice}`))) : null,
           h('div', { class: 'crops' }, (item.seen || []).slice(0, 6).map((d) => imageCell(d.det, 'small', { look: true }))),
           h('p', { class: 'muted small-text' }, t('tools.pv.comes_back'))));
       }

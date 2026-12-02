@@ -1214,6 +1214,12 @@ def _own_statements(state) -> list[dict]:
             keys[name] = [state.key_of_det(int(d)) for d in value]
         if p.get("at") is not None:
             keys["at"] = [state.key_of_det(int(d)) for d in (p["at"] if isinstance(p["at"], list) else [p["at"]])]
+        oth = (row.get("result") or {}).get("others") if row["kind"] == "member" else None
+        if oth:  # what a person's move decided for the others (docs/REDESIGN.md 15): replayed as decided
+            from .state import unpack_dets
+            for name in ("follow", "unassoc"):
+                z = oth.get(f"{name}_z")
+                keys[f"others_{name}"] = [state.key_of_det(int(d)) for d in unpack_dets(z)] if z else []
         if row["kind"] == "rename" and p.get("identity") is not None:
             known = {int(i["id"]) for i in state.identities()}
             members = state.tracklets_of(int(p["identity"])) if int(p["identity"]) in known else []
@@ -1262,6 +1268,15 @@ def _replay_own(state, own: list[dict]) -> dict:
             else:
                 relation = p.get("relation") or kind
                 edit = {"action": "belong" if relation == "same" else "not_belong", "a": side(a), "b": side(b)}
+                if relation == "same" and isinstance((p.get("action") or {}).get("still"), str):
+                    edit["still"] = p["action"]["still"]
+                if relation != "same" and ("others_follow" in keys or "others_unassoc" in keys):
+                    from .state import pack_dets  # the direction the person gave, as decided, not the defaults now
+                    zs = {}
+                    for name in ("follow", "unassoc"):
+                        ds = [d for d in (state.det_of_key(k) for k in keys.get(f"others_{name}") or ()) if d is not None]
+                        zs[name] = pack_dets(ds) if ds else None
+                    edit["_others_z"] = zs
         elif kind in ("cut", "tracklet_cut"):
             at = dets(keys.get("at"))
             if not at:

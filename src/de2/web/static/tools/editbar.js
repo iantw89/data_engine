@@ -282,7 +282,11 @@ export function createEditBar(V, o = {}) {
     if (p.action === 'not_person') return { ...base, action: 'not_person' };
     if (p.action === 'not_sure') return { ...base, action: 'not_sure', identity: identity().id };
     if (p.action === 'not_this') {
-      const rest = V.restDets(targets);
+      // the rest the person sees as the person is read ONCE per selection: the groups of "what happens to the others"
+      // are formed from it, and a re-preview after a choice must name the same groups (docs/REDESIGN.md 15.2)
+      const key = targets.join(',');
+      if (p.restKey !== key) { p.rest = V.restDets(targets); p.restKey = key; }
+      const rest = p.rest;
       const c = p.choice;
       if (!c) return null;
       const side = { ...base, identity: identity().id, rest, others: p.memo.others || {} };
@@ -293,6 +297,19 @@ export function createEditBar(V, o = {}) {
     return null;
   }
   async function fillPreview(slot, p, rows) {
+    // a row ticked inside a group of the others is the person's own statement about the image they saw: while no
+    // image of it is on the screen any more (folded, scrolled out of the list), it is not stated - said, as the group
+    // flow says "N chosen boxes are not on the screen" (docs/REDESIGN.md 15.2)
+    const unseen = [...(p.memo.othersTicked || [])].filter((id) => rows.some((r) => r.id === id)
+      && !V.el.querySelector(`.img-cell[data-row="${id}"]`));
+    if (unseen.length) {
+      p.commitNow = null;
+      p.why = t('edit.others.ticked_unseen', { count: unseen.length });
+      fill(slot, h('div', { class: 'pv' }, h('p', { class: 'key-why', role: 'alert' }, '⚠ ', p.why, ' ',
+        h('button', { type: 'button', class: 'button small', onclick: () => { for (const id of unseen) V.reveal(id, false); render(); } }, t('edit.others.show_ticked'))),
+        previewButtons({ ready: false, chooseFirst: p.why, onCommit: () => {}, onCancel: cancel })));
+      return;
+    }
     const body = request(p, rows);
     p.commitNow = null; // (set again once THIS request's preview is shown)
     if (!body) {

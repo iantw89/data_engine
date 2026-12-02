@@ -617,7 +617,19 @@ def _split_painted(st, r) -> list:
                              "b": _side_seen(me, [d for m in leaving[j] for d in m["seen"]])})
     if not acts:
         raise EditError("edit.nothing_to_do")
-    return acts
+    return _then_moves(acts)
+
+
+def _then_moves(acts) -> list:
+    """A cut followed in the same answer by a not_belong (a part leaves): the not_belong separates the parts with its
+    one partition (docs/REDESIGN.md 15), so the cut does not settle its own `different` first."""
+    if not any(a["action"] == "not_belong" for a in acts):
+        return acts
+    # the cuts, then the moves (their partition meets the cut's own `different`), then the rest of the answer (who the
+    # staying parts are, verdicts, the destination): none of those may separate the parts by a cut of its own first
+    cuts = [dict(a, then_moves=True) for a in acts if a["action"] == "cut"]
+    moves = [a for a in acts if a["action"] == "not_belong"]
+    return cuts + moves + [a for a in acts if a["action"] not in ("cut", "not_belong")]
 
 
 def _split_track(st, r) -> list:
@@ -668,7 +680,7 @@ def _split_track(st, r) -> list:
             raise EditError("edit.same_person", identity=me)
         acts.append({"action": "belong", "a": _side_seen(me, later),
                      "b": {"tracklets": o["tracklets"], "identity": o["identity"], "seen": list(o["seen"])}})
-    return acts
+    return _then_moves(acts)
 
 
 def _one_person(st, r) -> list:
@@ -1192,6 +1204,8 @@ def _against(st, item, user, plan, reqs=()) -> dict | None:
                           "also": [{"rule": _rule(x["machine"]), "cut": bool(x["cut"])} for x in link.get("also") or []]
                           if machine else [],
                           "may_give_way": not link.get("new") and not machine,
+                          # a resolver under a group of the others: the closing link is the person's CHOICE (15)
+                          "choice": link.get("choice") if link.get("new") else None,
                           "other_author": bool(not machine and not link.get("new")
                                                and (any(x["other_author"] for x in eq) or link.get("author") != user)),
                           "basis": basis})
@@ -1382,9 +1396,9 @@ def _others_view(st, plan, fell, before, out, lang, done: bool = False) -> dict 
                 "rows": [dict(r, image=(dets_info(st, [r["det"]]) or [None])[0]) for r in g.get("rows") or []],
                 "more_rows": max(0, len(g["tracklets"]) - len(g.get("rows") or [])),
                 "outcome": g.get("outcome") or {}, "held_by": _said_by(st, g.get("held_by") or []),
-                "measured": g.get("measured_n"), "large": bool(large),
+                "measured": g.get("measured_n"), "large": bool(large), "still_why": g.get("still_why"),
                 "conflict": bool(held_items.get(g["key"])) or (g["reason"] == "held" and g["choice"] != "stay"),
-                "sentence": {"code": f"edit.others.why.{g['reason']}",
+                "sentence": {"code": f"edit.others.why.{g['reason']}" + ("_linked" if g["reason"] == "measured" and not g.get("measured_n") else ""),
                              "values": {"identity": ident, "n": len(g["tracklets"]),
                                         "measured": g.get("measured_n") or 0, "seen": g.get("seen_rest") or 0}}})
     groups.sort(key=lambda g: (not g["large"], -g["dets"] if g["large"] else 0))
@@ -1400,12 +1414,15 @@ def _others_view(st, plan, fell, before, out, lang, done: bool = False) -> dict 
                 if (i["kind"] == "statement" and i.get("gives_way") is True)
                 or (i["kind"] == "chain" and isinstance(i.get("gives_way"), list) and i["gives_way"]))
     values = {"identity": ident, "keep": keep.get("tracklets", 0), "keep_dets": keep.get("dets", 0),
-              "moved": len(o["moved"]), "moved_dets": int(o.get("moved_dets") or 0),
+              "moved": len(o.get("selected") or o["moved"]), "joined": len(o["moved"]) - len(o.get("selected") or o["moved"]),
+              "moved_dets": int(o.get("moved_dets") or 0),
               "follow": fol_t, "follow_dets": fol_d, "unassigned": un_t, "unassigned_dets": un_d,
               "links": len(((plan.get("machine") or {}).get("cut")) or []), "gives": gives}
     notes = [{"code": "edit.others.summary_done" if done else "edit.others.summary", "values": values}]
-    if keep.get("moved_keeps_id"):  # symmetry: the part you moved is the larger one and keeps the number and name
-        notes.append({"code": "edit.others.name_moves", "values": {"identity": ident}})
+    if values["joined"]:  # what earlier answers of people join to what was selected moves with it: said apart
+        notes.append({"code": "edit.others.joined", "values": {"count": values["joined"]}})
+    if keep.get("larger_moved"):  # the number and name follow the rest the person saw, not the larger part
+        notes.append({"code": "edit.others.name_stays", "values": {"identity": ident}})
     if gives:
         notes.append({"code": "edit.others.gives_way", "values": {"count": gives}})
     out_ = {"groups": groups, "summary": [_named(st, n, lang, labels) for n in notes],
@@ -1473,6 +1490,8 @@ def present(st, plan: dict | None, reqs: list[dict], user: str, admin: bool = Fa
         if x is not None:
             if item.get("group"):  # an earlier answer a group's choice crosses: drawn under that group (15)
                 x["group"] = item["group"]
+                if item.get("choice"):
+                    x["choice"] = item["choice"]
             against.append(x)
         if item["kind"] == "statement":
             accept.append(int(item["evidence"]))

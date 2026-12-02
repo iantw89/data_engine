@@ -190,11 +190,55 @@ async function renderReconcile(main, context) {
         h('p', {}, t('reconcile.last_text', { by: data.last.author, when: when(data.last.ts), count: data.last.accepted, dets: data.last.effect.dets_changing })),
         undoArea(data.last));
     }
+    parts.push(view.sameTime || (view.sameTime = sameTimePanel(context)));
     root.replaceChildren(...parts);
   }
 
   window.addEventListener('popstate', stop, { once: true });
   await paint();
+}
+
+// The same-time rule over every person (docs/REDESIGN.md 14.6, 15.1): the SAME pass that runs after every answer, with
+// the widest scope. Shown first (POST same-time/plan, nothing changes), applied only as shown (POST same-time/apply
+// with the plan's fingerprint; 409 same_time.stale when anything was stated since: plan again).
+function sameTimePanel(context) {
+  const path = (rest) => recordingPath(context.recording, `/admin/same-time${rest}`);
+  const box = h('section', { class: 'same-time-panel', 'aria-label': t('sametime.admin.title') });
+  const S = { plan: null, result: null, error: null, busy: false };
+  const draw = () => {
+    const parts = [h('h2', {}, t('sametime.admin.title')), h('p', { class: 'muted' }, t('sametime.admin.why'))];
+    parts.push(h('div', { class: 'actions' },
+      h('button', { type: 'button', class: 'button', disabled: S.busy, onclick: plan }, t('sametime.admin.plan')),
+      S.plan ? h('button', { type: 'button', class: 'button primary', disabled: S.busy || !(S.plan.counts && S.plan.counts.cut), onclick: apply },
+        t('sametime.admin.apply', { count: S.plan.counts.cut || 0 })) : null));
+    if (S.busy) parts.push(h('p', { role: 'status' }, t('tools.thinking')));
+    if (S.error) parts.push(h('p', { class: 'badge warn' }, t(S.error.code || 'sametime.admin.failed', S.error.values || {})));
+    if (S.plan) {
+      const c = S.plan.counts || {};
+      parts.push(h('p', {}, t('sametime.admin.counts', { cut: c.cut || 0, held: c.held || 0, odd: c.odd || 0, seconds: S.plan.plan_s ?? '–' })));
+      parts.push(h('ul', { class: 'reconcile-items' }, (S.plan.items || []).slice(0, 50).map((it) => h('li', {},
+        h('strong', {}, t(`sametime.admin.status.${it.status}`, { identity: it.identity })), ' ',
+        h('span', { class: 'muted' }, t('sametime.admin.item', { pairs: it.pairs ?? 0, camera: (it.measurement || {}).camera ?? '–',
+          links: (it.links || []).length, sides: (it.sides || []).map((s) => (s.tracklets || []).length).join(' / ') || '–' }))))));
+    }
+    if (S.result) {
+      parts.push(h('p', { role: 'status' }, t('sametime.admin.applied', { withdrawn: (S.result.withdrawn || []).length,
+        dets: (S.result.changed || {}).dets ?? 0, seconds: S.result.apply_s ?? '–' })));
+    }
+    box.replaceChildren(...parts);
+  };
+  async function plan() {
+    S.busy = true; S.error = null; S.result = null; draw();
+    try { S.plan = await api(path('/plan'), { method: 'POST', body: {}, quiet: true }); } catch (e) { S.error = { code: e.code || 'sametime.admin.failed', values: e.values || {} }; }
+    S.busy = false; draw();
+  }
+  async function apply() {
+    S.busy = true; S.error = null; draw();
+    try { S.result = await api(path('/apply'), { method: 'POST', body: { fingerprint: S.plan.fingerprint }, quiet: true }); S.plan = null; } catch (e) { S.error = { code: e.code || 'sametime.admin.failed', values: e.values || {} }; }
+    S.busy = false; draw();
+  }
+  draw();
+  return box;
 }
 
 // ===================================================================================================== the pipeline

@@ -329,7 +329,9 @@ def test_self_contradictory_edit(tmp_path):
     st.verify()
 
 
-def test_multi_target_not_belong_majority_keeps_id_and_label(tmp_path):
+def test_multi_target_not_belong_the_rest_seen_keeps_id_and_label(tmp_path):
+    """Owner's decision 2026-12-01 (docs/REDESIGN.md 15.1): the number and name follow the part holding the rest the
+    person SAW as the person (side b), not the larger part (side a here: 3 tracklets against 1)."""
     st, d = make_tiny(tmp_path, [(0, 0, 9), (1, 0, 9), (2, 0, 9), (3, 0, 9), (4, 0, 9)],
                       edges=[(0, 1, 0.9), (1, 2, 0.9), (2, 3, 0.9), (3, 4, 0.9)])
     x = st.identity_of(0)
@@ -337,10 +339,10 @@ def test_multi_target_not_belong_majority_keeps_id_and_label(tmp_path):
     a_side = {"tracklets": [0, 1, 2], "identity": x, "seen": [d[0][0], d[1][0], d[2][0]]}
     edit = [{"action": "not_belong", "a": a_side, "b": side(st, d, 4, identity=True)}]
     p = st.preview(edit, "u")
-    assert p["keeps"] == [{"evidence": None, "identity": x, "label": "Ana", "side": "a"}]
+    assert p["keeps"] == [{"evidence": None, "identity": x, "label": "Ana", "side": "b"}]
     a = st.commit(edit, "u")
-    assert st.identity_of(0) == x and st.identity_summary(x)["label"] == "Ana"
-    assert a.plan["keeps"][0]["side"] == "a" and a.detached[0]["tracklets"] in ([3, 4], [4])
+    assert st.identity_of(4) == x and st.identity_summary(x)["label"] == "Ana" and st.identity_of(0) != x
+    assert a.plan["keeps"][0]["side"] == "b"
     st.verify()
 
 

@@ -51,7 +51,7 @@ from pathlib import Path
 import numpy as np
 
 from . import config
-from .graph import UnionFind, min_cut
+from .graph import CutNetwork, UnionFind
 from .state import OUT, State, link_capacity, min_separation
 
 log = logging.getLogger(__name__)
@@ -304,9 +304,10 @@ def _classify(identity, pairs, nodes, links, weight, acc_tl) -> dict:
     comps.sort(key=lambda c: -sum(len(members[x]) for x in c))
     side = lambda c, k: [t for x in c if col[x] == k for t in members[x]]  # noqa: E731
     S, T = side(comps[0], 0), side(comps[0], 1)
+    net = CutNetwork(nodes, caps) if len(comps) > 1 else None  # built once: the same values as min_cut, bit for bit
     for c in comps[1:]:
         X, Y = side(c, 0), side(c, 1)
-        if min_cut(nodes, caps, S + X, T + Y)[0] <= min_cut(nodes, caps, S + Y, T + X)[0]:
+        if net.value(S + X, T + Y) <= net.value(S + Y, T + X):
             S, T = S + X, T + Y
         else:
             S, T = S + Y, T + X

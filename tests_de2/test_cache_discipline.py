@@ -65,6 +65,12 @@ def _step(st, rng, answers, mode=None, groups=False):
         acts, kind = random_edit(st, rng, groups=groups)
         if acts is None:
             return "none_" + kind
+        if any(a.get("action") == "not_belong" for a in acts) and rng.random() < 0.5:
+            # what happens to the others (docs/REDESIGN.md 15): a random choice per group the preview shows
+            shown = st.preview([dict(a, others={}) if a.get("action") == "not_belong" else a for a in acts], USER)
+            ch = {g["key"]: str(rng.choice(g["options"])) for o in shown.get("others") or [] for g in o["groups"]}
+            acts = [dict(a, others=ch) if a.get("action") == "not_belong" else a for a in acts]
+            kind += "_others"
         if mode < 0.55:
             try:
                 answers.append(st.commit(acts, USER, accept=True).answer)

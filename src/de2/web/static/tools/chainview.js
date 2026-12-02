@@ -124,7 +124,7 @@ export function chainView(item, memo, { onChange, onNode, place = null } = {}) {
     const link = (l, i) => {
       const focus = memo.focus === i ? ' focus' : '';
       if (l.new) {
-        return h('span', { class: `chain-link new${focus}` }, h('span', {}, l.relation === 'same' ? t('tools.pv.chain_new_same') : t('tools.pv.chain_new_different')),
+        return h('span', { class: `chain-link new${focus}` }, h('span', {}, l.choice ? t(`tools.pv.chain_choice.${l.choice}`) : l.relation === 'same' ? t('tools.pv.chain_new_same') : t('tools.pv.chain_new_different')),
           h('span', { class: 'line' }), h('span', {}, t('tools.pv.chain_yours')));
       }
       if (l.machine) {
@@ -156,7 +156,7 @@ export function chainView(item, memo, { onChange, onNode, place = null } = {}) {
     return text === key ? t('tools.chain.rule.machine', { rule }) : text;
   }
   function what(l) {
-    if (l.new) return [h('strong', {}, t('tools.pv.chain_yours')), ': ', l.relation === 'same' ? t('tools.pv.chain_new_same') : t('tools.pv.chain_new_different')];
+    if (l.new) return [h('strong', {}, t('tools.pv.chain_yours')), ': ', l.choice ? t(`tools.pv.chain_choice.${l.choice}`) : l.relation === 'same' ? t('tools.pv.chain_new_same') : t('tools.pv.chain_new_different')];
     if (l.machine) {
       const b = l.basis || {};
       return [t('tools.chain.machine_by', { rule: ruleWords(l.rule) }), b.strength ? h('span', { class: 'muted' }, ` · ${t(`tools.chain.strength.${b.strength}`)}`) : null];

@@ -138,6 +138,38 @@ class _Dinic:
         return seen
 
 
+class CutNetwork:
+    """The network of `min_cut` built ONCE for many cut values over the same graph with different sources and sinks
+    (the same-time rule's orientation compares two cut values per colour component: felix's Person 5 asked ~200 on
+    one 3,300-tracklet graph). `value(sources, sinks)` builds exactly the network `min_cut` would - the same arcs in the
+    same order - from a copy of the shared part, so it returns the same float as `min_cut(...)[0]`, bit for bit."""
+
+    def __init__(self, nodes, edges):
+        self.nodes = list(nodes)
+        self.index = {x: i for i, x in enumerate(self.nodes)}
+        caps: dict[tuple[int, int], float] = {}
+        for u, v, c in edges:
+            iu, iv = self.index[u], self.index[v]
+            if iu == iv:
+                continue
+            key = (iu, iv) if iu < iv else (iv, iu)
+            caps[key] = caps.get(key, 0.0) + c
+        self.base = _Dinic(len(self.nodes) + 2)
+        for (iu, iv), c in sorted(caps.items()):
+            self.base.add(iu, iv, c, c)
+
+    def value(self, sources, sinks) -> float:
+        b, n = self.base, len(self.nodes)
+        d = _Dinic.__new__(_Dinic)
+        d.n, d.g, d.to, d.cap = b.n, [list(x) for x in b.g], list(b.to), list(b.cap)
+        s, t = n, n + 1
+        for x in sources:
+            d.add(s, self.index[x], INF)
+        for x in sinks:
+            d.add(self.index[x], t, INF)
+        return d.maxflow(s, t)
+
+
 def min_cut(nodes, edges, sources, sinks):
     """Minimum cut separating `sources` from `sinks` in an undirected graph.
 
