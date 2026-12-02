@@ -2,9 +2,8 @@
 data_management when the label set is published (owner, 2026-11-28: "... then written back to data_management when we
 publish the label set").
 
-Publication itself stays refused in code (``de2.publish.publish`` raises ``Refused('publish.drafts_only')`` while
-``publish.PUBLISH_ENABLED`` is False); it calls ``write_back`` after publishing, so this is wired but unreachable until
-then. ``write_back`` refuses data_management's real stores unless ``real=True`` (publication's own call) and runs
+Publication (``de2.publish.confirm_publish``, behind the admin's confirmation) calls ``write_back`` after the sets are
+published into data_management's store (not for the local fake). ``write_back`` refuses data_management's real stores unless ``real=True`` (publication's own call) and runs
 ``workers/writeback_dm.py`` in data_management's interpreter, which makes data_management's one call for it:
 ``label_sets.alignment_record.save_confirmed(dataset, Alignment.from_dict(<generation's alignment.json>),
 clocks=, frame_indices= (the generation's timeline.npz), confirmed_by=, confirmed_at=, evidence={generation,

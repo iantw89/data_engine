@@ -172,10 +172,53 @@ PUBLISH_CHECK_TIMEOUT_S = 3600
 # The check validates the per-camera two_d files side by side, this many processes at a time (each ~0.5 GB on felix).
 PUBLISH_CHECK_PROCESSES = 8
 PUBLISH_COMPARE_TOLERANCE_IN = 1.0
-# Which identities become 3D tracks. True: only those with 3D positions (seen by 2+ cameras at once); the detections of
-# the others are published in 2D without an identity and reported as "not published: N single-camera identities".
-# False: one 3D track per identity. NOT YET CONFIRMED BY THE OWNER (proposed default, 2026-11-26).
+# Which identities become 3D tracks. True: only those with 3D positions (seen by 2+ cameras at once). Every identity,
+# with or without 3D, keeps its identity in 2D and is a row of the `identities` set (owner, 2026-12-02: single-camera
+# identities are no longer published without identity). False: one 3D track per identity.
 PUBLISH_REQUIRE_3D = True
+# Export (docs/REDESIGN.md 17, owner's decisions of 2026-12-02).
+# "Of interest" machine default: an identity with >= INTEREST_MIN_3D_INSTANTS measured 3D instants, living >=
+# INTEREST_MIN_SPAN_S seconds (first to last instant) with >= INTEREST_MIN_CLEAR clear detections. Measured on golden /
+# felix 12-23 (2026-12-02): 17 / 42 identities.
+INTEREST_MIN_3D_INSTANTS = 10
+INTEREST_MIN_SPAN_S = 30.0
+INTEREST_MIN_CLEAR = 300
+# "Placed in the scene" (owner, 2026-12-02: short 3D is tolerated when the long-lived 2D part is consistent with the 3D
+# placement): a detection at an instant without a measured position, within PLACE_WINDOW_S of a measured one, is
+# consistent when its body rays pass within PLACE_RAY_M + PLACE_SPEED_MPS x dt of the measured root (interpolated
+# between the measured neighbours) and its apparent torso at that distance is PLACE_TORSO_M (min, max) long. Placed =
+# >= PLACE_MIN_3D measured instants and >= PLACE_MIN_SHARE of >= PLACE_MIN_CHECKED checked detections consistent (an
+# identity with fewer checked detections is placed by its 3D alone when it has >= INTEREST_MIN_3D_INSTANTS).
+PLACE_WINDOW_S = 5.0
+PLACE_RAY_M = 0.5
+PLACE_SPEED_MPS = 1.5
+PLACE_TORSO_M = (0.25, 0.9)
+PLACE_MIN_3D = 2
+PLACE_MIN_CHECKED = 20
+PLACE_MIN_SHARE = 0.8
+# The export page: the long tail (no 3D, one camera, not of interest by default, no statement) is grouped; rows per
+# page; images per row; floor heatmap cells (metres); image-plane heatmap bins (x, y) over the main camera; at most
+# this many detections read for an image heatmap; identity facts kept per identity (registry `interest.facts`).
+INTEREST_PAGE_ROWS = 50
+INTEREST_THUMBS = 4
+INTEREST_FLOOR_CELL_M = 0.25
+INTEREST_IMAGE_BINS = (32, 18)
+INTEREST_IMAGE_MAX_DETS = 2000
+INTEREST_FACTS_KEPT = 20000
+# Provenance per 3D position: gaps of at most PUBLISH_INTERPOLATE_MAX instants (0.5 s at 10 Hz) inside a track are
+# filled by linear interpolation per joint between the measured neighbours and marked "interpolated"; longer gaps stay
+# absent. Nothing is extrapolated.
+PUBLISH_INTERPOLATE_MAX = 5
+# Publishing for real: the label store (None = data_management's default store, the REAL one; tests and trials give a
+# temporary directory) and the kind of adapter ("dm": data_management in its own interpreter; "fake": the local fake of
+# the interface, de2.dm_adapter.FakeStore). Cross-clock comparison with a reference set: box IoU >= this matches.
+PUBLISH_STORE_ROOT = None
+PUBLISH_STORE_KIND = "dm"
+# Publishing into data_management's REAL store upgrades its types.json (three_d_tracks v3, identities). Off until
+# data_management's builder confirms that the readers in the running containers read such a store (2026-12-02).
+PUBLISH_REAL_STORE_CLEARED = False
+PUBLISH_REFERENCE_KIND = "cvat_identity"
+PUBLISH_MATCH_IOU = 0.5
 # recover (the old RECIPE["coverage"] and RECIPE["geometry"], inches like the old code): a camera should see an
 # identity at an instant when >= RECOVER_MIN_BODY_IN_VIEW of the 12 body joints of its projected pose fall in the image
 # and >= RECOVER_MIN_BOX_IN_VIEW of the box around them (RECOVER_BOX_MARGIN x keypoint-box height) is inside. An

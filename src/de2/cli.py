@@ -186,7 +186,8 @@ def _done(args) -> int:
 def _publish(args) -> int:
     from . import publish
     if not args.draft:
-        print("publish.drafts_only: only drafts are built in this milestone; pass --draft", file=sys.stderr)
+        print("publish.needs_confirmation: the CLI builds drafts only (pass --draft); publishing is confirmed on the "
+              "Publish page", file=sys.stderr)
         return 2
     publish.main_draft(args.dataset, args.data_root, args.out, args.stride, check=not args.no_check,
                        progress_file=args.progress)
