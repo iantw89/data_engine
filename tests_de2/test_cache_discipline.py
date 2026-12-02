@@ -875,7 +875,7 @@ def test_every_incremental_structure_equals_a_from_scratch_computation(tmp_path,
             keys = st.derived.caches().get("geometry.identity_key")
             for i in ids:
                 held = keys.get(i) if keys is not None else None
-                assert held is None or held == g._read(st.tracklets_of(i))[4], (step, i)
+                assert held is None or held == g._read(st.tracklets_of(i))[4] + (g.cal_key,), (step, i)
         for t in [st.tracklets_of(r["id"])[0] for r in st.identities() if r["n_tracklets"] == 1]:
             assert propose.attach_cached(st, t) == propose.attach(st, t), (step, t)
         for i in ids:

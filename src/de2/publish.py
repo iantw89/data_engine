@@ -27,6 +27,7 @@ between two drafts (track count, members, positions within ``config.PUBLISH_COMP
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -129,11 +130,29 @@ def _inputs(state: State) -> dict:
         raise ValueError("the sync table lists other cameras than the workspace")
     alignment = json.loads((old / "alignment" / "alignment.json").read_text(encoding="utf-8"))
     prov = old / "alignment" / "provenance.json"
-    calibration = old / "calibration" / "calibration.json"
+    # the calibration is source.json's (what the Geometry reads; a recalibration changes it), never the old
+    # workspace's file: one source of truth (build_draft asserts the Geometry used the same file)
+    calibration = Path(src["calibration"]["path"]) if src.get("calibration") else None
     return {"src": src, "old": old, "cameras": cameras, "native": native, "aligned_time": aligned_time,
             "alignment": alignment, "alignment_provenance": json.loads(prov.read_text(encoding="utf-8"))
-            if prov.is_file() else None, "calibration_path": calibration if calibration.is_file() else None,
+            if prov.is_file() else None, "calibration_path": calibration,
             "dataset_json": Path(src["dataset_json"]["path"])}
+
+
+def _check_calibration(inputs: dict, geometry) -> None:
+    """The calibration the draft describes is the one the positions were triangulated with: source.json's descriptor,
+    the file's bytes now, and the Geometry's own descriptor must name the same sha256 (ValueError
+    ``publish.calibration_mismatch`` otherwise - e.g. the file was edited, or a Geometry of another calibration)."""
+    src = inputs["src"]
+    if not src.get("calibration"):
+        return
+    want = src["calibration"].get("sha256")
+    path = inputs["calibration_path"]
+    have = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    used = (getattr(geometry, "calibration", None) or {}).get("sha256")
+    if not (want == have == used):
+        raise ValueError(f"publish.calibration_mismatch: source.json {str(want)[:12]}, file {have[:12]}, "
+                         f"geometry {str(used)[:12]}")
 
 
 def _pipeline_inputs(state: State, src: dict) -> dict:
@@ -285,6 +304,7 @@ def build_draft(state: State, out: Path | None = None, stride: int | None = None
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     g = geometry if geometry is not None else Geometry.of(state)
+    _check_calibration(inputs, g)
     code = code_identity()
 
     with state.lock:

@@ -3364,6 +3364,11 @@ class State:
                 raise PermissionError("human evidence can only be retracted by a human")
             if row.get("answer") is not None:
                 raise EditError("edit.use_undo", evidence=int(evidence_id), answer=int(row["answer"]))
+            if row["kind"] == "detections" and row["status"] == "applied" \
+                    and "calibration" in ((row["payload"] or {}).get("source_keys") or []):
+                # a calibration change is undone by changing the calibration back (de2.recalibrate: the geometry and
+                # every rule that depends on it are recomputed); a bare retract would restore source.json only
+                raise EditError("recalibration.use_panel", evidence=int(evidence_id))
             if row["kind"] == "detections" and row["status"] == "applied":
                 blockers = self._detections_blockers(row)
                 if blockers:

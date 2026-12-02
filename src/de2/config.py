@@ -694,3 +694,14 @@ GROUPS_LOOKS_MARGIN = 0.05
 GROUPS_BANDS = {"both+looks": "strong", "both+3d+looks": "strong", "3d+looks": "strong", "after+looks": "strong",
                 "before+looks": "strong", "after+3d+looks": "strong", "before+3d+looks": "strong",
                 "both": "medium", "both+3d": "medium", "after+3d": "medium", "3d": "medium"}
+
+# Recalibration of an imported recording (de2.recalibrate, docs/REDESIGN.md 16). The plan's measures, before and after:
+# a 3D jump is two consecutive measured instants of one identity at most RECAL_JUMP_MAX_GAP_S apart whose root moved
+# faster than RECAL_JUMP_MPS; the reprojection error per camera is read at every RECAL_REPROJ_STRIDE-th sync instant
+# (1 s at 10 Hz); RECAL_SHARE_LISTED people (most clear detections first) are listed with their share of instants
+# with 3D. Apply waits at most RECAL_FOLLOWUP_WAIT_S for answers' follow-ups still running (else it is refused: busy).
+RECAL_JUMP_MPS = 4.0
+RECAL_JUMP_MAX_GAP_S = 0.5
+RECAL_REPROJ_STRIDE = 10
+RECAL_SHARE_LISTED = 40
+RECAL_FOLLOWUP_WAIT_S = 120.0

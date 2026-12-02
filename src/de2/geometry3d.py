@@ -220,10 +220,17 @@ class Geometry:
     ids later attempts make again for other things) computes from the State as it is and can alias nothing."""
 
     def __init__(self, state: State, cams: list, boxes: np.ndarray, keypoints: np.ndarray,
-                 cache_dir: Path | None = None, seed: Path | None = None, ray_cache: "RayCache | None" = None):
+                 cache_dir: Path | None = None, seed: Path | None = None, ray_cache: "RayCache | None" = None,
+                 calibration: dict | None = None):
         self.st = state
         self.cams = list(cams)
         self.C = len(self.cams)
+        # the calibration descriptor this geometry was built from (source.json's, when built from it; publish asserts
+        # it is the one it describes) and the key of the cameras themselves: every value kept beyond this object (the
+        # registry's positions of groups) carries it, so values of another calibration are never found
+        self.calibration = dict(calibration) if calibration else None
+        self.cal_key = cams_key(self.cams)
+        self._closed = False
         self.ray_cache = ray_cache  # rays per detection computed once (de2.grouping); dropped on a detection change
         self._ray_epoch = state.det_epoch()
         from .detstore import Column
@@ -275,47 +282,15 @@ class Geometry:
 
     @classmethod
     def _from_source(cls, state: State) -> "Geometry":
-        from data_engine.dataset import Dataset
-        from data_engine.geometry import load_calibration
+        from .detstore import Column, DetStore
 
         ws = state.ws
         src = ws.source()
-        dataset = Dataset.load(Path(src["dataset_json"]["path"]))
-        names = state.cameras
-        widths = {dataset.cameras[c].calibration_id: float(dataset.cameras[c].width) for c in names
-                  if dataset.cameras[c].calibration_id is not None}
-        calib = load_calibration(Path(src["calibration"]["path"]), widths)
-        cams = [calib.get(dataset.cameras[c].calibration_id) for c in names]
-        from .detstore import Column, DetStore
-
-        cache = ws.cache / "positions"
-        cache.mkdir(parents=True, exist_ok=True)
-        # memo rows are keyed by detections' content keys (det id, generation, store, idx, frame): they stay valid
-        # across detection changes; only the calibration, the gates or the key format invalidate them
-        fingerprint = {"calibration": src["calibration"], "key": MEMO_KEY_FORMAT,
-                       "gates": [config.JOINT_PEAK, config.MIN_RAY_ANGLE_DEG, config.MAX_REPROJECTION_PX]}
-        meta = cache / "memo.json"
-        if not meta.is_file() or json.loads(meta.read_text(encoding="utf-8")) != fingerprint:
-            for p in cache.glob("memo_*.npz"):
-                p.unlink()
-            for name in ("keypoints.npy", "boxes.npy", "detections.json"):  # caches of the earlier layout
-                try:
-                    (cache / name).unlink()
-                except OSError:
-                    pass
-            meta.write_text(json.dumps(fingerprint), encoding="utf-8")
+        cams = cameras_of(state, src)
+        cache = memo_folder(ws, src)
         ds = DetStore.of(ws, state)
-        seed = None
-        for p in (ws.imported / "tracks3d.npz", ws.imported / "tracks3d.gen0.npz"):
-            if p.is_file():
-                seed = p
-                break
-        if seed is None:
-            for key in ("tracks3d", "tracks3d_gen0"):
-                if src.get(key) and Path(src[key]["path"]).is_file():
-                    seed = Path(src[key]["path"])
-                    break
-        return cls(state, cams, Column(ds, "boxes"), Column(ds, "kp"), cache_dir=cache, seed=seed)
+        return cls(state, cams, Column(ds, "boxes"), Column(ds, "kp"), cache_dir=cache, seed=seed_path(ws, src),
+                   calibration=src["calibration"])
 
     def _seed(self, path: Path) -> int:
         """Old rows (component, t) -> memo entries keyed by their member detections. The old rows name raw rows of
@@ -359,14 +334,17 @@ class Geometry:
         if self.kp is None:
             return
         self.flush()
-        atexit.unregister(self.flush)
+        with self._lock:  # from now on nothing this object computes is written to the memo on disk: a thread still
+            self._closed = True  # holding it (a read that began before a calibration change) must not leave rows of
+        atexit.unregister(self.flush)  # the old cameras where the next Geometry of the same cache folder reads them
         self.kp = self.boxes = None
         if self.st.derived.peek("geometry") is self:
             self.st.derived.drop("geometry")
 
     def flush(self) -> None:
         with self._lock:
-            self.memo.flush(force=True)
+            if not self._closed:
+                self.memo.flush(force=True)
 
     # ------------------------------------------------------------------ member tables and triangulation
     def _read(self, tracklets):
@@ -489,8 +467,9 @@ class Geometry:
         if len(miss):
             xyz_m, views_m = self._triangulate(key[miss], table[miss])  # no lock held
             with self._lock:
-                self.memo.add(key[miss], xyz_m, views_m)
-                self.memo.flush()
+                self.memo.add(key[miss], xyz_m, views_m, persist=not self._closed)
+                if not self._closed:
+                    self.memo.flush()
                 idx[miss] = self.memo.lookup(key[miss])
         with self._lock:
             joints, views = self.memo.values(idx)
@@ -547,6 +526,7 @@ class Geometry:
         """(positions of the whole group, its content key) - group_positions without the window."""
         _, d, tt, bad, ck = self._read(tracklets)
         if ck is not None:
+            ck = ck + (self.cal_key,)  # the cameras are part of what a position is computed from
             p = self._groups.get(ck + ("full",))
             if p is None and torso:
                 p = self._groups.get(ck + ("torso",))
@@ -573,7 +553,7 @@ class Geometry:
             committed = not st.in_attempt()
             if committed:
                 held = keys.get(int(identity))
-                if held is not None:
+                if held is not None and held[-1] == self.cal_key:  # a key another calibration's geometry kept: unused
                     p = self._groups.get(held + ("full",))
                     if p is not None:
                         return p.window(t0, t1)
@@ -958,6 +938,72 @@ def _join(ta: np.ndarray, tb: np.ndarray):
 
 
 MEMO_KEY_FORMAT = 2  # memo rows keyed by detstore.content_key (1: bare det ids)
+
+
+def cams_key(cams: list) -> bytes:
+    """A digest of the cameras' geometry (intrinsics, lens, pose, canvas, native width; None for an uncalibrated
+    camera): what a triangulated position depends on besides the detections."""
+    h = hashlib.blake2b(digest_size=12)
+    for c in cams:
+        if c is None:
+            h.update(b"none;")
+            continue
+        for a in (c.K, c.D, c.rvec, c.tvec, c.padding):
+            h.update(np.ascontiguousarray(np.asarray(a, np.float64)).tobytes())
+        h.update(np.array([c.scale, c.native_width], np.float64).tobytes())
+    return h.digest()
+
+
+def cameras_of(state: State, src: dict) -> list:
+    """The cameras of `state` (in its camera order; None: no calibration id) from source.json's calibration file."""
+    from data_engine.dataset import Dataset
+    from data_engine.geometry import load_calibration
+    dataset = Dataset.load(Path(src["dataset_json"]["path"]))
+    names = state.cameras
+    widths = {dataset.cameras[c].calibration_id: float(dataset.cameras[c].width) for c in names
+              if dataset.cameras[c].calibration_id is not None}
+    calib = load_calibration(Path(src["calibration"]["path"]), widths)
+    return [calib.get(dataset.cameras[c].calibration_id) for c in names]
+
+
+def memo_folder(ws, src: dict) -> Path:
+    """The workspace's memo folder (``cache/positions``), emptied when its fingerprint (source.json's calibration
+    descriptor, the gates, the key format) is not the current one. Memo rows are keyed by detections' content keys
+    (det id, generation, store, idx, frame): they stay valid across detection changes; only the calibration, the gates
+    or the key format invalidate them."""
+    cache = Path(ws.cache) / "positions"
+    cache.mkdir(parents=True, exist_ok=True)
+    fingerprint = {"calibration": src["calibration"], "key": MEMO_KEY_FORMAT,
+                   "gates": [config.JOINT_PEAK, config.MIN_RAY_ANGLE_DEG, config.MAX_REPROJECTION_PX]}
+    meta = cache / "memo.json"
+    if not meta.is_file() or json.loads(meta.read_text(encoding="utf-8")) != fingerprint:
+        for p in cache.glob("memo_*.npz"):
+            p.unlink()
+        for name in ("keypoints.npy", "boxes.npy", "detections.json"):  # caches of the earlier layout
+            try:
+                (cache / name).unlink()
+            except OSError:
+                pass
+        tmp = meta.with_name("memo.json.tmp")  # replaced, never written in place (a copy may hold a link to it)
+        tmp.write_text(json.dumps(fingerprint), encoding="utf-8")
+        os.replace(tmp, meta)
+    return cache
+
+
+def seed_path(ws, src: dict) -> Path | None:
+    """The old round's triangulation (tracks3d) that seeds the memo, or None. It was computed with the calibration the
+    recording was imported with: once the calibration was changed (``source.json["calibration_imported"]`` names the
+    import's and differs from the one in use, de2.recalibrate) its rows are another computation and are not used."""
+    imported = src.get("calibration_imported")
+    if imported and (imported.get("sha256") != (src.get("calibration") or {}).get("sha256")):
+        return None
+    for p in (Path(ws.imported) / "tracks3d.npz", Path(ws.imported) / "tracks3d.gen0.npz"):
+        if p.is_file():
+            return p
+    for key in ("tracks3d", "tracks3d_gen0"):
+        if src.get(key) and Path(src[key]["path"]).is_file():
+            return Path(src[key]["path"])
+    return None
 
 
 class _Given:

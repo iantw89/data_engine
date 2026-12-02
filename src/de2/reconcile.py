@@ -184,34 +184,48 @@ def is_locked(state_or_workspace) -> dict | None:
 
 
 class hold:
-    """``with hold(state, by, what):`` - take State.lock and mark the recording locked for the duration."""
+    """``with hold(state, by, what):`` - take State.lock and mark the recording locked for the duration.
 
-    def __init__(self, state: State, by: str, what: str, ident: str | None = None):
+    ``lock=False``: the marker only (changing requests are refused) without holding State.lock - for an operation whose
+    steps need other threads to take the lock meanwhile (de2.recalibrate: the join decision triangulates in worker
+    threads). Nested: a hold whose ``ident`` is the marker already set by this process joins it (it neither sets nor
+    clears the marker; with ``lock`` it still takes State.lock). Lock order: the marker first, then State.lock, then the
+    Geometry's and the registry's own locks; nobody waits for another thread while holding State.lock."""
+
+    def __init__(self, state: State, by: str, what: str, ident: str | None = None, lock: bool = True):
         self.st, self.by, self.what = state, by, what
         self.id = ident or uuid.uuid4().hex[:12]
+        self.lock, self.nested = lock, False
 
     def __enter__(self):
-        self.st.lock.acquire()
+        if self.lock:
+            self.st.lock.acquire()
         try:
             other = is_locked(self.st)
             if other is not None:
+                if other.get("id") == self.id and other.get("pid") == os.getpid():
+                    self.nested = True
+                    return self
                 raise Locked(other)
             marker = {"id": self.id, "by": self.by, "since": _now(), "pid": os.getpid(), "what": self.what}
             with _active_guard:
                 _active[_root_key(self.st.ws)] = marker
             _meta(self.st, marker)
         except BaseException:
-            self.st.lock.release()
+            if self.lock:
+                self.st.lock.release()
             raise
         return self
 
     def __exit__(self, *exc):
         try:
-            with _active_guard:
-                _active.pop(_root_key(self.st.ws), None)
-            _meta(self.st, None)
+            if not self.nested:
+                with _active_guard:
+                    _active.pop(_root_key(self.st.ws), None)
+                _meta(self.st, None)
         finally:
-            self.st.lock.release()
+            if self.lock:
+                self.st.lock.release()
         return False
 
 
@@ -384,15 +398,14 @@ def snapshot(state: State, directory: Path) -> tuple[Workspace, str, list]:
 
 def _geometry_for_copy(state: State, copy_state: State):
     """The copy shares the original's calibration and detection arrays (no rebuild of the keypoint cache)."""
-    from .geometry3d import Geometry
+    from .geometry3d import Geometry, seed_path
     g = Geometry.maybe(state)
     if g is None:
         return None
-    seed = Path(state.ws.imported) / "tracks3d.npz"
-    if not seed.is_file():
-        src = state.ws.source()
-        seed = Path(src["tracks3d"]["path"]) if src.get("tracks3d") else None
-    g2 = Geometry(copy_state, g.cams, g.boxes, g.kp, cache_dir=copy_state.ws.cache / "positions", seed=seed)
+    # the old round's rows seed the memo only while the calibration is the one they were computed with (seed_path)
+    seed = seed_path(state.ws, state.ws.source())
+    g2 = Geometry(copy_state, g.cams, g.boxes, g.kp, cache_dir=copy_state.ws.cache / "positions", seed=seed,
+                  calibration=g.calibration)
     return Geometry.install(copy_state, g2)
 
 

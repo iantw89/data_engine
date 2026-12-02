@@ -289,6 +289,31 @@ class Registry:
         with self._lock:
             self._failed[name] = True
 
+    def reset(self, keep_caches: dict, keep_objects: dict) -> dict:
+        """Empty every cache and drop (close) every per-State object EXCEPT those named in `keep_caches` /
+        `keep_objects` (name or ``prefix.*`` -> why it does not depend on what changed). Deny by default: a cache or
+        object added later is emptied unless it is listed. Cache handles stay valid (their contents go). Returns
+        {cleared: [names], dropped: [names], kept: [names]} (de2.recalibrate: a calibration change)."""
+        def listed(name, keep):
+            return any(name == k or (k.endswith(".*") and name.startswith(k[:-1])) for k in keep)
+        with self._lock:
+            caches = dict(self._caches)
+            objects = list(self._objects)
+        out = {"cleared": [], "dropped": [], "kept": []}
+        for name, c in sorted(caches.items()):
+            if listed(name, keep_caches):
+                out["kept"].append(name)
+            else:
+                c.clear()
+                out["cleared"].append(name)
+        for name in sorted(objects):
+            if listed(name, keep_objects):
+                out["kept"].append(name)
+            else:
+                self.drop(name)
+                out["dropped"].append(name)
+        return out
+
     def close(self) -> None:
         with self._lock:
             objs = list(self._objects.items())[::-1]
