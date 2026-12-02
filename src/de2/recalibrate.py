@@ -23,7 +23,8 @@ The operation is ONE recorded machine change followed by the machine rules that 
 ``plan(state, path)`` runs 1-4 on a COPY (``reconcile.snapshot``: the recording stays usable) and returns what would
 change (links withdrawn / added by reason, people split / merged and why, comparisons raised, the share of instants with
 3D per person, reprojection error per camera, 3D jumps, human answers the new geometry measures apart, old / new file
-and hash) with a fingerprint: the recording's statements (``reconcile.fingerprint``), the calibration in use and the
+and hash) - in two parts (``cause``: what a re-run of the same rules with the calibration in use, computed on a second
+copy in the same job, also does; what the new file causes: new / avoided items; docs 16.8) - with a fingerprint: the recording's statements (``reconcile.fingerprint``), the calibration in use and the
 new file's sha256. ``apply(state, fingerprint, by)`` refuses unless that fingerprint is still the recording's and the
 file is unchanged; takes a backup (``reconcile.snapshot`` into ``<data root>/_backups/<recording>.before_recalibration-
 <YYYYmmdd-HHMMSS>/``); replays 1-4 with the plan's reconcile difference (the same items, revalidated); compares the
@@ -332,9 +333,12 @@ def _rules(st: State, desc: dict, author: str, ident: str | None, rplan=None, pr
     from . import reconcile, sametime
     report = progress or (lambda *a: None)
     out = {}
-    report("switch", 0, 1)
-    outcome, reset = switched or switch(st, desc, author, {"id": ident})
-    out["switch"] = {"evidence": outcome.evidence_id, "status": outcome.status, "reset": reset}
+    if desc is None:  # the baseline: the same rules on the state as it is, with the calibration in use
+        out["switch"] = None
+    else:
+        report("switch", 0, 1)
+        outcome, reset = switched or switch(st, desc, author, {"id": ident})
+        out["switch"] = {"evidence": outcome.evidence_id, "status": outcome.status, "reset": reset}
     if rplan is None:
         report("reconcile_plan", 0, 1)
         rplan = reconcile.plan(st, None, progress=lambda stage, d, t: report(f"reconcile:{stage}", d, t))
@@ -362,6 +366,68 @@ def _rules(st: State, desc: dict, author: str, ident: str | None, rplan=None, pr
     return out
 
 
+def _baseline(cs: State, directory: Path, progress=None) -> dict:
+    """The rules (reconcile, the join decision, the same-time rule) re-run on a snapshot of `cs` WITHOUT a calibration
+    change: what they would do on today's state anyway. Returns _rules' report."""
+    from . import reconcile
+    from .geometry3d import Geometry
+    directory.mkdir(parents=True, exist_ok=True)
+    copy_ws, _, _ = reconcile.snapshot(cs, directory)
+    meta = Path(cs.ws.cache) / "positions" / "memo.json"
+    if meta.is_file():
+        (copy_ws.cache / "positions").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(meta, copy_ws.cache / "positions" / "memo.json")
+    cb = State.open(copy_ws)
+    try:
+        Geometry.of(cb)
+        return _rules(cb, None, PLAN_AUTHOR, None, progress=progress)
+    finally:
+        g = cb.derived.peek("geometry")
+        if g is not None:
+            g.close()
+        cb.close()
+
+
+def _changes(done: dict) -> dict:
+    """What a run of the rules changed, as comparable items: {key: {kind, identities, n}} - a reconcile link item
+    (op, rule, the two tracklets), a person the join decision split, a person the same-time rule separated."""
+    out = {}
+    for it in (done.get("reconcile_plan") or {}).get("items") or []:
+        key = (it["op"], it["rule"], min(int(it["ta"]), int(it["tb"])), max(int(it["ta"]), int(it["tb"])))
+        out[key] = {"kind": f"{it['op']}:{it['reason']['kind']}", "identities": list(it.get("identities") or []), "n": 1}
+    for i, n in (done.get("decide_splits") or {}).items():
+        out[("decide", "two_looks", int(i))] = {"kind": "decide:two_looks", "identities": [int(i)], "n": int(n)}
+    withdrawn = list(done["same_time"]["withdrawn"]) + list(
+        ((done.get("reconcile") or {}).get("same_time") or {}).get("withdrawn") or [])
+    for w in withdrawn:
+        k = ("same_time", "unlink", int(w["identity"]))
+        prev = out.get(k, {"n": 0})
+        out[k] = {"kind": "same_time", "identities": [int(w["identity"])], "n": prev["n"] + int(w["links"])}
+    return out
+
+
+def _part(items: dict, keys) -> dict:
+    """Counts by kind and the per-person list of a set of change items."""
+    kinds, people = Counter(), defaultdict(Counter)
+    for k in keys:
+        it = items[k]
+        kinds[it["kind"]] += it["n"]
+        for i in it["identities"]:
+            people[int(i)][it["kind"]] += it["n"]
+    return {"count": int(sum(kinds.values())), "items": len(list(keys)), "by_kind": dict(kinds),
+            "people": {str(i): dict(c) for i, c in sorted(people.items())}}
+
+
+def cause(base_done: dict, done: dict) -> dict:
+    """The plan in two parts: what any re-run of the machine rules on today's state does (in the baseline AND in the
+    plan: independent of the calibration), and what the new calibration causes (in the plan only: new; in the
+    baseline only: avoided)."""
+    b, p = _changes(base_done), _changes(done)
+    both = sorted(set(b) & set(p))
+    return {"independent": _part(p, both), "calibration": {"new": _part(p, sorted(set(p) - set(b))),
+                                                           "avoided": _part(b, sorted(set(b) - set(p)))}}
+
+
 def plan(state: State, path, by: str = "admin", progress=None, workdir=None) -> dict:
     """What a recalibration to `path` would do, computed on a copy (nothing of the recording changes). Kept with the
     State (registry object ``recalibrate.plan``) for ``apply``. Returns the summary shown to the admin."""
@@ -372,7 +438,7 @@ def plan(state: State, path, by: str = "admin", progress=None, workdir=None) -> 
     started = time.perf_counter()
     timings = {}
     tmp = Path(tempfile.mkdtemp(prefix="de2-recal-", dir=str(workdir) if workdir else None))
-    cs = None
+    cs = base_done = None
     try:
         report("snapshot", 0, 1)
         old_desc = state.ws.source().get("calibration")
@@ -399,6 +465,12 @@ def plan(state: State, path, by: str = "admin", progress=None, workdir=None) -> 
         apart_before = human_apart(cs)
         asked_before = _asked(cs)
         timings["before_s"] = round(time.perf_counter() - mark, 1)
+        # the baseline: the same rules re-run on a copy of the copy with the calibration in use (what any re-run of
+        # the machine rules would do today, independent of the camera file)
+        mark = time.perf_counter()
+        report("baseline", 0, 1)
+        base_done = _baseline(cs, tmp / "baseline", lambda stage, d, t: report(f"baseline:{stage}", d, t))
+        timings["baseline_s"] = round(time.perf_counter() - mark, 1)
         mark = time.perf_counter()
         done = _rules(cs, desc, PLAN_AUTHOR, None, progress=report)
         timings["rules_s"] = round(time.perf_counter() - mark, 1)
@@ -440,6 +512,10 @@ def plan(state: State, path, by: str = "admin", progress=None, workdir=None) -> 
                      "before": m_before["shares"].get(i), "after": m_after["shares"].get(i)})
     summary = {
         "old": old_desc, "new": desc, "imported": state.ws.source().get("calibration_imported") or old_desc,
+        # the plan in two parts (the whole plan is what apply does): "independent" = what any re-run of the machine
+        # rules on today's state does (an imported recording never had one), "calibration" = new / avoided items
+        # relative to that baseline
+        "cause": cause(base_done, done),
         "links": {"remove_by_reason": rp["counts"].get("remove_by_reason"), "add_by_rule": rp["counts"].get("add_by_rule"),
                   "removed": rp["counts"].get("remove"), "added": rp["counts"].get("add"),
                   "supporting_add": rp["counts"].get("supporting_add"),

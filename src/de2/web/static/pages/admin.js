@@ -255,6 +255,7 @@ function countsText(obj) {
 }
 function stageText(stage) {
   const s = String(stage || 'queued');
+  if (s.startsWith('baseline:')) return `${t('recal.stage.baseline')} · ${stageText(s.slice(9))}`;
   return s.startsWith('reconcile:') ? t(`reconcile.stage.${s.slice(10)}`) : t(`recal.stage.${s}`);
 }
 function shortSha(d) { return d && d.sha256 ? d.sha256.slice(0, 12) : '–'; }
@@ -280,8 +281,23 @@ async function renderRecalibration(root, context) {
     const a = m.after || {};
     const idn = p.identities || {};
     const links = p.links || {};
+    const kinds = (obj) => Object.entries(obj || {}).map(([k, n]) => `${kindText(k.split(':').pop())} ${n}`).join(', ') || '–';
+    const partView = (title, why, part) => {
+      const people = Object.entries((part || {}).people || {});
+      return [h('h3', {}, title), why ? h('p', { class: 'muted' }, why) : null,
+        h('p', {}, part && part.count ? t('recal.cause.line', { count: part.count, kinds: kinds(part.by_kind) }) : t('recal.cause.none')),
+        people.length ? h('details', {}, h('summary', {}, t('recal.cause.people', { count: people.length })),
+          h('ul', { class: 'reconcile-items' }, people.map(([i, c]) => h('li', {}, t('recal.split_why', { identity: i, why: kinds(c) }))))) : null];
+    };
+    const c = p.cause || {};
+    const cal = c.calibration || {};
     const out = [
       h('p', {}, t('recal.files', { old: fileName(p.old), old_sha: shortSha(p.old), new: fileName(p.new), new_sha: shortSha(p.new) })),
+      ...partView(t('recal.cause.independent_title'), t('recal.cause.independent_why'), c.independent),
+      h('h3', {}, t('recal.cause.calibration_title')),
+      ...partView(t('recal.cause.new'), null, cal.new),
+      ...partView(t('recal.cause.avoided'), null, cal.avoided),
+      h('h3', {}, t('recal.cause.whole_title')),
       h('p', {}, t('recal.links', { removed: links.removed ?? 0, reasons: countsText(links.remove_by_reason), added: links.added ?? 0,
         rules: countsText(links.add_by_rule), same_time: links.same_time_withdrawn ?? 0, sup_add: links.supporting_add ?? 0, sup_remove: links.supporting_remove ?? 0 })),
       h('p', {}, t('recal.people', { splits: (idn.splits || []).length, merges: (idn.merges || []).length, dets: idn.dets_changing ?? 0,

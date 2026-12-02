@@ -416,3 +416,59 @@ def test_admin_routes_plan_then_apply(rec, tmp_path):
         assert got["current"]["calibration"]["sha256"] == recalibrate.describe(rec.b)["sha256"]
         assert got["current"]["last"]["old"]["sha256"] == recalibrate.describe(rec.a)["sha256"]
         assert got["locked"] is None
+
+
+# --------------------------------------------------------------------------- the plan in two parts (cause)
+def test_the_plan_separates_what_any_rerun_does_from_what_the_calibration_causes(rec, tmp_path):
+    st = rec.state
+    # debt: a machine link between two people that stand apart - any re-run of the rules takes it away, whatever file
+    st.add_machine_edges("link", [(rec.dets["p1c0"][40], rec.dets["p2c0"][5], 0.9)], checks=False)
+    far = cal_file(tmp_path / "cal_far.json", rec.cams, shift={1: (0.0, 120.0, 0.0), 2: (-90.0, 0.0, 60.0)})
+    shown = recalibrate.plan(st, far, "boss", workdir=tmp_path)
+    c = shown["cause"]
+    t_debt = sorted([st.tracklet_of_det(rec.dets["p1c0"][40]), st.tracklet_of_det(rec.dets["p2c0"][5])])
+    ind_people = c["independent"]["people"]
+    # the whole plan's link items are exactly the independent ones plus the new ones
+    plan_links = {(i["op"], i["rule"], min(i["ta"], i["tb"]), max(i["ta"], i["tb"])) for i in shown["links"]["items"]}
+    link_kinds = lambda part: sum(n for k, n in part["by_kind"].items() if k.startswith(("remove:", "add:")))
+    assert link_kinds(c["independent"]) + link_kinds(c["calibration"]["new"]) == len(plan_links)
+    # the debt link is taken away by the old-file re-run: in the plan too (independent) or not with these cameras
+    # (avoided by the calibration) - never unaccounted for
+    debt_people = {str(st.identity_of(t)) for t in t_debt}
+    assert debt_people & (set(ind_people) | set(c["calibration"]["avoided"]["people"]))
+    # the far cameras make the machine links of p1 / p2 contradict each other: caused by the calibration
+    assert c["calibration"]["new"]["count"] + c["calibration"]["avoided"]["count"] >= 1, c
+    assert set(ind_people) | set(c["calibration"]["new"]["people"]) >= {str(i) for it in shown["links"]["items"]
+                                                                          for i in it["identities"]}
+    # apply still does the whole plan
+    out = recalibrate.apply(st, shown["fingerprint"], "boss", backup_root=tmp_path / "_backups")
+    assert out["exact"]
+
+
+def test_a_file_that_changes_nothing_has_an_empty_calibration_part(rec, tmp_path):
+    st = rec.state
+    st.add_machine_edges("link", [(rec.dets["p1c0"][40], rec.dets["p2c0"][5], 0.9)], checks=False)
+    same = cal_file(tmp_path / "cal_same.json", rec.cams, shift={1: (0.001, 0.0, 0.0)})  # another file, same cameras
+    shown = recalibrate.plan(st, same, "boss", workdir=tmp_path)
+    assert shown["cause"]["calibration"]["new"]["count"] == 0
+    assert shown["cause"]["calibration"]["avoided"]["count"] == 0
+    assert shown["cause"]["independent"]["count"] >= 1
+
+
+def test_published_calibration_names_the_file_hash_and_sidecar_label(tmp_path):
+    cal = tmp_path / "v12_static_S9all.json"
+    cal.write_text(json.dumps({"cameras": {}}))
+    desc = recalibrate.describe(cal)
+    src = {"calibration": desc}
+    got = publish.calibration_identity(src)
+    assert got == {"file": "v12_static_S9all.json", "sha256": desc["sha256"], "label": None,
+                   "standard_calibration": "v12_static_S9all"}
+    (tmp_path / "v12_static_S9all.provenance.json").write_text(json.dumps({"file": "v12_candidate.json",
+                                                                          "sha256": desc["sha256"]}))
+    assert publish.calibration_identity(src)["label"] == "v12_candidate.json"
+    (tmp_path / "v12_static_S9all.provenance.json").write_text(json.dumps({"label": "x", "sha256": "0" * 64}))
+    assert publish.calibration_identity(src)["label"] is None  # a sidecar of another file is not used
+    old = tmp_path / "calibration.json"
+    old.write_text(json.dumps({"cameras": {}, "data_engine": {"source": "C:\\cal\\v5_tracks_ransac.json"}}))
+    assert publish.calibration_identity({"calibration": recalibrate.describe(old)})["standard_calibration"] == \
+        "v5_tracks_ransac"

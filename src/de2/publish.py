@@ -139,6 +139,32 @@ def _inputs(state: State) -> dict:
             "dataset_json": Path(src["dataset_json"]["path"])}
 
 
+def calibration_identity(src: dict) -> dict:
+    """Which calibration made the labels, from source.json's descriptor (the file the Geometry read): ``file`` (its
+    name), ``sha256``, ``label`` (the provenance sidecar ``<stem>.provenance.json`` beside it: its ``label``, else its
+    ``file``, used only when the sidecar's sha256 is this file's), and ``standard_calibration``: the standard the file
+    derives from when it carries the old stage's ``data_engine`` note, else the file's own name (a v12 file has no note:
+    it read "unknown" before)."""
+    desc = src.get("calibration") or {}
+    if not desc.get("path"):
+        return {}
+    path = Path(desc["path"])
+    out = {"file": path.name, "sha256": desc.get("sha256"), "label": None}
+    side = path.with_name(path.stem + ".provenance.json")
+    try:
+        note = (json.loads(path.read_text(encoding="utf-8")).get("data_engine") or {}).get("source")
+    except (OSError, ValueError):
+        note = None
+    try:
+        meta = json.loads(side.read_text(encoding="utf-8")) if side.is_file() else {}
+    except (OSError, ValueError):
+        meta = {}
+    if meta and meta.get("sha256") in (None, desc.get("sha256")):
+        out["label"] = meta.get("label") or meta.get("file")
+    out["standard_calibration"] = Path(str(note).replace("\\", "/")).stem if note else path.stem
+    return out
+
+
 def _check_calibration(inputs: dict, geometry) -> None:
     """The calibration the draft describes is the one the positions were triangulated with: source.json's descriptor,
     the file's bytes now, and the Geometry's own descriptor must name the same sha256 (ValueError
@@ -322,6 +348,8 @@ def build_draft(state: State, out: Path | None = None, stride: int | None = None
                                inputs["aligned_time"], {}, {}, {}, {}, {}, inputs["alignment"],
                                inputs["alignment_provenance"], inputs["calibration_path"])
     calibration = publish_dm.calibration_descriptor(solved, state.ws.dataset)
+    if calibration is not None:
+        calibration.update(calibration_identity(inputs["src"]))
     align_prov = publish_dm.alignment_provenance_record(solved, code)
     if align_prov is None:
         raise FileNotFoundError("alignment/provenance.json of the old workspace is missing")

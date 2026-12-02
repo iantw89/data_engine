@@ -1668,8 +1668,11 @@ before / after); per large person the share of moments with 3D; human `same` ans
 `publish._inputs` took the descriptor from the OLD workspace's `calibration/calibration.json` while the Geometry read
 source.json's path; after a recalibration the draft would have described another file than its positions. Now both read
 source.json, and `build_draft` asserts source.json's sha256 = the file's bytes now = the Geometry's own descriptor
-(`publish.calibration_mismatch`). Nothing else in publishing changed (the descriptor's `standard_calibration` is still
-read from a `data_engine` note, which the v12 files do not carry: "unknown").
+(`publish.calibration_mismatch`). The published calibration descriptor names which calibration made the labels
+(`publish.calibration_identity`, from source.json's descriptor): `file` (name), `sha256`, `label` (the provenance sidecar
+`<stem>.provenance.json` beside it - its `label`, else its `file` - used only when the sidecar's sha256 is the file's),
+and `standard_calibration`: the standard named by the old stage's `data_engine` note when the file carries one, else the
+file's own name (a v12 file read "unknown" before). Nothing else in publishing changed.
 
 ### 16.6 Open (owner's decisions)
 
@@ -1682,10 +1685,7 @@ read from a `data_engine` note, which the v12 files do not carry: "unknown").
   for it at run time (the server does not import data_management; the calibration stage's fingerprint is its decision
   only), so nothing changes until a pipeline calibration stage reruns, which would then resolve the golden default (no
   per-recording file) - see the 2026-12-01 report.
-* **What the calibration causes vs what any reconcile would do now.** The plan reruns reconcile; on imported recordings a
-  reconcile with the OLD calibration already changes most of the same links (16.7: golden all 12 of 12 link items,
-  felix 107 of 112). Option: compute a baseline reconcile on the same copy and show "caused by the new calibration" apart
-  (doubles the plan's reconcile time).
+* **What the calibration causes vs what any reconcile would do now**: built (16.8).
 
 ### 16.7 Measured (scratch copies, 2026-12-01; CPU, 4 threads; scratchpad `recal/`)
 
@@ -1711,3 +1711,27 @@ New files: golden `v12_static_S9all.json` (714c54e2), felix 12-23 `v12_static_S9
 Golden's largest change, Person 3 losing 3,760 detections through 3 seen-apart removals, is a reconcile of today's
 state, not the calibration (it is in the old-calibration baseline too). The v12 files' D vectors have 14 terms (last 9
 zero): loaded as they are.
+
+### 16.8 The plan in two parts: what any re-run does, what the calibration causes (2026-12-01)
+
+State fact: an imported recording never had its machine rules re-run, so a re-run on today's state has changes of its
+own (pending debt), whatever the camera file. The plan therefore runs, in the same background job, a BASELINE: the same
+rules (reconcile, the join decision, the same-time rule) on a second copy with the calibration in use (`_baseline`). The
+changes of each run are compared as items (`_changes`: a reconcile link item by op, rule and its two tracklets; a person
+the join decision split; a person the same-time rule separated) and the plan's `cause` says:
+`independent` - in both runs: "would happen with any re-run of the machine rules today (independent of the
+calibration)"; `calibration.new` - in the plan only; `calibration.avoided` - in the baseline only; each with its count,
+counts by kind and per-person list. API, CLI (`cause` in the printed plan) and the Admin panel show the two parts first
+and then the whole plan. The fingerprint and apply are unchanged: apply does the whole plan. Plan time about doubles
+(the baseline's reconcile plan and apply). Tests: `test_the_plan_separates_what_any_rerun_does_from_what_the_calibration_causes`
+(a debt link two people stand apart on is accounted for; independent + new = the plan's link items),
+`test_a_file_that_changes_nothing_has_an_empty_calibration_part`. Not built, on purpose: a "geometry only, skip the rules"
+mode (positions without the conclusions measured with them would leave the state's machine links contradicting its own
+geometry).
+Measured (scratch copies, 2026-12-01):
+* golden -> v12_static_S9all: plan 102 s (baseline 27 s). Independent: 12 changes (3 removals measured apart in 3D on
+  Person 3, 7 removals cameras disagree on Persons 12/13/14, 2 attaches into Persons 2 and 4). Caused by the calibration:
+  new 0; avoided 3 (removals, cameras disagree, Person 16). Evidence sheet: scratchpad `recal/golden_plan_sheet/`.
+* felix 12-23 -> its v12 registration file: plan 656 s (baseline 207 s). Independent: 135 changes (92 attaches, 15
+  removals cameras disagree, 28 splits by the join decision) over 135 people. Caused by the calibration: new 5 (4
+  attaches, 1 removal on Person 17), avoided 7 (4 attaches, 3 removals on Persons 13, 16, 36).
