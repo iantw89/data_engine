@@ -14,8 +14,8 @@ Owner's decisions are in the "Redesign in progress" section of the Data Engine h
 * Never publish labels into the real data_management label store without the admin's explicit confirmation (section
   17: typed tag, every gate passed, the site setting `publish_real_store_cleared`). Never print or commit credentials.
 * Do not stop or start processes you did not start. The old engine is retired (its web server, rounds, solver and
-  task screens were removed 2026-12-02); its workspaces under `C:\data_engine_data\<dataset>` stay READ ONLY (de2
-  imports from them and reads their detection stores in place). `src/data_engine` is now only the support library
+  task screens were removed 2026-12-02); its workspaces under `C:\data_engine_data\<dataset>` stay READ ONLY (the
+  two imported recordings read from them in place, 19.3; a pipeline may adopt a detection store from one). `src/data_engine` is now only the support library
   de2 runs (section 19); five of its files are fingerprinted by the pipeline and must not change (19.1).
 * No GPU work of any kind (the machine's GPU is managed by a queue; nothing here needs it).
 * Human evidence is append-only and keyed by detection ids. A human statement is only ever superseded by a
@@ -427,7 +427,10 @@ user and minute on the server, 5 per minute and 20 per page load on the page; on
 
 ## 10. CLI  (`python -m de2 ...`)
 
-`import DATASET [--round N]`, `status DATASET`, `verify DATASET`, `serve [--port 8610]`, `user add NAME --role R`.
+`python -m de2 --help` lists them: `new` / `pipeline` (a new recording), `status`, `verify`, `warm`,
+`serve [--port P]`, `user add NAME --role R`, the admin operations (reconcile, recalibrate, publish drafts, recovery,
+re-id, embed, dm-migrate, align-confirm), `gpu-stage` (only under gpuq), `group` (from a pipeline's inputs) and
+`reimport` (section 19.3). Old engine workspaces are no longer imported (owner, 2026-12-02: "no more imports").
 
 ## 11. Later milestones (not now)
 
@@ -529,6 +532,7 @@ prompt is only the answer's `context.prompt`).
 
 ### 12.6 Import: only what maps exactly
 
+(How golden @refix and felix 12-23 were imported, and what `reimport` repeats; no new recording is imported, 19.3.)
 The importer keeps an old human answer only when it maps onto 12.1 exactly: a detection verdict on detections
 that exist; a cut inside one tracklet; a membership statement whose two sides were each ONE object on the old
 screen, whose shown images are known from the old task payload, and which no other imported statement
@@ -2043,7 +2047,6 @@ import `data_engine.*` from `src/` by their own path, and because the pipeline f
 | `workers/ingest_dm.py`, `calibration_dm.py` | ingest and the mount check (data_management's interpreter) |
 | `workers/detect_rfdetr_trt.py` (+ `detect_rfdetr_boxes.py`, `detect_rfdetr_pose.py`, `detect_trt.py`), `recover_trt.py` | the `detect` GPU job and the recovery's pose reads (data_management's interpreter; the two-phase box worker in `models.rfdetr.interpreter`; only under gpuq) |
 | `workers/autofit_tracks.py` | Autofit's Python tracker (Autofit's interpreter, through `de2/pipeline/workers/autofit_shim.py`) |
-| `solve/head.py`, `solve/recover.py`, `solve/identity.py`, `solve/tracks3d.py` | KEPT ONLY for `tests_de2/test_importer.py::test_golden_clear_equals_old_head_table` (the importer against the old head table on golden); the owner decides later whether importing old workspaces still matters, and with it whether the test and these four modules stay |
 
 ### 19.1 Fingerprinted files
 
@@ -2083,3 +2086,20 @@ engine's experiments).
   cut only where measured safe against golden's reference and human answers, with a machine source, always giving way
   to a human answer. "Tracked at the same time" alone is not two people: they must be SEEN APART (section 14).
 * **Units**: the calibration and the old code work in inches (`INCH = 0.0254` m); de2's `*_M` settings are metres.
+
+### 19.3 No more imports; the two imported recordings
+
+Owner (2026-12-02): "No longer matters, delete, no more imports." A new recording comes only from the pipeline
+(2.1); `new --detections-from OLD_WORKSPACE` still adopts an existing detection store (read in place, checked for
+layout and coverage), which is how felix 12-22 was made. The `import` command and `group --from-old-workspace` are
+gone.
+
+golden @refix and felix 12-23 were imported (their `source.json` names `old_workspace`, `old_database`, `round`) and
+keep working from it at run time: the detection store, `dataset.json`, frame index, tracklets, the old cluster
+index's appearance vectors and the recording's old re-id model are read in place from the old workspace
+(`detstore`, `web/images`, `embed`, `groups`, `recover`, `appearance`, `publish`), and their machine links carry the
+import rules `import:assoc` / `import:link` (`importer.RULE_SIMULTANEOUS`). Their old workspaces under
+`C:\data_engine_data` must therefore stay. `python -m de2 reimport DATASET` (`importer.reimport`, with `extract`,
+`load` and the replay of de2's own statements) rebuilds such a recording's state from its old workspace plus the
+statements made in de2, keeping the previous state as a dated backup; it is kept as the only rebuild path for these
+two recordings until the owner decides otherwise.

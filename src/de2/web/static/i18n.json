@@ -30,7 +30,7 @@
   "recordings.detections.other": {"en": "{count} detections", "es": "{count} detecciones"},
   "recordings.cameras.one": {"en": "{count} camera", "es": "{count} cámara"},
   "recordings.cameras.other": {"en": "{count} cameras", "es": "{count} cámaras"},
-  "recordings.not_imported": {"en": "Not imported yet", "es": "Todavía no se importó"},
+  "recordings.not_imported": {"en": "Not ready yet", "es": "Todavía no está lista"},
   "recordings.labeler": {"en": "Who labels it", "es": "Quién la etiqueta"},
   "recordings.nobody": {"en": "Nobody", "es": "Nadie"},
   "recordings.assigned": {"en": "{recording} is now assigned to {name}.", "es": "{recording} ahora está asignada a {name}."},
