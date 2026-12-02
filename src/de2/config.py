@@ -20,10 +20,29 @@ CUT_MIN_WEIGHT = 1e-6
 CLEAR_MIN_JOINTS = 13
 CLEAR_MIN_HEIGHT_PX = 96
 
-# Geometry (section 6): two groups are seen apart when measured at >= APART_MIN_INSTANTS common instants
-# more than APART_M apart.
+# Geometry (section 6.1, ``Geometry.measure``: are two groups measurably two people?). Names start with APART_ (not
+# TWO_VIEW_ / CONSISTENT_) so that the group stage's recorded settings are not those of the check.
+# APART_M: the least distance between the torso centres of two different people (two bodies do not overlap; a torso
+# is about 0.3 m deep and 0.4 m wide). Measured 2026-12-02: like for like, every different-identity pair of golden
+# (50) and felix 12-23 (281) is over it, nearly all over 1.0 m; no golden same-person group pair is.
 APART_M = 0.5
+# APART_MIN_INSTANTS: common instants a part needs (half a second at SYNC_HZ).
 APART_MIN_INSTANTS = 5
+# APART_MIN_JOINTS: torso joints (of shoulders and hips) measured on both sides for an instant to compare them like
+# for like (two: a centre, its height comparable).
+APART_MIN_JOINTS = 2
+# APART_SIGMAS: the 3D part decides when the median instant's (distance - APART_M) is beyond this many of its own
+# standard deviations (two: a one-sided 2.3% error rate per decision if the noise model held).
+APART_SIGMAS = 2.0
+# Two-view part, per camera pair (``two_view`` units: the residual over the keypoint noise max(5 px, 0.025 x height)):
+# median <= APART_TOGETHER_U is one body (the old association's review gate: 2 units), > APART_TWO_VIEW_U is two (the
+# old association's "contradicted": most samples beyond 4 units).
+APART_TOGETHER_U = 2.0
+APART_TWO_VIEW_U = 4.0
+# Effective sample size of a camera pair: distinct APART_BUCKET_S windows with a sample (a pose or occlusion error
+# persists for about a second, so samples within one are not independent); a pair decides with >= APART_MIN_SECONDS.
+APART_BUCKET_S = 1.0
+APART_MIN_SECONDS = 5
 
 # Proposers (section 7): auto_attach commits only a unique best candidate with at least this score, this
 # margin over the second, compared at this many instants or more.  Provisional values, to be measured.
@@ -510,9 +529,10 @@ TWO_VIEW_U_CLIP = 12.0
 TWO_VIEW_FRONT_SHARE = 0.75
 TWO_VIEW_FLOOR_IN = -30.0
 TWO_VIEW_ROOM_MARGIN_IN = 150.0
-# State check `inconsistent` (geometry3d): two groups are two objects when, at their common instants (at most
-# CONSISTENT_MAX_INSTANTS of them, evenly spread), their cross-camera pairs give >= CONSISTENT_MIN_SAMPLES samples and
-# at most CONSISTENT_CONTRADICT of them lie within 4 accept units (the old association's "contradicted": f4 <= 0.5).
+# CONSISTENT_CONTRADICT: the grouping's "contradicted" (grouping/commit.py: at most this share within 4 accept units).
+# CONSISTENT_MAX_INSTANTS: the two-view part of ``Geometry.measure`` reads at most this many common instants, evenly
+# spread. CONSISTENT_MIN_SAMPLES is no longer read (the check's pooled count, replaced by APART_MIN_SECONDS per camera
+# pair); it stays only because the group stage's recorded settings name every CONSISTENT_* value.
 CONSISTENT_MIN_SAMPLES = 10
 CONSISTENT_CONTRADICT = 0.5
 CONSISTENT_MAX_INSTANTS = 200

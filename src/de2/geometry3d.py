@@ -18,11 +18,10 @@ that instant is the same computation) and new rows are written to ``cache/positi
 table's epoch: the registry's ``geometry.positions``), never by identity: nothing follows the State's operations, and a
 check inside an edit attempt computes from the State as it is (docs/REDESIGN.md 5a, 6).
 
-``seen_apart(state, tracklets_a, tracklets_b)`` is registered with ``State.register_check``, followed by
-``inconsistent``: the pooled two-view test of the old association (``two_view``: the residual of the body joints of
-two detections of different cameras at one instant, with the physical vetoes) over the pairs the two groups make at
-their common instants - the test that covers a group seen by one camera only, which has no 3D position for
-seen_apart to compare. ``grouping.decide.looks_different`` is registered with ``State.register_warning``: a person's
+``check(state, tracklets_a, tracklets_b)`` (= ``Geometry.seen_apart`` = ``Geometry.measure``'s verdict, docs 6.1) is
+registered with ``State.register_check``: the one geometric measurement of "two people" - 3D like for like against its
+own uncertainty where both groups are triangulated, two views per camera pair elsewhere, one view (two poses); any part
+that measures the groups together keeps the result from "two people". ``grouping.decide.looks_different`` is registered with ``State.register_warning``: a person's
 join meets it as a warning; a machine join never does (owner's decision 2026-11-29).
 """
 from __future__ import annotations
@@ -626,42 +625,70 @@ class Geometry:
         return double, np.linalg.norm(ca - cb, axis=1) / np.maximum(ha, hb)
 
     def seen_apart(self, tracklets_a, tracklets_b) -> dict | None:
-        """None, or {kind: 'seen_apart' | 'two_poses', detail} when the two groups cannot be one object:
-        measured at >= APART_MIN_INSTANTS common instants with a median distance above APART_M; or one camera shows
-        a detection of each at >= APART_MIN_INSTANTS instants that are not double detections, with a median
-        hip-centre gap above VIEW_APART_HEIGHTS body heights. Computed from the State as it is (the memo only)."""
-        st = self.st
+        """None, or {kind, detail} when the measurement (``measure``) finds the two groups to be two people: kind
+        'seen_apart' (3D), 'two_poses' (one view) or 'inconsistent' (two views). The one geometric check: every use
+        (the State's check, proposals, reconcile, recalibration) reads it through here or ``check``."""
+        m = self.measure(tracklets_a, tracklets_b)
+        return {"kind": m["kind"], "detail": m["detail"]} if m["verdict"] == "apart" else None
+
+    def measure(self, tracklets_a, tracklets_b) -> dict:
+        """Are these two groups of tracklets measurably two people? (docs/REDESIGN.md 6.1; MEASURE_VERSION.)
+
+        At the groups' common instants every instant is measured once, by the best measurement it allows:
+        * 3D (both groups triangulated there): the same torso joints on both sides (shoulders, hips: those both
+          have), their centre's distance d against its own standard deviation s along the separation (each side's
+          triangulation covariance from its cameras' rays, depths and keypoint noise, ``_torso_cov``);
+          z = (d - APART_M) / s. With >= APART_MIN_INSTANTS such instants the median z decides: > APART_SIGMAS
+          apart, < -APART_SIGMAS together, else unknown.
+        * two views (the other common instants: a group not triangulated there): every pair (a detection of one
+          group, one of the other, of two different cameras) is a two-view sample (``two_view``: the body joints'
+          ray residual in units of their keypoint noise; pairs whose rays are too parallel measure nothing). Per
+          camera pair, over >= APART_MIN_SECONDS distinct seconds: median <= APART_TOGETHER_U consistent,
+          > APART_TWO_VIEW_U apart, else unknown. Any camera pair consistent: the two-view part concludes nothing
+          (its camera pairs disagree among themselves); else any apart: apart. Two views measure only across the
+          epipolar plane, so their agreement is consistency, never "one body": it does not overrule another part.
+        * one view (``two_poses``): one camera shows a detection of each at >= APART_MIN_INSTANTS instants, not
+          double detections, a median hip-centre gap above VIEW_APART_HEIGHTS body heights: apart (the same-time
+          rule's measurement, section 14).
+        Verdict: 'together' if the 3D part measures together (it measures all three dimensions: the one part that can
+        say "one body"); else 'apart' if any part measures apart (kind: the first of seen_apart, two_poses,
+        inconsistent); else None. So the parts cannot contradict each other: a pair measured as one body is never two
+        people, and two-view camera pairs that disagree among themselves conclude nothing.
+        Returns {verdict, kind, detail, parts}."""
+        out = {"verdict": None, "kind": None, "detail": None, "parts": {}}
         sa, sb = self._span(tracklets_a), self._span(tracklets_b)
         if sa is None or sb is None:
-            return None
+            return out
         t0, t1 = max(sa[0], sb[0]), min(sa[1], sb[1])
         if t0 > t1:  # never at the same time: nothing to compare (most pairs of a reconcile)
-            return None
+            return out
         pa, pb = self._compute_torso(tracklets_a, t0, t1), self._compute_torso(tracklets_b, t0, t1)
-        # measured apart in 3D
-        ma, mb = np.flatnonzero(pa.measured), np.flatnonzero(pb.measured)
-        ia, ib = _join(pa.t[ma], pb.t[mb])
-        ia, ib = ma[ia], mb[ib]
-        n_common = len(np.unique(pa.t[ia]))
-        if n_common >= config.APART_MIN_INSTANTS:
-            d = np.linalg.norm(pa.root[ia].astype(np.float64) - pb.root[ib], axis=1)
-            med = float(np.median(d))
-            if med > config.APART_M:
-                k = int(np.argmin(np.abs(d - med)))
-                return {"kind": "seen_apart",
-                        "detail": {"instants": n_common, "distance_m": round(med, 3),
-                                   "instants_apart": int(len(np.unique(pa.t[ia][d > config.APART_M]))),
-                                   "t": int(pa.t[ia[k]]),
-                                   "example": {"a": [int(x) for x in pa.dets[ia[k]] if x >= 0],
-                                               "b": [int(x) for x in pb.dets[ib[k]] if x >= 0]}}}
-        # two objects in one camera at one instant
+        three, used = _three_d(self, pa, pb)
+        out["parts"]["three_d"] = three
+        if three["verdict"] == "together":  # the best measurement says one body: nothing else is asked
+            out["verdict"] = "together"
+            return out
+        view = self._one_view(pa, pb)
+        out["parts"]["view"] = view
+        two = _two_views(self, pa, pb, skip_t=used)
+        out["parts"]["two_view"] = two
+        for kind, part in (("seen_apart", three), ("two_poses", view), ("inconsistent", two)):
+            if part["verdict"] == "apart":
+                out.update(verdict="apart", kind=kind, detail=part["detail"])
+                break
+        return out
+
+    def _one_view(self, pa: "Positions", pb: "Positions") -> dict:
+        """The one-view part of ``measure`` (two objects in one camera at one instant)."""
+        st = self.st
+        none = {"verdict": None, "detail": None}
         ia, ib = _join(pa.t, pb.t)
         if not len(ia):
-            return None
+            return none
         da, db = pa.dets[ia], pb.dets[ib]
         r, c = np.nonzero((da >= 0) & (db >= 0))
         if not len(r):
-            return None
+            return none
         x, y = da[r, c], db[r, c]
         double, gap = self.view_gap(x, y)
         keep = ~double
@@ -672,12 +699,12 @@ class Geometry:
             if med > config.VIEW_APART_HEIGHTS:
                 k = int(np.flatnonzero(keep)[np.argmin(np.abs(gap[keep] - med))])
                 cams, counts = np.unique(c[keep], return_counts=True)
-                return {"kind": "two_poses",
+                return {"verdict": "apart",
                         "detail": {"instants": n_inst, "heights": round(med, 3),
                                    "camera": st.cameras[int(cams[np.argmax(counts)])], "t": int(pa.t[ia[r[k]]]),
                                    "example": {"a": [int(x[k])], "b": [int(y[k])]},
                                    "double_detections": int(double.sum())}}
-        return None
+        return none
 
     def _room(self) -> dict | None:
         r = getattr(self, "_room_cache", None)
@@ -697,9 +724,9 @@ class Geometry:
         return np.nan_to_num(r), ok
 
     def inconsistent(self, tracklets_a, tracklets_b) -> dict | None:
-        """None, or {kind: 'inconsistent', detail} when the two groups' detections of different cameras at their
-        common instants contradict each other in two-view geometry (the module function ``_consistency``)."""
-        return _consistency(self, tracklets_a, tracklets_b)
+        """``seen_apart`` when its kind is 'inconsistent' (the two-view part decided), else None."""
+        c = self.seen_apart(tracklets_a, tracklets_b)
+        return c if c and c["kind"] == "inconsistent" else None
 
     def warm(self, identities=None) -> int:
         """Compute (or load) the positions of every identity (or the given ones); returns how many."""
@@ -769,21 +796,23 @@ def _masked_median(x: np.ndarray, mask: np.ndarray) -> np.ndarray:
 
 
 def two_view(cam_a, cam_b, rays_a: np.ndarray, rays_b: np.ndarray, ok_a: np.ndarray, ok_b: np.ndarray,
-             height_cvat: np.ndarray, room: dict | None):
+             height_cvat: np.ndarray, room: dict | None, steep: bool = False):
     """Two-view evidence of pairs of detections of two cameras at one instant (the old engine's pair evidence,
     data_engine.solve.evidence.pair_samples, same gates): rays (P, 12, 3) of the 12 body joints (world, unit), ok
     (P, 12) usable joints, height_cvat (P,) the smaller box height in 1280-scale pixels. Returns (u (P,) float32: the
     median two-view residual of the common joints in accept units, max(TWO_VIEW_ACCEPT_PX, TWO_VIEW_ACCEPT_REL x
     height), clipped at TWO_VIEW_U_CLIP; enough (P,) bool: >= TWO_VIEW_MIN_JOINTS common joints - only those are
     samples; plausible (P,) bool: in front of both cameras, ray angle >= MIN_RAY_ANGLE_DEG, torso not below
-    TWO_VIEW_FLOOR_IN, body centre inside the room)."""
+    TWO_VIEW_FLOOR_IN, body centre inside the room). ``steep``: also return (P,) bool, ray angle >=
+    MIN_RAY_ANGLE_DEG (rays nearer parallel measure no position: the measurement's "unmeasured", not a contradiction)."""
     common = ok_a & ok_b
     enough = common.sum(axis=1) >= config.TWO_VIEW_MIN_JOINTS
     p = len(common)
     u = np.full(p, config.TWO_VIEW_U_CLIP, np.float32)
     plausible = np.zeros(p, bool)
+    angled = np.zeros(p, bool)
     if not enough.any():
-        return u, enough, plausible
+        return (u, enough, plausible, angled) if steep else (u, enough, plausible)
     k = np.flatnonzero(enough)
     c = common[k]
     mid, residual, angle, front = _pair_rays(np.asarray(cam_a.center, np.float32), np.nan_to_num(rays_a[k]),
@@ -793,7 +822,8 @@ def two_view(cam_a, cam_b, rays_a: np.ndarray, rays_b: np.ndarray, ok_a: np.ndar
     gate = np.maximum(config.TWO_VIEW_ACCEPT_PX, config.TWO_VIEW_ACCEPT_REL * np.asarray(height_cvat)[k])
     u[k] = np.minimum(cost / gate, config.TWO_VIEW_U_CLIP).astype(np.float32)
     ok = _masked_median(angle, c) >= config.MIN_RAY_ANGLE_DEG
-    ok &= np.where(c, front, True).mean(axis=1) >= config.TWO_VIEW_FRONT_SHARE
+    angled[k] = ok
+    ok = ok & (np.where(c, front, True).mean(axis=1) >= config.TWO_VIEW_FRONT_SHARE)
     torso = c & TORSO_IN_BODY[None, :]
     has = torso.any(axis=1)
     below = np.zeros(len(k), bool)
@@ -806,7 +836,7 @@ def two_view(cam_a, cam_b, rays_a: np.ndarray, rays_b: np.ndarray, ok_a: np.ndar
         ok &= ~(centre[:, 2] > room["ceiling"])
         ok &= ~((centre[:, :2] < room["low"]) | (centre[:, :2] > room["high"])).any(axis=1)
     plausible[k] = ok
-    return u, enough, plausible
+    return (u, enough, plausible, angled) if steep else (u, enough, plausible)
 
 
 class RayCache:
@@ -862,31 +892,120 @@ def body_rays(cam, kp: np.ndarray):
     return np.nan_to_num(r).astype(np.float32), ok
 
 
-def _consistency(g: "Geometry", tracklets_a, tracklets_b) -> dict | None:
-    """The pooled two-view test of two groups (the old association's N-view consistency, contradiction side):
-    at their common instants every pair (a detection of one group, a detection of the other, of DIFFERENT cameras)
-    is a two-view sample; with >= CONSISTENT_MIN_SAMPLES samples of which at most CONSISTENT_CONTRADICT share are
-    within 4 accept units and plausible, the two groups are two objects. This is what seen_apart cannot see when one
-    side is measured by one camera only (no 3D position of its own): its rays miss the other group's body."""
-    st = g.st
-    sa, sb = g._span(tracklets_a), g._span(tracklets_b)
-    if sa is None or sb is None:
-        return None
-    t0, t1 = max(sa[0], sb[0]), min(sa[1], sb[1])
-    if t0 > t1:
-        return None
-    ta, tab_a = g._members(sorted({int(x) for x in tracklets_a}), t0, t1)
-    tb, tab_b = g._members(sorted({int(x) for x in tracklets_b}), t0, t1)
-    ia, ib = _join(ta, tb)
+TORSO = np.array(SHOULDERS + HIPS)  # the joints of the 3D comparison (the torso-only rows triangulate exactly these)
+_TORSO_IN_BODY = np.searchsorted(BODY, TORSO)
+
+
+def keypoint_sigma_px(height_cvat) -> np.ndarray:
+    """The keypoint noise of a detection, 1280-scale px: max(TWO_VIEW_ACCEPT_PX, TWO_VIEW_ACCEPT_REL x box height) -
+    the unit the two-view residual is measured in (``two_view``), so both parts of ``measure`` use one noise model."""
+    return np.maximum(config.TWO_VIEW_ACCEPT_PX, config.TWO_VIEW_ACCEPT_REL * np.asarray(height_cvat, np.float64))
+
+
+def _torso_cov(g: "Geometry", p: "Positions", rows: np.ndarray) -> np.ndarray:
+    """(n, 4, 3, 3) covariance (m^2) of the triangulated torso joints (TORSO order) of positions p at rows; NaN where
+    the joint is not measured or its rays do not fix a point. Each camera with a member detection whose keypoint is
+    confident (>= JOINT_PEAK) and in front contributes the information (I - r r^T) / (sigma z / f)^2 of its ray r:
+    z the distance from the camera to the triangulated point, f the focal length (1280-scale px), sigma the larger
+    of the detection's keypoint noise (``keypoint_sigma_px``) and the ray's own observed residual (its distance from
+    the triangulated point, in px): a camera is trusted no more than it fits."""
+    n = len(rows)
+    X = p.joints[rows][:, TORSO].astype(np.float64)  # (n, 4, 3) metres
+    fin = np.isfinite(X[..., 0])
+    info = np.zeros((n, len(TORSO), 3, 3))
+    eye = np.eye(3)
+    for c in range(g.C):
+        cam = g.cams[c]
+        if cam is None:
+            continue
+        dets = p.dets[rows, c]
+        k = np.flatnonzero(dets >= 0)
+        if not len(k):
+            continue
+        rays, ok = g.body_rays_of(c, dets[k])
+        rays, ok = rays[:, _TORSO_IN_BODY].astype(np.float64), ok[:, _TORSO_IN_BODY] & fin[k]
+        box = np.asarray(g.boxes[dets[k]], np.float64)
+        sigma = keypoint_sigma_px((box[:, 3] - box[:, 1]) * cam.to_cvat)[:, None]
+        v = np.nan_to_num(X[k]) - np.asarray(cam.center, np.float64) * INCH
+        z = np.maximum(np.linalg.norm(v, axis=-1), 1e-6)
+        along = np.einsum("mjk,mjk->mj", v, rays)
+        residual = np.linalg.norm(v - along[..., None] * rays, axis=-1) / z * cam.focal
+        sigma = np.maximum(sigma, residual)
+        w = np.where(ok & (along > 0), (cam.focal / (sigma * z)) ** 2, 0.0)
+        u = v / z[..., None]
+        info[k] += w[..., None, None] * (eye - u[..., :, None] * u[..., None, :])
+    cov = np.full(info.shape, np.nan)
+    good = fin & (np.linalg.eigvalsh(info)[..., 0] > 1e-6)  # the rays fix a point (not one ray, not parallel ones)
+    if good.any():
+        cov[good] = np.linalg.inv(info[good])
+    return cov
+
+
+def _three_d(g: "Geometry", pa: "Positions", pb: "Positions"):
+    """The 3D part of ``Geometry.measure``: ({verdict, detail, n, z_median}, instants it measured (int array))."""
+    part = {"verdict": None, "detail": None, "n": 0}
+    ia, ib = _join(pa.t, pb.t)
     if not len(ia):
-        return None
+        return part, np.zeros(0, np.int64)
+    Xa = pa.joints[ia][:, TORSO].astype(np.float64)
+    Xb = pb.joints[ib][:, TORSO].astype(np.float64)
+    common = np.isfinite(Xa[..., 0]) & np.isfinite(Xb[..., 0])
+    keep = np.flatnonzero(common.sum(axis=1) >= config.APART_MIN_JOINTS)
+    if not len(keep):
+        return part, np.zeros(0, np.int64)
+    ia, ib, Xa, Xb, common = ia[keep], ib[keep], Xa[keep], Xb[keep], common[keep]
+    ca, cb = _torso_cov(g, pa, ia), _torso_cov(g, pb, ib)
+    w = common.astype(np.float64)
+    cnt = w.sum(axis=1)
+    delta = (np.nan_to_num(Xa - Xb) * w[..., None]).sum(axis=1) / cnt[:, None]  # same joints on both sides
+    # the centre's covariance: the mean of its joints' (errors of one detection's joints are not independent, so
+    # not divided by their number) - per side, summed (the two sides are independent measurements)
+    cov = ((np.nan_to_num(ca) + np.nan_to_num(cb)) * w[..., None, None]).sum(axis=1) / cnt[:, None, None]
+    defined = ~(np.isnan(ca) | np.isnan(cb)).any(axis=(-1, -2)) | ~common
+    defined = defined.all(axis=1)
+    d = np.linalg.norm(delta, axis=1)
+    u = delta / np.maximum(d, 1e-9)[:, None]
+    s = np.sqrt(np.maximum(np.einsum("ni,nij,nj->n", u, cov, u), 1e-12))
+    ok = defined & np.isfinite(s)
+    ia, ib, d, s = ia[ok], ib[ok], d[ok], s[ok]
+    t = pa.t[ia]
+    part["n"] = n = int(len(np.unique(t)))
+    if n < config.APART_MIN_INSTANTS:
+        return part, np.zeros(0, np.int64)
+    z = (d - config.APART_M) / s
+    zmed = float(np.median(z))
+    part["z_median"] = round(zmed, 2)
+    k = int(np.argmin(np.abs(z - zmed)))
+    detail = {"instants": n, "distance_m": round(float(np.median(d)), 3), "sigma_m": round(float(np.median(s)), 3),
+              "z": round(zmed, 2), "instants_apart": int(len(np.unique(t[z > config.APART_SIGMAS]))),
+              "t": int(t[k]), "example": {"a": [int(x) for x in pa.dets[ia[k]] if x >= 0],
+                                          "b": [int(x) for x in pb.dets[ib[k]] if x >= 0]}}
+    part["detail"] = detail
+    if zmed > config.APART_SIGMAS:
+        part["verdict"] = "apart"
+    elif zmed < -config.APART_SIGMAS:
+        part["verdict"] = "together"
+    return part, np.unique(t).astype(np.int64)
+
+
+def _two_views(g: "Geometry", pa: "Positions", pb: "Positions", skip_t=()) -> dict:
+    """The two-view part of ``Geometry.measure`` over the common instants not in `skip_t` (those the 3D part measured):
+    per camera pair (unordered) its samples' median residual (``two_view`` units; an implausible sample counts as
+    TWO_VIEW_U_CLIP, a sample whose rays are too parallel is no sample) over its distinct seconds."""
+    part = {"verdict": None, "detail": None, "pairs": {}}
+    ia, ib = _join(pa.t, pb.t)
+    if len(skip_t):
+        free = ~np.isin(pa.t[ia], np.asarray(skip_t))
+        ia, ib = ia[free], ib[free]
+    if not len(ia):
+        return part
     if len(ia) > config.CONSISTENT_MAX_INSTANTS:  # evenly spread instants (deterministic)
         keep = np.unique(np.linspace(0, len(ia) - 1, config.CONSISTENT_MAX_INSTANTS).round().astype(np.int64))
         ia, ib = ia[keep], ib[keep]
-    da, db = tab_a[ia], tab_b[ib]
+    da, db, tt = pa.dets[ia], pb.dets[ib], pa.t[ia]
     C = da.shape[1]
-    us, ns, examples = [], 0, []
     room = g._room()
+    per: dict = {}
     for ca in range(C):
         xa = da[:, ca]
         if g.cams[ca] is None or not (xa >= 0).any():
@@ -894,34 +1013,51 @@ def _consistency(g: "Geometry", tracklets_a, tracklets_b) -> dict | None:
         for cb in range(C):
             if cb == ca or g.cams[cb] is None:
                 continue
-            xb = db[:, cb]
-            sel = (xa >= 0) & (xb >= 0)
+            sel = (xa >= 0) & (db[:, cb] >= 0)
             if not sel.any():
                 continue
-            pa, pb = xa[sel], xb[sel]
-            ra, oka = g.body_rays_of(ca, pa)
-            rb, okb = g.body_rays_of(cb, pb)
-            ba, bb = np.asarray(g.boxes[pa], np.float64), np.asarray(g.boxes[pb], np.float64)
+            xs, ys = xa[sel], db[sel, cb]
+            ra, oka = g.body_rays_of(ca, xs)
+            rb, okb = g.body_rays_of(cb, ys)
+            ba, bb = np.asarray(g.boxes[xs], np.float64), np.asarray(g.boxes[ys], np.float64)
             h = np.minimum((ba[:, 3] - ba[:, 1]) * g.cams[ca].to_cvat, (bb[:, 3] - bb[:, 1]) * g.cams[cb].to_cvat)
-            u, enough, plausible = two_view(g.cams[ca], g.cams[cb], ra, rb, oka, okb, h, room)
-            v = np.where(plausible, u, config.TWO_VIEW_U_CLIP)[enough]
-            us.append(v)
-            if len(v):
-                k = int(np.argmax(v))
-                examples.append((float(v[k]), int(pa[enough][k]), int(pb[enough][k])))
-    if not us:
-        return None
-    v = np.concatenate(us)
-    if len(v) < config.CONSISTENT_MIN_SAMPLES:
-        return None
-    within = float((v <= 4.0).mean())
-    if within > config.CONSISTENT_CONTRADICT:
-        return None
-    _, xa, xb = max(examples)
-    return {"kind": "inconsistent",
-            "detail": {"samples": int(len(v)), "within_review_gate": round(float((v <= 2.0).mean()), 3),
-                       "within_4": round(within, 3), "median_u": round(float(np.median(v)), 2),
-                       "t": int(st.det["t"][xa]), "example": {"a": [xa], "b": [xb]}}}
+            u, enough, plausible, angled = two_view(g.cams[ca], g.cams[cb], ra, rb, oka, okb, h, room, steep=True)
+            s = enough & angled
+            if not s.any():
+                continue
+            e = per.setdefault((min(ca, cb), max(ca, cb)), {"u": [], "t": [], "a": [], "b": []})
+            e["u"].append(np.where(plausible, u, config.TWO_VIEW_U_CLIP)[s])
+            e["t"].append(tt[sel][s])
+            e["a"].append(xs[s])
+            e["b"].append(ys[s])
+    bucket = max(1, int(round(config.APART_BUCKET_S * config.SYNC_HZ)))
+    together, apart = [], []
+    for (ca, cb), e in sorted(per.items()):
+        u, t = np.concatenate(e["u"]), np.concatenate(e["t"])
+        seconds = int(len(np.unique(t // bucket)))
+        med = float(np.median(u))
+        name = f"{g.st.cameras[ca]}|{g.st.cameras[cb]}"
+        verdict = None
+        if seconds >= config.APART_MIN_SECONDS:
+            verdict = "consistent" if med <= config.APART_TOGETHER_U else \
+                "apart" if med > config.APART_TWO_VIEW_U else None
+        part["pairs"][name] = {"samples": int(len(u)), "seconds": seconds, "median_u": round(med, 2),
+                               "verdict": verdict}
+        if verdict == "consistent":
+            together.append(name)
+        elif verdict == "apart":
+            k = int(np.argmax(u))
+            apart.append((seconds, name, int(len(u)), med, int(t[k]), int(np.concatenate(e["a"])[k]),
+                          int(np.concatenate(e["b"])[k])))
+    if together:  # the camera pairs disagree among themselves: no conclusion (a pair's calibration, not two people)
+        part["verdict"] = "consistent"
+        part["consistent_pairs"] = together
+    elif apart:
+        seconds, name, n, med, t, xa, xb = max(apart)
+        part["verdict"] = "apart"
+        part["detail"] = {"samples": n, "seconds": seconds, "median_u": round(med, 2), "cameras": name,
+                          "camera_pairs_apart": len(apart), "t": t, "example": {"a": [xa], "b": [xb]}}
+    return part
 
 
 def _join(ta: np.ndarray, tb: np.ndarray):
@@ -938,6 +1074,10 @@ def _join(ta: np.ndarray, tb: np.ndarray):
 
 
 MEMO_KEY_FORMAT = 2  # memo rows keyed by detstore.content_key (1: bare det ids)
+# The version of ``Geometry.measure`` (2: like-for-like torso joints judged against their own triangulation
+# uncertainty, two views per camera pair over distinct seconds, parts that measure together veto; 1: root distance >
+# APART_M, pooled two-view share). Any value derived from the measurement and kept beyond one call carries it.
+MEASURE_VERSION = 2
 
 
 def cams_key(cams: list) -> bytes:
@@ -1064,8 +1204,8 @@ def _import_count(state: State) -> int:
 
 
 def check(state: State, tracklets_a, tracklets_b) -> dict | None:
-    """The State check (docs/REDESIGN.md section 5): seen apart / two poses / inconsistent (the pooled two-view
-    test, ``Geometry.inconsistent``); nothing when geometry is missing."""
+    """The State check (docs/REDESIGN.md sections 5, 6.1): ``Geometry.seen_apart`` (the measurement's verdict, kind
+    seen_apart / two_poses / inconsistent); nothing when geometry is missing."""
     g = Geometry.maybe(state)
     if g is None:
         return None
@@ -1076,7 +1216,7 @@ def check(state: State, tracklets_a, tracklets_b) -> dict | None:
     if sa is None or sb is None or max(sa[0], sb[0]) > min(sa[1], sb[1]):
         return None
     tracklets_a, tracklets_b = _overlapping_part(g, tracklets_a, sb), _overlapping_part(g, tracklets_b, sa)
-    return g.seen_apart(tracklets_a, tracklets_b) or g.inconsistent(tracklets_a, tracklets_b)
+    return g.seen_apart(tracklets_a, tracklets_b)
 
 
 def _overlapping_part(g: "Geometry", tracklets, span) -> list:
