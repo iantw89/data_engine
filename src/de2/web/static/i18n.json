@@ -1527,7 +1527,7 @@
   "publish.people.set_by": {"en": "Set by {name}, {when}", "es": "Puesto por {name}, {when}"},
   "publish.people.disagree": {"en": "Statements disagree: this person was joined from people marked differently. The latest statement holds; look again.", "es": "Las afirmaciones no coinciden: esta persona se unió de personas marcadas de forma distinta. Vale la última; vuelve a mirar."},
   "publish.people.span": {"en": "Seen {from}–{to}", "es": "Vista {from}–{to}"},
-  "publish.people.cameras": {"en": "{count} cameras", "es": "{count} cámaras"},
+  "publish.people.cameras": {"en": "Cameras: {count}", "es": "Cámaras: {count}"},
   "publish.people.detections": {"en": "{count} detections ({clear} clear)", "es": "{count} detecciones ({clear} claras)"},
   "publish.people.share_3d": {"en": "{share} of the time in 3D", "es": "{share} del tiempo en 3D"},
   "publish.people.status.done": {"en": "Finished", "es": "Terminada"},
@@ -1557,7 +1557,7 @@
   "publish.calibration.differs": {"en": "The recording was solved with calibration {recording}; the dataset's active calibration in data_management is {active}.", "es": "La grabación se resolvió con la calibración {recording}; la calibración activa del conjunto de datos en data_management es {active}."},
   "publish.calibration.none": {"en": "none", "es": "ninguna"},
   "publish.calibration.use_recording": {"en": "Publish with the recording's calibration {version} (it is registered and becomes the dataset's active calibration)", "es": "Publicar con la calibración de la grabación {version} (se registra y pasa a ser la calibración activa del conjunto de datos)"},
-  "publish.ack.intro": {"en": "{count} people of interest are not finished. Publish them as they are?", "es": "{count} personas de interés no están terminadas. ¿Publicarlas tal como están?"},
+  "publish.ack.intro": {"en": "People of interest that are not finished: {count}. Publish them as they are?", "es": "Personas de interés sin terminar: {count}. ¿Publicarlas tal como están?"},
   "publish.compare.title": {"en": "Differences", "es": "Diferencias"},
   "publish.compare.show": {"en": "Compare with the reference and the previous publication", "es": "Comparar con la referencia y la publicación anterior"},
   "publish.compare.running": {"en": "Comparing…", "es": "Comparando…"},
@@ -1576,5 +1576,11 @@
   "publish.compare.prev_tracks": {"en": "Tracks: {paired} paired ({same} with the same members), {only_new} new only, {only_old} earlier only", "es": "Pistas: {paired} emparejadas ({same} con los mismos miembros), {only_new} solo nuevas, {only_old} solo anteriores"},
   "publish.compare.prev_positions": {"en": "Positions: {compared} compared, {within} within tolerance, median {median} in", "es": "Posiciones: {compared} comparadas, {within} dentro de la tolerancia, mediana {median} in"},
   "publish.compare.no_previous": {"en": "No earlier de2 publication of this recording.", "es": "No hay una publicación de2 anterior de esta grabación."},
-  "publish.ack.person": {"en": "{name} ({clear} clear images): publish as it is", "es": "{name} ({clear} imágenes claras): publicar tal como está"}
+  "publish.ack.person": {"en": "{name} ({clear} clear images): publish as it is", "es": "{name} ({clear} imágenes claras): publicar tal como está"},
+  "publish.stale.evidence_last_id": {"en": "answers were given since", "es": "se dieron respuestas desde entonces"},
+  "publish.stale.calibration_sha256": {"en": "the calibration changed", "es": "la calibración cambió"},
+  "publish.stale.interest": {"en": "who is of interest changed", "es": "cambió quién es de interés"},
+  "publish.stale.files": {"en": "its files changed", "es": "sus archivos cambiaron"},
+  "publish.stale.version": {"en": "a newer version was published", "es": "se publicó una versión más nueva"},
+  "publish.stale.calibration_version": {"en": "its calibration version id is taken by other content", "es": "su id de versión de calibración lo usa otro contenido"}
 }

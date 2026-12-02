@@ -305,12 +305,22 @@ def effective(st: State, geometry=None) -> dict:
 
 # --------------------------------------------------------------------------- the page
 def _floor_extent(fs: list[dict]) -> dict | None:
-    cells = [c for f in fs for c in f["floor"]]
+    """The floor every row's heatmap is drawn on: where 99% of all measured positions are (weighted by count; a few
+    far-off triangulations do not shrink everyone's map), plus a margin of 2 cells. Cells outside are not drawn."""
+    cells = [(a, b, n) for f in fs for (a, b), n in f["floor"].items()]
     if not cells:
         return None
-    a = np.array(cells)
-    return {"cell_m": config.INTEREST_FLOOR_CELL_M, "x0": int(a[:, 0].min()), "y0": int(a[:, 1].min()),
-            "nx": int(a[:, 0].max() - a[:, 0].min() + 1), "ny": int(a[:, 1].max() - a[:, 1].min() + 1)}
+    a = np.array(cells, np.float64)
+
+    def span(col):
+        order = np.argsort(a[:, col])
+        cw = np.cumsum(a[order, 2]) / a[:, 2].sum()
+        lo = a[order[np.searchsorted(cw, 0.005)], col]
+        hi = a[order[min(np.searchsorted(cw, 0.995), len(order) - 1)], col]
+        return int(lo) - 2, int(hi) + 2
+    x0, x1 = span(0)
+    y0, y1 = span(1)
+    return {"cell_m": config.INTEREST_FLOOR_CELL_M, "x0": x0, "y0": y0, "nx": x1 - x0 + 1, "ny": y1 - y0 + 1}
 
 
 def _in_tail(f: dict, d: dict, s) -> bool:
@@ -325,7 +335,8 @@ def _row(st: State, f: dict, d: dict, s, status: dict | None, ext: dict | None) 
     span = (f["t1"] - f["t0"] + 1) if f["t0"] >= 0 else 0
     floor = None
     if f["floor"] and ext:
-        floor = [[a - ext["x0"], b - ext["y0"], c] for (a, b), c in sorted(f["floor"].items())]
+        floor = [[a - ext["x0"], b - ext["y0"], c] for (a, b), c in sorted(f["floor"].items())
+                 if 0 <= a - ext["x0"] < ext["nx"] and 0 <= b - ext["y0"] < ext["ny"]]
     return {"identity": f["identity"], "label": f["label"], "cls": f["cls"], "n": f["n"], "n_clear": f["n_clear"],
             "from_s": round(f["t0"] / config.SYNC_HZ, 1) if f["t0"] >= 0 else None,
             "to_s": round((f["t1"] + 1) / config.SYNC_HZ, 1) if f["t1"] >= 0 else None,

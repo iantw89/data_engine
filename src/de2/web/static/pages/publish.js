@@ -24,7 +24,7 @@ const mmss = (s) => (s === null || s === undefined ? '–' : `${Math.floor(s / 6
 
 // a floor heatmap on the extent shared by every row (comparable between people)
 function floorMap(cells, ext) {
-  const W = 96;
+  const W = 120;
   const c = h('canvas', { class: 'heat floor', width: W, height: W, title: t('publish.people.floor') });
   if (!cells || !ext) return c;
   const g = c.getContext('2d');
@@ -33,7 +33,7 @@ function floorMap(cells, ext) {
   g.fillStyle = 'rgba(128,128,128,0.15)';
   g.fillRect(0, 0, ext.nx * s, ext.ny * s);
   for (const [x, y, n] of cells) {
-    g.fillStyle = `rgba(220,60,30,${0.15 + 0.85 * Math.log1p(n) / Math.log1p(max)})`;
+    g.fillStyle = `rgba(220,60,30,${0.35 + 0.65 * Math.log1p(n) / Math.log1p(max)})`;
     g.fillRect(x * s, (ext.ny - 1 - y) * s, Math.max(s, 1), Math.max(s, 1));
   }
   return c;
@@ -44,7 +44,9 @@ function imageMap(recording, image) {
   const W = 160;
   if (!image) return h('span', { class: 'heat none muted' }, '–');
   const H = Math.round(W * image.height / image.width);
-  const box = h('div', { class: 'heat image', style: `width:${W}px;height:${H}px`, title: t('publish.people.image', { camera: image.camera }) });
+  const box = h('div', { class: 'heat image', title: t('publish.people.image', { camera: image.camera }) });
+  box.style.width = `${W}px`; // (CSSOM: the page's CSP refuses style attributes)
+  box.style.height = `${H}px`;
   const img = h('img', { alt: '', class: 'dim', width: W, height: H, 'data-src': `${recordingPath(recording, '/frame')}?cam=${encodeURIComponent(image.camera)}&frame=${image.frame}&w=320` });
   const c = h('canvas', { width: W, height: H });
   const g = c.getContext('2d');
@@ -56,6 +58,14 @@ function imageMap(recording, image) {
   }
   box.append(img, c);
   return box;
+}
+
+// a refusal's values as words: lists joined, the stale draft's reasons translated
+function said(b) {
+  const v = { ...(b.values || {}) };
+  if (Array.isArray(v.what)) v.what = v.what.map((w) => t(`publish.stale.${w}`)).join(', ');
+  for (const k of Object.keys(v)) if (Array.isArray(v[k])) v[k] = v[k].join(', ');
+  return t(b.code, v);
 }
 
 function whyText(row) {
@@ -117,7 +127,7 @@ export async function render(main, context) {
       h('div', { class: 'muted small-text' }, source),
       row.statement && row.statement.disagree ? h('div', { class: 'warn small-text' }, t('publish.people.disagree')) : null),
     strip, heat,
-    h('div', { class: 'facts small-text' },
+    h('div', { class: 'pfacts small-text' },
       h('div', {}, t('publish.people.span', { from: mmss(row.from_s), to: mmss(row.to_s) })),
       h('div', {}, t('publish.people.cameras', { count: row.cameras.length })),
       h('div', {}, t('publish.people.detections', { count: num(row.n), clear: num(row.n_clear) })),
@@ -179,7 +189,7 @@ export async function render(main, context) {
     state = await api(recordingPath(context.recording, '/publish'));
     const job = state.job || {};
     const gate = state.blocked_by.length
-      ? h('ul', { class: 'gate' }, state.blocked_by.map((b) => h('li', {}, t(b.code, b.values))))
+      ? h('ul', { class: 'gate' }, state.blocked_by.map((b) => h('li', {}, said(b))))
       : h('p', {}, t('publish.gate_none'));
     const build = h('button', { type: 'button', class: 'button primary', disabled: job.running, onclick: async () => {
       try { await api(recordingPath(context.recording, '/publish/draft'), { method: 'POST' }); } catch (_) { return; }
@@ -194,7 +204,7 @@ export async function render(main, context) {
       seconds: job.seconds ?? 0 })) : null;
     const pub = state.publishing || {};
     const pubLine = pub.stage ? h('p', { role: 'status', class: pub.error ? 'error' : '' },
-      pub.error ? t(pub.error.code, pub.error.values) : t('publish.publishing', { tag: pub.tag, stage: t(`publish.pstage.${pub.stage}`) })) : null;
+      pub.error ? said(pub.error) : t('publish.publishing', { tag: pub.tag, stage: t(`publish.pstage.${pub.stage}`) })) : null;
     top.replaceChildren(...[
       h('h2', {}, t('publish.gate')), gate,
       h('h2', {}, t('publish.drafts')),
@@ -224,7 +234,7 @@ export async function render(main, context) {
       h('li', {}, t('publish.summary.calibration', { version: (d.calibration || {}).version || '–', file: (d.calibration || {}).file || '–', sha: ((d.calibration || {}).sha256 || '').slice(0, 12) })),
       d.published ? h('li', { class: 'ok' }, t('publish.summary.published', { by: d.published.by, when: when(d.published.at), status: d.published.status })) : null);
     const sets = h('ol', { class: 'set-names' }, pre.order.map((k) => h('li', {}, h('code', {}, pre.sets[k]))));
-    const blocks = pre.blocked.length ? h('ul', { class: 'gate' }, pre.blocked.map((b) => h('li', {}, t(b.code, b.values)))) : null;
+    const blocks = pre.blocked.length ? h('ul', { class: 'gate' }, pre.blocked.map((b) => h('li', {}, said(b)))) : null;
     const cal = pre.calibration || {};
     const calBox = cal.differs ? h('div', { class: 'calibration-choice' },
       h('p', {}, t('publish.calibration.differs', { recording: (cal.recording || {}).version || '–', active: (cal.active || {}).version || t('publish.calibration.none') })),

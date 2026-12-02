@@ -11,14 +11,16 @@ Owner's decisions are in the "Redesign in progress" section of the Data Engine h
   classes will come - never hard-code "person" into schema or logic). raw / pure / fragmented / complete as in
   the handoff doc. Do not use: piece, component, atom, cluster, linked track, global track (except when naming
   an old file's field in the importer).
-* Never publish labels into the real data_management label store. Never print or commit credentials.
+* Never publish labels into the real data_management label store without the admin's explicit confirmation (section
+  17: typed tag, every gate passed, `PUBLISH_REAL_STORE_CLEARED`). Never print or commit credentials.
 * Do not stop or start processes you did not start. The web server on port 8600 and every workspace under
   `C:\data_engine_data\<dataset>` belong to the current engine: READ ONLY. Never write there. The old package
   `src/data_engine` in this worktree is frozen at commit 6d8f18f: do not edit it; you may import from it.
 * No GPU work of any kind (the machine's GPU is managed by a queue; nothing here needs it).
 * Human evidence is append-only and keyed by detection ids. A human statement is only ever superseded by a
   later explicit human statement (a `retract` row, or an answer to a conflict question).
-* Never invent labels: no interpolation, no default identity.
+* Never invent labels: no interpolation, no default identity. (One owner's exception, 2026-12-02: the export fills 3D
+  gaps of at most 5 instants and marks every such position `interpolated`, section 17.4.)
 * New code lives in `src/de2/` and `tests_de2/` only. State lives under `C:\data_engine_data\_next\`.
 * Python: `C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe` with
   `PYTHONPATH=C:\Users\iantw\git\data_engine-next\src`. Tests:
@@ -1735,3 +1737,134 @@ Measured (scratch copies, 2026-12-01):
 * felix 12-23 -> its v12 registration file: plan 656 s (baseline 207 s). Independent: 135 changes (92 attaches, 15
   removals cameras disagree, 28 splits by the join decision) over 135 people. Caused by the calibration: new 5 (4
   attaches, 1 removal on Person 17), avoided 7 (4 attaches, 3 removals on Persons 13, 16, 36).
+
+## 17. Exporting a recording to data_management (built 2026-12-02, branch `export`; `de2/publish.py`, `interest.py`, `dm_adapter.py`, `compare_ref.py`)
+
+Owner (2026-12-02): the owner publishes a recording's labels to data_management from the app, on a confirmation screen,
+with every person marked "of interest" or not and every 3D position's provenance. **The consumer's description of the
+sets is data_management's `docs/dataset_interface.md`**; this section says what de2 does and why, not the field
+definitions.
+
+### 17.1 State and flow
+
+* **Draft** (`build_draft`, a background process: `POST publish/draft`; ~14 s on golden): four sets in a workspace folder
+  `drafts/<tag>` - `frame_alignment`, `two_d_tracklets`, `three_d_tracks`, `identities` (the publication order:
+  dependencies first) - plus `draft.json` (names, provenances, dependencies, notes, `basis`, calibration, `supersedes`),
+  `summary.json` (counts, check, digest) and `check.json` (`check_draft`: data_management's own validator in a throw-away
+  store, every set published there; ~62 s on golden, 0 errors).
+* **Tag** `de2_<short>_v<N>`: short = the dataset's scene (`golden`); N = 1 + the highest de2 version among the store's
+  sets of the dataset, so a version is never reused; the new sets name the previous de2 version's sets in `supersedes`
+  (never `cvat_identity` or any other producer's).
+* **Basis**: the state's last evidence id, the calibration sha256, the fingerprint of the of-interest statements. A draft
+  whose basis moved, whose files changed (`digest`) or whose names are no longer the next version is **stale** and refused.
+* **Confirmation** (`preconditions` -> `confirm_publish`, admin only; `GET publish/preconditions`, `POST publish/confirm`):
+  the screen shows the draft's counts, share in 3D, interpolated share, check result, calibration version + hash, the four
+  set names, what blocks, the differences (17.5); the admin types the tag to confirm. Refused unless: typed = tag; nothing
+  blocks; every open person of interest acknowledged one by one. Blocks: a change being applied right now (the recording
+  lock), `verify`, a stale draft, a failed check, the store's format (data_management reports three_d_tracks v3, the
+  identities kind, calibration versions), the real store not cleared (`config.PUBLISH_REAL_STORE_CLEARED`, off: "The data
+  management app must be updated before the first publication in the new format"), the calibration (17.4). Nothing in
+  the export asks for, triggers or assumes a reconcile or a recalibration.
+* **Publication** (a background thread): a fresh `check_draft`; the calibration version registered when new; the
+  provenances registered; the sets published in order with `replace=False`; on any failure the sets this publication made
+  are deleted in reverse order (nothing else), nothing is activated; the store's `validate` (a failure rolls back the same
+  way); the calibration activated for the dataset when the publisher chose the recording's own; a pipeline workspace's
+  write-back (2.2). Recorded as human evidence of kind `publish` (who, when, digest, sets, acknowledged identities,
+  calibration; a retract is refused: `publish.no_undo`) and as `drafts/<tag>/publish.json`. **No undo**: a correction is a
+  newer version (said on the screen).
+
+### 17.2 What is exported for which identity
+
+Every identity is exported, of interest or not. In 2D every detection keeps its identity, also one seen by one camera
+only (`PUBLISH_REQUIRE_3D` now means only: 3D tracks are made for identities with 3D positions). The `identities` set has
+one row per identity with published members: members (camera, tracklet, frame range), `track_id` (its 3D track, null
+when it has no measured 3D position), `class`, `of_interest`, `interest_note` (where the mark comes from: "set by <who>
+on <date>[: note]" or "machine default: ..."; only on of_interest true). 3D tracks carry `of_interest` and the note too.
+
+### 17.3 "Of interest": a person's statement, else the machine's suggestion (`de2/interest.py`)
+
+* **Statement** (`State.say_interest(seen, of_interest, author, note)`, `POST publish/interest`, keys I / N on the row
+  under the pointer): evidence kind `interest`, source human, append-only, anchored on the detections the publisher saw
+  (the row's images). It holds for the identity that contains any of its seen detections NOW (it survives merges,
+  renumbering, re-imports - replayed by detection keys - like a membership statement's warrant, 12.1); a piece split off
+  without a seen detection carries none. Among an identity's statements the latest wins; a retract withdraws one. People
+  marked differently and then joined: the latest wins and the row says "statements disagree".
+* **Default** (never written as a statement): of interest iff lived >= `INTEREST_MIN_SPAN_S` (30 s), >=
+  `INTEREST_MIN_CLEAR` (300) clear detections and **placed in the scene** (owner: short 3D is tolerated when the long-lived
+  2D part is consistent with the 3D placement): 3D on >= half its instants with >= 10 measured instants; or >=
+  `PLACE_MIN_3D` measured instants and >= `PLACE_MIN_SHARE` of >= `PLACE_MIN_CHECKED` checked single-view detections
+  consistent (`placement`: a detection within `PLACE_WINDOW_S` of a measured instant whose body rays pass within
+  `PLACE_RAY_M + PLACE_SPEED_MPS x dt` of the measured root, interpolated in time, and whose apparent torso there is
+  `PLACE_TORSO_M` long); else >= 10 measured instants when there is too little single-view 2D to check. The row says why
+  in a few words, with how much was checked ("167 of 168 checked single-view detections agree"). The placement test is
+  one more fixed-threshold geometric test, kept in `interest.placement` with its constants in config and used for nothing
+  but this suggestion; it should move onto the engine's corrected ray-consistency measurement when that lands.
+* **Gate**: only open identities OF INTEREST hold publication back (each acknowledgeable); one not of interest is
+  exported flagged, whatever its state.
+
+### 17.4 Provenance and calibration
+
+* **3D positions**: `source` "measured" (triangulated) with `n_views` = cameras whose rays measured at least one joint at
+  that instant (Geometry's own count); gaps of at most `PUBLISH_INTERPOLATE_MAX` (5) instants between two measured
+  positions of one identity are filled by linear interpolation per joint between the measured neighbours (a joint only
+  where both measured it; the root likewise; never before the first or after the last measured instant), `source`
+  "interpolated", `n_views` 0. Longer gaps stay absent; positions whose root is unmeasured stay omitted.
+* **2D human-reviewed**: a detection's identity assignment is human-reviewed when its tracklet is an endpoint of an
+  active human `same` statement inside its current identity (imported human answers count as human). Such detections
+  name the provenance `human_review.labeling_engine.tracklets.v1` (kind human) in `tracklet_provenance`; the others take
+  the file's machine provenance. The sentence is in the provenance's description.
+* **Calibration**: three_d_tracks names `{version, sha256}` of the file the Geometry used (asserted equal to source.json's
+  and the file's bytes, 16.5). The version is the store's version with that sha256, else a new id (the file's label or
+  standard name, `_<sha8>` when taken) registered at publication. When it is not the dataset's active version the screen
+  shows both names and blocks until the publisher chooses to publish with the recording's own, which then becomes the
+  dataset's active version.
+
+### 17.5 Differences shown before confirming (`de2/compare_ref.py`, `GET publish/compare`)
+
+Against the dataset's reference set (`<dataset>.three_d_tracks.cvat_identity`, read through the adapter): detections
+matched per camera and native frame one to one by box IoU >= `PUBLISH_MATCH_IOU` (0.5); identities and reference tracks
+mapped one to one by the matched detections' votes; per reference track the share in its identity, in others, in none;
+3D positions compared at the same native frames of one camera (each side's own alignment). Against the previous de2
+publication of this workspace: `publish.compare` (same tracklets and clock). Kept as `compare.json` keyed by the draft's
+digest and the reference's name and time.
+
+### 17.6 The data_management adapter (`de2/dm_adapter.py`)
+
+The one module that knows data_management: `DMStore` runs each operation in data_management's interpreter (sets, set
+info, provenance, publish replace=False, delete, validate, calibration get / versions / register / activate), `FakeStore`
+is the same interface in-process (tests, trials). Real-store guard: `open_store` refuses data_management's real label
+store unless `real_ok` (the confirmation) or `read_only` (a draft reads names and versions; writes then refused), and never
+while `DE2_PUBLISH_FORBID_REAL` is set (the test suite); the script refuses the real store on its side too, and a scratch
+label store never touches the real calibration store. Dataset ids drop the workspace suffix (`@refix`).
+
+### 17.7 Caches
+
+`interest.facts` (registry identity cache, stamped before the read: summary, cameras, 3D instants, floor cells, placement,
+image heatmap) is valid while the identity is not in `changed_since`; a calibration change records everything (16.3), so
+nothing of another calibration survives. Statements are read fresh on every call. `compare.json` is keyed by content (the
+draft's digest). `publish._PUBLISHING` (running publications) is bookkeeping (5a allow-list). Tested in
+`test_export.py` (`test_identity_facts_are_kept_until_the_identity_changes`) and `test_cache_discipline.py`.
+
+### 17.8 Tests (`tests_de2/test_export.py`, `test_publish.py`; browser: `browser_publish_check.py`)
+
+Interpolation never crosses a gap > 5 and never extrapolates, per joint only between measured neighbours; positions carry
+source and n_views equal to Geometry's; default vs a person's statement, the latest wins, a retract falls back; a
+statement stays with the detections it saw across a cut; joined people marked differently disagree; the draft carries
+the human provenance, the identities set (a single-camera identity keeps its identity in 2D, no track) and the
+calibration equal to the Geometry's; refusal when unconfirmed, blocked (calibration, format), stale (a statement since);
+an open person of interest needs its own acknowledgement; the real store is never opened by tests and a reader cannot
+write; a confirmed publication makes the four sets, activates the chosen calibration, records the evidence, cannot be
+undone, and the next draft is the next version superseding it; a failure part way removes only the sets just made; the
+cross-clock comparison on a synthetic reference (shifted clock, renumbered tracklets).
+
+### 17.9 Measured (scratch copy of golden @refix, 2026-12-02, CPU)
+
+Draft 13.9 s, check 61.9 s (0 errors, data_management 50c9e8b's validator): 401,406 detections (89% in 3D tracks, 45%
+human-reviewed), 18 tracks, 82,520 positions of which 205 interpolated (0.25%), 1,710 identities (17 of interest by
+default, 18 with a track). Calibration of the recording: `v5_tracks_ransac_822b3aab` (the old workspace's file, not the
+registered v5 file); the dataset's active version is v12_static_S9all: the screen blocks until the publisher chooses.
+One open person of interest (14) to acknowledge. Against cvat_identity: 62,293 of 64,385 reference detections matched
+(96.8%), all 17 reference tracks mapped one to one (share in the mapped identity 0.84 - 0.999; track 3 -> Person 11 has
+796 detections in no identity), positions at 15,924 common frames: median 1.03 in, p90 3.53 in. Identity list 0.46 s
+cold, 0.01 s warm. Felix 12-23: 42 of interest by default; identity list 2.5 s cold, 0.08 s warm (181 rows, 13,670
+small single-camera identities folded into the tail).
