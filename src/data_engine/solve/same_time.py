@@ -26,7 +26,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .identity import INCH
+INCH = 0.0254  # metres per inch (the calibration's unit is the inch)
 
 HIPS = (11, 12)
 
