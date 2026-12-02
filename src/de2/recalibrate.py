@@ -343,6 +343,14 @@ def _rules(st: State, desc: dict, author: str, ident: str | None, rplan=None, pr
     rec = reconcile.apply(st, rplan, author, ident=ident)
     out["reconcile"] = {k: rec.get(k) for k in ("id", "accepted", "refused", "written", "skipped", "effect", "decide",
                                                 "same_time")}
+    # the people the join decision (appearance, inside reconcile.apply) separated: per split identity, how many times
+    split = Counter()
+    for w in rec.get("written") or []:
+        if w.get("op") == "decide_unlink":
+            row = st.evidence(int(w["evidence"])) or {}
+            for kept, _new in (row.get("result") or {}).get("split") or []:
+                split[int(kept)] += 1
+    out["decide_splits"] = dict(split)
     report("same_time", 0, 1)
     rep = sametime.enforce(st, None, author=sametime.AUTHOR)
     out["same_time"] = {"withdrawn": [{"identity": w["identity"], "evidence": w["evidence"], "links": len(w["links"]),
@@ -422,6 +430,8 @@ def plan(state: State, path, by: str = "admin", progress=None, workdir=None) -> 
         why[int(w["identity"])]["same_time"] += w["links"]
     for w in (done["reconcile"].get("same_time") or {}).get("withdrawn") or []:
         why[int(w["identity"])]["same_time"] += w["links"]
+    for i, n in (done.get("decide_splits") or {}).items():
+        why[int(i)]["decide:two_looks"] += n
     new_asked = [r for i, r in asked_after.items() if i not in asked_before]
     changed_asked = [r for i, r in asked_after.items() if i in asked_before and asked_before[i]["state"] != r["state"]]
     rows = []
@@ -435,6 +445,9 @@ def plan(state: State, path, by: str = "admin", progress=None, workdir=None) -> 
                   "supporting_add": rp["counts"].get("supporting_add"),
                   "supporting_remove": rp["counts"].get("supporting_remove"),
                   "decide": done["reconcile"].get("decide"),
+                  "items": [{"op": it["op"], "rule": it["rule"], "reason": it["reason"]["kind"], "ta": it["ta"],
+                             "tb": it["tb"], "identities": it.get("identities"), "affected": it.get("affected")}
+                            for it in rp["items"][:2000]],
                   "same_time_withdrawn": sum(w["links"] for w in done["same_time"]["withdrawn"]) +
                   sum(w["links"] for w in ((done["reconcile"].get("same_time") or {}).get("withdrawn") or []))},
         "identities": {"splits": effect["splits"], "merges": effect["merges"], "dets_changing": effect["dets_changing"],

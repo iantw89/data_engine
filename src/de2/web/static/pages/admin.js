@@ -247,11 +247,15 @@ function sameTimePanel(context) {
 // fingerprint (refused when anything was answered since). Undo = a recalibration back to the previous file.
 // API: GET /api/r/{dataset}/admin/recalibration -> {current: {calibration, imported, pipeline, last}, locked, job}
 //      POST .../recalibration/plan {path} -> {job};  POST .../recalibration/apply {fingerprint} -> {job}
-const KINDS = ['seen_apart', 'two_poses', 'inconsistent', 'said_different', 'not_proposed', 'redundant', 'attach', 'kept_rule', 'same_time'];
+const KINDS = ['seen_apart', 'two_poses', 'inconsistent', 'said_different', 'not_proposed', 'redundant', 'attach', 'kept_rule', 'same_time', 'two_looks'];
 function kindText(kind) { return t(`recal.kind.${KINDS.includes(kind) ? kind : 'other'}`); }
 function countsText(obj) {
   const parts = Object.entries(obj || {}).map(([k, n]) => `${kindText(k)} ${n}`);
   return parts.length ? parts.join(', ') : '–';
+}
+function stageText(stage) {
+  const s = String(stage || 'queued');
+  return s.startsWith('reconcile:') ? t(`reconcile.stage.${s.slice(10)}`) : t(`recal.stage.${s}`);
 }
 function shortSha(d) { return d && d.sha256 ? d.sha256.slice(0, 12) : '–'; }
 function fileName(d) { return d && d.path ? d.path : '–'; }
@@ -333,7 +337,7 @@ async function renderRecalibration(root, context) {
     if (job) {
       const p = job.progress || {};
       if (running) {
-        parts.push(h('p', { role: 'status' }, t(`recal.running.${job.kind}`, { stage: p.stage, done: p.done, total: p.total })),
+        parts.push(h('p', { role: 'status' }, t(`recal.running.${job.kind}`, { stage: stageText(p.stage), done: p.done, total: p.total })),
           h('progress', { max: String(p.total || 1), value: String(p.done || 0) }));
         timer = setTimeout(paint, 2000);
       } else if (job.status === 'failed') {

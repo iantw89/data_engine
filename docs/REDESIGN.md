@@ -1558,3 +1558,156 @@ mechanism with nobody to ask.
   orientation's ~200 cut values now on one network built once, `graph.CutNetwork`, bit-identical values), commit 1.35 s,
   undo 0.07 s (final code); ~93 % of preview and commit is the orientation's 198 max-flows (one per colour component and side) over Person 5's 3,328-tracklet graph, ~6 ms each; Person 4: 0.3 s / 0.3 s / 0.1 s. What bounds it: one max-flow over the whole identity per colour
   component of the measured pairs (99 on Person 5).
+
+## 16. A new calibration for an imported recording (built 2026-12-01, branch `recal`; `de2/recalibrate.py`)
+
+Owner (2026-12-01): a new calibration was adopted; golden's 3D must be recomputed before export, with every human answer
+kept exactly. An IMPORTED recording (no pipeline) reads its calibration from `source.json["calibration"]`, fixed at import
+(the old workspace's copy); the generation-change path of 2.2 does not reach it (no `pending`, no decision). This is the
+operation that does, built from the body of `pipeline/change.rebase` with the calibration as the only input that moves.
+
+### 16.1 The state, how it changes
+
+* **One machine statement** (`switch`): `State.change_detections(update=None, source_update={calibration: new,
+  calibration_imported: old (kept once)})`, kind `detections`, source `machine:calibration`, context
+  `{recalibration: {old, new, id}}` with both descriptors (path, sha256, size, mtime_ns). Nothing in the detection
+  table changes; the statement moves `det_epoch` and records "everything changed" (5a), and source.json is staged with
+  the arrays (crash-safe, roll-forward at open).
+* **Then the machine rules that depend on geometry**, in change.rebase's order: `reconcile.plan` / `apply` (every
+  machine link re-checked by the State's checks with the new cameras - seen apart, two poses, inconsistent; lone
+  tracklets attached again; the join decision and its comparisons; human links are never touched), `sametime.enforce`
+  over every person (the view test is in image pixels and does not depend on the calibration; run for what reconcile
+  changed and, as change.rebase does, for all), `State.verify`.
+* **Plan, then apply exactly as shown** (the same-time admin panel's pattern, 14.6): `plan(state, path)` validates the
+  file, takes `reconcile.snapshot` (the recording stays usable; nothing of it changes), runs the whole sequence on the
+  copy and returns the difference with a fingerprint = sha1(`reconcile.fingerprint` (every statement and status), the
+  calibration in use, the new file's sha256). `apply(state, fingerprint)` refuses unless that is still the recording's
+  (`recalibration.stale`) and the file's bytes are unchanged (`recalibration.file_changed`); waits for answers'
+  follow-ups still committing (`recalibration.busy` after `RECAL_FOLLOWUP_WAIT_S`); takes a backup
+  (`reconcile.snapshot` into `<data root>/_backups/<recording>.before_recalibration-<YYYYmmdd-HHMMSS>/ws/`: the database
+  by SQLite backup, the arrays and source.json linked - they are only ever replaced, never written in place); makes the
+  switch in the same hold of State.lock as the checks; applies the PLAN's reconcile difference (the same items,
+  revalidated: on the same state they all stay open) instead of computing it again; runs the same-time pass and verify;
+  then compares `digest` (every identity's tracklets and the active edge ids) with the plan's and records `exact`. A
+  record goes to `<workspace>/recalibrate/<id>.json`.
+* **Validation** (`validate`): imported recordings only (`recalibration.pipeline`: a pipeline workspace decides its
+  calibration in its own stage, 2.1 - see 16.6), nothing pending, a readable file in the same frame conventions as the
+  one in use (canvas, convention, output resolution, padding, scale, world units: `recalibration.other_frame`), every
+  camera of the recording with K 3x3, a lens vector OpenCV takes (4, 5, 8, 12 or 14 terms), rvec / tvec of 3, finite
+  (`missing_cameras` / `bad_cameras`), not the file in use (`same_file`). The v12 files are in the engines' schema:
+  D has 14 terms of which the last 9 are 0 (a 5-term model written in the rational layout); `data_engine.geometry.
+  load_calibration` and OpenCV take them as they are - no conversion.
+* **Undo** = a recalibration back to the previous file (the panel names it; the rules run again, so the people are what
+  the rules make of the old cameras with every answer since - not a time machine). A bare retract of the switch (Log) is
+  refused (`recalibration.use_panel`): it would restore source.json without rerunning anything. The backup is the
+  safety net (restore = stop the server, copy the backup's `ws/` over the workspace).
+
+### 16.2 Invariants (and the test that holds each, `tests_de2/test_recalibrate.py`)
+
+* Human evidence is append-only and never altered: every human row (id, kind, status, payload) is identical before and
+  after (`test_plan_changes_nothing_and_apply_does_exactly_the_plan`). Only machine links are withdrawn; machine merges
+  still meet human `different`s and every check. A held conclusion that the new geometry contradicts leaves the human
+  answer standing: two tracklets a person joined stay one person and their human links stay active while the machine
+  links around them give way (`test_human_answers_stand_and_machine_links_give_way`).
+* The plan changes nothing (digest, source.json, the log, human rows) and removes its copy; apply does exactly the plan
+  (`exact`), records the old and new descriptor and sha256 in the evidence, takes the backup (same test).
+* Apply refuses a state that moved since the plan or a file that changed, leaving the recording as it was and unlocked
+  (`test_apply_refuses_a_moved_state_or_file`); validation refusals (`test_validation`).
+* Locked while applied, no deadlock: the lock marker is set for every step, including the ones that run without
+  State.lock; two background threads running the follow-up's same-time pass, locked reads and positions all the while
+  never block it (90 s deadline with a stack dump) (`test_locked_while_applied_and_no_deadlock_with_background_passes`).
+* Undo is a recalibration back; the switch alone cannot be retracted (`test_the_switch_cannot_be_retracted_alone_...`).
+* Publishing describes the calibration the positions were made with (`test_publish_*`, 16.5).
+* The Admin routes: admin only, refusals at once, plan then apply through the background job (`test_admin_routes_...`).
+
+### 16.3 Every cache that depends on the calibration, and how it is invalidated by construction
+
+The switch is a detection-table change, so the 5a discipline applies whole: `det_epoch` moves (every content cache keyed
+by it is unreachable), `changed_since` says "everything" (every identity and epoch cache is invalid). On top of that,
+deny by default: `Registry.reset(KEEP_CACHES, KEEP_OBJECTS)` empties every registry cache and drops every per-State object
+except those listed, each with why it does not depend on the cameras; a cache added later is emptied unless someone lists
+it. What depends on the cameras, by name:
+
+| Cache | Keyed by | After a calibration change |
+|---|---|---|
+| `geometry` (registry object: cameras, ray cache, room bounds, torso memo) | one per State | dropped and closed; built again from source.json |
+| `geometry.positions` (content) | group's usable dets, bad_pose bits, `det_epoch`, and now the cameras' digest `Geometry.cal_key` | emptied; a value of other cameras can never be found again (cal_key), even by a thread still holding the old Geometry |
+| `geometry.identity_key` (identity) | identity, stamped; its value is the group key incl. cal_key | emptied; a key of other cameras is not used (`positions` checks cal_key) |
+| memo on disk `cache/positions/memo_*.npz` | detections' content keys; folder fingerprint `memo.json` = source.json's calibration descriptor, gates, key format | the next Geometry deletes the shards (fingerprint differs; `memo.json` is replaced, never written in place: a snapshot may link it); a closed Geometry writes nothing (`_closed`) |
+| memo seed `import/tracks3d.npz` (the old round's triangulation) | detections | used only while the calibration is the import's (`geometry3d.seed_path`, `calibration_imported`) |
+| `propose.index` (object: first / last measured position per identity), `propose.attach`, `propose.links`, `propose.descriptors` | object rebuilt when its Geometry differs; identity caches | dropped / emptied |
+| `questions.*` (links, attach, memo, purity, same_time_prompt, change_*), `groups.*` (3D votes, briefs, strong), `done.*` (suspicions, timelines), `sametime.status` / `components` / `multi` / `accepts`, `looks.table` | identity / epoch | emptied (and invalid anyway) |
+| the State's checks (`seen_apart`, `inconsistent`) | computed from the Geometry as it is | the new cameras |
+
+Kept (`KEEP_CACHES`): `looks.*`, `decide.looks`, `suspects.vectors` (appearance), `groups.tracker` / `frames` / `crowd`,
+`done.span`, `state.replaced` (detection table), `sametime.pair` (the same-time measurement is in image pixels). Kept
+objects (`KEEP_OBJECTS`): the follow-ups, the groups worker, the questions' engine (users' sticky references and asked
+rows; its values live in registry caches), thread bookkeeping, this operation's job and plan. Not recomputed: the dense
+appearance vectors (a GPU job; the old round's depth order was used only to blank other people) - stated, not a cache.
+Outside the registry nothing depends on the cameras (5a's allow-list: detection stores, rendered JPEGs, file tables).
+Enforced: `test_no_geometry_dependent_value_survives_a_calibration_change` (after a warm-up of positions, checks,
+same-time status and proposers: only listed caches kept, Geometry rebuilt, every position equals a fresh computation with
+the new cameras and differs from the old, a reload gives the same, memo.json names the new calibration),
+`test_keep_lists_name_caches_that_exist`, `test_a_closed_geometry_writes_nothing_to_the_memo`, and 5a's tests with the
+new key (`test_cache_discipline`).
+
+### 16.4 What the admin sees (Admin -> Calibration, imported recordings only; routes `admin/recalibration*`)
+
+The file in use (path, sha256) and the import's when different; a path field for the new file; **Show the plan** (a
+background job on a copy; progress shown; refusals at once); the plan: old -> new file and hash; machine links taken away
+by reason and added by rule, links separated by the same-time rule, supporting links; people that would split / join,
+detections changing person, and per person why (the reasons of the links that moved); new questions for people; 3D
+positions, the people's median share of moments with 3D, 3D jumps (> 4 m/s); reprojection error per camera (median / p90,
+before / after); per large person the share of moments with 3D; human `same` answers the new geometry measures as two
+(16.6); the time. **Apply exactly this plan** (background job, the recording locked meanwhile: changing requests get
+`recording.locked`); the result line (by, when, from -> to, exact or not, backup) and the undo sentence. CLI:
+`python -m de2 recalibrate DATASET CALIBRATION [--apply] [--backup-root DIR]`. i18n: `recal.*`, `recalibration.*`.
+
+### 16.5 Publishing reads one calibration
+
+`publish._inputs` took the descriptor from the OLD workspace's `calibration/calibration.json` while the Geometry read
+source.json's path; after a recalibration the draft would have described another file than its positions. Now both read
+source.json, and `build_draft` asserts source.json's sha256 = the file's bytes now = the Geometry's own descriptor
+(`publish.calibration_mismatch`). Nothing else in publishing changed (the descriptor's `standard_calibration` is still
+read from a `data_engine` note, which the v12 files do not carry: "unknown").
+
+### 16.6 Open (owner's decisions)
+
+* **Human answers the new geometry measures as two people** are listed in the plan, never changed, and not re-asked: no
+  existing prompt kind fits a 3D (not same-time) contradiction inside one person. Options: (a) leave them listed (now);
+  (b) raise the existing purity prompt for the pair with a new reason; (c) a reconcile `keep` row.
+* **Pipeline workspaces**: the same operation could serve them (one Calibration panel for both kinds), but their
+  calibration is a DECISION against data_management's resolved base with a write-back at publication; a chosen
+  per-recording file would bypass the mount check. data_management's default became v12 on 2026-12-01: de2 never asks
+  for it at run time (the server does not import data_management; the calibration stage's fingerprint is its decision
+  only), so nothing changes until a pipeline calibration stage reruns, which would then resolve the golden default (no
+  per-recording file) - see the 2026-12-01 report.
+* **What the calibration causes vs what any reconcile would do now.** The plan reruns reconcile; on imported recordings a
+  reconcile with the OLD calibration already changes most of the same links (16.7: golden all 12 of 12 link items,
+  felix 107 of 112). Option: compute a baseline reconcile on the same copy and show "caused by the new calibration" apart
+  (doubles the plan's reconcile time).
+
+### 16.7 Measured (scratch copies, 2026-12-01; CPU, 4 threads; scratchpad `recal/`)
+
+New files: golden `v12_static_S9all.json` (714c54e2), felix 12-23 `v12_static_S9all_felix_20251223173052.json`
+(128a7d5b); in use before: the old workspaces' copies (golden 822b3aab = v5_tracks_ransac, felix 8aa8239b).
+
+| | golden @refix | felix 12-23 |
+|---|---|---|
+| plan / apply / verify | 75 s / 3.1 s / 0.1 s (the web panel: 77 s, apply in the background, exact) | 450 s (reconcile plan ~200 s, after-measures 116 s: the memo is cold for the new cameras) / 17.8 s / 0.5 s |
+| exact (apply's result = the plan's) | yes | yes |
+| machine links taken away | 10 (3 seen apart, 7 cameras disagree) | 16 (cameras disagree) |
+| links added | 2 attach (+5 supporting) | 96 attach (+3 supporting) |
+| join decision (appearance, inside reconcile.apply) | nothing | 22 bridges withdrawn, 22 two-looks + 1 moves-and-looks-alike comparisons raised |
+| same-time rule | nothing | nothing (1 person held, as before) |
+| people split / joined, detections changing person | 4 / 2, 3,948 (6 people) | 31 / 19, 3,497 (127 people) |
+| 3D positions | 82,315 -> 82,933 | 440,598 -> 439,543 |
+| 3D jumps (> 4 m/s) | 152 -> 142 | 678 -> 566 |
+| people (>= 50 clear) median share of moments with 3D | 0.994 -> 0.991 | 0.331 -> 0.063 (bimodal: many small people near 0; the 25 largest unchanged within 0.002) |
+| reprojection median / p90 px, every camera | better on all 7 (cam 6: 3.58 / 6.29 -> 2.52 / 4.47) | better on all 7 (cam 6: 4.04 / 6.53 -> 2.71 / 5.04) |
+| human `same` answers measured as two | 3 -> 2 (statement 119, flagged through cameras 5/6, no longer) | 2 -> 2 |
+| caused by the calibration (vs a reconcile of the same state with the old file) | none of the 12 link items is new; it AVOIDS 3 removals on Person 16 (its 3D share 0.013 -> 0.112) | 5 new (4 attaches, 1 removal on Person 17), 7 avoided (4 attaches, 3 removals); 107 of 112 the same |
+
+Golden's largest change, Person 3 losing 3,760 detections through 3 seen-apart removals, is a reconcile of today's
+state, not the calibration (it is in the old-calibration baseline too). The v12 files' D vectors have 14 terms (last 9
+zero): loaded as they are.
