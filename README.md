@@ -18,6 +18,14 @@ Workspaces live under `C:\data_engine_data\_next\<dataset>` (the data root is a 
 (repositories, interpreters, models, data root) are in `src/data_engine/config.py` (`SITE_DEFAULTS`), overridden by
 `engine.local.json` at the repository root or `$DATA_ENGINE_CONFIG`.
 
+## Checkouts
+
+| Checkout | Branch | What |
+|---|---|---|
+| `C:\Users\iantw\git\data_engine-live` | `live` | the stable checkout the owner's server (port 8610) runs from; moves only by fast-forward to a `redesign` commit that passed the full suite, when the owner is about to restart |
+| `C:\Users\iantw\git\data_engine-next` | `redesign` | the builders' main; each builder works in its own worktree on a branch made from it |
+| `C:\Users\iantw\git\data_engine` | | holds the shared `.venv` and `engine.local.json`; not worked in |
+
 ## Running
 
 Use the shared interpreter `C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe` with `PYTHONPATH=<checkout>\src`
@@ -26,7 +34,7 @@ Use the shared interpreter `C:\Users\iantw\git\data_engine\.venv\Scripts\python.
 ```powershell
 $env:PYTHONPATH = "src"; $env:CUDA_VISIBLE_DEVICES = ""
 C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe -m de2 --help
-C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe -m de2 serve --port 8610     # the web application
+C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe -m de2 serve --port PORT     # the web application (8610 is the owner's, from live)
 C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe -m de2 new DATASET           # pipeline of a new recording
 C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe -m de2 pipeline DATASET      # its state per stage
 ```

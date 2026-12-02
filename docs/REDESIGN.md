@@ -2043,14 +2043,16 @@ import `data_engine.*` from `src/` by their own path, and because the pipeline f
 | `workers/ingest_dm.py`, `calibration_dm.py` | ingest and the mount check (data_management's interpreter) |
 | `workers/detect_rfdetr_trt.py` (+ `detect_rfdetr_boxes.py`, `detect_rfdetr_pose.py`, `detect_trt.py`), `recover_trt.py` | the `detect` GPU job and the recovery's pose reads (data_management's interpreter; the two-phase box worker in `models.rfdetr.interpreter`; only under gpuq) |
 | `workers/autofit_tracks.py` | Autofit's Python tracker (Autofit's interpreter, through `de2/pipeline/workers/autofit_shim.py`) |
-| `solve/head.py`, `solve/recover.py`, `solve/identity.py`, `solve/tracks3d.py` | only `tests_de2/test_importer.py::test_golden_clear_equals_old_head_table` (the importer against the old head table on golden) |
+| `solve/head.py`, `solve/recover.py`, `solve/identity.py`, `solve/tracks3d.py` | KEPT ONLY for `tests_de2/test_importer.py::test_golden_clear_equals_old_head_table` (the importer against the old head table on golden); the owner decides later whether importing old workspaces still matters, and with it whether the test and these four modules stay |
 
 ### 19.1 Fingerprinted files
 
 `de2/pipeline/stages.py` hashes the contents of `data_engine/stages/ingest.py`, `stages/tracklets.py`,
 `workers/ingest_dm.py`, `workers/calibration_dm.py` and `workers/autofit_tracks.py` into its stage fingerprints. Any
 edit makes that stage stale on every recording. `stages/ingest.py` still holds the old stage's `run`, which reads the
-removed site setting `video_root` and is never called; it stays until a deliberate fingerprint change.
+removed site setting `video_root` and is never called: it is to be removed at the next deliberate fingerprint change,
+together with the stale usage line in `workers/autofit_tracks.py`'s docstring (it names a script of the retired
+engine's experiments).
 
 ### 19.2 Inherited decisions that still hold (from the old decision log)
 

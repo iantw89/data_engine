@@ -25,13 +25,18 @@ and the owner's nomenclature (detection, tracklet, track, identity - do not drif
   `workers/autofit_tracks.py` are fingerprinted by the pipeline: an edit makes that stage stale on every recording
   (REDESIGN 19.1). Change them only on purpose.
 - Every de2 threshold lives in `de2/config.py`, with where its value comes from.
-- Python: `C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe` with `PYTHONPATH=<checkout>\src`. That venv
-  belongs to the old checkout `C:\Users\iantw\git\data_engine`; never create a venv, a `.venv` junction or a symlink
-  in a worktree, and never run `git worktree remove` or `git clean` near one (a forced remove once followed a junction
-  and deleted part of the shared venv).
-- Two checkouts: the owner's server (port 8610) runs from the stable checkout `C:\Users\iantw\git\data_engine-next`;
-  builders work in their own worktrees on their own branches. Never edit, switch or restart the stable checkout or
-  its server: the owner restarts his server himself - say when a restart is needed.
+- Checkouts:
+  - `C:\Users\iantw\git\data_engine-live` (branch `live`) is the STABLE checkout the owner's server (port 8610) runs
+    from. `live` moves only by fast-forward to a `redesign` commit that passed the full suite, when the owner says he
+    is about to restart. Never edit it, and never stop or restart the server: the owner restarts it himself - say when
+    a restart is needed.
+  - `C:\Users\iantw\git\data_engine-next` (branch `redesign`) is the builders' main. Each builder works in its own
+    git worktree on a branch made from `redesign`.
+  - `C:\Users\iantw\git\data_engine` (the main checkout) holds the shared `.venv` and `engine.local.json` and is
+    not worked in.
+- Python: `C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe` with `PYTHONPATH=<checkout>\src`. Never create a
+  venv, a `.venv` junction or a symlink in a worktree, and never run `git worktree remove` or `git clean` near one (a
+  forced remove once followed a junction and deleted part of the shared venv).
 - Real workspaces under `C:\data_engine_data\_next` and the old engine's workspaces under `C:\data_engine_data` are
   read only for builders; work on scratch copies.
 - Tests: `-m pytest tests_de2 -q -p no:cacheprovider` (CPU, about five minutes).
