@@ -36,7 +36,11 @@ CODES = (
     # reconcile (api_admin.py)
     "recording.locked", "reconcile.stale", "reconcile.no_plan", "same_time.stale", "same_time.no_plan",
     # publish (api_publish.py)
-    "publish.drafts_only", "publish.busy",
+    "publish.busy", "publish.needs_confirmation", "publish.no_draft", "publish.confirm_mismatch",
+    "publish.needs_acknowledgement", "publish.stale_draft", "publish.blocked.check", "publish.blocked.format",
+    "publish.blocked.real_store_not_cleared", "publish.blocked.calibration", "publish.blocked.store",
+    "publish.blocked.open_of_interest", "publish.blocked.reconcile", "publish.blocked.verify", "publish.real_store",
+    "publish.store_failed", "publish.store_invalid", "publish.failed", "publish.no_undo", "edit.bad_interest",
     # the edit tools (api_edit.py; de2.edits and the State's EditError codes)
     "edit.stale", "edit.needs_accept", "edit.needs_choice", "edit.invalid", "edit.bad_request", "edit.unknown_level",
     "edit.unknown_action", "edit.no_targets", "edit.one_target", "edit.needs_other", "edit.needs_identity",

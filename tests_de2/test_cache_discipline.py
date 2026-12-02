@@ -357,6 +357,7 @@ ALLOWED = {
     "pipeline.alignment._TABLES": "sync tables of alignment generations (immutable files)",
     "pipeline.workers.autofit_shim.RedirectPath.MAP": "path redirections of a worker process",
     "publish._JOBS": "running publish jobs (bookkeeping)",
+    "publish._PUBLISHING": "running confirmed publications (bookkeeping)",
     "reconcile.Job._jobs": "running reconcile plan jobs (bookkeeping)",
     "reconcile._active": "the recording lock markers (bookkeeping)",
     "recover.RecoveredStore._cache": "recovered detections keyed by the store's file signature (content)",

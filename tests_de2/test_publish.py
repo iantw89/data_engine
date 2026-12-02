@@ -56,11 +56,11 @@ def sc(tmp_path):
     s.geometry.close()
 
 
-def test_publishing_is_refused_beyond_a_draft(tmp_path):
+def test_publishing_goes_through_the_confirmation_only(tmp_path):
     st, _ = make_tiny(tmp_path, [(0, 0, 10)])
     with pytest.raises(publish.Refused) as err:
         publish.publish(st)
-    assert err.value.code == "publish.drafts_only"
+    assert err.value.code == "publish.needs_confirmation"
 
 
 def test_the_gate_lists_what_blocks(tmp_path, monkeypatch):
@@ -83,10 +83,20 @@ def test_a_whole_draft_from_the_synthetic_scene(sc, tmp_path, monkeypatch):
               "two_d_tracklets/cameras/cam0.json"):
         assert (out / p).is_file(), p
     tracks = {t["track_id"]: t for t in json.loads((out / "three_d_tracks" / "tracks.json").read_text())["tracks"]}
-    # PUBLISH_REQUIRE_3D: only identities with 3D positions; p0c3 (camera 3 alone) is reported, not published
+    # PUBLISH_REQUIRE_3D: only identities with 3D positions are 3D tracks; p0c3 (camera 3 alone) keeps its identity
+    # in 2D and is a row of the identities set, without a track
     with_3d = {r["id"] for r in st.identities() if sc.geometry.positions(r["id"]).measured.any()}
     assert set(tracks) == with_3d and ident(sc, "p0c3") not in tracks
-    assert s["not_published"] == {"require_3d": True, "single_camera_identities": 1}
+    rows = {r["identity_id"]: r for r in json.loads((out / "identities" / "identities.json").read_text())["identities"]}
+    assert set(rows) == {r["id"] for r in st.identities()}
+    lone = rows[ident(sc, "p0c3")]
+    assert lone["track_id"] is None and {m["camera"] for m in lone["members"]} == {"cam3"}
+    assert all(rows[i]["track_id"] == i for i in with_3d)
+    assert s["identities"]["identities"] == len(rows) and s["identities"]["with_3d_track"] == len(with_3d)
+    # the 2D file of camera 3 names the lone identity's tracklets: they are the identity's members
+    cam3 = json.loads((out / "two_d_tracklets" / "cameras" / "cam3.json").read_text())
+    assert {m["tracklet_id"] for m in lone["members"]} <= {d["tracklet_id"] for f in cam3["frames"]
+                                                           for d in f["detections"]}
     assert {t["class"] for t in tracks.values()} == {config.DEFAULT_CLS}
     p1 = tracks[ident(sc, "p1c0")]
     assert sorted(m["camera"] for m in p1["members"]) == ["cam0", "cam1", "cam2"]
@@ -147,12 +157,17 @@ def test_publish_routes(tmp_path, monkeypatch):
         return c
     boss, ana = client("boss"), client("ana")
     r = boss.get("/api/r/syn/publish").json()
-    assert {"blocked_by", "drafts", "building"} <= set(r) and r["drafts"] == []
+    assert {"blocked_by", "drafts", "building", "publishing"} <= set(r) and r["drafts"] == []
     assert all(set(b) == {"code", "values"} for b in r["blocked_by"])
-    r = boss.post("/api/r/syn/publish/store", headers=head)
-    assert r.status_code == 409 and r.json() == {"code": "publish.drafts_only", "values": {}}
-    assert ana.get("/api/r/syn/publish").status_code == 403
-    assert ana.post("/api/r/syn/publish/draft", headers=head).status_code == 403
+    r = boss.post("/api/r/syn/publish/confirm", json={"tag": "de2_syn_v1", "typed": "de2_syn_v1"}, headers=head)
+    assert r.status_code == 409 and r.json()["code"] == "publish.real_store"  # the tests never open the real store
+    r = boss.get("/api/r/syn/publish/identities").json()
+    assert r["total"] + r["tail"]["identities"] > 0 and len(r["rows"]) == min(r["total"], r["limit"])
+    for path in ("/api/r/syn/publish", "/api/r/syn/publish/identities", "/api/r/syn/publish/identities/tail",
+                 "/api/r/syn/publish/preconditions?tag=de2_syn_v1", "/api/r/syn/publish/compare?tag=de2_syn_v1"):
+        assert ana.get(path).status_code == 403, path
+    for path in ("/api/r/syn/publish/draft", "/api/r/syn/publish/confirm", "/api/r/syn/publish/interest"):
+        assert ana.post(path, json={}, headers=head).status_code == 403, path
 
 
 def test_one_track_per_identity_when_3d_is_not_required(sc, tmp_path, monkeypatch):
@@ -161,7 +176,7 @@ def test_one_track_per_identity_when_3d_is_not_required(sc, tmp_path, monkeypatc
     s = publish.build_draft(sc.state, out=tmp_path / "all", check=False, geometry=sc.geometry)
     tracks = json.loads((tmp_path / "all" / "three_d_tracks" / "tracks.json").read_text())["tracks"]
     assert {t["track_id"] for t in tracks} == {r["id"] for r in sc.state.identities()}
-    assert s["not_published"]["single_camera_identities"] == 0
+    assert s["identities"]["with_3d_track"] == len(tracks)
 
 
 def test_the_draft_job_reports_progress_and_can_be_cancelled(tmp_path):

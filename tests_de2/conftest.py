@@ -18,6 +18,7 @@ def _isolated_state(monkeypatch, tmp_path):
     monkeypatch.setattr(State, "checks", [])
     monkeypatch.setattr(State, "warnings", [])
     monkeypatch.setenv("DE2_DATA_ROOT", str(tmp_path / "_next"))
+    monkeypatch.setenv("DE2_PUBLISH_FORBID_REAL", "1")  # no test ever opens data_management's real label store
     yield
     for st in list(State._instances.values()):
         st.close()
