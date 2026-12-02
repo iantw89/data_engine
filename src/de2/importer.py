@@ -1313,6 +1313,16 @@ def _replay_own(state, own: list[dict]) -> dict:
                 why = "the identity it named is not in the re-imported state"
             else:
                 edit = {"action": "rename", "identity": identities.most_common(1)[0][0], "label": p.get("label")}
+        elif kind == "interest":  # "of interest" (docs/REDESIGN.md 17): replayed on the detections it saw
+            seen = [d for d in (state.det_of_key(k) for k in keys.get("dets") or ()) if d is not None]
+            try:
+                out = state.say_interest(seen, bool(p.get("of_interest")), s["author"], note=p.get("note"),
+                                         context=common["context"], ts=s["ts"])
+                done.append({"was": s["id"], "kind": kind, "now": out.evidence_id, "superseded": []})
+            except EditError as error:
+                why = f"refused: {error.args[0] if error.args else type(error).__name__}"
+        elif kind == "publish":
+            why = "a publication is a record of the past, not replayed"
         else:
             why = f"a '{kind}' statement is not replayed by a re-import"
         if edit is not None:

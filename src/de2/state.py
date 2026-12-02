@@ -3353,6 +3353,45 @@ class State:
         ch["identities"] = [int(identity)]
         return "applied", ch, None, {"previous": previous}
 
+    def say_interest(self, seen, of_interest: bool, author, note: str | None = None, source="human", context=None,
+                     ts=None) -> Outcome:
+        """"This person is (not) of interest" (docs/REDESIGN.md 17): a statement about the identity that the `seen`
+        detections show (the images on the publisher's screen; all of one identity, none flagged out). It changes
+        nothing in the state; ``de2.interest`` reads it: it holds for the identity that contains any of its seen
+        detections now (a piece without one carries no statement), the latest such statement wins. Kind ``interest``,
+        status applied; retractable (the identity falls back to the statement before, else to the machine default)."""
+        _check_source(source)
+        if not isinstance(of_interest, bool):
+            raise EditError("edit.bad_interest")
+        if note is not None and (not isinstance(note, str) or len(note) > 500):
+            raise EditError("edit.bad_interest")
+        with self._lock:
+            seen = sorted({int(d) for d in seen or ()})
+            if not seen or any(not 0 <= d < self.n_det for d in seen):
+                raise EditError("edit.stale")
+            idents = set()
+            for d in seen:
+                t = int(self._tl_of[d])
+                i = self._ident.get(t) if t >= 0 and not (self._flags[d] & OUT) else None
+                if i is None:
+                    raise EditError("edit.stale")
+                idents.add(i)
+            if len(idents) != 1:
+                raise EditError("edit.stale")
+            identity = idents.pop()
+            payload = {"dets": seen, "of_interest": of_interest, "note": note, "identity": int(identity),
+                       "context": context}
+            return self._run("interest", source, author, payload, ts,
+                             lambda eid: ("applied", _empty_changes(), None, {"identity": int(identity)}),
+                             retry_held=False)
+
+    def say_published(self, record: dict, author, ts=None) -> Outcome:
+        """The admin's confirmation of a publication (docs/REDESIGN.md 17): who, when, the draft's digest, the set
+        names, the identities acknowledged open. Kind ``publish``, source human; changes nothing in the state."""
+        with self._lock:
+            return self._run("publish", "human", author, dict(record), ts,
+                             lambda eid: ("applied", _empty_changes(), None, {}), retry_held=False)
+
     def retract(self, evidence_id: int, author, source="human", context=None, ts=None) -> Outcome:
         """Withdraw a statement (see docs/REDESIGN.md section 5)."""
         _check_source(source)
@@ -3369,6 +3408,8 @@ class State:
                 # a calibration change is undone by changing the calibration back (de2.recalibrate: the geometry and
                 # every rule that depends on it are recomputed); a bare retract would restore source.json only
                 raise EditError("recalibration.use_panel", evidence=int(evidence_id))
+            if row["kind"] == "publish":  # a publication has no undo: publish a newer version (docs/REDESIGN.md 17)
+                raise EditError("publish.no_undo", evidence=int(evidence_id))
             if row["kind"] == "detections" and row["status"] == "applied":
                 blockers = self._detections_blockers(row)
                 if blockers:
