@@ -168,7 +168,8 @@ class FrameSource:
 # 2048x1536, and a frame that is not within reach costs a seek plus forty frames. ``ExactDecoder`` decodes with
 # libav (PyAV, the library behind OpenCV's reader): it seeks to the key frame before the wanted frame and decodes
 # from there, and converts to BGR with the same libswscale routine, so the pixels are the same bytes (checked by
-# ``experiments/throughput/verify_frames.py`` on every camera of a dataset). ``FrameFeed`` runs many of them side
+# a verification script of the retired engine's experiments on every camera of a dataset; git history before the
+# prune). ``FrameFeed`` runs many of them side
 # by side over stretches of the wanted frames. Frames are still identified by their presentation time against the
 # file's time index - never by counting.
 

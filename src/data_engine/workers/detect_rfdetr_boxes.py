@@ -2,7 +2,7 @@
 
 The frames are the recording's native pictures. RF-DETR runs on the centred crop whose sides are multiples of
 patch x windows (2048x1536 -> 2040x1520), at its own size, with no resize and no padding - the way
-``experiments/rfdetr`` measured the fine-tuned 2xlarge checkpoint on golden and felix. Boxes are in native pixels.
+The retired engine's experiments (REDESIGN 19.2) measured the fine-tuned 2xlarge checkpoint on golden and felix. Boxes are in native pixels.
 
 Output ``<out>/<camera>/<first_frame:06d>.npz`` shards, written atomically and resumable:
   frames (n,), counts (n,), boxes (M,5) xyxy + RF-DETR person score (>= ``--floor``)

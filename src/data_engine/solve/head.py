@@ -2,7 +2,7 @@
 head is settled, and how many people the solution could be.
 
 Nothing in this module decides a label. It measures the current solution so that the tasks stage can ask the
-questions about long, clear tracks first (``stages/tasks.py``, ``experiments/head_first/REPORT.md``).
+questions about long, clear tracks first (``stages/tasks.py``, measured in the retired engine's experiments, git history before the prune).
 
 head detection   a clear view (``solve/link_ranking.py``'s rule: most joints found, the box not cut by the image
                  border, not overlapped, tall enough) of a person seen by two or more cameras at that instant in

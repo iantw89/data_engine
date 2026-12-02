@@ -14,7 +14,7 @@ Both crops come from ONE decoded frame (the generic crop is the same pixels as t
 most 320 px tall; taller boxes the old recording path shrinks first, so each model gets its own old crop and its
 vectors are exactly the old engine's).
 
-How (``data_engine.reid_finetune.dense.embed_all``'s design, measured in experiments/throughput/RESULTS.md):
+How (``data_engine.reid_finetune.dense.embed_all``'s design, measured in the retired engine's experiments, git history before the prune):
 
 * ``processes`` processes decode (``video.ExactDecoder``, CPU, byte-identical to the readers) and cut. GPU decoding
   (NVDEC, ``data_engine.video_gpu``) needs CuPy and PyNvVideoCodec, which the engine's interpreter does not have; and

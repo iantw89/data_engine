@@ -17,8 +17,9 @@ to see that:
 Everything else is unknown: the two tracks may be one person. (Two tracks that are each seen by one camera, a
 different one, give no sample here: their rays could be compared, which was not needed for any labelled pair.)
 
-``experiments/identity_rules/RESULTS.md`` has the numbers behind ``apart_heights`` (golden's reference, the
-owner's answers on felix).
+The numbers behind ``apart_heights`` = 1.0 (measured 2026-11-23): above it, golden's reference has 11 pairs of two
+people and 2 of one person, and felix 74 pairs the owner calls different and none he joined; 0.3 to 1.0 is mixed
+and stays unknown.
 """
 from __future__ import annotations
 

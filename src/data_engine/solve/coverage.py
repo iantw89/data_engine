@@ -19,7 +19,7 @@ measured person overlaps the hint box and the pose follows that person at least 
 (the competitor rule), and a recovery is refused when another linked track is already measured
 at that place.
 
-Measured on the golden recording (``experiments/coverage``): 816 of 5,065 missing
+Measured on the golden recording (the retired engine's experiments, git history before the prune): 816 of 5,065 missing
 person-frames recovered with no false accept in 6,500 negative controls for three-camera
 recoveries (empty floor, displaced hints, absent people) and a median error of 0.5 in
 against withheld measured poses. The largest remaining block (about 43%) are gaps longer
