@@ -27,14 +27,6 @@ def _venv_python(repo: Path) -> Path:
 
 
 SITE_DEFAULTS: dict[str, Any] = {
-    # Stages the engine does not run on this machine until they are taken off the list (``engine.local.json``:
-    # e.g. ["recover"] while the GPU is needed for something else). A held stage is skipped and the round goes on;
-    # what it produced before stays as it is. ``--force`` does not override a hold.
-    "hold_stages": [],
-    # The web server starts the engine's round by itself when a labeler has finished a step and answers wait
-    # (web/app.py: conduct), one round at a time on this machine. False: a dataset then waits at "engine" until an
-    # admin presses "Run next round". What a round may use stays with hold_stages.
-    "auto_rounds": True,
     # How much of the machine the engine's heavy passes take. None of these changes a result - only how soon it
     # is there and how much memory is held meanwhile (docs/DESIGN.md, 2026-11-23).
     #   decoders          threads that decode video side by side (recovery, re-id crops); each holds one 9.4 MB
