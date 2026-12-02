@@ -12,7 +12,7 @@ Owner's decisions are in the "Redesign in progress" section of the Data Engine h
   the handoff doc. Do not use: piece, component, atom, cluster, linked track, global track (except when naming
   an old file's field in the importer).
 * Never publish labels into the real data_management label store without the admin's explicit confirmation (section
-  17: typed tag, every gate passed, `PUBLISH_REAL_STORE_CLEARED`). Never print or commit credentials.
+  17: typed tag, every gate passed, the site setting `publish_real_store_cleared`). Never print or commit credentials.
 * Do not stop or start processes you did not start. The web server on port 8600 and every workspace under
   `C:\data_engine_data\<dataset>` belong to the current engine: READ ONLY. Never write there. The old package
   `src/data_engine` in this worktree is frozen at commit 6d8f18f: do not edit it; you may import from it.
@@ -57,8 +57,9 @@ detections). Everything else is derived:
 | `import/` | copies of the small derived files taken from the old workspace at import (snapshot) |
 | `cache/` | anything recomputable (3D positions, appearance vectors, rendered crops) |
 
-Large immutable inputs (detection shards, video, calibration, alignment) are read in place from the old
-workspace / site paths; never copied, never written.
+Large immutable inputs (detection shards, video, alignment) are read in place from the old workspace; never copied, never
+written. A calibration is a verified local copy of its data_management version (`<data root>/_dm_cache/calibrations/
+<sha256>.json`, section 18).
 
 ### 2.1 A new recording: the pipeline's workspace (`de2/pipeline/`, 2026-11-28)
 
@@ -68,10 +69,10 @@ makes a workspace from the recording's videos with no dependency on the old engi
 
 | Path | What |
 |---|---|
-| `source.json` | `origin: pipeline`; names what other modules read: `dataset_json`, `frame_index`, `videos`, `detection_store` (read in place: the workspace's own `detections/raw`, or SHARED with an old workspace by `--detections-from`, then also `detections_from`), `calibration` (the decided file), `calibration_decision`, `sync_table` (the confirmed generation's own table) and `alignment_generation`, `tracklets`, `autofit`; `pending` holds a newly confirmed generation / calibration while the State has human statements (2.2) |
+| `source.json` | `origin: pipeline`; names what other modules read: `dataset_json`, `frame_index`, `videos`, `detection_store` (read in place: the workspace's own `detections/raw`, or SHARED with an old workspace by `--detections-from`, then also `detections_from`), `calibration` (a data_management calibration VERSION descriptor, or a de2 candidate: section 18), `calibration_decision`, `sync_table` (the confirmed generation's own table) and `alignment_generation`, `tracklets`, `autofit`; `pending` holds a newly confirmed generation / calibration while the State has human statements (2.2) |
 | `inputs/dataset.json`, `inputs/frame_index/` | ingest: data_management's catalog, verified chunk layout, exact frame times |
 | `inputs/detect.json` (+ `inputs/detections/pose_model.json`) | detect: the store used, its fingerprint, coverage, the pose model |
-| `inputs/calibration/` | `mount_check.json`, `base.json`, `decision.json` (per camera: check numbers, choice, state, who / when), `statements.jsonl`, `calibration_<check>_<choices>.json` (one per decision; source.json names it) and `calibration.json` (the copy the old workers read) |
+| `inputs/calibration/` | `mount_check.json`, `decision.json` (its `base`: the pinned data_management version; per camera: check numbers, choice, state, who / when), `decision_note.json`, `statements.jsonl`, `calibration_<check>_<choices>.json` (only for a decision that corrects or excludes a camera: the de2 candidate source.json then names) and `calibration.json` (a copy for the old tools; nothing in de2 reads it) |
 | `inputs/alignment/gen_NNN/` | an alignment generation: `alignment.json` (data_management's `Alignment.to_dict()`: per camera and 30 s window the offset, status solved / carried / unresolved, the objective's curve), `sync_table.npz`, `timeline.npz` (frame indices and clock times: what `alignment_record.save_confirmed` needs), `settings.json`, `library.json` (data_management's commit), `run.json`, `status.json` (gate and state per STRETCH - runs of equal offset, an alternation near a half frame being one stretch - parent), `check/` (the visual check's moments); `statements.jsonl` beside them; `sync_table.npz`, `alignment.json`, `provenance.json` of the generation in use (the old workers' and the drafts' format) |
 | `inputs/tracklets/` | the old tracklets stage's output (post-filter + BoT-SORT, cvat_labeling's policy) |
 | `inputs/autofit/forward/`, `reverse/` | Autofit's two passes, no reviewer hints |
@@ -80,8 +81,10 @@ makes a workspace from the recording's videos with no dependency on the old engi
 
 Stages (`pipeline/core.py`), each in a child process with a wall-clock limit (`config.PIPELINE_TIMEOUT_S`), DONE only
 while its manifest matches its current inputs, safe to kill and rerun: `ingest` (old ingest worker) -> `detect` (GPU
-queue job, or adopt `--detections-from` after checking file layout and coverage) -> `calibration` (old mount check; a
-DECISION, unchanged cameras confirmed automatically, the others by the admin) -> `align` (an ALIGNMENT GENERATION by
+queue job, or adopt `--detections-from` after checking file layout and coverage) -> `calibration` (data_management's mount
+check against the recording's pinned calibration VERSION - `new --calibration-version V`, else the dataset's active version
+at the first run; a DECISION, unchanged cameras confirmed automatically, the others by the admin; no correction is offered
+for a camera the version already gives a per-dataset pose; section 18) -> `align` (an ALIGNMENT GENERATION by
 data_management's `solve_recording` (2026-11-29: one solver, windows); gated on the solver's own evidence (flagged stretches: unresolved, long carried, weak, a step not at a file join); confirmed by the admin stretch by stretch or as a whole when nothing is flagged, or
 corrected - a new generation; `config.ALIGN_AUTO_CONFIRM` False) -> `tracklets` -> `autofit` (on the confirmed
 generation) -> `group` (`de2.grouping` from `inputs/`; creates the State; its alignment self-check must agree with the
@@ -1626,8 +1629,9 @@ mechanism with nobody to ask.
 ## 16. A new calibration for an imported recording (built 2026-12-01, branch `recal`; `de2/recalibrate.py`)
 
 Owner (2026-12-01): a new calibration was adopted; golden's 3D must be recomputed before export, with every human answer
-kept exactly. An IMPORTED recording (no pipeline) reads its calibration from `source.json["calibration"]`, fixed at import
-(the old workspace's copy); the generation-change path of 2.2 does not reach it (no `pending`, no decision). This is the
+kept exactly. An IMPORTED recording (no pipeline) reads its calibration from `source.json["calibration"]`: a data_management
+calibration VERSION (the version the old workspace's file is, resolved at import or by `dm-migrate`; a verified local
+copy; section 18); the generation-change path of 2.2 does not reach it (no `pending`, no decision). This is the
 operation that does, built from the body of `pipeline/change.rebase` with the calibration as the only input that moves.
 
 ### 16.1 The state, how it changes
@@ -1717,15 +1721,20 @@ new key (`test_cache_discipline`).
 
 ### 16.4 What the admin sees (Admin -> Calibration, imported recordings only; routes `admin/recalibration*`)
 
-The file in use (path, sha256) and the import's when different; a path field for the new file; **Show the plan** (a
-background job on a copy; progress shown; refusals at once); the plan: old -> new file and hash; machine links taken away
+The recording's version (id, sha256; "matched by content" with the recording file's own sha256 when its file was the
+version plus the old engine's note) and the import's when different; from data_management: the dataset's ACTIVE version
+and whether it differs ("Active differs: ... This recording keeps its own until you switch it here"; data_management
+unreachable: said, the recording keeps working with its verified copy), and the dataset's versions as the choices of
+**Switch this recording to version** - no path is typed (`POST admin/recalibration/plan {version}`; the version is
+resolved and copied through `de2.dm_adapter`, verified by sha256); **Show the plan** (a background job on a copy;
+progress shown; refusals at once: `dm.unknown_version`, `recalibration.same_file`, ...); the plan: old -> new version and hash; machine links taken away
 by reason and added by rule, links separated by the same-time rule, supporting links; people that would split / join,
 detections changing person, and per person why (the reasons of the links that moved); new questions for people; 3D
 positions, the people's median share of moments with 3D, 3D jumps (> 4 m/s); reprojection error per camera (median / p90,
 before / after); per large person the share of moments with 3D; human `same` answers the new geometry measures as two
 (16.6); the time. **Apply exactly this plan** (background job, the recording locked meanwhile: changing requests get
 `recording.locked`); the result line (by, when, from -> to, exact or not, backup) and the undo sentence. CLI:
-`python -m de2 recalibrate DATASET CALIBRATION [--apply] [--backup-root DIR]`. i18n: `recal.*`, `recalibration.*`.
+`python -m de2 recalibrate DATASET VERSION [--apply] [--backup-root DIR]`. i18n: `recal.*`, `recalibration.*`.
 
 ### 16.5 Publishing reads one calibration
 
@@ -1733,10 +1742,10 @@ before / after); per large person the share of moments with 3D; human `same` ans
 source.json's path; after a recalibration the draft would have described another file than its positions. Now both read
 source.json, and `build_draft` asserts source.json's sha256 = the file's bytes now = the Geometry's own descriptor
 (`publish.calibration_mismatch`). The published calibration descriptor names which calibration made the labels
-(`publish.calibration_identity`, from source.json's descriptor): `file` (name), `sha256`, `label` (the provenance sidecar
-`<stem>.provenance.json` beside it - its `label`, else its `file` - used only when the sidecar's sha256 is the file's),
-and `standard_calibration`: the standard named by the old stage's `data_engine` note when the file carries one, else the
-file's own name (a v12 file read "unknown" before). Nothing else in publishing changed.
+(`publish.calibration_identity`, from source.json's descriptor): `version` and `sha256` (the contract), `match` and
+`file_sha256` (for a recording made with the version plus the old engine's note: its own file's sha256 beside the
+version's), `base_version` (a candidate's), `file`. No sidecar file is read. A descriptor without a version (recorded
+before the boundary, not migrated) names no version and blocks publication (`publish.blocked.calibration_unregistered`).
 
 ### 16.6 Open (owner's decisions)
 
@@ -1824,8 +1833,9 @@ definitions.
   set names, what blocks, the differences (17.5); the admin types the tag to confirm. Refused unless: typed = tag; nothing
   blocks; every open person of interest acknowledged one by one. Blocks: a change being applied right now (the recording
   lock), `verify`, a stale draft, a failed check, the store's format (data_management reports three_d_tracks v3, the
-  identities kind, calibration versions), the real store not cleared (`config.PUBLISH_REAL_STORE_CLEARED`, off: "The data
-  management app must be updated before the first publication in the new format"), the calibration (17.4). Nothing in
+  identities kind, calibration versions), the real store not cleared (the site setting `publish_real_store_cleared` in
+  engine.local.json, default false: "The data management app must be updated before the first publication in the new
+  format"), the calibration (17.4, `publish.blocked.calibration_unregistered`). Nothing in
   the export asks for, triggers or assumes a reconcile or a recalibration.
 * **Publication** (a background thread): a fresh `check_draft`; the calibration version registered when new; the
   provenances registered; the sets published in order with `replace=False`; on any failure the sets this publication made
@@ -1883,11 +1893,12 @@ on <date>[: note]" or "machine default: ..."; only on of_interest true). 3D trac
   active human `same` statement inside its current identity (imported human answers count as human). Such detections
   name the provenance `human_review.labeling_engine.tracklets.v1` (kind human) in `tracklet_provenance`; the others take
   the file's machine provenance. The sentence is in the provenance's description.
-* **Calibration**: three_d_tracks names `{version, sha256}` of the file the Geometry used (asserted equal to source.json's
-  and the file's bytes, 16.5). The version is the store's version with that sha256, else a new id (the file's label or
-  standard name, `_<sha8>` when taken) registered at publication. When it is not the dataset's active version the screen
-  shows both names and blocks until the publisher chooses to publish with the recording's own, which then becomes the
-  dataset's active version.
+* **Calibration**: three_d_tracks names `{version, sha256}` of the calibration the Geometry used (asserted equal to
+  source.json's and the file's bytes, 16.5): the data_management version the recording names. Only a de2 CANDIDATE (a
+  pipeline decision that corrected or excluded a camera) is new to data_management: it is registered at publication as
+  `<base version>.<dataset>.<sha12>` (base_version recorded). When the version is not the dataset's active one the screen
+  shows both and blocks until the publisher chooses to publish with the recording's own, which then becomes the
+  dataset's active version (`activate`, with who and why) - the only activation de2 ever makes.
 
 ### 17.5 Differences shown before confirming (`de2/compare_ref.py`, `GET publish/compare`)
 
@@ -1901,9 +1912,10 @@ digest and the reference's name and time.
 
 ### 17.6 The data_management adapter (`de2/dm_adapter.py`)
 
-The one module that knows data_management: `DMStore` runs each operation in data_management's interpreter (sets, set
-info, provenance, publish replace=False, delete, validate, calibration get / versions / register / activate), `FakeStore`
-is the same interface in-process (tests, trials). Real-store guard: `open_store` refuses data_management's real label
+The one module that knows data_management (the whole boundary: section 18): `DMStore` runs each operation in
+data_management's interpreter (sets, set info, provenance, publish replace=False, delete, validate, calibration resolve /
+versions / find by sha256 / history / register / activate, dataset describe, video references, alignment read, confirmed
+alignment save), `FakeStore` is the same interface in-process (tests, trials). Real-store guard: `open_store` refuses data_management's real label
 store unless `real_ok` (the confirmation) or `read_only` (a draft reads names and versions; writes then refused), and never
 while `DE2_PUBLISH_FORBID_REAL` is set (the test suite); the script refuses the real store on its side too, and a scratch
 label store never touches the real calibration store. Dataset ids drop the workspace suffix (`@refix`).
@@ -1949,3 +1961,56 @@ people of interest were measured (98% of their positions), the long side across,
 112 px), grey = where anyone on the page was measured. Identity list 0.46 s
 cold, 0.01 s warm. Felix 12-23: 42 of interest by default; identity list 2.5 s cold, 0.08 s warm (181 rows, 13,670
 small single-camera identities folded into the tail).
+
+## 18. Boundary with data_management (built 2026-12-02, branch `dmapi`; `de2/dm_adapter.py`, `de2/dm_migrate.py`)
+
+Owner (2026-12-02): "Update data engine to interact with data management via APIs to fetch data and to write the labels,
+calibrations, and alignments ... remove those [hard-coded paths] and respect the separation of concerns -- getting our
+paths via the data_management APIs." Earlier: anybody reading a dataset goes to data_management for the video
+references, the active calibration, the alignment and the label sets; "the caller of autofit gives the dataset reference
+and calibration version identifier".
+
+* **One module.** Every read and write of data_management goes through `de2.dm_adapter`, which runs data_management's
+  own code in its own interpreter (`dataset_api`, `calibration_store`, `label_sets`, `alignment_record.save_confirmed`).
+  The only configured thing is how to reach it: the site's `interpreters.data_management`. de2 holds no data path of
+  data_management - no recordings root, no labels / calibrations / catalogue directory, no cvat_labeling calibration file,
+  no Autofit registry (`test_dm_boundary.py` scans de2 and the old-engine code it runs for such paths). Workers that run
+  in data_management's interpreter (ingest, mount check, alignment) get the dataset id and the calibration version id and
+  ask data_management themselves (`dataset_api.time_range`, `calibration_store.get_calibration`); Autofit gets `--dataset D
+  --calibration-version V` (its `dm_calibration`; `DATA_MANAGEMENT_PYTHON` names the interpreter).
+* **Identifiers.** A dataset is its id (`dm_adapter.dataset_id`: the workspace name without `@...`, the one mapping). A
+  calibration is a VERSION id with its sha256. `source.json["calibration"]` = `{version, sha256, dataset, path,
+  base_version, cameras_overridden}`; `path` is a local copy (`<data root>/_dm_cache/calibrations/<sha256>.json`) verified
+  against the sha256 when copied and whenever it is opened (`dm_adapter.calibration_file`; a missing copy is fetched
+  again through data_management and checked against the recorded sha256). A recording made with the version plus the old
+  engine's note has `match: "content"` and its own file's `file_sha256` beside the version's sha256. A de2 CANDIDATE (a
+  pipeline decision that corrected or excluded a camera) is `{version: null, candidate: true, base_version, base_sha256,
+  sha256, path: the workspace file}`; workers get that file; it becomes a version only at publication.
+* **Invariants.** Labels name the calibration version they were made with (version + sha256, plus the file's own sha256
+  for a content match). A recording never changes calibration when the dataset's active version changes in
+  data_management: a pipeline pins its base version in its decision (`new --calibration-version`, else the active one at
+  the first run); an imported recording keeps its version; the panel shows "active differs" and the admin switches (16.4,
+  plan -> apply). data_management is written only by a confirmed publication (the sets; a candidate registered; the
+  version activated only when the publisher chose the recording's own; the confirmed alignment generation through
+  `save_confirmed` WITHOUT a calibration - with one it would register and activate it unasked) or an explicit admin
+  action. The mount check measures the dataset against the calibration CAPTURE: for a camera the base version already
+  gives a per-dataset pose (`cameras_overridden`, e.g. felix's per-date rotations of v12_static_S9all) its correction is
+  that rotation again, so none is offered there (use_standard = the version's own pose).
+* **Failure modes (what the user sees).** data_management unreachable (`dm.unreachable`): pages and geometry keep working
+  from the verified local copy; the panel says data_management could not be asked; publishing is blocked
+  (`publish.blocked.store`); a pipeline stage that resolves a version fails with the message. Version missing
+  (`dm.unknown_version`): refused at once in the panel / CLI; a pipeline stage fails. Hash mismatch (`dm.hash_mismatch`):
+  the file is never used - no geometry for the recording (logged), refusal in the panel, publication blocked. An
+  unmigrated recording (a file, no version): geometry works from the file (verified by its recorded sha256); publication
+  is blocked (`publish.blocked.calibration_unregistered`); a pipeline's calibration stage refuses
+  (`pipeline.calibration_unmigrated`).
+* **Migration** (`python -m de2 dm-migrate [--apply] [--recording NAME]`, `de2/dm_migrate.py`): dry run first; rewrites
+  source.json's `calibration` / `calibration_imported` / `pending.calibration` and a pipeline decision's `base` from file
+  paths into versions (sha256 match, else content equal without the `data_engine` note), keeps the old descriptor
+  (`calibration_file_before_dm`, `*.before_dm` files), reports files that are no registered version (registers nothing),
+  idempotent. The positions memo survives it (`geometry3d.memo_identity`: the same calibration).
+* **Gate.** Publishing into the real store needs the site setting `publish_real_store_cleared` and the store's own
+  `format()` answer.
+* **Tests.** `tests_de2/test_dm_boundary.py` (fake store; data_management's own code on temporary stores; the path scan;
+  migration dry run / apply / idempotence / never writing data_management; hash mismatch refused; stage arguments, no model
+  run); `test_recalibrate.py` (the panel by version).
