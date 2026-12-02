@@ -259,14 +259,21 @@ def _reconcile_parsers(commands, common) -> None:
     command.add_argument("new_store", type=Path)
     command.add_argument("--plan-only", action="store_true")
     command.add_argument("--author", default="cli")
-    # recalibrate DATASET CALIBRATION [--apply] [--author A] [--backup-root DIR]   (de2.recalibrate, docs 16)
+    # recalibrate DATASET VERSION [--apply] [--author A] [--backup-root DIR]   (de2.recalibrate, docs 16)
     command = commands.add_parser("recalibrate", parents=[common],
-                                  help="a new calibration for an imported recording: show the plan; --apply applies it")
+                                  help="switch an imported recording to another data_management calibration version: "
+                                       "show the plan; --apply applies it")
     command.add_argument("dataset")
-    command.add_argument("calibration", type=Path)
+    command.add_argument("version", help="a data_management calibration version id of the recording's dataset")
     command.add_argument("--apply", action="store_true", help="apply the plan just shown (exactly; after a backup)")
     command.add_argument("--author", default="cli")
     command.add_argument("--backup-root", type=Path, default=None, help="default: <data root>/_backups")
+    # dm-migrate [--apply] [--recording NAME ...]   (de2.dm_migrate: file references -> data_management versions)
+    command = commands.add_parser("dm-migrate", parents=[common],
+                                  help="rewrite recordings' calibration file references to data_management versions "
+                                       "(dry run; --apply writes; never writes data_management)")
+    command.add_argument("--apply", action="store_true")
+    command.add_argument("--recording", action="append", default=None, help="only this recording (repeat)")
 
 
 def _reconcile(args) -> int:
@@ -320,13 +327,13 @@ def _recalibrate(args) -> int:
             last[0] = time.perf_counter()
             print(f"  {stage} {done}/{total}", file=sys.stderr)
     try:
-        shown = recalibrate.plan(st, args.calibration, args.author, progress=progress)
+        shown = recalibrate.plan_version(st, args.version, args.author, progress=progress)
     except recalibrate.RecalError as exc:
         print(f"refused: {exc.code} {exc.values}", file=sys.stderr)
         return 3
     print(json.dumps(shown, indent=1, default=str))
     if not args.apply:
-        print(f"to apply exactly this plan: python -m de2 recalibrate {args.dataset} {args.calibration} --apply",
+        print(f"to apply exactly this plan: python -m de2 recalibrate {args.dataset} {args.version} --apply",
               file=sys.stderr)
         return 0
     record = recalibrate.apply(st, shown["fingerprint"], args.author, backup_root=args.backup_root, progress=progress)
@@ -334,7 +341,23 @@ def _recalibrate(args) -> int:
     return 0 if record["exact"] else 4
 
 
-RECONCILE = {"reconcile": _reconcile, "replace-detections": _replace_detections, "recalibrate": _recalibrate}
+def _dm_migrate(args) -> int:
+    """dm-migrate [--apply] [--recording NAME ...]: calibration file references -> data_management versions."""
+    import json
+
+    from . import dm_adapter, dm_migrate
+    try:
+        store = dm_adapter.reader()
+    except dm_adapter.StoreError as exc:
+        print(f"refused: {exc.code} {exc.detail}", file=sys.stderr)
+        return 3
+    out = dm_migrate.run(Path(args.data_root or workspaces.DATA_ROOT), store, apply=args.apply, only=args.recording)
+    print(json.dumps(out, indent=1, default=str))
+    return 0
+
+
+RECONCILE = {"reconcile": _reconcile, "replace-detections": _replace_detections, "recalibrate": _recalibrate,
+             "dm-migrate": _dm_migrate}
 
 
 # --------------------------------------------------------------------------- embed / fit-links (appended)
@@ -533,6 +556,9 @@ def _pipeline_parsers(commands, common) -> None:
                          help="adopt this old workspace's detection store (read in place) instead of detecting")
     command.add_argument("--no-reid", action="store_true", help="leave the optional re-id stage out")
     command.add_argument("--limit-frames", type=int, default=None, help="a pilot slice: the first N frames per camera")
+    command.add_argument("--calibration-version", default=None,
+                         help="the data_management calibration version to start from (default: the dataset's active "
+                              "version at the first run, then pinned)")
     command.add_argument("--in-process", action="store_true", help="run the stages in this process (debugging)")
     command.add_argument("--discard-statements", action="store_true",
                          help="with --from group: rebuild from scratch, discarding the human statements (the old state "
@@ -565,7 +591,8 @@ def _new(args) -> int:
 
     from .pipeline import core
     options = {"detections_from": str(args.detections_from.resolve()) if args.detections_from else None,
-               "no_reid": True if args.no_reid else None, "limit_frames": args.limit_frames}
+               "no_reid": True if args.no_reid else None, "limit_frames": args.limit_frames,
+               "calibration_version": args.calibration_version}
     if args.discard_statements:
         if args.from_ not in ("group",) or not args.by or not args.note:
             print("--discard-statements needs --from group, --by NAME and --note TEXT", file=sys.stderr)

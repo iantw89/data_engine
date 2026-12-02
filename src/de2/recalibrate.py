@@ -1,7 +1,10 @@
 """A new calibration for an IMPORTED recording: plan, then apply exactly as shown (docs/REDESIGN.md section 16).
 
-An imported recording (no pipeline) reads its calibration from ``source.json["calibration"]`` (fixed at import: the old
-workspace's copy). Changing it changes every 3D position and every machine conclusion measured with them; the human
+An imported recording (no pipeline) reads its calibration from ``source.json["calibration"]``: a data_management
+calibration VERSION ({version, sha256, dataset, path: the verified local copy}; de2.dm_adapter), fixed at import or by
+the migration. The admin switches it to another version of the dataset (``plan_version``: the version is resolved
+through data_management and copied locally, verified by sha256; there is no file path to type). A change of the
+dataset's active version in data_management never changes the recording by itself: the panel shows that it differs. Changing it changes every 3D position and every machine conclusion measured with them; the human
 statements anchor on detections and are kept exactly.
 
 The operation is ONE recorded machine change followed by the machine rules that depend on geometry, the body of
@@ -124,7 +127,7 @@ def describe(path) -> dict:
             "mtime_ns": int(st.st_mtime_ns)}
 
 
-def validate(state: State, path) -> dict:
+def validate(state: State, path, extra: dict | None = None) -> dict:
     """The new file's descriptor when the recording can take it, else RecalError: an imported recording (a pipeline
     workspace decides its calibration through its own stage, docs 2.1 / 16), nothing pending, a readable calibration in
     the same frame conventions as the one in use (canvas, convention, resolution, padding, scale, units), every camera
@@ -179,9 +182,70 @@ def validate(state: State, path) -> dict:
     except Exception:
         raise RecalError("recalibration.unreadable", path=str(p)[:300]) from None
     desc = describe(p)
+    if extra:  # the data_management version this file is (plan_version): named in source.json with it
+        if extra.get("sha256") and extra["sha256"] != desc["sha256"]:
+            raise RecalError("dm.hash_mismatch")
+        desc.update({k: extra[k] for k in VERSION_KEYS if extra.get(k) is not None})
     if desc["sha256"] == current.get("sha256"):
         raise RecalError("recalibration.same_file")
     return desc
+
+
+VERSION_KEYS = ("version", "dataset", "base_version", "cameras_overridden")
+
+
+def plan_version(state: State, version: str, by: str = "admin", store=None, progress=None, workdir=None) -> dict:
+    """``plan`` for a data_management calibration version of the recording's dataset: resolved and copied locally
+    through de2.dm_adapter (``materialize``: verified by sha256), then planned exactly as a file would be."""
+    from . import dm_adapter
+    store = store if store is not None else dm_adapter.reader()
+    try:
+        desc = dm_adapter.materialize(store, dm_adapter.dataset_id(state.ws.dataset), str(version),
+                                      Path(state.ws.root).parent)
+    except dm_adapter.StoreError as exc:
+        raise RecalError(exc.code, version=str(version)[:120], detail=exc.detail[:300]) from None
+    return plan(state, desc["path"], by, progress=progress, workdir=workdir, extra=desc)
+
+
+def check_version(state: State, version: str, store=None) -> dict:
+    """The refusals that need no work (the recording, the version exists, not the version in use) before a job."""
+    from . import dm_adapter
+    src = state.ws.source()
+    if src.get("origin") == "pipeline" or src.get("pipeline"):
+        raise RecalError("recalibration.pipeline")
+    if src.get("pending"):
+        raise RecalError("recalibration.pending")
+    store = store if store is not None else dm_adapter.reader()
+    try:
+        c = store.calibration_file(dm_adapter.dataset_id(state.ws.dataset), str(version))
+    except dm_adapter.StoreError as exc:
+        raise RecalError(exc.code, version=str(version)[:120]) from None
+    if c["sha256"] == (src.get("calibration") or {}).get("sha256"):
+        raise RecalError("recalibration.same_file")
+    return c
+
+
+def data_management_view(state: State, store=None) -> dict:
+    """What the panel shows from data_management: the dataset's active version, whether it differs from the
+    recording's, the dataset's versions (newest first; those fitted for other datasets left out). Errors are shown, not
+    raised (data_management unreachable: the recording keeps working with its verified local copy)."""
+    from . import dm_adapter
+    mine = state.ws.source().get("calibration") or {}
+    try:
+        store = store if store is not None else dm_adapter.reader()
+        ds = dm_adapter.dataset_id(state.ws.dataset)
+        versions = [v for v in store.calibration_versions(ds) if v.get("for_dataset", True)]
+        active = next((v for v in versions if v.get("active")), None)
+    except dm_adapter.StoreError as exc:
+        return {"error": exc.code, "detail": exc.detail[:300], "recording": {k: mine.get(k) for k in (
+            "version", "sha256", "match", "file_sha256")}}
+    versions.sort(key=lambda v: (v.get("registered_at") or "", v["version"]), reverse=True)
+    return {"dataset": ds, "active": active and {k: active[k] for k in ("version", "sha256")},
+            "active_differs": bool(active) and active["sha256"] != mine.get("sha256"),
+            "recording": {k: mine.get(k) for k in ("version", "sha256", "match", "file_sha256")},
+            "versions": [{k: v.get(k) for k in ("version", "sha256", "base_version", "datasets", "active",
+                                                "registered_at")} | {"in_use": v["sha256"] == mine.get("sha256")}
+                         for v in versions]}
 
 
 # --------------------------------------------------------------------------- step 1: the switch
@@ -428,13 +492,13 @@ def cause(base_done: dict, done: dict) -> dict:
                                                            "avoided": _part(b, sorted(set(b) - set(p)))}}
 
 
-def plan(state: State, path, by: str = "admin", progress=None, workdir=None) -> dict:
+def plan(state: State, path, by: str = "admin", progress=None, workdir=None, extra: dict | None = None) -> dict:
     """What a recalibration to `path` would do, computed on a copy (nothing of the recording changes). Kept with the
     State (registry object ``recalibrate.plan``) for ``apply``. Returns the summary shown to the admin."""
     from . import reconcile
     from .geometry3d import Geometry
     report = progress or (lambda *a: None)
-    desc = validate(state, path)
+    desc = validate(state, path, extra)
     started = time.perf_counter()
     timings = {}
     tmp = Path(tempfile.mkdtemp(prefix="de2-recal-", dir=str(workdir) if workdir else None))

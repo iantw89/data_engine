@@ -212,14 +212,16 @@ def same_time_apply(request: Request, dataset: str, body: SameTimeApply) -> dict
 
 # --------------------------------------------------------------------------- a new calibration (imported recordings)
 # (de2.recalibrate, docs/REDESIGN.md 16). Plan on a copy (the recording stays usable), apply exactly as shown.
-#   GET  recalibration                 -> {current: {calibration, imported, pipeline, last}, locked, job}
-#   POST recalibration/plan {path}     -> {job}: the plan computed in the background (job.result: the summary with its
-#                                         fingerprint); 409 recalibration.<why> when the file is refused at once
+#   GET  recalibration                 -> {current: {calibration, imported, pipeline, last}, data_management: {dataset,
+#                                         active, active_differs, recording, versions[] | error}, locked, job}
+#   POST recalibration/plan {version}  -> {job}: the plan for that data_management calibration version of the dataset,
+#                                         computed in the background (job.result: the summary with its fingerprint);
+#                                         409 recalibration.<why> / dm.<why> when it is refused at once
 #   POST recalibration/apply {fingerprint} -> {job}: applied in the background under the recording lock (job.result:
 #                                         the record: exact, backup, ...); the job fails with recalibration.stale /
 #                                         no_plan / file_changed / busy or recording.locked
 class RecalPlan(BaseModel):
-    path: str = Field(..., min_length=3, max_length=1000)
+    version: str = Field(..., min_length=1, max_length=200, pattern=r"^[A-Za-z0-9._+-]+$")
 
 
 class RecalApply(BaseModel):
@@ -235,7 +237,8 @@ def recalibration(request: Request, dataset: str) -> dict:
     from .. import recalibrate
     st, _ = _state(request, dataset)
     job = recalibrate.Job.of(st)
-    return {"current": recalibrate.current(st), "locked": _marker(st), "job": job.view() if job else None}
+    return {"current": recalibrate.current(st), "data_management": recalibrate.data_management_view(st),
+            "locked": _marker(st), "job": job.view() if job else None}
 
 
 @router.post("/recalibration/plan")
@@ -245,9 +248,9 @@ def recalibration_plan(request: Request, dataset: str, body: RecalPlan) -> dict:
     if reconcile.is_locked(st):
         raise AppError(409, "recording.locked", by="", what="recalibrate")
     try:
-        recalibrate.validate(st, body.path)  # refused at once (the file, the recording); the plan re-validates
-        job = recalibrate.Job.start(st, "plan", user["name"],
-                                    lambda progress: recalibrate.plan(st, body.path, user["name"], progress=progress))
+        recalibrate.check_version(st, body.version)  # refused at once (the version, the recording); the plan re-checks
+        job = recalibrate.Job.start(st, "plan", user["name"], lambda progress: recalibrate.plan_version(
+            st, body.version, user["name"], progress=progress))
     except recalibrate.RecalError as exc:
         raise _recal_error(exc) from None
     return {"job": job.view()}

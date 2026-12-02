@@ -242,11 +242,14 @@ function sameTimePanel(context) {
 }
 
 // ===================================================================================== a new calibration (imported)
-// docs/REDESIGN.md 16, de2/recalibrate.py. The calibration in use (file, hash), a path for the new file, "Show the
-// plan" (computed on a copy in the background: nothing changes), then "Apply exactly this plan" with the plan's
-// fingerprint (refused when anything was answered since). Undo = a recalibration back to the previous file.
-// API: GET /api/r/{dataset}/admin/recalibration -> {current: {calibration, imported, pipeline, last}, locked, job}
-//      POST .../recalibration/plan {path} -> {job};  POST .../recalibration/apply {fingerprint} -> {job}
+// docs/REDESIGN.md 16, de2/recalibrate.py. The recording's calibration VERSION (data_management id, hash), the
+// dataset's active version in data_management ("differs" when it is not the recording's: the recording never follows
+// it by itself), the dataset's versions to switch to, "Show the plan" (computed on a copy in the background: nothing
+// changes), then "Apply exactly this plan" with the plan's fingerprint (refused when anything was answered since).
+// Undo = a recalibration back to the previous version. No file path is typed: versions come from data_management.
+// API: GET /api/r/{dataset}/admin/recalibration -> {current: {calibration, imported, pipeline, last},
+//        data_management: {dataset, active, active_differs, recording, versions[] | error}, locked, job}
+//      POST .../recalibration/plan {version} -> {job};  POST .../recalibration/apply {fingerprint} -> {job}
 const KINDS = ['seen_apart', 'two_poses', 'inconsistent', 'said_different', 'not_proposed', 'redundant', 'attach', 'kept_rule', 'same_time', 'two_looks'];
 function kindText(kind) { return t(`recal.kind.${KINDS.includes(kind) ? kind : 'other'}`); }
 function countsText(obj) {
@@ -259,14 +262,14 @@ function stageText(stage) {
   return s.startsWith('reconcile:') ? t(`reconcile.stage.${s.slice(10)}`) : t(`recal.stage.${s}`);
 }
 function shortSha(d) { return d && d.sha256 ? d.sha256.slice(0, 12) : '–'; }
-function fileName(d) { return d && d.path ? d.path : '–'; }
+function fileName(d) { return d && d.version ? d.version : (d && d.path ? d.path : '–'); }
 
 async function renderRecalibration(root, context) {
   const path = (rest) => recordingPath(context.recording, `/admin/recalibration${rest}`);
   let timer = null;
   const stop = () => { if (timer) { clearTimeout(timer); timer = null; } };
   window.addEventListener('popstate', stop, { once: true });
-  const input = h('input', { type: 'text', class: 'wide', spellcheck: 'false', 'aria-label': t('recal.path') });
+  const input = h('select', { 'aria-label': t('recal.version_choose') });
   let error = null;
 
   async function send(rest, body) {
@@ -341,14 +344,28 @@ async function renderRecalibration(root, context) {
     }
     if (data.locked) parts.push(h('p', { class: 'badge warn' }, t('reconcile.locked', { by: data.locked.by || '', what: data.locked.what || '' })));
     parts.push(h('p', {}, t('recal.current', { file: fileName(cur.calibration), sha: shortSha(cur.calibration) })));
+    const dm = data.data_management || {};
+    const mine = cur.calibration || {};
+    if (mine.match === 'content') parts.push(h('p', { class: 'muted' }, t('recal.matched_by_content', { file_sha: (mine.file_sha256 || '').slice(0, 12) })));
+    if (!mine.version) parts.push(h('p', { class: 'badge warn' }, t('recal.unregistered')));
+    if (dm.error) {
+      parts.push(h('p', { class: 'badge warn' }, t('recal.dm_error', { error: t(dm.error) })));
+    } else {
+      parts.push(h('p', { class: dm.active_differs ? 'badge warn' : '' }, dm.active
+        ? t(dm.active_differs ? 'recal.dm_active_differs' : 'recal.dm_active_same', { version: dm.active.version, sha: shortSha(dm.active) })
+        : t('recal.dm_no_active')));
+    }
+    const versions = (dm.versions || []).filter((v) => !v.in_use);
+    input.replaceChildren(...versions.map((v) => h('option', { value: v.version },
+      `${v.version} (${(v.sha256 || '').slice(0, 12)})${v.active ? ` · ${t('recal.version_active')}` : ''}`)));
     if (cur.imported && cur.calibration && cur.imported.sha256 !== cur.calibration.sha256) {
       parts.push(h('p', { class: 'muted' }, t('recal.imported', { file: fileName(cur.imported), sha: shortSha(cur.imported) })));
     }
     const running = job && job.status === 'running';
     parts.push(h('div', { class: 'controls' },
-      h('label', { class: 'field' }, h('span', {}, t('recal.path')), input),
-      h('button', { type: 'button', class: 'button', disabled: running || Boolean(data.locked),
-        onclick: () => send('/plan', { path: input.value.trim() }) }, t('recal.plan'))));
+      h('label', { class: 'field' }, h('span', {}, t('recal.version_choose')), input),
+      h('button', { type: 'button', class: 'button', disabled: running || Boolean(data.locked) || !versions.length,
+        onclick: () => send('/plan', { version: input.value }) }, t('recal.plan'))));
     if (error) parts.push(h('p', { class: 'badge warn' }, t(error.code, error.values)));
     if (job) {
       const p = job.progress || {};
