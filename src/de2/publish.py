@@ -22,14 +22,15 @@ Mapping from the state:
   human-reviewed (``HUMAN_REVIEWED``), else the state's machine provenance (the file's default).
 * identities (fourth set, after three_d_tracks): one row per identity - members (camera, tracklet id, frame range),
   ``track_id`` when it is a 3D track, ``class``, ``of_interest`` (``de2.interest``) and ``interest_note``.
-* 3D: one track per identity WITH 3D positions (``track_id`` = identity id, ``class`` = ``identities.cls``,
+* 3D: one track per identity WITH a measured 3D position (``track_id`` = identity id, ``class`` = ``identities.cls``,
   ``of_interest`` + ``interest_note``); members = the identity's published tracklets (camera, tracklet id, frame
-  range); positions = ``geometry3d.positions`` (metres -> inches; a position whose root is unmeasured is omitted,
-  unmeasured joints are null) with ``source`` "measured" and ``n_views`` (cameras whose rays measured at least one
-  joint at that instant), plus gaps of at most ``config.PUBLISH_INTERPOLATE_MAX`` instants between two measured
-  positions of the identity filled per joint by linear interpolation (a joint only where both neighbours measured it;
-  never extrapolated), ``source`` "interpolated", ``n_views`` 0. The top-level ``calibration`` names the
-  data_management calibration version (``version``, ``sha256``) of the file the Geometry used.
+  range); positions = ``geometry3d.positions`` (metres -> inches) at every instant whose root OR at least one joint is
+  measured (owner, 2026-12-02; ``xyz`` null when the root is not, unmeasured joints null), ``source`` "measured" and
+  ``n_views`` (cameras whose rays measured at least one joint at that instant); plus the instants without a measured
+  position filled channel by channel (the root, each joint) by linear interpolation between that channel's measured
+  neighbours at most ``config.PUBLISH_INTERPOLATE_MAX`` instants apart (never extrapolated; a measured position is
+  never changed), ``source`` "interpolated", ``n_views`` 0 (``interpolate_gaps``). The top-level ``calibration`` names
+  the data_management calibration version (``version``, ``sha256``) of the file the Geometry used.
 
 Validation runs exactly as the old worker's ``check_drafts``: in data_management's interpreter (a subprocess, the way
 the old stage runs its worker), into a throw-away scratch store under the temp directory - never the real store.
@@ -223,40 +224,59 @@ def _pipeline_inputs(state: State, src: dict) -> dict:
 MEASURED, INTERPOLATED = 0, 1  # positions' ``source`` codes (written as "measured" / "interpolated")
 
 
+def observed(root: np.ndarray, joints: np.ndarray) -> np.ndarray:
+    """Instants that are a MEASURED position: the root or at least one joint measured (owner, 2026-12-02: "include the
+    joints that are measured even without the root")."""
+    return np.isfinite(root).all(axis=1) | np.isfinite(joints).all(axis=2).any(axis=1)
+
+
 def interpolate_gaps(t: np.ndarray, root: np.ndarray, joints: np.ndarray, max_gap: int, allowed=None):
-    """Fill the gaps between consecutive measured instants of ONE identity that are at most `max_gap` instants long.
-    `t` sorted measured instants (root finite at each), `root` (n, 3), `joints` (n, 17, 3) with NaN where unmeasured.
-    At instant ta + k of a gap (ta, tb): w = k / (tb - ta); root = (1 - w) root_a + w root_b; a joint = the same blend
-    where both neighbours measured it, else NaN. Never before the first or after the last measured instant (no
-    extrapolation); a longer gap stays absent. ``allowed(t) -> bool array``: only these instants are filled (the
-    published ones). Returns (t, root, joints) of the filled instants only."""
+    """Positions for the instants of ONE identity that have no measured position, filled channel by channel.
+    `t` sorted instants of its measured positions; `root` (n, 3) and `joints` (n, 17, 3) with NaN where unmeasured
+    (a measured position may lack its root: joints only). Each channel (the root, each joint) on its own: between two
+    consecutive instants where that channel is measured, at most `max_gap` instants apart in between (a = before,
+    b = after), an instant a + k WITHOUT a measured position gets (1 - w) value_a + w value_b, w = k / (b - a). A
+    measured position is never changed (a root-less measured position keeps its null root and is still a measured
+    neighbour for the joints it has); nothing before the first or after the last measured value of a channel (no
+    extrapolation); a channel's longer gap stays unfilled. An instant is returned when at least one channel was filled.
+    ``allowed(t) -> bool array``: only these instants (the published ones). Returns (t, root, joints) of the filled
+    instants only."""
     t = np.asarray(t, np.int64)
-    out_t, out_r, out_j = [], [], []
+    empty = (np.zeros(0, np.int64), np.zeros((0, 3)), np.zeros((0, 17, 3)))
     if len(t) < 2:
-        return np.zeros(0, np.int64), np.zeros((0, 3)), np.zeros((0, 17, 3))
-    gaps = np.flatnonzero((np.diff(t) > 1) & (np.diff(t) - 1 <= max_gap))
-    for g in gaps.tolist():
-        ta, tb = int(t[g]), int(t[g + 1])
-        ks = np.arange(1, tb - ta)
-        w = (ks / (tb - ta))[:, None]
-        r = (1 - w) * root[g] + w * root[g + 1]
-        both = np.isfinite(joints[g]).all(axis=1) & np.isfinite(joints[g + 1]).all(axis=1)
-        j = (1 - w[:, :, None]) * joints[g][None] + w[:, :, None] * joints[g + 1][None]
-        j[:, ~both] = np.nan
-        out_t.append(ta + ks), out_r.append(r), out_j.append(j)
-    if not out_t:
-        return np.zeros(0, np.int64), np.zeros((0, 3)), np.zeros((0, 17, 3))
-    ft, fr, fj = np.concatenate(out_t), np.concatenate(out_r), np.concatenate(out_j)
-    if allowed is not None:
-        keep = allowed(ft)
-        ft, fr, fj = ft[keep], fr[keep], fj[keep]
-    return ft, fr, fj
+        return empty
+    have = set(t.tolist())
+    cand = np.array([x for x in range(int(t[0]) + 1, int(t[-1])) if x not in have], np.int64)
+    if allowed is not None and len(cand):
+        cand = cand[allowed(cand)]
+    if not len(cand):
+        return empty
+    slot = {int(x): i for i, x in enumerate(cand.tolist())}
+    fr = np.full((len(cand), 3), np.nan)
+    fj = np.full((len(cand), 17, 3), np.nan)
+
+    def fill(values: np.ndarray, out: np.ndarray, col):
+        ok = np.isfinite(values).all(axis=1)
+        mt, mv = t[ok], values[ok]
+        for g in np.flatnonzero((np.diff(mt) > 1) & (np.diff(mt) - 1 <= max_gap)).tolist():
+            a, b = int(mt[g]), int(mt[g + 1])
+            for x in range(a + 1, b):
+                i = slot.get(x)
+                if i is not None:
+                    w = (x - a) / (b - a)
+                    out[(i,) + col] = (1 - w) * mv[g] + w * mv[g + 1]
+    fill(root, fr, ())
+    for j in range(17):
+        fill(joints[:, j], fj, (j,))
+    keep = observed(fr, fj)
+    return cand[keep], fr[keep], fj[keep]
 
 
 def _positions(state: State, geometry, published: np.ndarray | None = None) -> dict:
-    """Per identity its positions as the old tracks table: t, identity, root (in), xyz (in), used (camera bits), plus
-    ``source`` (MEASURED / INTERPOLATED) and ``n_views``: the measured positions and the short gaps between them filled
-    by ``interpolate_gaps`` (at published instants only)."""
+    """Per identity its positions as the old tracks table: t, identity, root (in; NaN when unmeasured), xyz (in),
+    used (camera bits), ``source`` (MEASURED / INTERPOLATED) and ``n_views``: every MEASURED position (the root or at
+    least one joint measured, ``observed``) and the short gaps filled by ``interpolate_gaps`` (published instants
+    only)."""
     from .geometry3d import INCH
     t, ident, root, xyz, used, src, nv = [], [], [], [], [], [], []
     allowed = (lambda x: published[x]) if published is not None else None
@@ -265,7 +285,7 @@ def _positions(state: State, geometry, published: np.ndarray | None = None) -> d
             p = geometry.positions(int(r["id"]))
         if not len(p):
             continue
-        m = p.measured
+        m = observed(p.root, p.joints)
         if not m.any():
             continue
         n = int(m.sum())
@@ -290,6 +310,31 @@ def _positions(state: State, geometry, published: np.ndarray | None = None) -> d
     return {"t": np.concatenate(t), "identity": np.concatenate(ident), "root": np.concatenate(root),
             "xyz": np.concatenate(xyz), "used": np.concatenate(used), "source": np.concatenate(src),
             "n_views": np.concatenate(nv)}
+
+
+def track_positions(tracks: dict, aligned: np.ndarray, published: np.ndarray) -> dict:
+    """identity -> its positions as written (aligned index order): aligned_index, xyz (null when the root is not
+    measured or interpolated), keypoints (null joints), source, n_views. Published instants only."""
+    out: dict[int, list] = {}
+    order = np.lexsort((tracks["t"], tracks["identity"]))
+    for row in order.tolist():
+        t = int(tracks["t"][row])
+        if not published[t]:
+            continue
+        r, j = tracks["root"][row], tracks["xyz"][row]
+        p = {"aligned_index": int(aligned[t]),
+             "xyz": [round(float(v), 2) for v in r] if np.isfinite(r).all() else None}
+        joints = [None if not np.isfinite(x).all() else [round(float(v), 2) for v in x] for x in j]
+        if any(x is not None for x in joints):
+            p["keypoints"] = joints
+        if p["xyz"] is None and "keypoints" not in p:
+            continue  # (never: a position is the root or a measured joint)
+        p["source"] = "interpolated" if tracks["source"][row] == INTERPOLATED else "measured"
+        p["n_views"] = int(tracks["n_views"][row])
+        out.setdefault(int(tracks["identity"][row]), []).append(p)
+    for ps in out.values():
+        ps.sort(key=lambda p: p["aligned_index"])
+    return out
 
 
 HUMAN_PROVENANCE = "human_review.labeling_engine.tracklets.v1"
@@ -354,12 +399,13 @@ def _provenance_state(state: State, code: dict, inputs: dict, counts: dict) -> d
                             "tracklets, identities = connected components of tracklets over the active 'same' "
                             f"statements ({counts['human']} human statement(s) applied, {counts['machine']} machine "
                             "rule commits), 3D positions triangulated per identity and sync instant from its member "
-                            "detections with the old engine's gates (source 'measured'; n_views = cameras whose rays "
-                            "measured at least one joint at that instant); gaps of at most "
-                            f"{config.PUBLISH_INTERPOLATE_MAX} sync instants between two measured positions of an "
-                            "identity are filled by linear interpolation per joint between the measured neighbours "
-                            "(a joint only where both measured it; never extrapolated; source 'interpolated', n_views "
-                            "0). Identities are provisional unless a person confirmed them; 'of_interest' is a "
+                            "detections with the old engine's gates (source 'measured' wherever the root or at least "
+                            "one joint is measured, xyz null when the root is not; n_views = cameras whose rays "
+                            "measured at least one joint at that instant); instants without a measured position are "
+                            "filled channel by channel (the root, each joint) by linear interpolation between that "
+                            "channel's measured neighbours when they are at most "
+                            f"{config.PUBLISH_INTERPOLATE_MAX} sync instants apart in between (never extrapolated; a "
+                            "measured position is never changed; source 'interpolated', n_views 0). Identities are provisional unless a person confirmed them; 'of_interest' is a "
                             "person's statement where one was made, else the machine default (3D for >= "
                             f"{config.INTEREST_MIN_3D_INSTANTS} instants, >= {config.INTEREST_MIN_SPAN_S:g} s, >= "
                             f"{config.INTEREST_MIN_CLEAR} clear detections). " + HUMAN_REVIEWED),
@@ -564,27 +610,36 @@ def build_draft(state: State, out: Path | None = None, stride: int | None = None
     tracked = {cam: (np.where(np.isin(v, list(has_3d)), v, -1) if config.PUBLISH_REQUIRE_3D else v)
                for cam, v in linked_of.items()}
     solved.linked_track = tracked  # build_tracks reads it as the default of linked_track_of
+    # build_tracks makes the tracks and their members; the positions are de2's own (track_positions): a measured
+    # position may lack its root (xyz null), which build_tracks would drop
+    solved.tracks = {k: v[:0] for k, v in tracks.items()}
     tracks_payload, track_stats = publish_dm.build_tracks(dataset, solved, dense, frame_of_row, aligned, published,
                                                           solve["name"], calibration,
                                                           {cam: [m for m in ms if not config.PUBLISH_REQUIRE_3D
                                                                  or m[0] in has_3d] for cam, ms in rec_members.items()},
                                                           tracked)
-    prov_of = {}  # (identity, aligned index) -> (source, n_views)
-    for i, t, s, n in zip(tracks["identity"].tolist(), tracks["t"].tolist(), tracks["source"].tolist(),
-                          tracks["n_views"].tolist()):
-        prov_of[(i, int(aligned[t]))] = (s, n)
-    interpolated = 0
+    solved.tracks = tracks
+    written = track_positions(tracks, aligned, published)
+    interpolated = root_less = joints_measured = 0
     for tr in tracks_payload["tracks"]:
         i = int(tr["track_id"])
         tr["class"] = classes.get(i, config.DEFAULT_CLS)
         tr["of_interest"], note = _interest_fields(eff.get(i))
         if note:
             tr["interest_note"] = note
-        for p in tr.get("positions", []):
-            s, n = prov_of[(i, p["aligned_index"])]
-            p["source"] = "interpolated" if s == INTERPOLATED else "measured"
-            p["n_views"] = int(n)
-            interpolated += s == INTERPOLATED
+        ps = written.get(i, [])
+        if ps:
+            tr["positions"] = ps
+        for p in ps:
+            interpolated += p["source"] == "interpolated"
+            root_less += p["xyz"] is None
+            joints_measured += p["source"] == "measured" and sum(k is not None for k in p.get("keypoints") or [])
+    track_stats = {k: v for k, v in track_stats.items() if k not in ("rows_with_joints_but_no_root_omitted",
+                                                                     "rows_without_any_measurement",
+                                                                     "duplicate_identity_t_rows")}
+    track_stats["positions"] = sum(len(tr.get("positions", [])) for tr in tracks_payload["tracks"])
+    track_stats["without_root"] = root_less
+    track_stats["measured_joints"] = int(joints_measured)
     if calibration is not None and not cal_version:
         tracks_payload["calibration"].pop("version", None)
     sizes["three_d_tracks/tracks.json"] = publish_dm.write_json(work / "three_d_tracks" / "tracks.json", tracks_payload)
@@ -759,7 +814,8 @@ def _notes(state, counts, total, in_3d, human_rows, stride, done_summary, recove
               f"{done_summary['done']} of {done_summary['assessed']} with >= {done_summary['min_clear']} clear "
               f"detections ({done_summary['settled_in_span']} settled within their time only). 3D positions: source measured, or interpolated over gaps of at most "
               f"{config.PUBLISH_INTERPOLATE_MAX} instants ({interpolated} positions); joints null where unmeasured; "
-              f"positions whose root is unmeasured are omitted. Recovered detections: {recovered}. Sampling: "
+              f"a measured position may have xyz null (root unmeasured) with its measured joints. Recovered "
+              f"detections: {recovered}. Sampling: "
               f"{sample}.")
     return {"frame_alignment": "Time alignment of the cameras on the common 10 Hz timeline, as aligned indices." + common,
             "two_d_tracklets": "Per-camera detections (boxes, COCO17 keypoints) with camera-local tracklet ids (de2 "
@@ -1210,8 +1266,9 @@ def compare(new_dir: Path, old_dir: Path, tolerance_in: float | None = None) -> 
     same_members = sum(1 for i, j, n in pairs if ka[i] == kb[j])
     dist, compared, missing_new, missing_old = [], 0, 0, 0
     for i, j, _ in pairs:
-        pa = {p["aligned_index"]: p["xyz"] for p in a[i].get("positions", [])}
-        pb = {p["aligned_index"]: p["xyz"] for p in b[j].get("positions", [])}
+        # roots only: a position without a root (xyz null, joints only) is not compared
+        pa = {p["aligned_index"]: p["xyz"] for p in a[i].get("positions", []) if p.get("xyz") is not None}
+        pb = {p["aligned_index"]: p["xyz"] for p in b[j].get("positions", []) if p.get("xyz") is not None}
         common = sorted(set(pa) & set(pb))
         compared += len(common)
         missing_new += len(set(pb) - set(pa))

@@ -1529,11 +1529,11 @@
   "publish.people.span": {"en": "Seen {from}–{to}", "es": "Vista {from}–{to}"},
   "publish.people.cameras": {"en": "Cameras: {count}", "es": "Cámaras: {count}"},
   "publish.people.detections": {"en": "{count} detections ({clear} clear)", "es": "{count} detecciones ({clear} claras)"},
-  "publish.people.share_3d": {"en": "{share} of the time in 3D", "es": "{share} del tiempo en 3D"},
+  "publish.people.share_3d": {"en": "Placed in 3D {share} of the time", "es": "Situada en 3D el {share} del tiempo"},
   "publish.people.status.done": {"en": "Finished", "es": "Terminada"},
   "publish.people.status.settled_in_span": {"en": "Settled within its time", "es": "Resuelta dentro de su tiempo"},
   "publish.people.status.open": {"en": "Not finished", "es": "Sin terminar"},
-  "publish.people.floor": {"en": "Where in the room (seen from above; the same floor for every person)", "es": "Dónde en la sala (vista desde arriba; el mismo suelo para cada persona)"},
+  "publish.people.floor": {"en": "Where in the room, seen from above (the same floor for every person; grey: where the people on this page were measured)", "es": "Dónde en la sala, vista desde arriba (el mismo suelo para cada persona; gris: donde se midió a las personas de esta página)"},
   "publish.people.image": {"en": "Where in camera {camera}'s image (feet)", "es": "Dónde en la imagen de la cámara {camera} (pies)"},
   "publish.people.tail": {"en": "{count} small people seen by one camera only ({clear} clear images), all not of interest", "es": "{count} personas pequeñas vistas por una sola cámara ({clear} imágenes claras), todas no de interés"},
   "interest.why.long_3d": {"en": "Measured in 3D for {seconds} s over a span of {span} s", "es": "Medida en 3D durante {seconds} s en un intervalo de {span} s"},
@@ -1582,5 +1582,6 @@
   "publish.stale.interest": {"en": "who is of interest changed", "es": "cambió quién es de interés"},
   "publish.stale.files": {"en": "its files changed", "es": "sus archivos cambiaron"},
   "publish.stale.version": {"en": "a newer version was published", "es": "se publicó una versión más nueva"},
-  "publish.stale.calibration_version": {"en": "its calibration version id is taken by other content", "es": "su id de versión de calibración lo usa otro contenido"}
+  "publish.stale.calibration_version": {"en": "its calibration version id is taken by other content", "es": "su id de versión de calibración lo usa otro contenido"},
+  "interest.why.joints_only": {"en": "Never placed: only joints measured in 3D ({seconds} s), never its position", "es": "Nunca situada: solo articulaciones medidas en 3D ({seconds} s), nunca su posición"}
 }

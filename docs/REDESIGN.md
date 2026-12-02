@@ -1804,11 +1804,19 @@ on <date>[: note]" or "machine default: ..."; only on of_interest true). 3D trac
 
 ### 17.4 Provenance and calibration
 
-* **3D positions**: `source` "measured" (triangulated) with `n_views` = cameras whose rays measured at least one joint at
-  that instant (Geometry's own count); gaps of at most `PUBLISH_INTERPOLATE_MAX` (5) instants between two measured
-  positions of one identity are filled by linear interpolation per joint between the measured neighbours (a joint only
-  where both measured it; the root likewise; never before the first or after the last measured instant), `source`
-  "interpolated", `n_views` 0. Longer gaps stay absent; positions whose root is unmeasured stay omitted.
+* **3D positions** (owner, 2026-12-02: "include the joints that are measured even without the root"): a position is
+  MEASURED at every instant whose root OR at least one joint is measured (`publish.observed`); `xyz` is null when the
+  root is not (the joints it has are in `keypoints`), `source` "measured", `n_views` = cameras whose rays measured at
+  least one joint at that instant (Geometry's own count). An instant WITHOUT a measured position is filled channel by
+  channel (the root, each joint): between two consecutive instants where that channel is measured with at most
+  `PUBLISH_INTERPOLATE_MAX` (5) instants between them, by linear interpolation; a root-less measured position is a
+  measured neighbour for the joints it has, never for the root; a measured position is never changed (its missing
+  joints / root stay null); never extrapolated; `source` "interpolated", `n_views` 0, and `xyz` null when only joints
+  could be filled. Consequences: an identity whose only 3D is root-less positions IS a 3D track (all its positions xyz
+  null; `identities.track_id` set); the page's 3D share and the of-interest default count instants with a measured ROOT
+  ("placed": the floor map, the why text "measured in 3D for N s"); an identity with joints but never a root is "Never
+  placed: only joints measured in 3D (N s)", not of interest by default; comparisons (17.5, `publish.compare`) compare
+  roots and skip root-less positions; done / covered read detections and tracks, not positions (unchanged).
 * **2D human-reviewed**: a detection's identity assignment is human-reviewed when its tracklet is an endpoint of an
   active human `same` statement inside its current identity (imported human answers count as human). Such detections
   name the provenance `human_review.labeling_engine.tracklets.v1` (kind human) in `tracklet_provenance`; the others take
@@ -1824,7 +1832,8 @@ on <date>[: note]" or "machine default: ..."; only on of_interest true). 3D trac
 Against the dataset's reference set (`<dataset>.three_d_tracks.cvat_identity`, read through the adapter): detections
 matched per camera and native frame one to one by box IoU >= `PUBLISH_MATCH_IOU` (0.5); identities and reference tracks
 mapped one to one by the matched detections' votes; per reference track the share in its identity, in others, in none;
-3D positions compared at the same native frames of one camera (each side's own alignment). Against the previous de2
+3D ROOT positions compared at the same native frames of one camera (each side's own alignment; root-less positions
+are skipped, not compared per joint). Against the previous de2
 publication of this workspace: `publish.compare` (same tracklets and clock). Kept as `compare.json` keyed by the draft's
 digest and the reference's name and time.
 
@@ -1865,6 +1874,16 @@ default, 18 with a track). Calibration of the recording: `v5_tracks_ransac_822b3
 registered v5 file); the dataset's active version is v12_static_S9all: the screen blocks until the publisher chooses.
 One open person of interest (14) to acknowledge. Against cvat_identity: 62,293 of 64,385 reference detections matched
 (96.8%), all 17 reference tracks mapped one to one (share in the mapped identity 0.84 - 0.999; track 3 -> Person 11 has
-796 detections in no identity), positions at 15,924 common frames: median 1.03 in, p90 3.53 in. Identity list 0.46 s
+796 detections in no identity), positions at 15,924 common frames: median 1.03 in, p90 3.53 in.
+With root-less positions (2026-12-02, same scratch state): 83,597 positions (82,520 before): 82,403 with a root, 1,194
+with xyz null (1,049 measured root-less, 145 interpolated joints only), 233 interpolated (205 before; 88 of them with a
+root: e.g. Person 9's 14 former interpolated roots are measured root-less positions now); per joint -44 to +730
+positions (largest gains: the wrists +363 / +730 and the left knee +309; a joint that the old rule interpolated along
+with the root between two roots is now filled only between its own measured neighbours). Persons 14 / 16 / 17 / 22: positions 3,073 -> 3,098 / 80 -> 983 / 117 -> 222 / 145 -> 145;
+share of instants with a measured position (root or joints) 0.618 -> 0.629 / 0.013 -> 0.145 / 0.014 -> 0.037 / 0.103
+-> 0.103 (the share with a measured root, shown on the page, unchanged). Check 0 errors. Reference comparison: 15,917
+root positions compared, median 1.03 in, p90 3.53 in. The floor maps: one extent for every row, cropped to where the
+people of interest were measured (98% of their positions), the long side across, >= 2 px per 25 cm cell (golden: 184 x
+112 px), grey = where anyone on the page was measured. Identity list 0.46 s
 cold, 0.01 s warm. Felix 12-23: 42 of interest by default; identity list 2.5 s cold, 0.08 s warm (181 rows, 13,670
 small single-camera identities folded into the tail).

@@ -111,7 +111,7 @@ def facts(st: State, identity: int, geometry=None) -> dict:
         cams = _cameras(st, identity)
     out = {"identity": identity, "label": s["label"], "cls": s["cls"], "n": int(s["n"]), "n_clear": int(s["n_clear"]),
            "t0": int(s["t0"]), "t1": int(s["t1"]), "cameras": cams, "tracklets": int(s["n_tracklets"]),
-           "instants": 0, "measured": 0, "floor": {}, "image": None, "placement": None}
+           "instants": 0, "measured": 0, "joints_only": 0, "floor": {}, "image": None, "placement": None}
     if len(cams) >= 2:
         g = geometry
         if g is None:
@@ -122,8 +122,10 @@ def facts(st: State, identity: int, geometry=None) -> dict:
             with st.lock:
                 p = g.positions(identity)
             if len(p):
-                m = p.measured
+                m = p.measured  # the ROOT measured: where the person is placed (the floor map, the default)
+                joints = np.isfinite(p.joints).all(axis=2).any(axis=1)
                 out["instants"], out["measured"] = int(len(p)), int(m.sum())
+                out["joints_only"] = int((joints & ~m).sum())  # exported too (xyz null), but never placed
                 if m.any():
                     xy = np.floor(p.root[m, :2] / config.INTEREST_FLOOR_CELL_M).astype(np.int64)
                     cells, counts = np.unique(xy, axis=0, return_counts=True)
@@ -249,9 +251,12 @@ def default_of(f: dict) -> dict:
     """{of_interest, why: {code, values}}: the machine's suggestion for an identity from its facts."""
     span_s = round((f["t1"] - f["t0"] + 1) / config.SYNC_HZ, 1) if f["t0"] >= 0 else 0.0
     seconds_3d = round(f["measured"] / config.SYNC_HZ, 1)
-    if not f["measured"]:
+    if not f["measured"]:  # (measured = instants with a measured ROOT; joints alone never place a person)
         if len(f["cameras"]) <= 1:
             return {"of_interest": False, "why": {"code": "interest.why.one_camera", "values": {}}}
+        if f.get("joints_only"):
+            return {"of_interest": False, "why": {"code": "interest.why.joints_only", "values": {
+                "seconds": round(f["joints_only"] / config.SYNC_HZ, 1)}}}
         return {"of_interest": False, "why": {"code": "interest.why.no_3d", "values": {}}}
     if span_s < config.INTEREST_MIN_SPAN_S:
         return {"of_interest": False, "why": {"code": "interest.why.short", "values": {"seconds": span_s}}}
@@ -305,8 +310,9 @@ def effective(st: State, geometry=None) -> dict:
 
 # --------------------------------------------------------------------------- the page
 def _floor_extent(fs: list[dict]) -> dict | None:
-    """The floor every row's heatmap is drawn on: where 99% of all measured positions are (weighted by count; a few
-    far-off triangulations do not shrink everyone's map), plus a margin of 2 cells. Cells outside are not drawn."""
+    """The floor every row's heatmap is drawn on: where 98% of these identities' measured positions are (weighted by
+    count; a few far-off triangulations do not shrink everyone's map), plus a margin of 2 cells. Cells outside are not
+    drawn. ``listing`` passes the people of interest (one extent for every row)."""
     cells = [(a, b, n) for f in fs for (a, b), n in f["floor"].items()]
     if not cells:
         return None
@@ -315,8 +321,8 @@ def _floor_extent(fs: list[dict]) -> dict | None:
     def span(col):
         order = np.argsort(a[:, col])
         cw = np.cumsum(a[order, 2]) / a[:, 2].sum()
-        lo = a[order[np.searchsorted(cw, 0.005)], col]
-        hi = a[order[min(np.searchsorted(cw, 0.995), len(order) - 1)], col]
+        lo = a[order[np.searchsorted(cw, 0.01)], col]
+        hi = a[order[min(np.searchsorted(cw, 0.99), len(order) - 1)], col]
         return int(lo) - 2, int(hi) + 2
     x0, x1 = span(0)
     y0, y1 = span(1)
@@ -372,7 +378,9 @@ def listing(st: State, sort: str = "interest", offset: int = 0, limit: int | Non
         if f["image"] is None and not f["measured"]:
             f = facts(st, i)  # a listed row without 3D shows its image heatmap (kept per identity)
         rows.append((f, d, s))
-    ext = _floor_extent([f for f, _, _ in rows])
+    # one extent for every row (comparable), cropped to where the people OF INTEREST were measured (else everyone)
+    chosen = [f for f, d, s in rows if (s["of_interest"] if s else d["of_interest"])]
+    ext = _floor_extent(chosen) or _floor_extent([f for f, _, _ in rows])
 
     def key(x):
         f, d, s = x

@@ -38,18 +38,84 @@ def test_interpolation_fills_short_gaps_only_and_never_extrapolates():
     t = np.array([0, 1, 4, 5, 12, 13])  # gaps: 2 instants (2, 3), 6 instants (6..11)
     root = np.arange(6 * 3, dtype=float).reshape(6, 3)
     joints = np.repeat(root[:, None, :], 17, axis=1).copy()
-    joints[2, 5] = np.nan  # joint 5 unmeasured at t=4: never interpolated into the gap before it
+    joints[2, 5] = np.nan  # joint 5 unmeasured at t=4: its neighbours for the gap are t=1 and t=5
     ft, fr, fj = publish.interpolate_gaps(t, root, joints, max_gap=5)
     assert ft.tolist() == [2, 3]  # the 6-instant gap stays absent; nothing before 0 or after 13
     w = np.array([1 / 3, 2 / 3])[:, None]
     assert np.allclose(fr, (1 - w) * root[1] + w * root[2])
-    assert np.isnan(fj[:, 5]).all() and np.isfinite(np.delete(fj, 5, axis=1)).all()
     assert np.allclose(fj[:, 0], fr)
+    w5 = np.array([1 / 4, 2 / 4])[:, None]  # joint 5 between its own measured neighbours t=1 and t=5
+    assert np.allclose(fj[:, 5], (1 - w5) * joints[1, 5] + w5 * joints[3, 5])
     ft, _, _ = publish.interpolate_gaps(t, root, joints, max_gap=6)
     assert ft.tolist() == [2, 3, 6, 7, 8, 9, 10, 11]
     ft, _, _ = publish.interpolate_gaps(t, root, joints, max_gap=5, allowed=lambda x: x % 2 == 0)
     assert ft.tolist() == [2]  # only published instants
     assert len(publish.interpolate_gaps(np.array([3]), root[:1], joints[:1], 5)[0]) == 0
+
+
+def test_a_root_less_position_is_measured_and_a_neighbour_for_its_joints_only():
+    """t=2 is measured without its root (joints only); t=3, 4 have nothing. The root is interpolated only between
+    measured roots (t=1 and t=5: 3 instants between); each joint between its own measured neighbours (t=2 and t=5);
+    the measured root-less position itself is never filled."""
+    t = np.array([0, 1, 2, 5, 6])
+    root = np.array([[x, x, x] for x in t], float)
+    root[2] = np.nan
+    joints = np.repeat(root[:, None, :], 17, axis=1).copy()
+    joints[2] = np.array([2.0, 2.0, 2.0]) + np.arange(17)[:, None]  # t=2: every joint measured, the root not
+    ft, fr, fj = publish.interpolate_gaps(t, root, joints, max_gap=5)
+    assert ft.tolist() == [3, 4]  # never t=2 (measured), never beyond 6
+    assert np.allclose(fr[:, 0], [3, 4])  # between the measured roots at 1 and 5
+    assert np.allclose(fj[:, 3, 0], [(2 / 3) * 5 + (1 / 3) * 5, (1 / 3) * 5 + (2 / 3) * 5])  # joint 3: 5 at t=2 and t=5
+    ft, fr, fj = publish.interpolate_gaps(t, root, joints, max_gap=2)
+    assert ft.tolist() == [3, 4] and np.isnan(fr).all()  # root gap 1..5 holds 3 instants > 2: no root
+    assert np.isfinite(fj).all()  # the joints' gap 2..5 holds 2 instants: filled; the position has xyz null
+    assert publish.observed(root, joints).tolist() == [True] * 5
+    assert publish.observed(np.full((1, 3), np.nan), np.full((1, 17, 3), np.nan)).tolist() == [False]
+
+
+def _root_less(sc, ts=(20, 21)):
+    """p1's torso (shoulders, hips) unreadable in every camera at ts: its other joints are measured, its root not."""
+    for t in ts:
+        for n in ("p1c0", "p1c1", "p1c2"):
+            sc.geometry.kp.arr[sc.dets[n][t], [5, 6, 11, 12], 2] = 0.05  # (the given keypoints, before any read)
+
+
+def test_root_less_positions_are_exported_measured_with_xyz_null(sc, tmp_path, monkeypatch):
+    _root_less(sc)
+    i = ident(sc, "p1c0")
+    p = sc.geometry.positions(i)
+    k = {int(x): j for j, x in enumerate(p.t.tolist())}
+    assert not p.measured[k[20]] and np.isfinite(p.joints[k[20], 0]).all()  # the premise: joints without a root
+    tab = publish._positions(sc.state, sc.geometry)
+    sel = (tab["identity"] == i) & np.isin(tab["t"], [20, 21])
+    assert (tab["source"][sel] == publish.MEASURED).all() and np.isnan(tab["root"][sel]).all()
+    assert (tab["n_views"][sel] == p.n_views[[k[20], k[21]]]).all() and (tab["n_views"][sel] == 3).all()
+    fake_old_workspace(tmp_path, sc, monkeypatch)
+    s = publish.build_draft(sc.state, out=tmp_path / "d", check=False, geometry=sc.geometry)
+    tr = {t["track_id"]: t for t in json.loads((tmp_path / "d" / "three_d_tracks" / "tracks.json").read_text())["tracks"]}[i]
+    by = {q["aligned_index"] - s["shift"]: q for q in tr["positions"]}
+    for t in (20, 21):
+        assert by[t]["xyz"] is None and by[t]["source"] == "measured" and by[t]["n_views"] == 3
+        assert by[t]["keypoints"][0] is not None and by[t]["keypoints"][5] is None and by[t]["keypoints"][11] is None
+    assert s["tracks"]["without_root"] == 2 and len(tr["positions"]) == 60
+    # comparing drafts compares roots only: the root-less positions are left out, nothing fails
+    cmp = publish.compare(tmp_path / "d", tmp_path / "d")
+    assert cmp["positions"]["compared"] == cmp["positions"]["within_tolerance"] == s["tracks"]["positions"] - 2
+
+
+def test_an_identity_with_only_root_less_3d_is_a_track_but_never_placed(sc, tmp_path, monkeypatch, small_thresholds):
+    _root_less(sc, ts=range(60))  # p1 never has a root, always joints
+    i = ident(sc, "p1c0")
+    f = interest.facts(sc.state, i, sc.geometry)
+    assert f["measured"] == 0 and f["joints_only"] == 60
+    d = interest.default_of(f)
+    assert d["of_interest"] is False and d["why"]["code"] == "interest.why.joints_only"
+    fake_old_workspace(tmp_path, sc, monkeypatch)
+    publish.build_draft(sc.state, out=tmp_path / "d", check=False, geometry=sc.geometry)
+    tracks = {t["track_id"]: t for t in json.loads((tmp_path / "d" / "three_d_tracks" / "tracks.json").read_text())["tracks"]}
+    assert i in tracks and all(q["xyz"] is None for q in tracks[i]["positions"])
+    rows = {r["identity_id"]: r for r in json.loads((tmp_path / "d" / "identities" / "identities.json").read_text())["identities"]}
+    assert rows[i]["track_id"] == i
 
 
 def _gaps(sc):
@@ -138,6 +204,21 @@ def test_identity_facts_are_kept_until_the_identity_changes(sc, small_thresholds
     assert f2 is not f1 and f2["measured"] <= f1["measured"]
     st.derived.identity_cache("interest.facts", 10).clear()
     assert interest.facts(st, i) == f2  # equals a fresh computation
+
+
+def test_every_row_shares_one_floor_cropped_to_the_people_of_interest(sc, small_thresholds):
+    st = sc.state
+    p1 = ident(sc, "p1c0")
+    st.say_interest([sc.dets["p0c0"][0]], False, "boss")
+    st.say_interest([sc.dets["p2c0"][0]], False, "boss")
+    out = interest.listing(st)
+    want = interest._floor_extent([interest.facts(st, p1)])
+    assert out["floor"] == want
+    rows = {r["identity"]: r for r in out["rows"]}
+    ext = out["floor"]
+    for r in rows.values():  # every row's cells are on the shared floor (cells outside it are not drawn)
+        assert all(0 <= x < ext["nx"] and 0 <= y < ext["ny"] for x, y, _ in (r["floor"] or []))
+    assert rows[p1]["floor"]
 
 
 def test_the_listing_groups_the_long_tail(tmp_path, monkeypatch):
