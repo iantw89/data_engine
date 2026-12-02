@@ -87,7 +87,7 @@ def publish_status(request: Request, dataset: str) -> dict:
     job = publish_mod.job_status(st.ws)
     return {"blocked_by": publish_mod.can_publish(st), "drafts": drafts, "job": job, "building": job["running"],
             "publishing": publish_mod.publish_status(st),
-            "real_store_cleared": bool(config.PUBLISH_REAL_STORE_CLEARED)}
+            "real_store_cleared": config.publish_real_store_cleared()}
 
 
 def _status_of(st):

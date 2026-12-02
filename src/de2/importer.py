@@ -811,11 +811,42 @@ def _appearance(round_dir: Path, imported_det_of_key) -> dict | None:
             "meta": json.loads(meta.read_text(encoding="utf-8")) if meta.is_file() else {}}
 
 
-def _source(old_dir: Path, dataset: Dataset, round_number: int, round_dir: Path) -> dict:
-    calibration = old_dir / "calibration" / "calibration.json"
-    if not calibration.is_file():
-        from data_engine.config import load_site
-        calibration = Path(load_site()["calibration"])
+def calibration_descriptor(old_dir: Path, dataset_id: str, store=None) -> dict | None:
+    """The calibration an imported recording uses, as a data_management VERSION: the old workspace's file matched to
+    the registered version it is (``dm_adapter.match_version``: its bytes, or its content without the old stage's note),
+    copied locally and verified (``dm_adapter.materialize``). The descriptor keeps the old file's own sha256 beside the
+    version's (``file_sha256``, ``match``). Without a reachable data_management (``store`` None and none configured)
+    the old file is recorded as it is, ``version`` None and ``unresolved`` saying why: publication is then blocked until
+    ``python -m de2 dm-migrate`` resolves it. A store that has no version for the file refuses the import
+    (``import.calibration_unregistered``: data_management must hold the calibration first)."""
+    from . import dm_adapter
+    old = old_dir / "calibration" / "calibration.json"
+    given = store is not None
+    if store is None:
+        try:
+            store = dm_adapter.reader()
+        except dm_adapter.StoreError as exc:
+            store, reason = None, exc.code
+    if store is not None:
+        try:
+            if not old.is_file():  # no decision in the old workspace: the dataset's active version
+                return {**dm_adapter.materialize(store, dataset_id), "match": "active at import"}
+            found = dm_adapter.match_version(store, dataset_id, old)
+            if found is None:
+                raise ValueError(f"import.calibration_unregistered: {old} (sha256 {_fingerprint(old, True)['sha256']}) is "
+                                 "not a calibration version of data_management")
+            desc = dm_adapter.materialize(store, dataset_id, found["version"])
+            return {**desc, "match": found["match"], "file_sha256": found["file_sha256"], "file_path": str(old)}
+        except dm_adapter.StoreError as exc:
+            if given:
+                raise
+            reason = exc.code
+    if not old.is_file():
+        return None
+    return {**_fingerprint(old, full=True), "version": None, "unresolved": reason}
+
+
+def _source(old_dir: Path, dataset: Dataset, round_number: int, round_dir: Path, dm_store=None) -> dict:
     shards = sorted((old_dir / "detections" / "raw").glob("*/[0-9]*.npz"))
     store = hashlib.sha256()
     for shard in shards:
@@ -833,7 +864,7 @@ def _source(old_dir: Path, dataset: Dataset, round_number: int, round_dir: Path)
                             "sha256_of_sizes_mtimes": store.hexdigest()},
         "tracklets": {"path": str(old_dir / "tracklets")},
         "dataset_json": _fingerprint(old_dir / "dataset.json", full=True),
-        "calibration": _fingerprint(calibration, full=True),
+        "calibration": calibration_descriptor(old_dir, dataset.dataset_id.split("@", 1)[0], dm_store),
         "sync_table": _fingerprint(old_dir / "alignment" / "sync_table.npz", full=True),
         "old_database": str(old_dir / "engine.sqlite3"),
         "tracks3d": _fingerprint(tracks3d),
@@ -841,7 +872,7 @@ def _source(old_dir: Path, dataset: Dataset, round_number: int, round_dir: Path)
     }
 
 
-def extract(old_workspace_dir, round: int | None = None) -> Imported:  # noqa: A002 - the CLI's name
+def extract(old_workspace_dir, round: int | None = None, store=None) -> Imported:  # noqa: A002 - the CLI's name
     started = time.perf_counter()
     old_dir = Path(old_workspace_dir)
     rounds = complete_rounds(old_dir)
@@ -926,7 +957,7 @@ def extract(old_workspace_dir, round: int | None = None) -> Imported:  # noqa: A
     timings["statements_s"] = round_s(time.perf_counter() - mark)
     mark = time.perf_counter()
     imported.appearance = _appearance(round_dir, imported.det_of_key)
-    imported.source = _source(old_dir, dataset, int(round), round_dir)
+    imported.source = _source(old_dir, dataset, int(round), round_dir, store)
     imported.copies = [round_dir / name for name in ("solution.npz", "solve.json", "cluster_index.npz",
                                                       "cluster_index.json", "tracks3d.npz")
                        if (round_dir / name).is_file() and (round_dir / name).stat().st_size <= COPY_MAX_BYTES]

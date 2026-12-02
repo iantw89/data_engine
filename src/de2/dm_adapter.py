@@ -1,7 +1,14 @@
-"""The ONE place de2 talks to data_management's label store and calibration store (docs/REDESIGN.md 17.6).
+"""The ONE place de2 talks to data_management (docs/REDESIGN.md "Boundary with data_management", 17.6): dataset
+description and video references, alignment, calibration versions, label sets - reads and writes.
 
 de2 never imports data_management (another interpreter, another repository that changes on its own schedule): every
 operation runs in data_management's interpreter as a small script (``_OP``), exactly as ``publish.check_draft`` does.
+de2 knows no data path of data_management: the only configured thing is how to reach it (the site's
+``interpreters.data_management``); data_management decides where its files live. de2 addresses everything by dataset id
+(``dataset_id``: the workspace name without ``@...``) and calibration VERSION id + sha256. A calibration file de2 reads
+is a local copy of the version data_management resolved (``materialize``: ``<data root>/_dm_cache/calibrations/
+<sha256>.json``, verified by hash on copy and on every use: ``calibration_file``).
+
 Two implementations of one interface:
 
 * ``DMStore(root)`` - data_management itself, in its interpreter (label store at ``root``; ``root=None`` = its default
@@ -14,14 +21,25 @@ v3, the identities kind, calibration versions), ``sets(dataset)`` -> [{name, lab
 ``register_provenance(record)``, ``publish_set(name, kind, dataset, notes, producer, dependencies, source_dir,
 supersedes)`` (never replaces: ``replace=False``), ``delete_set(name)``, ``validate()`` -> {ok, errors},
 ``calibration(dataset, version=None)`` -> {version, sha256, active} | None (the active one without ``version``),
-``calibration_versions(dataset)`` -> [{version, sha256}], ``register_calibration(dataset, path, version, provenance)``,
-``activate_calibration(dataset, version, by, reason)``.
+``calibration_versions(dataset)`` -> [{version, sha256, datasets, base_version, for_dataset, active}],
+``calibration_file(dataset, version=None)`` -> {version, sha256, path (data_management's stored file, to COPY only),
+base_version, cameras_overridden, active}, ``find_version(sha256)`` -> id | None, ``calibration_history(dataset)``,
+``register_calibration(dataset, path, version, provenance, base_version=None)``, ``activate_calibration(dataset,
+version, by, reason)``, ``describe(dataset)`` (data_management's ``dataset_api.describe`` without videos),
+``video_references(dataset)``, ``alignment(dataset)`` -> {set, data} | None (the confirmed alignment, else the newest),
+``save_alignment(plan)`` (``alignment_record.save_confirmed`` of a confirmed generation, never with a calibration: a
+calibration is registered / activated only by the confirmed publication's explicit choice), ``worker_env()`` (the
+environment for workers run in data_management's interpreter, so they see the same stores).
+
+Failure codes (``StoreError.code``, i18n keys): ``dm.unreachable`` (no interpreter / no answer), ``dm.unknown_version``,
+``dm.hash_mismatch`` (a resolved or cached file whose bytes are not the version's sha256), ``publish.real_store``,
+``publish.store_failed``.
 
 The real-store guard: ``open_store(real_ok=False)`` refuses data_management's real label store unless ``real_ok`` (only
 the confirmed publication passes it) and never while ``DE2_PUBLISH_FORBID_REAL`` is set (the test suite sets it); the
 script itself refuses the real store unless told ``real_ok`` (a second guard on the far side). Publishing into the real
-store additionally needs ``config.PUBLISH_REAL_STORE_CLEARED`` (data_management's builder confirms that the old readers
-in the running containers read a store upgraded to the new format; until then it stays False).
+store additionally needs the site setting ``publish_real_store_cleared`` (``config.publish_real_store_cleared()``) and
+the store's own answer that it takes the export's format (``format()``).
 """
 from __future__ import annotations
 
@@ -57,21 +75,32 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def real_label_root() -> Path:
-    """data_management's real label store (FITCAM_LABELS_ROOT when set, else the repository's ``data/labels``)."""
-    env = os.environ.get("FITCAM_LABELS_ROOT")
-    if env:
-        return Path(env).resolve()
+def interpreter() -> Path:
+    """How de2 reaches data_management: its interpreter, from the site configuration (the only configured thing)."""
     from data_engine.config import load_site
-    return (load_site().repo("data_management") / "data" / "labels").resolve()
+    return Path(load_site().interpreter("data_management"))
+
+
+_ROOTS: dict = {}
+
+
+def default_roots(python: Path | None = None) -> dict:
+    """data_management's OWN default stores, as it reports them ({labels, calibrations}); used only to recognise the
+    real store when a caller names a directory, never to build a path into it. Asked once per process."""
+    if "roots" not in _ROOTS:
+        _ROOTS["roots"] = _call(python or interpreter(), "roots", {"root": None})["roots"]
+    return _ROOTS["roots"]
 
 
 def is_real(root: Path | None) -> bool:
+    """Is ``root`` data_management's real label store? ``None`` (= its default) is. A named directory is compared with
+    what data_management reports; when it cannot answer, the directory is treated as real (refused in tests)."""
     if root is None:
         return True
     try:
-        return Path(root).resolve() == real_label_root()
-    except Exception:  # no site configuration: a path that cannot be compared is treated as real (refused in tests)
+        return os.path.normcase(str(Path(root).resolve())) == os.path.normcase(
+            str(Path(default_roots()["labels"]).resolve()))
+    except Exception:
         return True
 
 
@@ -89,8 +118,15 @@ def open_store(kind: str | None = None, root: Path | None = None, real_ok: bool 
             raise StoreError("publish.real_store")
         return FakeStore(Path(root))
     if kind == "dm":
-        return DMStore(None if root is None else Path(root), real=real, writable=not (real and not real_ok))
+        cal_root = getattr(config, "PUBLISH_CALIBRATION_ROOT", None)
+        return DMStore(None if root is None else Path(root), real=real, writable=not (real and not real_ok),
+                       calibration_root=None if cal_root is None else Path(cal_root))
     raise ValueError(f"unknown store kind {kind!r}")
+
+
+def reader():
+    """The configured store for READING (dataset description, versions, alignment): ``open_store(read_only=True)``."""
+    return open_store(read_only=True)
 
 
 # --------------------------------------------------------------------------- data_management, in its interpreter
@@ -159,19 +195,73 @@ try:
         rep = validate_store(store)
         out(valid=rep.ok, errors=[str(p) for p in rep.errors][:200])
     elif op == "calibration":
-        # data_management 9492767: the named version, else the dataset's active one, else the site default
+        # data_management 9492767: the named version, else the dataset's active one, else the store's default
         try:
             r = C.get_calibration(args["dataset"], version=args.get("version"), **cal_kw)
-        except C.CalibrationStoreError:
+        except C.CalibrationStoreError as exc:
+            if args.get("version"):
+                print(json.dumps({"ok": False, "code": "dm.unknown_version", "error": str(exc)[:2000]})); sys.exit(0)
             r = None
-        out(calibration=None if r is None else {"version": r.version, "sha256": r.sha256, "path": str(r.path),
-                                                "source": r.source, "active": r.source in ("dataset", "default")})
+        active = None
+        try:
+            active = C.get_calibration(args["dataset"], **cal_kw).version
+        except C.CalibrationStoreError:
+            pass
+        out(calibration=None if r is None else {
+            "version": r.version, "sha256": r.sha256, "path": str(r.path), "source": r.source,
+            "active": r.version == active, "active_version": active, "base_version": getattr(r, "base_version", None),
+            "cameras_overridden": list(getattr(r, "cameras_overridden", None) or []),
+            "lens_sha256": getattr(r, "lens_sha256", None)})
     elif op == "calibration_versions":
-        out(versions=[{"version": v["id"], "sha256": v["sha256"]} for v in C.list_versions(**cal_kw) if v.get("sha256")])
+        try:
+            active = C.get_calibration(args["dataset"], **cal_kw).version
+        except C.CalibrationStoreError:
+            active = None
+        rows = []
+        for v in C.list_versions(**cal_kw):
+            if not v.get("sha256"):
+                continue
+            ds_ = list(v.get("datasets") or [])
+            rows.append({"version": v["id"], "sha256": v["sha256"], "datasets": ds_,
+                         "base_version": v.get("base_version"), "for_dataset": (not ds_) or args["dataset"] in ds_,
+                         "active": v["id"] == active,
+                         "registered_at": (v.get("provenance") or {}).get("registered_at")})
+        out(versions=rows)
+    elif op == "calibration_find":
+        out(version=C.find_version_by_sha256(args["sha256"], **cal_kw))
+    elif op == "calibration_history":
+        out(history=C.calibration_history(args["dataset"], **cal_kw))
     elif op == "calibration_register":
         v = C.register_version(args["path"], args["version"], provenance=args["provenance"],
-                               datasets=[args["dataset"]], **cal_kw)
+                               datasets=[args["dataset"]], base_version=args.get("base_version"), **cal_kw)
         out(version=v["id"])
+    elif op == "roots":
+        out(roots={"labels": str(S.default_root()), "calibrations": str(C.STORE_DIR) if C is not None else None})
+    elif op == "describe":
+        from data_management import dataset_api as ds
+        out(description=ds.describe(args["dataset"], labels_root=root, videos=bool(args.get("videos")), **(
+            {"calibration_root": cal_kw["root"]} if cal_kw else {})))
+    elif op == "video_references":
+        from data_management import dataset_api as ds
+        out(videos=ds.video_references(args["dataset"]))
+    elif op == "alignment":
+        from data_management import dataset_api as ds
+        a = ds.get_alignment(args["dataset"], labels_root=root)
+        out(alignment=None if a is None else {"set": a[0], "data": a[1]})
+    elif op == "save_alignment":
+        import numpy as np
+        from data_management.alignment import Alignment
+        from data_management.label_sets.alignment_record import save_confirmed
+        plan = args["plan"]
+        alignment = Alignment.from_dict(json.loads(Path(plan["alignment"]).read_text(encoding="utf-8")))
+        with np.load(plan["timeline"]) as z:
+            cams = [str(c) for c in z["cameras"]]
+            clocks = {c: z[f"times_{c}"] for c in cams}
+            frames = {c: z[f"frames_{c}"] for c in cams}
+        out(written=save_confirmed(plan["dataset"], alignment, clocks=clocks, frame_indices=frames,
+                                   confirmed_by=plan["confirmed_by"], confirmed_at=plan["confirmed_at"],
+                                   evidence=plan["evidence"], notes=plan.get("notes", ""), calibration=None,
+                                   store_dir=root))
     elif op == "calibration_activate":
         C.activate(args["dataset"], args["version"], by=args["by"], reason=args["reason"], **cal_kw)
         out()
@@ -182,8 +272,29 @@ except Exception as exc:
 """
 
 
+def _call(python: Path, op: str, payload: dict, timeout: float = 120.0) -> dict:
+    """One operation in data_management's interpreter (its own environment: no PYTHONPATH of ours)."""
+    env = dict(os.environ)
+    env.pop("PYTHONPATH", None)
+    payload = {"real_ok": True, **payload} if op == "roots" else payload
+    try:
+        p = subprocess.run([str(python), "-c", _OP, op, json.dumps(payload)], capture_output=True, text=True,
+                           timeout=timeout, env=env)
+    except subprocess.TimeoutExpired:
+        raise StoreError("dm.unreachable", f"{op} timed out after {timeout:.0f} s") from None
+    except OSError as exc:  # no interpreter
+        raise StoreError("dm.unreachable", f"{op}: {exc}") from None
+    try:
+        r = json.loads(p.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        raise StoreError("dm.unreachable", (p.stderr or "")[-2000:]) from None
+    if not r.get("ok"):
+        raise StoreError(r.get("code") or "publish.store_failed", r.get("error", ""))
+    return r
+
+
 class DMStore:
-    WRITES = ("provenance", "publish", "delete", "calibration_register", "calibration_activate")
+    WRITES = ("provenance", "publish", "delete", "calibration_register", "calibration_activate", "save_alignment")
 
     def __init__(self, root: Path | None, real: bool, interpreter: Path | None = None,
                  calibration_root: Path | None = None, writable: bool = True):
@@ -191,29 +302,50 @@ class DMStore:
         self._python = interpreter
         self.calibration_root = calibration_root
 
+    @property
+    def python(self) -> Path:
+        if self._python is None:
+            self._python = interpreter()
+        return Path(self._python)
+
     def _run(self, op: str, timeout: float = 1800.0, **args) -> dict:
         if op in self.WRITES and not self.writable:
             raise StoreError("publish.real_store", f"{op}: opened for reading")
-        if self._python is None:
-            from data_engine.config import load_site
-            self._python = load_site().interpreter("data_management")
         payload = {"root": str(self.root) if self.root is not None else None,
                    "real_ok": self.real and (self.writable or op not in self.WRITES),
                    "cal_root": str(self.calibration_root) if self.calibration_root is not None else None, **args}
-        env = dict(os.environ)
-        env.pop("PYTHONPATH", None)
-        try:
-            p = subprocess.run([str(self._python), "-c", _OP, op, json.dumps(payload)], capture_output=True,
-                               text=True, timeout=timeout, env=env)
-        except subprocess.TimeoutExpired:
-            raise StoreError("publish.store_failed", f"{op} timed out") from None
-        try:
-            r = json.loads(p.stdout.strip().splitlines()[-1])
-        except (ValueError, IndexError):
-            raise StoreError("publish.store_failed", (p.stderr or "")[-2000:]) from None
-        if not r.get("ok"):
-            raise StoreError(r.get("code") or "publish.store_failed", r.get("error", ""))
-        return r
+        return _call(self.python, op, payload, timeout)
+
+    def worker_env(self) -> dict:
+        """Arguments workers in data_management's interpreter take to use THIS store's calibrations (none for the
+        real one: data_management's own default)."""
+        return {"calibration_root": str(self.calibration_root) if self.calibration_root is not None else None}
+
+    def describe(self, dataset: str) -> dict:
+        return self._run("describe", timeout=300, dataset=dataset_id(dataset))["description"]
+
+    def video_references(self, dataset: str) -> dict:
+        return self._run("video_references", timeout=1800, dataset=dataset_id(dataset))["videos"]
+
+    def alignment(self, dataset: str) -> dict | None:
+        return self._run("alignment", timeout=300, dataset=dataset_id(dataset))["alignment"]
+
+    def save_alignment(self, plan: dict) -> dict:
+        return self._run("save_alignment", timeout=600, plan=plan)["written"]
+
+    def calibration_file(self, dataset: str, version: str | None = None) -> dict:
+        """The version (or the dataset's active one) with data_management's stored file: StoreError
+        ``dm.unknown_version`` when data_management has no such version / nothing for the dataset."""
+        c = self._run("calibration", timeout=120, dataset=dataset_id(dataset), version=version)["calibration"]
+        if c is None:
+            raise StoreError("dm.unknown_version", f"{dataset_id(dataset)}: no calibration")
+        return c
+
+    def find_version(self, sha256: str) -> str | None:
+        return self._run("calibration_find", timeout=120, sha256=sha256)["version"]
+
+    def calibration_history(self, dataset: str) -> list:
+        return self._run("calibration_history", timeout=120, dataset=dataset_id(dataset))["history"]
 
     def format(self) -> dict:
         r = self._run("format", timeout=120)
@@ -246,9 +378,10 @@ class DMStore:
     def calibration_versions(self, dataset: str) -> list[dict]:
         return self._run("calibration_versions", timeout=120, dataset=dataset)["versions"]
 
-    def register_calibration(self, dataset: str, path: str, version: str, provenance: dict) -> str:
+    def register_calibration(self, dataset: str, path: str, version: str, provenance: dict,
+                             base_version: str | None = None) -> str:
         return self._run("calibration_register", timeout=300, dataset=dataset, path=str(path), version=version,
-                         provenance=provenance)["version"]
+                         provenance=provenance, base_version=base_version)["version"]
 
     def activate_calibration(self, dataset: str, version: str, by: str, reason: str) -> None:
         self._run("calibration_activate", timeout=120, dataset=dataset, version=version, by=by, reason=reason)
@@ -277,10 +410,6 @@ class FakeStore:
         self.fail_on: set = set()
         for d in ("sets", "data", "provenance"):
             (self.root / d).mkdir(parents=True, exist_ok=True)
-
-    def _cal(self) -> dict:
-        p = self.root / "calibrations.json"
-        return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
 
     def _write(self, path: Path, value) -> None:
         tmp = path.with_name(path.name + ".tmp")
@@ -361,36 +490,121 @@ class FakeStore:
                 errors.append(f"{s['name']}: no data")
         return {"ok": not errors, "errors": errors}
 
+    # calibrations.json: {"versions": {id: {sha256, datasets, base_version, cameras_overridden, provenance}},
+    # "datasets": {dataset: {active, history}}}; the files under calibrations/<id>.json (as registered, byte for byte)
+    def _cal(self) -> dict:
+        p = self.root / "calibrations.json"
+        cal = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+        cal.setdefault("versions", {})
+        cal.setdefault("datasets", {})
+        return cal
+
+    def worker_env(self) -> dict:
+        return {"calibration_root": None, "fake": str(self.root)}
+
+    def calibration_file(self, dataset: str, version: str | None = None) -> dict:
+        cal = self._cal()
+        ds_ = cal["datasets"].get(dataset_id(dataset)) or {}
+        active = ds_.get("active") or cal.get("default")
+        v = version or active
+        if not v or v not in cal["versions"]:
+            raise StoreError("dm.unknown_version", f"{dataset_id(dataset)}: {v or 'no calibration'}")
+        rec = cal["versions"][v]
+        return {"version": v, "sha256": rec["sha256"], "path": str(self.root / "calibrations" / f"{v}.json"),
+                "source": "pinned" if version else "dataset", "active": v == active, "active_version": active,
+                "base_version": rec.get("base_version"), "cameras_overridden": list(rec.get("cameras_overridden") or [])}
+
     def calibration(self, dataset: str, version: str | None = None) -> dict | None:
-        c = self._cal().get(dataset) or {}
-        v = version or c.get("active")
-        if not v or v not in (c.get("versions") or {}):
+        try:
+            c = self.calibration_file(dataset, version)
+        except StoreError:
+            if version:
+                raise
             return None
-        return {"version": v, "sha256": c["versions"][v]["sha256"], "active": v == c.get("active")}
+        return {k: c[k] for k in ("version", "sha256", "active")}
 
     def calibration_versions(self, dataset: str) -> list[dict]:
-        c = self._cal().get(dataset) or {}
-        return [{"version": k, "sha256": v["sha256"]} for k, v in sorted((c.get("versions") or {}).items())]
-
-    def register_calibration(self, dataset: str, path: str, version: str, provenance: dict) -> str:
         cal = self._cal()
-        c = cal.setdefault(dataset, {"versions": {}, "active": None, "history": []})
+        active = (cal["datasets"].get(dataset_id(dataset)) or {}).get("active") or cal.get("default")
+        return [{"version": k, "sha256": v["sha256"], "datasets": list(v.get("datasets") or []),
+                 "base_version": v.get("base_version"),
+                 "for_dataset": not v.get("datasets") or dataset_id(dataset) in v["datasets"], "active": k == active,
+                 "registered_at": v.get("registered_at")} for k, v in sorted(cal["versions"].items())]
+
+    def find_version(self, sha256: str) -> str | None:
+        return next((k for k, v in sorted(self._cal()["versions"].items()) if v["sha256"] == sha256), None)
+
+    def calibration_history(self, dataset: str) -> list:
+        return list((self._cal()["datasets"].get(dataset_id(dataset)) or {}).get("history") or [])
+
+    def register_calibration(self, dataset: str, path: str, version: str, provenance: dict,
+                             base_version: str | None = None, datasets=None, cameras_overridden=()) -> str:
+        cal = self._cal()
         sha = _sha256(Path(path))
-        have = c["versions"].get(version)
+        have = cal["versions"].get(version)
         if have is not None and have["sha256"] != sha:
             raise StoreError("publish.store_failed", f"calibration version {version} exists with other content")
-        c["versions"][version] = {"sha256": sha, "provenance": provenance}
-        self._write(self.root / "calibrations.json", cal)
+        if have is None:
+            (self.root / "calibrations").mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, self.root / "calibrations" / f"{version}.json")
+            cal["versions"][version] = {"sha256": sha, "provenance": provenance, "registered_at": _now(),
+                                        "datasets": list(datasets) if datasets is not None else
+                                        ([dataset_id(dataset)] if dataset else []),
+                                        "base_version": base_version, "cameras_overridden": list(cameras_overridden)}
+            self._write(self.root / "calibrations.json", cal)
         return version
 
     def activate_calibration(self, dataset: str, version: str, by: str, reason: str) -> None:
         cal = self._cal()
-        c = cal[dataset]
-        if version not in c["versions"]:
+        if version not in cal["versions"]:
             raise StoreError("publish.store_failed", f"no calibration version {version}")
-        c["active"] = version
-        c["history"].append({"version": version, "by": by, "reason": reason, "at": _now()})
+        d = cal["datasets"].setdefault(dataset_id(dataset), {"active": None, "history": []})
+        d["history"].append({"version": version, "by": by, "reason": reason, "at": _now(), "previous": d["active"]})
+        d["active"] = version
         self._write(self.root / "calibrations.json", cal)
+
+    def set_default(self, version: str) -> None:
+        cal = self._cal()
+        cal["default"] = version
+        self._write(self.root / "calibrations.json", cal)
+
+    # datasets, videos, alignment
+    def describe(self, dataset: str) -> dict:
+        try:
+            c = self.calibration_file(dataset)
+            cal = {k: c[k] for k in ("version", "sha256", "base_version")}
+        except StoreError as exc:
+            cal = {"error": exc.detail}
+        a = self.alignment(dataset)
+        return {"dataset": dataset_id(dataset), "calibration": cal, "calibration_history":
+                self.calibration_history(dataset), "alignment_set": a and a["set"], "label_sets": self.sets(dataset_id(
+                    dataset))}
+
+    def video_references(self, dataset: str) -> dict:
+        p = self.root / "videos.json"
+        videos = (json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}).get(dataset_id(dataset))
+        if videos is None:
+            raise StoreError("publish.store_failed", f"dataset {dataset_id(dataset)} is not in the catalogue")
+        return videos
+
+    def alignment(self, dataset: str) -> dict | None:
+        p = self.root / "alignments" / f"{dataset_id(dataset)}.json"
+        if p.is_file():
+            return {"set": f"{dataset_id(dataset)}.frame_alignment.confirmed", "data": json.loads(
+                p.read_text(encoding="utf-8"))["alignment"]}
+        sets = [s for s in self.sets(dataset_id(dataset)) if s["label_type"] == "frame_alignment"]
+        if not sets:
+            return None
+        s = sorted(sets, key=lambda s: s["produced_at"])[-1]
+        return {"set": s["name"], "data": json.loads((self.root / "data" / s["name"] / "alignment.json").read_text(
+            encoding="utf-8"))}
+
+    def save_alignment(self, plan: dict) -> dict:
+        (self.root / "alignments").mkdir(parents=True, exist_ok=True)
+        target = self.root / "alignments" / f"{dataset_id(plan['dataset'])}.json"
+        self._write(target, {"plan": plan, "alignment": json.loads(Path(plan["alignment"]).read_text(encoding="utf-8")),
+                             "saved_at": _now()})
+        return {"alignment_set": str(target), "calibration": None}
 
 
 def _provenance_refs(value) -> set:
@@ -405,6 +619,89 @@ def _provenance_refs(value) -> set:
         for v in value:
             out |= _provenance_refs(v)
     return out
+
+
+# --------------------------------------------------------------------------- calibration files de2 reads
+NOTE_KEY = "data_engine"  # the old engine's / de2's decision note inside a workspace calibration file
+
+
+def cache_dir(data_root: Path | None = None) -> Path:
+    """Where resolved calibration versions are copied (``<data root>/_dm_cache/calibrations``): keyed by sha256."""
+    if data_root is None:  # read now (not at import): tests and trials point DE2_DATA_ROOT at a scratch root
+        from .workspace import DATA_ROOT
+        data_root = os.environ.get("DE2_DATA_ROOT") or DATA_ROOT
+    return Path(data_root) / "_dm_cache" / "calibrations"
+
+
+def materialize(store, dataset: str, version: str | None = None, data_root: Path | None = None,
+                target_dir: Path | None = None) -> dict:
+    """Resolve ``version`` (None: the dataset's active one) through data_management and copy its file into the local
+    cache, verified by its sha256. Returns the descriptor a recording keeps in source.json: {version, sha256, dataset,
+    path (the cached copy), base_version, cameras_overridden, active_at_resolve}."""
+    c = store.calibration_file(dataset, version)
+    target = (Path(target_dir) if target_dir is not None else cache_dir(data_root)) / f"{c['sha256']}.json"
+    if not (target.is_file() and _sha256(target) == c["sha256"]):
+        src = Path(c["path"])
+        if _sha256(src) != c["sha256"]:
+            raise StoreError("dm.hash_mismatch", f"{c['version']}: data_management's file is not its sha256")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+        shutil.copyfile(src, tmp)
+        if _sha256(tmp) != c["sha256"]:
+            tmp.unlink(missing_ok=True)
+            raise StoreError("dm.hash_mismatch", f"{c['version']}: the copy is not its sha256")
+        os.replace(tmp, target)
+    return {"version": c["version"], "sha256": c["sha256"], "dataset": dataset_id(dataset), "path": str(target),
+            "base_version": c.get("base_version"), "cameras_overridden": list(c.get("cameras_overridden") or []),
+            "resolved_at": _now()}
+
+
+def calibration_file(desc: dict, store=None, data_root: Path | None = None) -> Path:
+    """The local file of a source.json calibration descriptor, its bytes verified against the descriptor's sha256
+    (StoreError ``dm.hash_mismatch`` otherwise). A version whose cached copy is missing is materialized again through
+    ``store`` (the configured reader when None); a candidate / legacy descriptor (no version) is its own file."""
+    if not desc:
+        raise FileNotFoundError("the recording names no calibration")
+    path = Path(desc["path"]) if desc.get("path") else None
+    if path is not None and path.is_file():
+        if _sha256(path) != desc.get("sha256"):
+            raise StoreError("dm.hash_mismatch", f"{path.name}: not the recording's calibration "
+                                                 f"{str(desc.get('sha256'))[:12]}")
+        return path
+    if not desc.get("version"):
+        raise FileNotFoundError(str(path))
+    # fetched again into the folder the recording's copy was in (else the data root's cache)
+    got = materialize(store if store is not None else reader(), desc.get("dataset") or "", desc["version"], data_root,
+                      target_dir=path.parent if path is not None and data_root is None else None)
+    if got["sha256"] != desc.get("sha256"):
+        raise StoreError("dm.hash_mismatch", f"{desc['version']}: data_management has {got['sha256'][:12]}, the "
+                                             f"recording names {str(desc.get('sha256'))[:12]}")
+    return Path(got["path"])
+
+
+def content_without_note(path: Path) -> dict:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    data.pop(NOTE_KEY, None)
+    return data
+
+
+def match_version(store, dataset: str, path: Path) -> dict | None:
+    """The registered version a calibration FILE is: {version, sha256 (the version's), match: "sha256" | "content",
+    file_sha256}. ``sha256``: the file's bytes are the version; ``content``: the file is the version plus de2's / the old
+    engine's decision note (its JSON without ``data_engine`` equals the version's JSON). None: no registered version."""
+    sha = _sha256(Path(path))
+    v = store.find_version(sha)
+    if v:
+        return {"version": v, "sha256": sha, "match": "sha256", "file_sha256": sha}
+    mine = content_without_note(path)
+    for row in store.calibration_versions(dataset):
+        try:
+            other = store.calibration_file(dataset, row["version"])
+        except StoreError:  # a version fitted for another dataset
+            continue
+        if json.loads(Path(other["path"]).read_text(encoding="utf-8")) == mine:
+            return {"version": row["version"], "sha256": row["sha256"], "match": "content", "file_sha256": sha}
+    return None
 
 
 if __name__ == "__main__":  # pragma: no cover

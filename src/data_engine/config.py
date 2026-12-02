@@ -63,8 +63,13 @@ SITE_DEFAULTS: dict[str, Any] = {
         "data_management": str(_venv_python(GIT_ROOT / "data_management")),
         "autofit": str(_venv_python(GIT_ROOT / "Autofit")),
     },
-    "video_root": r"G:\My Drive\FitnessData\Reolink",
-    "calibration": r"C:\cvat_labeling_data\20250505071549\pseudo3d_20261031\calibration\v5_tracks_ransac.json",
+    # No data path of data_management here (2026-12-02, owner: "getting our paths via the data_management APIs"):
+    # recordings, calibrations, alignments and labels are reached through data_management's interpreter
+    # (interpreters.data_management above; de2.dm_adapter): its dataset_api finds the videos, its calibration_store
+    # resolves a dataset's calibration version. The old recordings-root and calibration-file entries are gone.
+    # Publishing into data_management's real store (de2.publish): true only once the data_management containers run
+    # code that reads the export's format (three_d_tracks v3, identities); set in engine.local.json.
+    "publish_real_store_cleared": False,
     "models": {
         # The pose refiner of datasets that have no detections yet. A workspace keeps the model its detections were
         # made with (pose_model.py); one from before that record reads with vitpose_onnx_legacy.

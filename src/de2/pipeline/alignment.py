@@ -199,12 +199,11 @@ def stretches(d: Path) -> list[dict]:
 
 # --------------------------------------------------------------------------- the library (a worker process)
 def _worker(p: Pipeline, mode: str, out: Path, **kw) -> None:
-    from data_engine.config import load_site
-    site = load_site()
+    from .. import dm_adapter
+    from .calibration import worker_args
     src = p.source()
-    cmd = [site.interpreter("data_management"), WORKERS / "align_worker.py", mode,
-           "--dataset-json", p.dataset_json, "--store", src["detection_store"]["path"],
-           "--calibration", p.inputs / "calibration" / "calibration.json",
+    cmd = [dm_adapter.interpreter(), WORKERS / "align_worker.py", mode,
+           "--dataset-json", p.dataset_json, "--store", src["detection_store"]["path"], *worker_args(p),
            "--index-dir", p.dir / "cache" / "dm_frame_index", "--out", out]
     for k, v in kw.items():
         cmd += [f"--{k}", v]
@@ -583,7 +582,8 @@ class _Store:
         self.dataset = Dataset.load(p.dataset_json)
         self.store = Path(p.source()["detection_store"]["path"])
         widths = {c.calibration_id: float(c.width) for c in self.dataset.cameras.values() if c.calibration_id}
-        calib = load_calibration(p.inputs / "calibration" / "calibration.json", widths)
+        from .calibration import local_file
+        calib = load_calibration(local_file(p), widths)
         self.cams = {name: calib.get(c.calibration_id) for name, c in self.dataset.cameras.items()}
         self.loaded: dict = {}
         self.lock = threading.Lock()

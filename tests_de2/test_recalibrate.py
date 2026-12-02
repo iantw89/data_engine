@@ -373,8 +373,12 @@ def test_publish_inputs_take_the_calibration_from_source_json(tmp_path, monkeypa
 
 
 # --------------------------------------------------------------------------- the Admin routes
-def test_admin_routes_plan_then_apply(rec, tmp_path):
+def test_admin_routes_plan_then_apply(rec, tmp_path, monkeypatch):
+    """The panel works by data_management VERSION (no path): the recording's version, the dataset's active one
+    (differs), the versions to switch to; plan -> apply as before."""
     from fastapi.testclient import TestClient
+
+    from de2 import config, dm_adapter
 
     from de2.web.app import create_app
     from de2.web.auth import Book
@@ -384,6 +388,13 @@ def test_admin_routes_plan_then_apply(rec, tmp_path):
         book.add_user("ana", password, "labeler")
     post = {"X-Requested-With": "de2"}
     ds = rec.state.ws.dataset
+    store = dm_adapter.FakeStore(tmp_path / "dm")
+    monkeypatch.setattr(config, "PUBLISH_STORE_KIND", "fake")
+    monkeypatch.setattr(config, "PUBLISH_STORE_ROOT", tmp_path / "dm")
+    dsid = dm_adapter.dataset_id(ds)
+    store.register_calibration(dsid, rec.a, "A", {"by": "test"})
+    store.register_calibration(dsid, rec.b, "B", {"by": "test"})
+    store.activate_calibration(dsid, "B", "test", "a newer fit")
     with TestClient(create_app(tmp_path), follow_redirects=False) as c:
         assert c.post("/api/login", json={"name": "ana", "password": password}, headers=post).status_code == 200
         assert c.get(f"/api/r/{ds}/admin/recalibration").status_code == 403
@@ -391,8 +402,15 @@ def test_admin_routes_plan_then_apply(rec, tmp_path):
         assert c.post("/api/login", json={"name": "boss", "password": password}, headers=post).status_code == 200
         got = c.get(f"/api/r/{ds}/admin/recalibration").json()
         assert got["current"]["calibration"]["sha256"] == recalibrate.describe(rec.a)["sha256"] and got["job"] is None
-        r = c.post(f"/api/r/{ds}/admin/recalibration/plan", json={"path": str(tmp_path / "none.json")}, headers=post)
-        assert r.status_code == 409 and r.json()["code"] == "recalibration.no_file"
+        dm = got["data_management"]
+        assert dm["active"]["version"] == "B" and dm["active_differs"] is True
+        assert {v["version"]: v["in_use"] for v in dm["versions"]} == {"A": True, "B": False}
+        r = c.post(f"/api/r/{ds}/admin/recalibration/plan", json={"version": "nope"}, headers=post)
+        assert r.status_code == 409 and r.json()["code"] == "dm.unknown_version"
+        r = c.post(f"/api/r/{ds}/admin/recalibration/plan", json={"version": "A"}, headers=post)
+        assert r.status_code == 409 and r.json()["code"] == "recalibration.same_file"
+        r = c.post(f"/api/r/{ds}/admin/recalibration/plan", json={"path": str(rec.b)}, headers=post)
+        assert r.status_code == 422  # no file path is taken
 
         def wait():
             for _ in range(600):
@@ -401,7 +419,7 @@ def test_admin_routes_plan_then_apply(rec, tmp_path):
                     return job
                 time.sleep(0.1)
             raise AssertionError("job did not finish")
-        r = c.post(f"/api/r/{ds}/admin/recalibration/plan", json={"path": str(rec.b)}, headers=post)
+        r = c.post(f"/api/r/{ds}/admin/recalibration/plan", json={"version": "B"}, headers=post)
         assert r.status_code == 200, r.text
         job = wait()
         assert job["status"] == "done" and job["kind"] == "plan", job
@@ -414,6 +432,7 @@ def test_admin_routes_plan_then_apply(rec, tmp_path):
         assert job["status"] == "done" and job["result"]["exact"], job
         got = c.get(f"/api/r/{ds}/admin/recalibration").json()
         assert got["current"]["calibration"]["sha256"] == recalibrate.describe(rec.b)["sha256"]
+        assert got["current"]["calibration"]["version"] == "B" and got["data_management"]["active_differs"] is False
         assert got["current"]["last"]["old"]["sha256"] == recalibrate.describe(rec.a)["sha256"]
         assert got["locked"] is None
 
@@ -455,20 +474,29 @@ def test_a_file_that_changes_nothing_has_an_empty_calibration_part(rec, tmp_path
     assert shown["cause"]["independent"]["count"] >= 1
 
 
-def test_published_calibration_names_the_file_hash_and_sidecar_label(tmp_path):
+def test_published_calibration_names_the_version_and_for_a_content_match_the_file_hash(tmp_path):
+    """Labels name the calibration they were made with: the data_management version id + sha256; a recording whose
+    file is the version plus the old engine's note keeps its own file's sha256 beside it. No sidecar file is read."""
     cal = tmp_path / "v12_static_S9all.json"
     cal.write_text(json.dumps({"cameras": {}}))
-    desc = recalibrate.describe(cal)
-    src = {"calibration": desc}
-    got = publish.calibration_identity(src)
-    assert got == {"file": "v12_static_S9all.json", "sha256": desc["sha256"], "label": None,
-                   "standard_calibration": "v12_static_S9all"}
-    (tmp_path / "v12_static_S9all.provenance.json").write_text(json.dumps({"file": "v12_candidate.json",
-                                                                          "sha256": desc["sha256"]}))
-    assert publish.calibration_identity(src)["label"] == "v12_candidate.json"
-    (tmp_path / "v12_static_S9all.provenance.json").write_text(json.dumps({"label": "x", "sha256": "0" * 64}))
-    assert publish.calibration_identity(src)["label"] is None  # a sidecar of another file is not used
+    desc = {**recalibrate.describe(cal), "version": "v12_static_S9all", "dataset": "geo"}
+    got = publish.calibration_identity({"calibration": desc})
+    assert got["version"] == got["label"] == got["standard_calibration"] == "v12_static_S9all"
+    assert got["sha256"] == got["file_sha256"] == desc["sha256"] and got["match"] == "sha256"
+    (tmp_path / "v12_static_S9all.provenance.json").write_text(json.dumps({"label": "x", "sha256": desc["sha256"]}))
+    assert publish.calibration_identity({"calibration": desc})["label"] == "v12_static_S9all"  # sidecars: not read
+    content = dict(desc, match="content", file_sha256="f" * 64)
+    got = publish.calibration_identity({"calibration": content})
+    assert got["match"] == "content" and got["file_sha256"] == "f" * 64 and got["sha256"] == desc["sha256"]
+    assert publish.calibration_version({"calibration": content}, []) == "v12_static_S9all"
+    # a de2 candidate: registered at publication as <base>.<dataset>.<sha12>
+    cand = {"version": None, "candidate": True, "base_version": "v12_static_S9all", "dataset": "geo",
+            "sha256": "a" * 64, "path": str(cal)}
+    assert publish.calibration_version({"calibration": cand}, []) == "v12_static_S9all.geo." + "a" * 12
+    # an older descriptor (a file, no version): the store's version with the same bytes, else none
     old = tmp_path / "calibration.json"
-    old.write_text(json.dumps({"cameras": {}, "data_engine": {"source": "C:\\cal\\v5_tracks_ransac.json"}}))
-    assert publish.calibration_identity({"calibration": recalibrate.describe(old)})["standard_calibration"] == \
-        "v5_tracks_ransac"
+    old.write_text(json.dumps({"cameras": {}, "data_engine": {"source": r"C:\cal\v5_tracks_ransac.json"}}))
+    legacy = recalibrate.describe(old)
+    assert publish.calibration_identity({"calibration": legacy})["standard_calibration"] == "v5_tracks_ransac"
+    assert publish.calibration_version({"calibration": legacy}, []) is None
+    assert publish.calibration_version({"calibration": legacy}, [{"version": "v5", "sha256": legacy["sha256"]}]) == "v5"

@@ -34,7 +34,7 @@ def _site():
 
 # --------------------------------------------------------------------------- a. ingest
 def fingerprint_ingest(p: Pipeline) -> dict:
-    return {"dataset": p.dataset, "video_root": str(_site()["video_root"]),
+    return {"dataset": p.dataset, "videos": "data_management.dataset_api.time_range",
             "limit_frames": p.options().get("limit_frames"), "worker": file_sha256(OLD_WORKERS / "ingest_dm.py"),
             "verify": file_sha256(SRC / "data_engine" / "stages" / "ingest.py")}
 
@@ -45,11 +45,12 @@ def run_ingest(p: Pipeline) -> Result:
     from data_engine.dataset import Dataset, Part
     from data_engine.stages import ingest as old
 
+    from .. import dm_adapter
     ctx = OldContext(p, "ingest")
-    site = ctx.workspace.site
     p.inputs.mkdir(parents=True, exist_ok=True)
-    cmd = [site.interpreter("data_management"), OLD_WORKERS / "ingest_dm.py", "--dataset", p.source_dataset,
-           "--video-root", site["video_root"], "--out", p.dataset_json]
+    # data_management finds the recording's videos itself (dataset_api.time_range): de2 names only the dataset
+    cmd = [dm_adapter.interpreter(), OLD_WORKERS / "ingest_dm.py", "--dataset", p.source_dataset,
+           "--out", p.dataset_json]
     code, last = run_process(cmd, p.log_path("ingest"), config.PIPELINE_TIMEOUT_S["ingest"],
                              env=child_env(PYTHONPATH=str(SRC)))
     if code != 0 or not p.dataset_json.is_file():
@@ -153,7 +154,9 @@ def _store_matches(p: Pipeline, old: Path | None, store: Path) -> list:
 # --------------------------------------------------------------------------- c. calibration
 def fingerprint_calibration(p: Pipeline) -> dict:
     d = calibration.decision(p) or {}
+    base = d.get("base") or {}
     return {"samples": config.CALIBRATION_SAMPLES, "worker": file_sha256(OLD_WORKERS / "calibration_dm.py"),
+            "base": [p.options().get("calibration_version") or base.get("version"), base.get("sha256")],
             "mount_check": d.get("mount_check_sha256"),
             "choices": {c: v.get("choice") for c, v in sorted((d.get("cameras") or {}).items())
                         if v.get("state") == "confirmed"}}
@@ -170,11 +173,12 @@ def run_calibration(p: Pipeline) -> Result:
         return Result("needs_admin", f"pipeline.calibration_needs_admin: {len(waiting)} camera(s) need the admin's "
                                      f"decision ({', '.join(waiting)}): Admin -> Calibration",
                       evidence={"cameras": waiting, "counts": counts})
-    path = calibration.write_calibration(p, value)
-    p.use_source(calibration={"path": str(path), "sha256": file_sha256(path)},
+    path, desc = calibration.write_calibration(p, value)
+    p.use_source(calibration=desc,
                     calibration_decision={"path": str(calibration.folder(p) / "decision.json"),
                                           "mount_check_sha256": value["mount_check_sha256"],
                                           "base": value["base"].get("source"),
+                                          "base_version": value["base"].get("version"),
                                           "choices": {c: v["choice"] for c, v in value["cameras"].items()},
                                           "decided_by": sorted({v.get("by") for v in value["cameras"].values()})})
     return Result(outputs={"calibration": calibration.geometry_digest(path)},
@@ -248,9 +252,27 @@ def _autofit_setup():
 
 def fingerprint_autofit(p: Pipeline) -> dict:
     site, old, settings, native, backward = _autofit_setup()
+    cal = calibration.in_use(p) or {}
     return {"settings": settings, "native": native is not None, "backward": backward, "hints": None,
+            "calibration": [cal.get("version"), cal.get("sha256")],
             "worker": file_sha256(OLD_WORKERS / "autofit_tracks.py"), "shim": file_sha256(WORKERS / "autofit_shim.py"),
             "native_worker": file_sha256(native[0]) if native else None}
+
+
+def autofit_calibration_args(p: Pipeline) -> list:
+    """The calibration as Autofit's callers give it: the dataset and the data_management version id (Autofit resolves
+    them through data_management, ``dm_calibration``); a de2 candidate (a decision that changed a camera, not
+    registered before publication) as its file."""
+    return calibration.worker_args(p)
+
+
+def autofit_env() -> dict:
+    """Autofit's interpreter environment: its own imports (no PYTHONPATH of ours); data_management's interpreter named
+    for ``dm_calibration`` (``DATA_MANAGEMENT_PYTHON``) - how to reach data_management, never where its data is."""
+    from .. import dm_adapter
+    env = child_env(DATA_MANAGEMENT_PYTHON=str(dm_adapter.interpreter()))
+    env.pop("PYTHONPATH", None)  # Autofit's flat imports come from its own repository
+    return env
 
 
 def run_autofit(p: Pipeline) -> Result:
@@ -266,11 +288,10 @@ def run_autofit(p: Pipeline) -> Result:
     settings_path = out / "tracker_config.json"
     if settings:
         write_json(settings_path, settings)
-    inputs = ["--workspace", str(p.inputs), "--calibration", str(p.inputs / "calibration" / "calibration.json"),
-              "--variant", "kept"] + (["--tracker-config", str(settings_path)] if settings else [])
+    inputs = ["--workspace", str(p.inputs), *autofit_calibration_args(p), "--variant", "kept"] + (
+        ["--tracker-config", str(settings_path)] if settings else [])
     shim = [str(interpreter), str(WORKERS / "autofit_shim.py"), "--store", str(store_of(p)), "--"]
-    env = child_env()
-    env.pop("PYTHONPATH", None)  # Autofit's flat imports come from its own repository
+    env = autofit_env()
     passes = [("forward", out / "forward", [])] + ([("backward", out / "reverse", ["--reverse"])] if backward else [])
     used = {}
     for name, target, direction in passes:

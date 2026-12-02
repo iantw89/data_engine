@@ -233,9 +233,21 @@ PUBLISH_INTERPOLATE_MAX = 5
 # the interface, de2.dm_adapter.FakeStore). Cross-clock comparison with a reference set: box IoU >= this matches.
 PUBLISH_STORE_ROOT = None
 PUBLISH_STORE_KIND = "dm"
-# Publishing into data_management's REAL store upgrades its types.json (three_d_tracks v3, identities). Off until
-# data_management's builder confirms that the readers in the running containers read such a store (2026-12-02).
-PUBLISH_REAL_STORE_CLEARED = False
+# The calibration store that goes with PUBLISH_STORE_ROOT (None = data_management's own default; tests and trials give a
+# temporary directory together with a temporary PUBLISH_STORE_ROOT).
+PUBLISH_CALIBRATION_ROOT = None
+
+
+def publish_real_store_cleared() -> bool:
+    """Publishing into data_management's REAL store upgrades its types.json (three_d_tracks v3, identities). Allowed
+    only when the site setting ``publish_real_store_cleared`` (engine.local.json; default false) says the readers of
+    that store - the data_management containers - run code that reads the format. The store's own ``format()`` answer
+    (de2.dm_adapter, checked at every confirmation) must say so too."""
+    from data_engine.config import load_site
+    try:
+        return bool(load_site()["publish_real_store_cleared"])
+    except KeyError:
+        return False
 PUBLISH_REFERENCE_KIND = "cvat_identity"
 PUBLISH_MATCH_IOU = 0.5
 # recover (the old RECIPE["coverage"] and RECIPE["geometry"], inches like the old code): a camera should see an

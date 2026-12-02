@@ -304,7 +304,8 @@ def persist_memo(g, directory: Path) -> int:
     keys = sorted(memo.index.items(), key=lambda kv: kv[1])
     rows = np.frombuffer(b"".join(k for k, _ in keys), np.int64).reshape(-1, memo.C)
     src = g.st.ws.source()
-    fingerprint = {"calibration": src.get("calibration"), "key": MEMO_KEY_FORMAT,
+    from ..geometry3d import memo_identity
+    fingerprint = {"calibration": memo_identity(src), "key": MEMO_KEY_FORMAT,
                    "gates": [config.JOINT_PEAK, config.MIN_RAY_ANGLE_DEG, config.MAX_REPROJECTION_PX]}
     (directory / "memo.json").write_text(_json.dumps(fingerprint), encoding="utf-8")
     tmp = directory / "memo_grouping.tmp.npz"

@@ -1,10 +1,22 @@
-"""The calibration DECISION of a recording: data_management's mount check against the site calibration, then a
-choice per camera that an admin confirms (unchanged cameras are confirmed automatically).
+"""The calibration DECISION of a recording: data_management's mount check against the dataset's calibration VERSION,
+then a choice per camera that an admin confirms (unchanged cameras are confirmed automatically).
 
-The check is the old stage's (``data_engine.stages.calibration``: ``resolve_base`` asks data_management which
-calibration the dataset starts from; ``workers/calibration_dm.py`` runs ``data_management.mount_check`` - SIFT
-background match against the calibration capture, rotation fit; ``describe`` words the evidence of a camera that needs
-attention). ``inputs/calibration/decision.json``: per camera the check's numbers, the choice (``use_standard`` |
+The base is a data_management calibration version (``base_of``, through ``de2.dm_adapter``): the version pinned by the
+recording (``new --calibration-version``, else the one its decision already names), else - first run only - the
+dataset's active version, which is then recorded and stays pinned: a later change of the active version in
+data_management never changes a recording silently (the admin sees "active differs"). ``workers/calibration_dm.py``
+runs ``data_management.mount_check`` (SIFT background match against the calibration CAPTURE, rotation fit) with
+``--dataset --calibration-version``; the old stage's ``describe`` words the evidence of a camera that needs attention.
+
+A camera the base version overrides (``cameras_overridden``: a per-dataset pose, e.g. felix's per-date rotations of
+v12_static_S9all) is offered NO mount-check correction: the check measures the dataset against the capture, so its
+correction is the rotation the version already carries, and applying it on top would rotate the camera twice.
+``use_standard`` is right for such a camera (the version's own pose).
+
+What the recording then uses (``write_calibration`` -> source.json ``calibration``): the base VERSION itself when the
+decision changes no camera ({version, sha256, dataset, path: the verified local copy}); otherwise a de2 CANDIDATE file
+in the workspace ({version: None, candidate: True, base_version, base_sha256, sha256, path}), which data_management
+learns about only when a publication registers it (the admin's explicit choice). ``inputs/calibration/decision.json``: per camera the check's numbers, the choice (``use_standard`` |
 ``use_corrected`` | ``exclude_camera``), its state (``proposed`` | ``confirmed``) with who and when and the statement;
 ``statements.jsonl`` logs every confirmation. ``calibration.json`` (the engines' schema with the ``data_engine`` note
 the old stage writes) is written only from a fully confirmed decision; a correction is applied only on an explicit
@@ -18,7 +30,7 @@ import os
 import threading
 from pathlib import Path
 
-from .. import config
+from .. import config, dm_adapter
 from .core import OLD_WORKERS, Pipeline, child_env, file_sha256, now, read_json, run_process, write_json
 
 CHOICES = ("use_standard", "use_corrected", "exclude_camera")
@@ -39,26 +51,42 @@ def decision(p: Pipeline) -> dict | None:
     return read_json(folder(p) / "decision.json")
 
 
-def check(p: Pipeline) -> dict:
-    """Run (or reuse) the mount check; returns {base, mount_check}. Old stage functions, a pipeline context."""
-    from data_engine.stages import calibration as old
+def pinned_version(p: Pipeline) -> str | None:
+    """The base version this recording is pinned to (no data_management call): ``new --calibration-version``, else
+    the version its decision names; None before the first decision."""
+    held = decision(p) or {}
+    base = held.get("base") or {}
+    if held and not base.get("version"):
+        raise RuntimeError("pipeline.calibration_unmigrated: the recording's calibration decision names a file, not a "
+                           "data_management version: run `python -m de2 dm-migrate` first")
+    return p.options().get("calibration_version") or base.get("version")
 
-    from .oldview import OldContext
-    ctx = OldContext(p, "calibration")
-    base = old.resolve_base(ctx)  # data_management's calibration_store_dm worker (resolve mode)
-    if "error" in base:
-        raise RuntimeError(f"dataset calibration: {base['error']}")
+
+def base_of(p: Pipeline, store=None) -> dict:
+    """The base version's descriptor, resolved through data_management and copied locally (verified by sha256)."""
+    store = store if store is not None else dm_adapter.reader()
+    desc = dm_adapter.materialize(store, p.source_dataset, pinned_version(p), p.data_root)
+    return {"source": "data_management", **desc}
+
+
+def check(p: Pipeline, store=None) -> dict:
+    """Run (or reuse) the mount check against the base version; returns {base, mount_check, mount_check_sha256}."""
+    store = store if store is not None else dm_adapter.reader()
+    base = base_of(p, store)
     source = Path(base["path"])
     out = folder(p)
     check_path = out / "mount_check.json"
     from data_engine.dataset import Dataset
+    from data_engine.stages import calibration as old
     dataset = Dataset.load(p.dataset_json)
-    held = old.reusable_mount_check(check_path, file_sha256(p.dataset_json), file_sha256(source), list(dataset.cameras))
+    held = old.reusable_mount_check(check_path, file_sha256(p.dataset_json), base["sha256"], list(dataset.cameras))
     if held is None:
-        site = ctx.workspace.site
-        cmd = [site.interpreter("data_management"), OLD_WORKERS / "calibration_dm.py", "--dataset-json", p.dataset_json,
-               "--dataset", p.source_dataset, "--video-root", site["video_root"], "--calibration", source,
-               "--out", out, "--samples", config.CALIBRATION_SAMPLES]
+        cmd = [dm_adapter.interpreter(), OLD_WORKERS / "calibration_dm.py", "--dataset-json", p.dataset_json,
+               "--dataset", p.source_dataset, "--calibration-version", base["version"], "--out", out,
+               "--samples", config.CALIBRATION_SAMPLES]
+        root = (getattr(store, "worker_env", lambda: {})() or {}).get("calibration_root")
+        if root:
+            cmd += ["--calibration-root", root]
         env = child_env()
         env.pop("PYTHONPATH", None)
         code, last = run_process(cmd, p.log_path("calibration"), config.PIPELINE_TIMEOUT_S["calibration"], env=env)
@@ -82,6 +110,14 @@ def propose(p: Pipeline, checked: dict) -> dict:
                                                                 "reason": "camera missing from the mount check"}
         result = {**result, "calibration_id": result.get("calibration_id") or cam.calibration_id}
         correction = bool(result.get("corrected_rvec") and result.get("corrected_tvec"))
+        carried = str(result["calibration_id"]) in {str(x) for x in (checked["base"].get("cameras_overridden") or [])}
+        if carried and correction:
+            # the check measured against the capture; the base version already carries this camera's own pose
+            correction = False
+            result = {**result, "reason": (result.get("reason") or "") + (
+                "; " if result.get("reason") else "") + "no correction offered: the calibration version "
+                f"{checked['base'].get('version')} already carries this camera's own pose for this dataset (the mount "
+                "check measures against the calibration capture, so its correction would rotate the camera twice)"}
         entry = {"calibration_id": result["calibration_id"], "status": result["status"],
                  "median_shift_px": result.get("median_shift_px"), "rotation_deg": result.get("rotation_deg"),
                  "residual_px": result.get("residual_px"), "matches": result.get("matches"),
@@ -145,11 +181,13 @@ def confirm(p: Pipeline, camera: str, choice: str, by: str) -> dict:
         return value
 
 
-def write_calibration(p: Pipeline, value: dict) -> Path:
-    """calibration.json from a confirmed decision (the old stage's schema and ``data_engine`` note)."""
+def write_calibration(p: Pipeline, value: dict) -> tuple[Path, dict]:
+    """What a confirmed decision makes the recording use: (local file, source.json descriptor). The base VERSION when
+    no camera is corrected or excluded; else a de2 candidate file (the old stage's schema and ``data_engine`` note)."""
     if value["state"] != "confirmed":
         raise CalibrationError("calibration.not_confirmed")
-    base = Path(value["base"]["path"])
+    base_desc = value["base"]
+    base = Path(base_desc["path"]) if base_desc.get("version") is None else dm_adapter.calibration_file(base_desc)
     calibration = json.loads(base.read_text(encoding="utf-8"))
     note_cameras, excluded = {}, []
     check_path = folder(p) / "mount_check.json"
@@ -176,19 +214,54 @@ def write_calibration(p: Pipeline, value: dict) -> Path:
                               "correction_available": entry.get("correction_available"),
                               "human_decision": entry["choice"] if not entry.get("automatic") else None,
                               "decided_by": entry.get("by"), "statement": entry.get("statement"), "applied": applied}
-    calibration["data_engine"] = {
-        "source": str(base), "source_sha256": file_sha256(base), "dataset": p.dataset,
-        "base": {"source": value["base"].get("source"), "cameras_overridden": value["base"].get("cameras_overridden", [])},
-        "mount_check_sha256": value["mount_check_sha256"], "cameras": note_cameras, "excluded_cameras": excluded,
-        "note": "de2 calibration decision: corrections applied only on an explicit use_corrected; see cameras[*].applied."}
-    # one file per decision (source.json names it: a State keeps the calibration it was made with until the
-    # generation-change path moves it); calibration.json is the copy the old workers read
+    note = {"source_version": base_desc.get("version"), "source_sha256": base_desc.get("sha256") or file_sha256(base),
+            "dataset": p.dataset, "base": {"source": base_desc.get("source"), "version": base_desc.get("version"),
+                                           "cameras_overridden": base_desc.get("cameras_overridden", [])},
+            "mount_check_sha256": value["mount_check_sha256"], "cameras": note_cameras, "excluded_cameras": excluded,
+            "note": "de2 calibration decision: corrections applied only on an explicit use_corrected; see cameras[*].applied."}
+    changed = any(v["applied"] in ("corrected", "excluded") for v in note_cameras.values())
     from .core import digest
     choices = digest({c: v["choice"] for c, v in sorted(value["cameras"].items())})
+    write_json(folder(p) / "decision_note.json", note)
+    if base_desc.get("version") and not changed:
+        # the recording uses the version itself (calibration.json: the copy the old workers once read; kept for them)
+        write_json(folder(p) / "calibration.json", {**calibration, "data_engine": note})
+        desc = {k: base_desc[k] for k in ("version", "sha256", "dataset", "path", "base_version", "cameras_overridden")
+                if k in base_desc}
+        return base, desc
+    calibration["data_engine"] = note
     target = folder(p) / f"calibration_{value['mount_check_sha256'][:8]}_{choices[:8]}.json"
     write_json(target, calibration)
     write_json(folder(p) / "calibration.json", calibration)
-    return target
+    return target, {"version": None, "candidate": True, "dataset": p.source_dataset,
+                    "base_version": base_desc.get("version"), "base_sha256": note["source_sha256"],
+                    "sha256": file_sha256(target), "path": str(target)}
+
+
+def in_use(p: Pipeline) -> dict | None:
+    """The calibration the pipeline's later stages work with: the newest decision's (``pending`` while the State still
+    holds the previous one), else the one in use."""
+    src = p.source()
+    return (src.get("pending") or {}).get("calibration") or src.get("calibration")
+
+
+def worker_args(p: Pipeline, desc: dict | None = None) -> list:
+    """How a worker is told the calibration: ``--dataset D --calibration-version V`` for a data_management version (the
+    worker resolves it through data_management); ``--calibration FILE`` only for a de2 candidate."""
+    desc = desc if desc is not None else in_use(p)
+    if not desc:
+        raise RuntimeError("pipeline.no_calibration: the calibration stage has not decided")
+    if desc.get("version"):
+        return ["--dataset", p.source_dataset, "--calibration-version", desc["version"]]
+    return ["--calibration", str(dm_adapter.calibration_file(desc))]
+
+
+def local_file(p: Pipeline, desc: dict | None = None) -> Path:
+    """The verified local file of the calibration in use (for de2's own geometry)."""
+    desc = desc if desc is not None else in_use(p)
+    if not desc:
+        raise RuntimeError("pipeline.no_calibration: the calibration stage has not decided")
+    return dm_adapter.calibration_file(desc, data_root=p.data_root)
 
 
 def geometry_digest(path: Path) -> str:
