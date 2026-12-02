@@ -1,7 +1,6 @@
 ﻿"""``python -m de2 ...`` (docs/REDESIGN.md section 10).
 
-    import DATASET [--round N]     copy a recording in from the old engine's workspace (de2.importer)
-    status DATASET                 what the workspace holds
+    status DATASET                what the workspace holds
     verify DATASET                 check the stored state against a full rebuild (State.verify)
     warm DATASET                   appearance vectors, 3D positions and the proposers' index (de2.importer.warm)
     serve [--host H] [--port P] [--dev]
@@ -28,11 +27,8 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m de2", description="Data Engine, redesigned core")
     commands = parser.add_subparsers(dest="command", required=True)
 
-    command = commands.add_parser("import", parents=[common], help="import a recording from the old engine")
-    command.add_argument("dataset")
-    command.add_argument("--round", type=int, default=None)
     for name, text in (("status", "what a recording's workspace holds"), ("verify", "check the stored state"),
-                       ("warm", "appearance vectors, 3D positions and the proposers' index (run after an import)")):
+                       ("warm", "appearance vectors, 3D positions and the proposers' index")):
         commands.add_parser(name, parents=[common], help=text).add_argument("dataset")
 
     command = commands.add_parser("serve", parents=[common], help="run the web application")
@@ -54,12 +50,6 @@ def _parser() -> argparse.ArgumentParser:
     _group_parsers(commands, common)
     _pipeline_parsers(commands, common)
     return parser
-
-
-def _import(args) -> int:
-    from .importer import run
-    run(args.dataset, round=args.round, data_root=args.data_root)
-    return 0
 
 
 def _status(args) -> int:
@@ -135,7 +125,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "user":
         return _user_add(args)
-    return {"import": _import, "status": _status, "verify": _verify, "warm": _warm,
+    return {"status": _status, "verify": _verify, "warm": _warm,
             "serve": _serve, **DONE_PUBLISH_RECOVER, **RECONCILE, **EMBED, **REIMPORT, **REID, **GROUP,
             **PIPELINE}[args.command](args)
 
@@ -510,25 +500,20 @@ def _reid_eval(args) -> int:
 REID = {"reid-finetune": _reid_finetune, "reid-eval": _reid_eval}
 
 # --------------------------------------------------------------------------- group (appended by the grouping builder)
-#   group DATASET [--from-old-workspace DIR] [--autofit DIR]
-#       the first grouping, natively: tracklets cut from the raw tracklets, machine links of the grouping's rules
-#       (de2.grouping); a new workspace (refused when one exists); report in <workspace>/grouping/grouping.json
+#   group DATASET
+#       the first grouping, natively, from the pipeline's inputs/: tracklets cut from the raw tracklets, machine links
+#       of the grouping's rules (de2.grouping); a new workspace (refused when one exists); report in
+#       <workspace>/grouping/grouping.json
 def _group_parsers(commands, common) -> None:
     command = commands.add_parser("group", parents=[common], help="group a recording natively (no human input)")
     command.add_argument("dataset")
-    command.add_argument("--from-old-workspace", type=Path, default=None,
-                         help="the old engine's workspace to read detections, raw tracklets and Autofit from "
-                              "(default: the old data root / DATASET)")
-    command.add_argument("--autofit", type=Path, default=None,
-                         help="a directory with forward/labels.npz and reverse/labels.npz to use instead of the "
-                              "workspace's evidence/autofit")
 
 
 def _group(args) -> int:
     import json
 
     from .grouping import run
-    report = run(args.dataset, old_dir=args.from_old_workspace, autofit_dir=args.autofit, data_root=args.data_root)
+    report = run(args.dataset, data_root=args.data_root)
     print(json.dumps({"result": report["result"], "timings_total_s": report["timings"]["total_s"],
                       "committed": {k: v["committed"] for k, v in report["rules"].items()}}, indent=1))
     return 0

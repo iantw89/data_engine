@@ -2,8 +2,7 @@
 input and nothing of the old engine's solve (docs/REDESIGN.md sections 1, 5-7; owner's decision 2026-11-28).
 
 ``group(inputs, workspace) -> report`` (``inputs``: ``grouping.inputs.Inputs``, read from the pipeline's ``inputs/`` by
-``inputs.from_pipeline`` - the pipeline's group stage - or, as an explicit override, from an old workspace by
-``inputs.from_old_workspace``):
+``inputs.from_pipeline`` - the pipeline's group stage):
 
 1. the partition (``partition.py``): raw tracklets cut at bridged gaps, box jumps and wherever either Autofit pass
    changes its track id;
@@ -38,7 +37,7 @@ from .. import config
 from . import decide
 from .commit import Committer, RuleReport
 from .evidence import alignment_check, clashes, pair_cells, prepare
-from .inputs import Inputs, from_old_workspace, from_pipeline
+from .inputs import Inputs, from_pipeline
 from .partition import partition
 from . import rules
 
@@ -372,22 +371,18 @@ def rerun(state, author: str, context=None, log=lambda *a: None) -> dict:
     return out
 
 
-def run(dataset: str, old_dir=None, autofit_dir=None, data_root=None, log=print) -> dict:
-    """``python -m de2 group DATASET [--from-old-workspace DIR] [--autofit DIR] [--data-root DIR]``: from the
-    pipeline's ``inputs/`` (``de2.pipeline``; normally its group stage does this), or - explicit override - from an old
-    engine workspace (``--from-old-workspace``; without a pipeline workspace the old data root's DATASET)."""
+def run(dataset: str, data_root=None, log=print) -> dict:
+    """``python -m de2 group DATASET [--data-root DIR]``: from the pipeline's ``inputs/`` (``de2.pipeline``; normally
+    its group stage does this)."""
     from ..pipeline.core import Pipeline
-    from ..workspace import OLD_DATA_ROOT, Workspace
+    from ..workspace import Workspace
 
     workspace = Workspace.of(dataset, data_root)
     if workspace.db.exists():
         raise FileExistsError(f"{workspace.root} already holds a state; remove it to group again")
     p = Pipeline(dataset, data_root)
-    if old_dir is None and autofit_dir is None and p.exists():
-        inputs = from_pipeline(p)
-        log(f"grouping: read {inputs.n} detections from the pipeline's inputs ({inputs.timings})")
-    else:
-        old = Path(old_dir) if old_dir else OLD_DATA_ROOT / dataset
-        inputs = from_old_workspace(old, autofit_dir)
-        log(f"grouping: read {inputs.n} detections from {old} ({inputs.timings})")
+    if not p.exists():
+        raise FileNotFoundError(f"{dataset}: no pipeline workspace (python -m de2 new {dataset})")
+    inputs = from_pipeline(p)
+    log(f"grouping: read {inputs.n} detections from the pipeline's inputs ({inputs.timings})")
     return group(inputs, workspace, log=log)

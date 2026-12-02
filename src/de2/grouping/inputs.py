@@ -1,15 +1,13 @@
 """What the first grouping reads: detections, the single-camera tracker's raw tracklets, the two Autofit passes.
 
-``Inputs`` is plain arrays indexed by detection id (0..N-1), whatever produced them. The normal source is a pipeline
-workspace's own ``inputs/`` (``from_pipeline``; ``de2.pipeline``'s tracklets and autofit stages, the confirmed
-alignment generation, the decided calibration). ``from_old_workspace`` reads an old engine workspace instead
-(explicit override, strictly read-only): the raw detection store, ``tracklets/<cam>.npz`` (``kept``, ``tracklet``:
-the post-filter and BoT-SORT raw tracklets) and ``evidence/autofit/labels.npz`` / ``reverse/labels.npz``
-(``raw_<cam>``: Autofit's raw track id per store row). Never the old ``rounds/`` or ``solve_state/``. Both go through
-``read`` (every file named).
+``Inputs`` is plain arrays indexed by detection id (0..N-1). The source is a pipeline workspace's own ``inputs/``
+(``from_pipeline``; ``de2.pipeline``'s tracklets and autofit stages, the confirmed alignment generation, the decided
+calibration): the raw detection store, ``tracklets/<cam>.npz`` (``kept``, ``tracklet``: the post-filter and BoT-SORT
+raw tracklets) and the Autofit passes (``raw_<cam>``: Autofit's raw track id per store row), read by ``read`` (every
+file named, read-only).
 
-Detection ids are the store's rows camera by camera (det = camera offset + row), as ``de2.importer`` makes them, so a
-grouped workspace and an imported one name the same detection with the same id.
+Detection ids are the store's rows camera by camera (det = camera offset + row), as for the recordings imported from
+the retired engine, so every workspace names a detection of a store with the same id.
 """
 from __future__ import annotations
 
@@ -97,21 +95,6 @@ def _calibration(src: dict, p) -> Path:
     candidate): de2.dm_adapter.calibration_file."""
     from .. import dm_adapter
     return dm_adapter.calibration_file(src["calibration"], data_root=p.data_root)
-
-
-def from_old_workspace(old_dir, autofit_dir=None) -> Inputs:
-    """Read an old engine workspace (read-only; an explicit override of the pipeline's inputs). ``autofit_dir``: a
-    directory holding ``forward/labels.npz`` and ``reverse/labels.npz`` (or ``labels.npz`` + ``reverse/labels.npz``)
-    to use in place of the workspace's own ``evidence/autofit`` (e.g. passes run without reviewer hints)."""
-    old = Path(old_dir)
-    af = Path(autofit_dir) if autofit_dir else old / "evidence" / "autofit"
-    fwd_path = af / "forward" / "labels.npz" if (af / "forward" / "labels.npz").is_file() else af / "labels.npz"
-    bwd_path = af / "reverse" / "labels.npz"
-    inputs = read(old / "dataset.json", old / "alignment" / "sync_table.npz", old / "detections" / "raw",
-                  old / "tracklets", fwd_path, bwd_path if bwd_path.is_file() else None,
-                  old / "calibration" / "calibration.json")
-    inputs.source.update({"old_workspace": str(old), "old_database": str(old / "engine.sqlite3")})
-    return inputs
 
 
 def read(dataset_json: Path, sync_table: Path, store: Path, tracklets: Path, fwd_path: Path, bwd_path: Path | None,
