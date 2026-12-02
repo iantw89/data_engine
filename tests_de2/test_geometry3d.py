@@ -309,6 +309,8 @@ def test_parts_cannot_disagree_in_the_result(tmp_path):
     groups = [[s.tracklets[n]] for n in names] + [st.tracklets_of(ident(s, n)) for n in ("p0c0", "p1c0", "p2c0")] \
         + [[s.tracklets["y2"], s.tracklets["y3"]]]
     seen = set()
+    import warnings
+    warnings.simplefilter("error", RuntimeWarning)  # pytest restores the filters after the test
     for i, ga in enumerate(groups):
         for gb in groups[i + 1:]:
             if set(ga) & set(gb):
@@ -326,6 +328,73 @@ def test_parts_cannot_disagree_in_the_result(tmp_path):
                 assert m["kind"] != "inconsistent"
     assert {"apart", "together"} <= seen
     s.geometry.close()
+
+
+def test_projection_far_outside_the_field_of_view_is_nan_without_overflow():
+    """A barrel-distorted camera (golden's v12 coefficients) maps points far outside its field of view to coordinates
+    beyond 1e160; the redistortion check must call them not projectable (NaN) without an overflow warning, and leave
+    points in view as they were."""
+    import warnings
+    cam = look_at((-150, -150, 110))
+    cam = Cam("barrel", cam.K, np.array([-0.4, 0.15, 0.0, 0.0, -0.03]), cam.rvec, cam.tvec, np.zeros(2), 1.0, float(W))
+    rng = np.random.default_rng(0)
+    d = rng.normal(size=(20000, 3))
+    d /= np.linalg.norm(d, axis=1, keepdims=True)
+    pts = cam.center + 120.0 * d
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        px = cam.project(pts)
+        rays = cam.rays(np.array([[640.0, 480.0], [1e6, 1e6]]))
+    front = cam.depth(pts) > 1e-6
+    off_axis = np.degrees(np.arccos(np.clip((pts - cam.center) @ cam.R[2] / 120.0, -1, 1)))
+    assert np.isnan(px[~front]).all() and np.isnan(px[front & (off_axis > 80)]).all()
+    near = front & (off_axis < 20)
+    assert np.isfinite(px[near]).all()
+    plain = cam.project(pts[near], verify=False)
+    np.testing.assert_allclose(px[near], plain)
+    assert np.isfinite(rays[0]).all() and np.isnan(rays[1]).all()
+
+
+def test_three_d_masks_every_coordinate(sc):
+    """A joint that is not finite in every coordinate is not measured: the 3D part compares the others, no warning."""
+    import warnings
+    from de2 import geometry3d
+    g, st = sc.geometry, sc.state
+    p1 = st.tracklets_of(ident(sc, "p1c0"))
+    pa = g._compute_torso(p1[:2], None, None)
+    pb = g._compute_torso(p1, None, None)
+    bad = Positions(pa.t, pa.root.copy(), pa.joints.copy(), pa.n_views, pa.dets)
+    bad.joints[:, 5, 1] = np.inf  # left shoulder: x finite, y infinite
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        part, used = geometry3d._three_d(g, bad, pb)
+    assert part["n"] == len(pa.t)
+    assert part["verdict"] == "together" and part["detail"]["distance_m"] < 0.05  # hips + right shoulder
+
+
+def test_positions_never_hold_absurd_joints(sc):
+    """Wherever positions are assembled from the memo, a joint that is not finite in every coordinate or lies more
+    than POSITION_MAX_OUTSIDE_M outside the room is not measured (a memo row holding one - a torn shard, a seed - can
+    reach no position, no check, no export)."""
+    g = sc.geometry
+    j = np.zeros((3, 17, 3), np.float32)
+    j[0, 5] = [0.0, np.inf, 1.0]
+    j[1, 6] = [1e30, 0.0, 1.0]
+    j[2, 7] = [0.0, 0.0, config.POSITION_MAX_OUTSIDE_M + 50]
+    out = g._sane(j)
+    assert np.isnan(out[0, 5]).all() and np.isnan(out[1, 6]).all() and np.isnan(out[2, 7]).all()
+    assert np.isfinite(out[0, 6]).all() and np.isfinite(out[1, 5]).all()
+    assert g._sane(np.zeros((2, 17, 3), np.float32)) is not None
+    # through the memo: an absurd row there gives an unmeasured joint in the positions
+    i = ident(sc, "p1c0")
+    p = g.positions(i)
+    _, d, tt, bad, _ = g._read(sc.state.tracklets_of(i))
+    t, table, key = g._table(d, tt, bad)
+    k = g.memo.lookup(key[:1])[0]
+    g.memo.xyz[k, 11] = [np.nan, 1e30, 0.0]
+    fresh = g._full(t, table, key)
+    assert np.isnan(fresh.joints[0, 11]).all() and np.isfinite(fresh.joints[0, 12]).all()
+    np.testing.assert_array_equal(fresh.joints[1:], p.joints[1:])
 
 
 def test_measurement_version_makes_kept_plans_stale(sc, monkeypatch):

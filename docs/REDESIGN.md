@@ -327,6 +327,12 @@ while the identity is not in `changed_since`), so an unchanged identity's positi
 detections again; never inside an attempt (the group is read there). The checks compute from the State
 as it is, inside an attempt or not, from the memos alone (`measure`, 6.1, over the groups' common
 span). The ray cache (per detection id) is dropped when `det_epoch()` moves.
+Positions are assembled from the memo through `Geometry._sane`: a joint not finite in every coordinate, or more than
+`POSITION_MAX_OUTSIDE_M` (100 m) outside the room, is not measured (NaN). Applied on read, so no memo row (shard, seed)
+can bring such a value into a position, a check or an export, and the memo needs no new fingerprint (measured
+2026-12-02: no such joint on golden or felix 12-23). `Cam.project` / `Cam.normalized` judge their redistortion check
+with `np.hypot` (`data_engine.geometry._within`): a point far outside a camera's calibrated field of view maps to
+coordinates beyond 1e160, which a norm by squares overflowed (a RuntimeWarning; the point was and is not projectable).
 
 ## 7. Proposers  (`de2/propose.py`)
 

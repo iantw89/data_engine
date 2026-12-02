@@ -32,6 +32,17 @@ SKELETON = [(5, 7), (7, 9), (6, 8), (8, 10), (5, 6), (5, 11), (6, 12), (11, 12),
             (12, 14), (14, 16), (0, 1), (0, 2), (1, 3), (2, 4), (0, 5), (0, 6)]
 
 
+def _within(delta: np.ndarray, tolerance: float) -> np.ndarray:
+    """(n,) bool: the 2D offsets delta (n, 2) are finite and shorter than tolerance. np.hypot, not a norm by squares:
+    a point far outside a camera's calibrated field of view is mapped by the distortion polynomial to coordinates of
+    1e160 and beyond, whose squares overflow (a RuntimeWarning); such an offset is simply not within."""
+    delta = np.asarray(delta, dtype=np.float64)
+    out = np.isfinite(delta).all(axis=1)
+    if out.any():
+        out[out] = np.hypot(delta[out, 0], delta[out, 1]) < tolerance
+    return out
+
+
 @dataclass
 class Cam:
     calibration_id: str
@@ -67,7 +78,7 @@ class Cam:
         xy = undistort(flat, self.K, self.D, criteria=UNDISTORT_CRITERIA).reshape(-1, 2)
         homogeneous = np.column_stack([xy, np.ones(len(xy))])
         again = cv2.projectPoints(homogeneous, np.zeros(3), np.zeros(3), self.K, self.D)[0].reshape(-1, 2)
-        invalid = ~(np.linalg.norm(again - flat.reshape(-1, 2), axis=1) < 0.5 * self.scale)
+        invalid = ~_within(again - flat.reshape(-1, 2), 0.5 * self.scale)
         xy[invalid] = np.nan
         return xy.reshape(native.shape)
 
@@ -103,7 +114,7 @@ class Cam:
                 if verify:
                     ideal = camera_points[front, :2] / camera_points[front, 2:3]
                     back = self.normalized(native)
-                    consistent = np.linalg.norm(back - ideal, axis=1) * self.focal < 1.5
+                    consistent = _within(back - ideal, 1.5 / self.focal)
                     native[~consistent] = np.nan
                 result[rows] = native
         return result.reshape(world.shape[:-1] + (2,))

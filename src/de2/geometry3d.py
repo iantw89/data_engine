@@ -474,7 +474,28 @@ class Geometry:
                 idx[miss] = self.memo.lookup(key[miss])
         with self._lock:
             joints, views = self.memo.values(idx)
+        joints = self._sane(joints)
         return Positions(t, root_of(joints), joints, views, table)
+
+    def _sane(self, joints: np.ndarray) -> np.ndarray:
+        """Joints (n, 17, 3) metres with every joint that is not finite in all coordinates, or lies more than
+        POSITION_MAX_OUTSIDE_M outside the room (``room_bounds``: the cameras' footprint, floor to highest camera), set
+        to NaN: not measured. Applied wherever positions are assembled from the memo, so whatever a memo row holds
+        (memo shards, the import's seed) no such value reaches a position. Measured 2026-12-02: no such joint on golden
+        or felix 12-23 (of 1.4 M and 8.2 M measured joints) - a guard, not a filter that changes today's values."""
+        room = self._room()
+        bad = ~np.isfinite(joints).all(axis=-1)
+        if room is not None:
+            m = config.POSITION_MAX_OUTSIDE_M
+            lo = np.r_[room["low"] * INCH - m, -m]
+            hi = np.r_[room["high"] * INCH + m, room["ceiling"] * INCH + m]
+            with np.errstate(invalid="ignore"):
+                bad |= ((joints < lo) | (joints > hi)).any(axis=-1)
+        if not bad.any():
+            return joints
+        joints = np.array(joints, np.float32, copy=True)
+        joints[bad] = np.nan
+        return joints
 
     def _torso(self, t, table, key) -> Positions:
         """Like _full, but where no full triangulation is memoised only the torso joints are triangulated (what the
@@ -502,6 +523,7 @@ class Geometry:
                     tidx = self.memo_torso.lookup(key[miss])
             with self._lock:
                 joints[miss], views[miss] = self.memo_torso.values(tidx)
+        joints = self._sane(joints)
         return Positions(t, root_of(joints), joints, views, table)
 
     def _compute(self, tracklets, t0=None, t1=None) -> Positions:
@@ -913,7 +935,8 @@ def _torso_cov(g: "Geometry", p: "Positions", rows: np.ndarray) -> np.ndarray:
     the triangulated point, in px): a camera is trusted no more than it fits."""
     n = len(rows)
     X = p.joints[rows][:, TORSO].astype(np.float64)  # (n, 4, 3) metres
-    fin = np.isfinite(X[..., 0])
+    fin = np.isfinite(X).all(axis=-1)  # every coordinate (a triangulated joint is all or nothing; checked anyway)
+    X = np.where(fin[..., None], X, 0.0)
     info = np.zeros((n, len(TORSO), 3, 3))
     eye = np.eye(3)
     for c in range(g.C):
@@ -928,7 +951,7 @@ def _torso_cov(g: "Geometry", p: "Positions", rows: np.ndarray) -> np.ndarray:
         rays, ok = rays[:, _TORSO_IN_BODY].astype(np.float64), ok[:, _TORSO_IN_BODY] & fin[k]
         box = np.asarray(g.boxes[dets[k]], np.float64)
         sigma = keypoint_sigma_px((box[:, 3] - box[:, 1]) * cam.to_cvat)[:, None]
-        v = np.nan_to_num(X[k]) - np.asarray(cam.center, np.float64) * INCH
+        v = X[k] - np.asarray(cam.center, np.float64) * INCH
         z = np.maximum(np.linalg.norm(v, axis=-1), 1e-6)
         along = np.einsum("mjk,mjk->mj", v, rays)
         residual = np.linalg.norm(v - along[..., None] * rays, axis=-1) / z * cam.focal
@@ -951,7 +974,7 @@ def _three_d(g: "Geometry", pa: "Positions", pb: "Positions"):
         return part, np.zeros(0, np.int64)
     Xa = pa.joints[ia][:, TORSO].astype(np.float64)
     Xb = pb.joints[ib][:, TORSO].astype(np.float64)
-    common = np.isfinite(Xa[..., 0]) & np.isfinite(Xb[..., 0])
+    common = np.isfinite(Xa).all(axis=-1) & np.isfinite(Xb).all(axis=-1)
     keep = np.flatnonzero(common.sum(axis=1) >= config.APART_MIN_JOINTS)
     if not len(keep):
         return part, np.zeros(0, np.int64)
@@ -959,11 +982,12 @@ def _three_d(g: "Geometry", pa: "Positions", pb: "Positions"):
     ca, cb = _torso_cov(g, pa, ia), _torso_cov(g, pb, ib)
     w = common.astype(np.float64)
     cnt = w.sum(axis=1)
-    delta = (np.nan_to_num(Xa - Xb) * w[..., None]).sum(axis=1) / cnt[:, None]  # same joints on both sides
+    delta = (np.where(common[..., None], Xa - Xb, 0.0) * w[..., None]).sum(axis=1) / cnt[:, None]  # same joints
     # the centre's covariance: the mean of its joints' (errors of one detection's joints are not independent, so
     # not divided by their number) - per side, summed (the two sides are independent measurements)
-    cov = ((np.nan_to_num(ca) + np.nan_to_num(cb)) * w[..., None, None]).sum(axis=1) / cnt[:, None, None]
-    defined = ~(np.isnan(ca) | np.isnan(cb)).any(axis=(-1, -2)) | ~common
+    cov = ((np.where(np.isfinite(ca), ca, 0.0) + np.where(np.isfinite(cb), cb, 0.0)) * w[..., None, None]).sum(axis=1) \
+        / cnt[:, None, None]
+    defined = (np.isfinite(ca) & np.isfinite(cb)).all(axis=(-1, -2)) | ~common
     defined = defined.all(axis=1)
     d = np.linalg.norm(delta, axis=1)
     u = delta / np.maximum(d, 1e-9)[:, None]

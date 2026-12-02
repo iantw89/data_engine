@@ -41,6 +41,10 @@ APART_TOGETHER_U = 2.0
 APART_TWO_VIEW_U = 4.0
 # Effective sample size of a camera pair: distinct APART_BUCKET_S windows with a sample (a pose or occlusion error
 # persists for about a second, so samples within one are not independent); a pair decides with >= APART_MIN_SECONDS.
+# A triangulated joint more than POSITION_MAX_OUTSIDE_M outside the room (the cameras' footprint, floor to the highest
+# camera) is not a body in this room: not measured (geometry3d.Geometry._sane). Far beyond any person (a room is ~10 m);
+# it only stops absurd coordinates (none measured on golden or felix 12-23) from reaching arithmetic or an export.
+POSITION_MAX_OUTSIDE_M = 100.0
 APART_BUCKET_S = 1.0
 APART_MIN_SECONDS = 5
 
