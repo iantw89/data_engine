@@ -305,7 +305,9 @@ shows as two people at once.
 Golden reconcile re-admission refuses 1 of the 10 owner-confirmed links (old measurement: 10): person 13, tracklet 727
 (camera 0 alone, box 122 px) against camera 2, median 5.99 units over exactly 5 s, in the region where the calibration
 of cameras 0 and 2 is weak (another person there measures median 1.97 units, 28% beyond 4, where pairs elsewhere
-measure about 0.3). Calibration quality per region is not yet part of the noise model (open: a regional residual of
+measure about 0.3). Felix 12-23 reconcile re-admission (no owner confirmation there): 16 two-view refusals -> 3
+(old calibration 18 -> 3), each one camera pair over 5-13 s (medians 5.3-12 units; in one, another camera pair measures
+2.1). Calibration quality per region is not yet part of the noise model (open: a regional residual of
 the camera pair, from content-keyed one-body samples).
 Not yet decided by the measurement: the proposers' "tracked twice" feature (`propose.pair_features`: root distance
 <= `LINK_TWICE_M`) and the re-identification negatives (`reid_train`: root distance > `APART_M`) still compare roots;
