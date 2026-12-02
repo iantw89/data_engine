@@ -46,8 +46,11 @@ def _step(st, rng, answers, mode=None, groups=False):
     try:
         if mode < 0.08 and answers:
             a = answers[int(rng.integers(max(0, len(answers) - 6), len(answers)))]
-            st.undo(a, USER)
+            u = st.undo(a, USER)
             answers.remove(a)
+            if rng.random() < 0.4:  # a redo (undo of the undo): the answer again, with exactly what it accepted
+                answers.append(st.undo(u.answer, USER).answer)
+                return "redo"
             return "undo"
         if mode < 0.14 and answers:
             st.undo_preview(answers[-1], USER)

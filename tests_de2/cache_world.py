@@ -292,7 +292,19 @@ def compare(w: World, engine: bool = True) -> list:
             for i in ids:
                 page = done.of_identity(st, i, wait=False)
                 blocking = done.of_identity(fs, i)
-                if page.get("pending") or {k: v for k, v in page.items() if k != "pending"} != blocking:
+                if page.get("pending"):
+                    # 14.1 decision D: while the same-time pass is due (machine links hold a measured pair: an undo
+                    # brought one back, a State-level commit ran without the follow-up pass) the page says pending -
+                    # by design; it must be exactly that case, and the rest of the page must equal the computation
+                    from de2 import sametime as _st
+                    if _st.status(st, i, cut=False)["status"] != "cut":
+                        problems.append(("done_pending_without_a_due_pass", i))
+                    page = {k: v for k, v in page.items() if k != "pending"}
+                    pure = dict((page.get("checks") or {}).get("pure") or {})
+                    pure.pop("pending", None)
+                    if page.get("checks"):
+                        page = dict(page, checks=dict(page["checks"], pure=pure))
+                if {k: v for k, v in page.items() if k != "pending"} != blocking:
                     problems.append(("done_page", i))
         # the same-time rule (docs/REDESIGN.md 14): its pairs, the accepts and each person's status, kept per identity
         from de2 import sametime

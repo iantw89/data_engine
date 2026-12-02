@@ -359,7 +359,10 @@ def parse(body) -> tuple[list[dict], dict]:
     top = {"accept": accept or False, "give_way": _ints(body.get("give_way"), "give_way", 100),
            "cause": _opt_int(body.get("cause"), "cause"), "prompt": prompt,
            "version": _opt_int(body.get("version"), "version"),
-           "others": others, "others_exact": bool(body.get("others_exact")) and others is not None}
+           "others": others, "others_exact": bool(body.get("others_exact")) and others is not None,
+           # a comparison of two shown things (a same-time prompt's X): neither was shown as "the person", so the
+           # larger part keeps the number and name (docs/REDESIGN.md 15.1, decision 4's scope)
+           "compare": bool(body.get("compare"))}
     for r in reqs:
         r["prompt"] = prompt  # the rest filter needs what the prompt itself measured (_rest_apart)
     return reqs, top
@@ -1359,10 +1362,12 @@ OTHERS_CHOICES = ("follow", "stay", "unassoc")
 def _with_others(acts, top) -> list:
     """The person's choices for the others (docs/REDESIGN.md 15) go with every not_belong of the answer: each takes
     the keys of its own groups. ``others`` present (even empty) = the page shows the section."""
-    if top.get("others") is None:
+    extra = {"compare": True} if top.get("compare") else {}
+    if top.get("others") is not None:
+        extra.update(others=top["others"], others_exact=top["others_exact"])
+    if not extra:
         return acts
-    return [dict(a, others=top["others"], others_exact=top["others_exact"]) if a.get("action") == "not_belong" else a
-            for a in acts]
+    return [dict(a, **extra) if a.get("action") == "not_belong" else a for a in acts]
 
 
 def _went(plan) -> set:
@@ -1396,7 +1401,7 @@ def _others_view(st, plan, fell, before, out, lang, done: bool = False) -> dict 
                 "rows": [dict(r, image=(dets_info(st, [r["det"]]) or [None])[0]) for r in g.get("rows") or []],
                 "more_rows": max(0, len(g["tracklets"]) - len(g.get("rows") or [])),
                 "outcome": g.get("outcome") or {}, "held_by": _said_by(st, g.get("held_by") or []),
-                "measured": g.get("measured_n"), "large": bool(large), "still_why": g.get("still_why"),
+                "measured": g.get("measured_n"), "large": bool(large), "still_why": g.get("still_why"), "measured_apart": g.get("measured_apart") or [],
                 "conflict": bool(held_items.get(g["key"])) or (g["reason"] == "held" and g["choice"] != "stay"),
                 "sentence": {"code": f"edit.others.why.{g['reason']}" + ("_linked" if g["reason"] == "measured" and not g.get("measured_n") else ""),
                              "values": {"identity": ident, "n": len(g["tracklets"]),
@@ -1418,8 +1423,15 @@ def _others_view(st, plan, fell, before, out, lang, done: bool = False) -> dict 
               "moved_dets": int(o.get("moved_dets") or 0),
               "follow": fol_t, "follow_dets": fol_d, "unassigned": un_t, "unassigned_dets": un_d,
               "links": len(((plan.get("machine") or {}).get("cut")) or []), "gives": gives}
-    notes = [{"code": "edit.others.summary_done" if done else "edit.others.summary", "values": values}]
-    if values["joined"]:  # what earlier answers of people join to what was selected moves with it: said apart
+    if o.get("divide"):  # a comparison: no "you move", the identity divides as the person said
+        dv = o["divide"]
+        values.update(keep=dv["keeps"]["tracklets"], keep_dets=dv["keeps"]["dets"], new=dv["new"]["tracklets"],
+                      new_dets=dv["new"]["dets"])
+        notes = [{"code": "edit.others.summary_compare_done" if done else "edit.others.summary_compare", "values": values}]
+        keep = {}
+    else:
+        notes = [{"code": "edit.others.summary_done" if done else "edit.others.summary", "values": values}]
+    if values["joined"] and not o.get("divide"):  # what earlier answers of people join to what was selected moves with it: said apart
         notes.append({"code": "edit.others.joined", "values": {"count": values["joined"]}})
     if keep.get("larger_moved"):  # the number and name follow the rest the person saw, not the larger part
         notes.append({"code": "edit.others.name_stays", "values": {"identity": ident}})

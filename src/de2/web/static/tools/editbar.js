@@ -285,7 +285,7 @@ export function createEditBar(V, o = {}) {
       // the rest the person sees as the person is read ONCE per selection: the groups of "what happens to the others"
       // are formed from it, and a re-preview after a choice must name the same groups (docs/REDESIGN.md 15.2)
       const key = targets.join(',');
-      if (p.restKey !== key) { p.rest = V.restDets(targets); p.restKey = key; }
+      if (p.restKey !== key || !(p.rest || []).length) { p.rest = V.restDets(targets); p.restKey = key; } // (read again while none was on the screen yet)
       const rest = p.rest;
       const c = p.choice;
       if (!c) return null;

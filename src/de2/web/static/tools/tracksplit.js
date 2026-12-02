@@ -88,7 +88,9 @@ export function trackSplitView(o) {
       if (l.before !== null && !l.starts) seen[l.tracklet].push(l.before);
     }
     const body = { level: 'tracklet', action: 'split_track', targets: rows.map((r) => r.id), seen, identity: o.identity.id,
-      at_t: st.t, at: st.cuts, rest: o.rest ? o.rest(rows.map((r) => r.id)) : [] };
+      // the rest is read once (the groups of "what happens to the others" are formed from it: docs/REDESIGN.md 15.2)
+      at_t: st.t, at: st.cuts, rest: st.rest || (st.rest = o.rest ? o.rest(rows.map((r) => r.id)) : []),
+      others: (st.memo && st.memo.others) || {} };
     if (st.choice.kind === 'new') body.other = { identity: null, seen: [], new: true };
     else if (st.choice.kind === 'person') body.other = { identity: st.choice.identity, seen: (st.choice.thumbs || []).slice(0, 3) };
     return body;
@@ -109,7 +111,8 @@ export function trackSplitView(o) {
     const v = againstView(got.preview, st.memo, { onChange: drawPreview });
     box.append(v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText, onCancel: o.onCancel,
       onCommit: async () => {
-        const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay });
+        const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay,
+          ...(v.others ? { others: v.others, others_exact: true } : {}) });
         if (reply && reply.refused) { drawPreview(); return; }
         if (reply && reply.error) { fill(pvBox, h('div', { class: 'pv' }, h('p', { class: 'error' }, t(reply.error.code, reply.error.values)))); return; }
         if (reply) o.onDone && o.onDone(reply);

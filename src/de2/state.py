@@ -2145,9 +2145,10 @@ class State:
                "unassoc": sorted(t for t, d in dest.items() if d == "unassoc"),
                "withdrawn": sorted(e.id for e in withdraw)}
         rec["selected"] = fixed["selected"]
+        rec["compare"] = bool(ctx.get("cur_compare"))
         ctx["others"] = [o for o in ctx.get("others") or [] if (o["statement"], o["identity"]) != (eid, i)] + [rec]
         # the number and name stay with the part holding the rest the person SAW as the person (15.1)
-        keep = [t for t in fixed["rest_all"] if t in nodes and cls(t) == "S"]
+        keep = [] if ctx.get("cur_compare") else [t for t in fixed["rest_all"] if t in nodes and cls(t) == "S"]
         return {"kind": fixed["kind"], "withdraw": withdraw, "keep": keep}
 
     def _others_fix(self, ctx, eid, e0, i, nodes, edges, mach, closure, S, T, odd, isolate, co) -> dict:
@@ -2267,6 +2268,17 @@ class State:
             for d, mem in sorted(apart.items()):
                 groups.append({"key": self._others_key(mem), "reason": "rest_split", "default": "unassoc",
                                "apart": d, "tracklets": sorted(mem), "seen_rest": len(mem & tset)})
+            # the measured pairs of this identity (14.1): a choice that would put two bodies one camera shows at once
+            # into one class by machine links alone is not offered (the standing rule would take them apart again)
+            pairs = []
+            g3 = self.derived.peek("geometry") if self.separations else None
+            if g3 is not None:
+                from . import sametime
+                pairs = [tuple(p["tracklets"]) for p in sametime.pairs_among(self, g3, sorted(nodes))]
+
+            def apart(mem, others):
+                return any((a in mem and b in others) or (b in mem and a in others) for a, b in pairs)
+
             for g in groups:  # what the page shows of a group: counts, time, a few images, the rows to look inside
                 rs = sorted((self._tracklets[t] for t in g["tracklets"]), key=lambda r: (-r.n, r.id))
                 g["dets"] = int(sum(r.n for r in rs))
@@ -2294,12 +2306,16 @@ class State:
                     main_seen = [d for d in rs if int(self._tl_of[d]) in main]
                     g["still_seen"] = {"a": part_seen, "b": main_seen}
                     g["still_why"] = None if part_seen and main_seen else ("part" if not part_seen else "main")
-                    g["options"] = (["follow"] if can_follow and not mem & tset else []) + \
+                    g["options"] = (["follow"] if can_follow and not mem & tset and not apart(mem, a0 | fol)
+                                    else []) + \
                         (["stay"] if part_seen and main_seen else []) + ["unassoc"]
                     continue
+                g["measured_apart"] = [o for o, side in (("follow", a0 | (fol - mem)), ("stay", cls_rest))
+                                       if apart(mem, side)]
                 g["options"] = [o for o, ok in (
-                    ("follow", can_follow),
-                    ("stay", any((u in mem and v in cls_rest) or (v in mem and u in cls_rest) for u, v, _e in mach)),
+                    ("follow", can_follow and "follow" not in g["measured_apart"]),
+                    ("stay", "stay" not in g["measured_apart"] and any(
+                        (u in mem and v in cls_rest) or (v in mem and u in cls_rest) for u, v, _e in mach)),
                     ("unassoc", True)) if ok or o == g["default"]]
             choices = co.get("choices") or {}
             if co.get("exact") and not {g["key"] for g in groups} <= set(choices):  # a group the page never showed
@@ -2340,7 +2356,29 @@ class State:
             n, e = self._identity_graph(x)
             nodes |= n
             edges += e
-        plan = self._others(ctx, eid, e0, next(iter(ib)), nodes, edges, sorted(fa), sorted(fb), "a", set(fa))
+        for _ in range(50):
+            plan = self._others(ctx, eid, e0, next(iter(ib)), nodes, edges, sorted(fa), sorted(fb), "a", set(fa))
+            if plan["kind"] != "group_held":
+                break
+            # a group the person sent away is held to the person by earlier answers: resolved as on the other path - the
+            # statement item / chain view under the group, closing with the person's choice (never silently not applied)
+            item, others = self._obstacle(ctx, plan["path"], e0)
+            item["group"] = plan["group"]
+            if item["kind"] == "chain" and item["links"]:
+                item["links"][-1] = dict(item["links"][-1], choice=plan["choice"], relation="choice")
+            else:
+                item["choice"] = plan["choice"]
+            give = self._resolve(ctx, item, others)
+            if give is None:
+                ctx["blocked"] = True
+                return
+            for s in give:
+                self._supersede(s, eid, ctx)
+            nodes, edges = set(), []
+            for x in ({self._ident.get(t) for t in fa} | {self._ident.get(t) for t in fb}) - {None}:
+                n, e = self._identity_graph(x)
+                nodes |= n
+                edges += e
         if plan["kind"] in ("held", "group_held") or not plan["withdraw"]:
             return  # nothing hangs on what moved (or a measurement holds: the ordinary path met it already)
         self._withdraw_directed(plan["withdraw"], eid)
@@ -2421,6 +2459,12 @@ class State:
         moved_mem = self._members.get(moved_id, ()) if moved_id is not None else ()
         o["keep"] = {"identity": person_id, "tracklets": len(mem), "dets": n(mem),
                      "larger_moved": moved_id is not None and moved_id != person_id and n(moved_mem) > n(mem)}
+        if o.get("compare"):  # two shown things compared: the identity divides; the larger part keeps it (15.1)
+            big = o["identity"] if o["identity"] in self._identities else person_id
+            other = moved_id if moved_id != big else person_id
+            bm = self._members.get(big, ()) if big is not None else ()
+            om = self._members.get(other, ()) if other is not None else ()
+            o["divide"] = {"keeps": {"tracklets": len(bm), "dets": n(bm)}, "new": {"tracklets": len(om), "dets": n(om)}}
 
     def _plan_separation(self, ident, S, T, odd=None, split=None, weights=None):
         """Minimum cut of an identity's `same` edges separating tracklets S from T. Returns (conflict, edges to cut).
@@ -3634,6 +3678,8 @@ class State:
                     out["others"] = {str(k): str(v) for k, v in a["others"].items()}
                 if a.get("others_exact"):  # checked only for a fresh request (a redo replays the decided sets)
                     out["others_exact"] = True
+                if a.get("compare"):  # two shown things compared: the larger part keeps the number and name
+                    out["compare"] = True
                 replay = not stale or bool(ctx and (ctx.get("context") or {}).get("reimport"))
                 if replay and isinstance(a.get("_others_z"), dict):  # a redo / re-import: the recorded direction
                     out["_others_z"] = dict(a["_others_z"])
@@ -4373,6 +4419,7 @@ class State:
             ctx["cur_others"] = {"choices": act.get("others") or {},
                                  "exact": bool(act.get("others_exact")) and ctx.get("stale", True), "z": oz}
             ctx["cur_rest_seen"] = list(sb["seen"])
+            ctx["cur_compare"] = bool(act.get("compare"))
             try:
                 self._settle(ctx, eid, set(fa) | set(fb), odd="a", group_own=True, isolate=set(fa))
                 if not ctx["blocked"] and not any(o["statement"] == eid for o in ctx.get("others") or []):
@@ -4459,6 +4506,13 @@ class State:
         what it accepted; otherwise the answer is blocked (NeedsAccept)."""
         if ctx["mode"] == "undo" or not self.standing:
             return
+        if ctx.get("replay_accepts") is not None:
+            # a redo: the state as it was before the undo, nothing more - exactly the pairs the original answer
+            # recorded as accepted (none when it recorded none: its measured conflicts stay open, held, and are asked
+            # about); the original effect is reproduced without asking again (docs/REDESIGN.md 14.1, 15.1)
+            if ctx["replay_accepts"]:
+                ctx["accepted_conflicts"] = [list(x) for x in ctx["replay_accepts"]]
+            return
         if not any(self._edges[i].kind == "same" and self._edges[i].source == "human"
                    for s in ctx["own"] for i in self._by_ev.get(s, ())):
             return
@@ -4473,7 +4527,9 @@ class State:
                 ctx["blocked"] = True
                 ctx["blocked_at"] = len(ctx["actions"])
                 return
-            if not (ctx["context"] or {}).get("reimport"):  # a re-import's replay never saw the measurement
+            # recorded ONLY for a person's own answer given now with the accept: never for an imported statement or a
+            # re-import's replay (neither saw the measurement)
+            if ctx["source"] == "human" and not (ctx["context"] or {}).get("reimport"):
                 ctx.setdefault("accepted_conflicts", []).extend(got.get("accepted") or [])
 
     BATCH = True  # tests switch it off to compare with the sequential plan
@@ -5132,7 +5188,13 @@ class State:
 
         fol = [r for r in (self.evidence(i) for i in (urow["result"] or {}).get("followups", [])) if r]
 
+        orig_ans = ((orig[0]["result"] or {}).get("answer") or {}) if orig else {}
+        z = orig_ans.get("accepted_conflicts_z")
+        flat = unpack_ints(z).tolist() if z else []
+        replay = [[int(flat[k]), int(flat[k + 1])] for k in range(0, len(flat) - 1, 2)]
+
         def mark(ctx):
+            ctx["replay_accepts"] = replay  # what THAT answer accepted, nothing more
             self._conn.execute("UPDATE evidence SET status='retracted' WHERE id=?", (urow["id"],))
 
         def follow(ctx):  # the machine follow-up the undo withdrew is committed again, as the new answer's

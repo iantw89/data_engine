@@ -592,7 +592,7 @@ export async function render(main, context) {
         ? h('div', { class: 'against geometry' }, h('p', { class: 'warn' }, '⚠ ', t('tools.pv.looks_different', { similar }))) : null;
       fill(pv, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), unlike, v.el,
         previewButtons({ ready: v.ready, pickText: v.pickText, onCommit: async () => {
-          const reply = await commit({ ...req, accept: got.preview.accept.length ? got.preview.accept : true });
+          const reply = await commit({ ...req, accept: got.preview.accept.length ? got.preview.accept : false });
           if (reply.error) fill(pv, h('p', { class: 'error' }, t(reply.error.code, reply.error.values)));
           else fill(pv);
         }, onCancel: () => fill(pv) })));
@@ -605,7 +605,7 @@ export async function render(main, context) {
       const m = measured();
       if (!m) return;
       const [da, db] = m.measure.dets;
-      const req = { level: 'tracklet', action: 'not_this', targets: [sus[0]], seen: { [sus[0]]: [da] }, identity: data.person.id, rest: [db] };
+      const req = { level: 'tracklet', action: 'not_this', targets: [sus[0]], seen: { [sus[0]]: [da] }, identity: data.person.id, rest: [db], compare: true };
       const memo = {}; // the chain view's picks (which earlier answer is wrong) survive each new preview
       const show = async () => {
         const give = [...(memo.picks || [])];
@@ -614,7 +614,7 @@ export async function render(main, context) {
         const v = againstView(got.preview, memo, { onChange: () => show() });
         fill(pv, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el,
           previewButtons({ ready: v.ready, pickText: v.pickText, commitText: v.commitText, onCommit: async () => {
-            const reply = await commit({ ...req, accept: got.preview.accept.length ? got.preview.accept : true, give_way: v.giveWay,
+            const reply = await commit({ ...req, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay,
               ...(v.others ? { others: v.others, others_exact: true } : {}) });
             if (reply.error) fill(pv, h('p', { class: 'error' }, t(reply.error.code, reply.error.values)));
             else fill(pv);

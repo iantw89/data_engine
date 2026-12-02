@@ -311,3 +311,88 @@ def test_negative_answer_equals_undo_then_pass_then_different_on_held_mixtures()
             assert sep is None or sep["kind"] != "cut"
             continue
         assert sep["kind"] == "cut" and sep["edges"] == r2["cut"]["edges"], trial
+
+
+def _strip_accept(st, answer):
+    """The answer as it was recorded before accepts were (felix 1670/1671): no accepted pairs in its result."""
+    import json
+    with st.lock:
+        res = json.loads(st._conn.execute("SELECT result FROM evidence WHERE id=?", (answer,)).fetchone()[0])
+        res["answer"].pop("accepted_conflicts_z", None)
+        res["answer"].pop("accepted_conflicts_n", None)
+        st._conn.execute("UPDATE evidence SET result=? WHERE id=?", (json.dumps(res), answer))
+
+
+def test_redo_accepts_nothing_the_answer_did_not_accept(sc):
+    """docs/REDESIGN.md 14.1 / 15.1: a redo is the state as it was before the undo. An answer that recorded no accept
+    across the measured pair comes back holding it, unaccepted: the pair is held and asked about, as before."""
+    st = sc.state
+    p1, dup = ident(sc, "p1c0"), ident(sc, "dup")
+    req = {"level": "identity", "action": "same_as", "targets": [dup], "seen": _seen(sc, "dup"),
+           "other": {"identity": p1, "seen": _seen(sc, "p1c0")}, "accept": ["geometry"]}
+    out = edits.commit(st, req, "ana")
+    _strip_accept(st, out["answer"])
+    st._load()  # memory as stored
+    i = ident(sc, "dup")
+    before = sametime.status(st, i, cut=False)
+    assert before["status"] == "held" and before["accepted"] == 0 and not st.answer_accepts()
+    u = edits.undo(st, out["answer"], "ana")
+    st.undo(u["answer"], "ana")  # redo
+    i = ident(sc, "dup")
+    assert i == ident(sc, "p1c0") and not st.answer_accepts()
+    after = sametime.status(st, i, cut=False)
+    assert after["status"] == "held" and after["accepted"] == 0 and after["held"]  # asked about, as before
+    assert [p for p in questions.prompt_options(st, "ana") if p.get("reason") == "same_time"]
+    st.verify()
+
+
+def test_redo_keeps_exactly_the_accepted_pairs(sc):
+    st = sc.state
+    p1, dup = ident(sc, "p1c0"), ident(sc, "dup")
+    req = {"level": "identity", "action": "same_as", "targets": [dup], "seen": _seen(sc, "dup"),
+           "other": {"identity": p1, "seen": _seen(sc, "p1c0")}, "accept": ["geometry"]}
+    out = edits.commit(st, req, "ana")
+    accepted = sorted(map(tuple, st.answer_accepts()))
+    assert accepted
+    u = edits.undo(st, out["answer"], "ana")
+    assert not st.answer_accepts()
+    st.undo(u["answer"], "ana")
+    assert sorted(map(tuple, st.answer_accepts())) == accepted
+    s = sametime.status(st, ident(sc, "dup"), cut=False)
+    assert s["accepted"] == 1 and s["held"] == []
+    st.verify()
+
+
+def test_an_imported_statement_never_records_an_accept(sc):
+    st = sc.state
+    p1, dup = ident(sc, "p1c0"), ident(sc, "dup")
+    st.commit([{"action": "belong", "a": {"seen": _seen(sc, "dup"), "tracklets": None},
+                "b": {"seen": _seen(sc, "p1c0"), "tracklets": None}}], "old", accept=True, source="import:human")
+    assert ident(sc, "dup") == ident(sc, "p1c0") and not st.answer_accepts()
+
+
+@pytest.mark.parametrize("compare", [True, False])
+def test_who_keeps_the_number_a_comparison_versus_a_move(sc, compare):
+    """Decision 4's scope (docs/REDESIGN.md 15.1): a MOVE (a rest shown as the person) leaves the number and name with
+    the rest; a COMPARISON of two shown things (the same-time prompt's X: `compare`) leaves them with the larger part.
+    Here the larger part is the side of the selected tracklet (person 1), the rest is the one tracklet `dup`."""
+    st = sc.state
+    _join_dup(sc)
+    sid = _held_by_an_old_answer(sc)
+    i = ident(sc, "dup")
+    p = [p for p in questions.prompt_options(st, "ana") if p.get("reason") == "same_time"][0]
+    da, db = p["targets"]["measure"]["dets"]
+    big, small = (da, db) if st.tracklet_of_det(db) == sc.tracklets["dup"] else (db, da)
+    req = {"level": "tracklet", "action": "not_this", "targets": [st.tracklet_of_det(big)], "seen": [big],
+           "identity": i, "rest": [small], "prompt": p["id"], "give_way": [sid], "others": {}}
+    if compare:
+        req["compare"] = True
+    pv = edits.preview(st, req, "ana")
+    codes = [n["code"] for n in pv["others"]["summary"]] if pv.get("others") else []
+    edits.commit(st, dict(req, accept=pv["accept"]), "ana")
+    if compare:
+        assert ident(sc, "p1c0") == i and ident(sc, "dup") != i  # the larger part (person 1) keeps the number
+        assert not codes or codes[0] == "edit.others.summary_compare"
+    else:
+        assert ident(sc, "dup") == i and ident(sc, "p1c0") != i  # the rest shown as the person keeps it
+    st.verify()

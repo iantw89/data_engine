@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from de2 import edits
-from de2.state import EditError, NeedsAccept, Stale, min_separation
+from de2.state import EditError, NeedsAccept, Stale, State, min_separation
 from synthetic import make_tiny, make_workspace, state_hash
 
 CATALOG = json.loads((__import__("de2.web.app", fromlist=["STATIC"]).STATIC / "i18n.json").read_text(encoding="utf-8"))
@@ -319,4 +319,30 @@ def test_a_track_split_shows_what_happens_to_the_others_and_undoes_exactly(tmp_p
     st.verify()
     edits.undo(st, out["answer"], "u")
     assert state_hash(st) == h0
+    st.verify()
+
+
+def test_the_direction_is_machine_evidence_a_person_overrides_it_and_undo_removes_it(tmp_path):
+    """docs/REDESIGN.md 15.1: one machine `different` (source machine:direction) per withdrawn link, owned by the answer;
+    not human evidence (no footprint, never an earlier answer in a preview); a person's later join across it is not
+    asked about (it gives way like any machine `different`); undo removes it."""
+    st, d = scene(tmp_path)
+    out = edits.commit(st, move(st, d, others={}), "u")  # defaults: 3-4 (and 5) become unassigned
+    dirs = [e for e in st._edges.values() if e.source == State.DIRECTION]
+    assert dirs and all(e.kind == "different" and e.active and e.evidence == out["answer"] for e in dirs)
+    assert len(dirs) == len({(min(e.a, e.b), max(e.a, e.b)) for e in st._edges.values()
+                             if e.cut_by == out["answer"] and e.kind == "same"})
+    assert st._footprint(out["answer"]) is not None  # the person's own different is there...
+    assert all(e.source != "human" for e in dirs)  # ...the direction is not human
+    piece, person = st.identity_of(5), st.identity_of(0)  # 5 was linked to 0: a direction edge lies between
+    req = {"level": "identity", "action": "same_as", "targets": [piece], "seen": [d[5][1]],
+           "other": {"identity": person, "seen": [d[0][1]]}}
+    pv = edits.preview(st, req, "v")
+    assert not [x for x in pv["against"] if x["kind"] in ("statement", "chain")]  # no 'machine answer' to arbitrate
+    j = edits.commit(st, req, "v")
+    assert st.identity_of(5) == st.identity_of(0)
+    assert any(not e.active and e.cut_by == j["answer"] for e in st._edges.values() if e.source == State.DIRECTION)
+    edits.undo(st, j["answer"], "v")
+    edits.undo(st, out["answer"], "u")
+    assert not [e for e in st._edges.values() if e.source == State.DIRECTION and e.active]
     st.verify()

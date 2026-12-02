@@ -182,7 +182,8 @@ function othersView(oth, items, memo, { onChange, onTick, chainOf }) {
       const split = g.reason === 'rest_split';
       const label = c === 'stay' ? t(split ? 'edit.others.choice.still' : 'edit.others.choice.stay', { name })
         : c === 'unassoc' && split ? t('edit.others.choice.apart') : t(`edit.others.choice.${c}`);
-      const why = split && c === 'stay' && g.still_why ? t(`edit.others.still_why.${g.still_why}`, { name }) : t(`edit.others.cant.${c}`);
+      const why = (g.measured_apart || []).includes(c) ? t('edit.others.cant.measured')
+        : split && c === 'stay' && g.still_why ? t(`edit.others.still_why.${g.still_why}`, { name }) : t(`edit.others.cant.${c}`);
       bar.append(h('button', { type: 'button', role: 'radio', 'aria-checked': String(g.choice === c), disabled: !ok,
         class: `button small${g.choice === c ? ' primary' : ''}`, title: ok ? '' : why,
         onclick: () => { if (g.choice === c) return; memo.others[g.key] = c; onChange && onChange(); } },

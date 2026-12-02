@@ -1506,12 +1506,13 @@ is per GROUP formed by evidence, with a default and images; (3) "unassociated" l
 * **Decision 3. "Still <name>"** for a `rest_split` part: the person's OWN statement (a human `belong` row in the same
   answer, `action.still` = the group key) between the rest images of that part and of the main part that were on the
   screen (the seen rule: the request's `rest`); offered only when both have some, else the button says what to open.
-* **Decision 4. The number and name** follow the part holding the rest the person SAW as the person (`_assign_ids`
+* **Decision 4 and its scope.** For a MOVE (a request with a rest shown as the person: Not this person, Belongs to, a split's leaving part) the number and name follow the part holding that rest; for a COMPARISON of two shown things (the request says `compare`: a same-time prompt's X "Not the same", whose two images are the two bodies at the measured instant, neither shown as "the person") the larger part keeps them, as every machine path does; its summary reads "Person X divides as you said: N tracklets keep the number and name, n become a new person" (`edit.others.summary_compare`). Mechanism, for moves:
+  The number and name follow the part holding the rest the person SAW as the person (`_assign_ids`
   `keep`: the person's move only), not the larger part; the summary says so when the moved part is larger
   (`edit.others.name_stays`). Every machine path (the same-time pass, the grouping, reconcile, attaches) keeps the
   larger-overlap rule (nobody saw anything). Undo gives the number back to the part that held it (`keep_back`).
   Consequence to note: in a same-time prompt the "rest" is the measured other tracklet, so its side keeps the name
-  (felix 12-23 Person 4: the 13-tracklet side keeps "Person 4", 1,407 tracklets follow the suspect).
+  (on a same-time prompt this does NOT apply: it is a comparison - Person 4's 1,410-tracklet part stays Person 4).
 * **What one answer records.** The action keeps `others: {group key: choice}` and `others_exact`; the row's
   `result.others` keeps `follow_z` / `unassoc_z` (the decided sets as detection ids, packed like `verdict_range`), counts
   and per group key, reason, default, choice, size. A redo AND a re-import replay the SETS (`_others_z`; the importer
@@ -1520,6 +1521,9 @@ is per GROUP formed by evidence, with a default and images; (3) "unassociated" l
   is `edit.stale`. Decided once per statement and identity (earlier answers that give way later in the settle only
   remove human links). Batch planning (12.11) is untouched (a not_belong inside one person is never batched).
 * **Splits.** A painted split or a track split whose leaving part a not_belong of the same answer moves: the cuts are made first, the moves next (their partition meets the cut's own `different`: `then_moves`), the rest of the answer after; and when the leaving part is apart already (all its links hang on it), the partition is still made over the two persons that held the one person (`_apart_already`), so what hangs on the part alone is shown and, by default, becomes unassigned instead of being carried along silently (before this release a split carried it with the part).
+* **The direction is machine evidence.** Each withdrawn link gets one `different` at the same two detections, source `machine:direction`, owned by the answer (`evidence` = the moving statement). It is NOT human evidence: no footprint, never an earlier answer in a preview, never in `overrides()`; `_settle`'s rule "a machine `different` held inside by human links gives way" applies, so a person's later join across it is applied without asking (it is cut by that join); a machine merge meets it like any `different` and is refused (reconcile, grouping, follow-up attaches); undo removes it with the answer; the proposers and the suggested groups read only HUMAN `different`s, so "the machine said different" is never a reason shown to anyone. Count = withdrawn links (Person 5's X: 2; golden's 2434/86 move: 17): rows in `edges` and one adjacency entry per end. Considered instead: consulting the answers' recorded sets in the machine-merge check - exact too, but a second standing structure the caches would have to follow; the edge reuses the existing `different` semantics and the journal, so it is the simpler exact one.
+* **Redo accepts nothing the answer did not accept** (docs 14.1). A redo is the state as it was before the undo: it reproduces the answer's effect (its checks pass as they passed then) and records exactly the measured pairs THAT answer recorded as accepted (`accepted_conflicts_z`) - none when it recorded none, so its conflicts stay held and are asked about, as they were. Refusing with a needs-accept preview was the alternative; it would make redo something other than "as before". Accepts are recorded only for a person's own answer given now (`source human`), never for an imported statement or a re-import's replay.
+* **An already-apart move** (the split case below) cannot have a `held` group: anything joined by people's answers to the person and linked to what moved would connect them, so they would not be apart; the code resolves one like the other path all the same.
 * **Old requests** (no `others` field) keep the released result including fall-off prompts; every page sends the field
   since this release, so that path remains for API compatibility and the tests only.
 
@@ -1551,6 +1555,6 @@ mechanism with nobody to ask.
   114); golden rest_split 26.
 * Time under the State's lock: random moves - felix 12-22 preview median 11 ms / p90 39 / max 154, felix 12-23 26 / 62 /
   812, golden 3.6 / 7.7 / 60; Person 5's same-time X (felix 12-23, 1,007 followers): preview 1.9 s -> 1.2-1.3 s (the
-  orientation's ~200 cut values now on one network built once, `graph.CutNetwork`, bit-identical values), commit 2.4 s,
-  undo 0.12 s; Person 4: 0.3 s / 0.3 s / 0.1 s. What bounds it: one max-flow over the whole identity per colour
+  orientation's ~200 cut values now on one network built once, `graph.CutNetwork`, bit-identical values), commit 1.35 s,
+  undo 0.07 s (final code); ~93 % of preview and commit is the orientation's 198 max-flows (one per colour component and side) over Person 5's 3,328-tracklet graph, ~6 ms each; Person 4: 0.3 s / 0.3 s / 0.1 s. What bounds it: one max-flow over the whole identity per colour
   component of the measured pairs (99 on Person 5).

@@ -217,7 +217,7 @@ function sameTimePanel(context) {
       const c = S.plan.counts || {};
       parts.push(h('p', {}, t('sametime.admin.counts', { cut: c.cut || 0, held: c.held || 0, odd: c.odd || 0, seconds: S.plan.plan_s ?? '–' })));
       parts.push(h('ul', { class: 'reconcile-items' }, (S.plan.items || []).slice(0, 50).map((it) => h('li', {},
-        h('strong', {}, t(`sametime.admin.status.${it.status}`, { identity: it.identity })), ' ',
+        h('strong', {}, t(`sametime.admin.status.${it.status}`, { identity: String(it.identity) })), ' ',
         h('span', { class: 'muted' }, t('sametime.admin.item', { pairs: it.pairs ?? 0, camera: (it.measurement || {}).camera ?? '–',
           links: (it.links || []).length, sides: (it.sides || []).map((s) => (s.tracklets || []).length).join(' / ') || '–' }))))));
     }
