@@ -68,6 +68,7 @@ them.
 | Do look-alike pre-ticks hold up? | 99.9% right when ticked, finds 65% | Pre-tick the strict set, list the looser band |
 | Does the neighbours stretch match hand marks? | The owner's 16 and 6 marks fell inside the 45- and 14-image suggestions | Box height and overlap are the signals |
 | Do per-person geometry caches pay? | No measurable saving for checks | Deleted in the cache redesign |
+| Does one blended appearance vector per person fail people who change clothes? | Felix 12-23, 59 reviewed people: 6 change look (before/after, 2+ cameras each); right person first for their tracklets 70% by the blend, 91% by the best look; 88.2% -> 88.0% for everyone else; golden: nobody changes | A person has up to three looks, scored by the best ([REDESIGN 13.4](REDESIGN.md)) |
 | Does the corrected "two people" measurement keep correct links? | Golden: refuses 1 of the 10 owner-confirmed links of a reconcile replay (the old measurement refused all 10); no human-same tracklet pair flagged (old: 2) | One measurement for admission, re-runs and the join warning ([REDESIGN 6.1](REDESIGN.md)) |
 
 Per-feature measurements are in the REDESIGN sections they belong to (14.7, 15.3, 16.7, 17.9, 17.10).

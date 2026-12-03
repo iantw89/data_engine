@@ -346,8 +346,9 @@ a probability. `auto_attach(tracklets)` commits an attach through `add_machine_e
 the best candidate is unique and above `config.ATTACH_*`; used after a cut on the `detached` tracklets.
 No other machine joins in this milestone.
 Kept (5a): the proposers' index (registry `propose.index`: per identity span, clear count, first / last measured
-position, appearance rows and pooled mean) - every row ONE function of the identity's content (`_Index._read`; the
-pooled sum is every usable vector of the identity in row order, in float64), brought up to date from
+position, appearance rows and pooled mean - one mean per look for a person with looks, 13.4) - every row ONE function
+of the identity's content (`_Index._read`; the pooled sum is every usable vector of the identity in row order, in
+float64; a pair's pooled similarity is the best over the two identities' looks), brought up to date from
 `changed_since(index epoch)` (everything after a reload / detection change), so an updated index equals one built from
 scratch (2026-11-30: the first build had counted a tracklet again for each member without vectors before it). An update
 costs what changed: the vectors' grouping by tracklet (int64 like the ids looked up in it - an int32 table was cast
@@ -1087,7 +1088,7 @@ belong to…" over chosen boxes always had. No new statement kind. The machine r
   largest; a page never waits: entries whose 3D is not exact say `pending` and the registry object `groups.worker`
   (one thread per recording, pausing for answers via `propose.PAUSE`) computes them - first what a page asked for, then
   the next `GROUPS_AHEAD` = 120 entries in list order; the page asks `edit/unassigned-refresh` again. Appearance:
-  `looks.vectors` / `looks.mean_vector` (content-keyed) and the persons' means per epoch (`groups.means`). The
+  `looks.vectors` and `looks.similarity` (a person's best look, 13.4; content-keyed). The
   suggested person's brief: identity cache `groups.brief` (deps: that person). Crowding: content cache `groups.frames`
   (who else is in each frame, by det_epoch).
 * *Settled only inside one epoch* (5a's flaw class: a flag read after the computation). A page's suggestions are made
@@ -1304,7 +1305,8 @@ confirm = ONE answer with ONE undo. Nothing happens to what stays unticked. Thre
 ### 13.3 Purity hints and the machine's suspicions: open prompts (`looks.purity`, `questions`)
 
 * Imported recordings' old links: a person whose tracklet mean vectors fall into two groups (weighted 2-means,
-  score = separation x min(1, minority share / 0.05) >= 0.40, people with >= 20 clear detections) gets a prompt
+  score = separation x min(1, minority share / 0.05) >= 0.40, people with >= 20 clear detections; never a person with
+  looks, 13.4) gets a prompt
   `purity:<det>,...`. It opens the PERSON VIEW with the suspect tracklets unfolded and pre-selected and the rest
   folded, under one sentence ("Some of these tracklets of <name> may be someone else"), with the tracklet tool's
   actions (1 Not this person -> where do they go), "They are all <name>" (Y), Not sure, Skip; the other tracks, lanes
@@ -1343,6 +1345,40 @@ confirm = ONE answer with ONE undo. Nothing happens to what stays unticked. Thre
 * Edit previews show `looks_different` (the two groups' mean appearance below `DECIDE_LOOKS_DIFFERENT_COS`) like the
   geometry warning, with example images of both sides; it never blocks. It is a State WARNING
   (`State.register_warning`): only a person's join meets it, never a machine merge.
+
+### 13.4 Looks: a person who changes clothes (`appearance.split_looks`, `looks.appearances`; built 2026-12-03)
+
+People take a jacket off after arriving, put one on and pick up a bag to leave, or change mid-session. One blended
+vector per person then sits between the outfits, and a tracklet in the second outfit looks unlike its own person.
+
+* **The rule** (`appearance.split_looks`, the one implementation; `config.LOOKS_*`): over a person's tracklets with
+  >= LOOK_MIN_VECTORS vectors, in time order, the weighted 2-means split of their means (`appearance.two_groups`) is a
+  look change only when it is a change in time: one cut leaves at most LOOKS_MAX_MISPLACED of the tracklets on the
+  wrong side, every middle instant of the earlier side is before every one of the later (never two looks at one
+  instant), the sides are >= LOOKS_MIN_SEP apart, the smaller has >= LOOKS_MIN_SHARE of the vectors, and each side is
+  >= LOOKS_MIN_TRACKLETS tracklets on >= LOOKS_MIN_CAMERAS cameras (a wrong person mixed in is usually one tracklet in
+  one camera). A look is split again the same way, up to LOOKS_MAX. Each look has a **core** (the tracklets that made
+  it: its images and its mean) and its **tracklets** (every tracklet whose middle instant falls in it). Tracklets that
+  took part but are in no core are on the wrong side of a change. Two consecutive looks' times meet at the middle of
+  an overlap, so a card never says "until 12:57 ... from 12:42".
+* **Inputs are the same everywhere**: float64 sums of the stored vectors per tracklet (exact whatever the order), so
+  the pages (`looks.appearances`, content-keyed) and the proposers' index (`propose._Index._set_looks`) find the same
+  looks. The model is the first of recording / generic with vectors (the generic model's splits follow camera angle).
+* **Who reads it**: `looks.similarity(identity, u)` - the best cosine over the looks' means, or the mean - is every
+  person-level appearance score of the pages (`looks.suggest`, `gap_candidates`, `part_suggestions`, `groups._looks`);
+  the link ranking keeps one pooled row per look and scores a pair by its best two looks (exact as before: per-row
+  `pooled_similarity`, then a max); `looks.agreement` compares a tracklet with the rest of the look its time falls in
+  (a tracklet on the wrong side stands out); `looks.purity` is empty for a person with looks; `looks.look_thumbs` gives
+  a card LOOKS_THUMBS images per look from its core, and `looks.thumbs` takes the looks' images in turn.
+* **Not changed**: the join decision's `two_looks` suspicion and the `looks_different` warning
+  (`grouping/decide.py`, fingerprinted) still compare blended means.
+* **Measured** (felix 12-23, 59 reviewed people, `experiments/reid_outfit_change`): 6 people have looks, checked by eye
+  on contact sheets (a jacket and bag on leaving, mid-session changes, one seated at the front desk then walking).
+  Splits that fail: a view through a rack (5 tracklets, interleaved), one-camera groups, 3 of 16 tracklets on the wrong
+  side, a weak split. Leave one tracklet out, right person first: 70% -> 91% for the 6, 88.2% -> 88.0% for the
+  others; golden @refix has no look change and is unchanged. "Look at these first" on the 6: second-look tracklets
+  flagged fell (person 11: 13 -> 5, 13: 11 -> 6, 34: 4 -> 0) and wrong-side tracklets now come up; the count per person is the
+  rule's share as before.
 
 ## 14. The same-time rule: one camera, two people at once (owner's rules R1-R7 of 2026-11-30; `de2/sametime.py`)
 

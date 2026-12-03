@@ -415,9 +415,32 @@ LOOK_THUMBS_KEPT = 6
 LOOK_THUMB_KEEP = 0.5
 LOOK_THUMB_MIN_VECTORS = 3
 LOOK_CACHE_KEPT = 4000
+# A person's looks (appearance.split_looks; clothing changes): the tracklet means (>= LOOK_MIN_VECTORS vectors) split in
+# two by appearance count as two looks only when the split is a change in time - before and after, at most
+# LOOKS_MAX_MISPLACED of the tracklets on the wrong side, every middle instant of the earlier side before every one
+# of the later (never two looks at one instant) - the two sides are >= LOOKS_MIN_SEP apart (1 - cosine), the
+# smaller has >= LOOKS_MIN_SHARE of the vectors, and each side is >= LOOKS_MIN_TRACKLETS tracklets on >= LOOKS_MIN_CAMERAS
+# cameras (a wrong person mixed in is usually one tracklet in one camera). A look is split again the same way, up to
+# LOOKS_MAX looks; people with fewer than LOOKS_MIN_PERSON_TRACKLETS such tracklets have one look. Measured on felix
+# 12-23 (59 reviewed people, recording model, 2026-12-03, experiments/reid_outfit_change): 6 people pass (11, 13, 16,
+# 20, 34, 51), checked by eye on contact sheets: a jacket and bag on leaving, a mid-session change, one seated at the
+# front desk then walking; at most 3 misplaced tracklets each (13: 3 of 144, one of them likely a wrong tracklet - it
+# stays in "Look at these first"). Failing: a view through a rack (36: 5 tracklets, 2 cameras, interleaved), one-camera
+# groups (17), 3 of 16 misplaced (54), a weak split (41: 0.14). Golden @refix: nobody passes. Scoring a tracklet by the
+# best of a person's looks instead of the mean (eval_looks.py, leave one tracklet out): the right person first 70% ->
+# 91% for the 6, 88.2% -> 88.0% for the others, golden unchanged. Each look's card shows LOOKS_THUMBS images.
+LOOKS_MIN_SEP = 0.15
+LOOKS_MIN_SHARE = 0.10
+LOOKS_MAX_MISPLACED = 0.05
+LOOKS_MIN_TRACKLETS = 2
+LOOKS_MIN_CAMERAS = 2
+LOOKS_MAX = 3
+LOOKS_MIN_PERSON_TRACKLETS = 4
+LOOKS_THUMBS = 4
 # "Look at these first": a tracklet with >= LOOK_FIRST_MIN_DETS detections and >= LOOK_MIN_VECTORS vectors whose
 # mean is far from the rest of its person: cosine distance >= max(LOOK_FIRST_MIN_DIST, median + LOOK_FIRST_MAD x MAD of
-# the person's tracklets); at most LOOK_FIRST_SHARE of them; the 3D agreement (propose.attach, the person measured
+# the person's tracklets; with looks, the rest of the look its time falls in); at most LOOK_FIRST_SHARE of them; the 3D
+# agreement (propose.attach, the person measured
 # without it) is added for the first LOOK_ATTACH_MAX.
 LOOK_MIN_VECTORS = 3
 LOOK_FIRST_MIN_DETS = 10

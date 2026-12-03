@@ -98,3 +98,142 @@ def load(state) -> dict:
         if model not in out and p.is_file():
             out[model] = (np.load(p), np.load(d / f"{model}.vec.npy", mmap_mode="r"))
     return out
+
+
+# --------------------------------------------------------------------------- looks (clothing changes)
+def _unit_rows(x: np.ndarray) -> np.ndarray:
+    return x / np.maximum(np.linalg.norm(x, axis=-1, keepdims=True), 1e-12)
+
+
+def two_groups(x: np.ndarray, w: np.ndarray, iters: int = 25):
+    """Weighted spherical 2-means on unit rows: (labels, 0 = the larger side by weight; centres (2, D); separation
+    1 - cos(centres); minority share) or None. The measurement of 2026-11-28 (two_means of the study)."""
+    k = len(x)
+    if k < 2:
+        return None
+    sim = x @ x.T
+    i0 = int(np.argmax(w))
+    seeds = [(i0, int(np.argmin(sim[i0])))]
+    rng = np.random.default_rng(0)
+    for _ in range(4):
+        a, b = rng.choice(k, 2, replace=False)
+        seeds.append((int(a), int(b)))
+    best = None
+    for a, b in seeds:
+        c = np.stack([x[a], x[b]])
+        for _ in range(iters):
+            lab = np.argmax(x @ c.T, axis=1)
+            new = np.stack([_unit_rows((x[lab == g] * w[lab == g, None]).sum(0)) if (lab == g).any() else c[g]
+                            for g in (0, 1)])
+            if np.allclose(new, c):
+                break
+            c = new
+        lab = np.argmax(x @ c.T, axis=1)
+        if lab.min() == lab.max():
+            continue
+        inertia = float((w * (1 - np.max(x @ c.T, axis=1))).sum())
+        if best is None or inertia < best[0]:
+            best = (inertia, c, lab)
+    if best is None:
+        return None
+    _, c, lab = best
+    if w[lab == 1].sum() > w[lab == 0].sum():
+        lab, c = 1 - lab, c[::-1].copy()
+    return lab, c, float(1.0 - c[0] @ c[1]), float(w[lab == 1].sum() / w.sum())
+
+
+def _split_once(x, w, tmid, cams):
+    """One look change in these tracklets (rows in time order): (before positions, after positions, misplaced
+    positions) or None - see config.LOOKS_*."""
+    from . import config
+    g = two_groups(x, w)
+    if g is None:
+        return None
+    lab, _c, sep, _share = g
+    n = len(lab)
+    best = None  # (agreeing tracklets, cut k, label before the cut); ties: the earliest cut, label 0 first
+    for first in (0, 1):
+        before = np.r_[0, np.cumsum(lab == first)]
+        after = np.r_[np.cumsum((lab != first)[::-1])[::-1], 0]
+        agree = before + after
+        k = int(np.argmax(agree))
+        if best is None or agree[k] > best[0]:
+            best = (int(agree[k]), k, first)
+    agree, k, first = best
+    expect = np.r_[np.full(k, first), np.full(n - k, 1 - first)]
+    mis = np.flatnonzero(lab != expect)
+    if len(mis) > config.LOOKS_MAX_MISPLACED * n or sep < config.LOOKS_MIN_SEP:
+        return None
+    a = np.setdiff1d(np.arange(k), mis)
+    b = np.setdiff1d(np.arange(k, n), mis)
+    if not len(a) or not len(b) or tmid[a].max() >= tmid[b].min():
+        return None  # one person never wears two looks at one instant: the looks are apart in time
+    wa, wb = float(w[a].sum()), float(w[b].sum())
+    if min(wa, wb) < config.LOOKS_MIN_SHARE * (wa + wb):
+        return None
+    for side in (a, b):
+        if len(side) < config.LOOKS_MIN_TRACKLETS or len(set(cams[side].tolist())) < config.LOOKS_MIN_CAMERAS:
+            return None
+    return a, b, mis
+
+
+def split_looks(tracklets, sums, counts, t0, t1, cams) -> list[dict] | None:
+    """A person's looks (a clothing change, a jacket and bag on arriving or leaving), or None for one look.
+
+    Inputs per tracklet of the person: id, the float64 sum of its usable unit vectors, their number, the first and last
+    instant of those vectors and its camera. Only tracklets with >= LOOK_MIN_VECTORS vectors take part. Their means are
+    split by appearance (``two_groups``) and the split is a look change only when it is ordered in time, the two sides
+    apart (never two looks at one instant; config.LOOKS_*);
+    each look is split again the same way up to LOOKS_MAX looks. Returns the looks in time order:
+    ``[{core: tracklet ids, tracklets: tracklet ids, t0, t1, share}]`` - ``core`` the tracklets that make the look (its
+    images and its mean come from them), ``tracklets`` every tracklet of the person whose middle instant falls in the look
+    (the boundary is half way between two looks' cores), ``t0``/``t1`` when the look was worn: the span of the core,
+    where two consecutive looks' spans overlap (seen changed in one camera before another) both ending at the middle of
+    the overlap, ``share`` the core's share of the cores' vectors. Tracklets that took part but are in no core are on the wrong side of a change (``misplaced``,
+    the tracklets of the look that are not in its core): never a look's image, and still looked at (looks.agreement).
+    The one implementation of looks: the person pages (de2.looks) and the link ranking (de2.propose) both call it, with
+    sums of the same stored vectors (exact in float64), so both see the same looks."""
+    from . import config
+    tracklets = np.asarray(tracklets, np.int64)
+    counts = np.asarray(counts, np.int64)
+    t0, t1 = np.asarray(t0, np.float64), np.asarray(t1, np.float64)
+    cams = np.asarray(cams)
+    tmid = (t0 + t1) / 2.0
+    ok = np.flatnonzero(counts >= config.LOOK_MIN_VECTORS)
+    if len(ok) < config.LOOKS_MIN_PERSON_TRACKLETS:
+        return None
+    ok = ok[np.lexsort((tracklets[ok], tmid[ok]))]  # time order (ties by id: one order whatever the input order)
+    x = _unit_rows(np.asarray(sums, np.float64)[ok])
+    w = counts[ok].astype(np.float64)
+    cores = [np.arange(len(ok))]  # positions into ok, each core in time order
+    changed = True
+    while changed and len(cores) < config.LOOKS_MAX:
+        changed = False
+        for j, core in enumerate(cores):
+            if len(core) < 2 * config.LOOKS_MIN_TRACKLETS:
+                continue
+            got = _split_once(x[core], w[core], tmid[ok][core], cams[ok][core])
+            if got is None:
+                continue
+            a, b, _mis = got
+            cores[j:j + 1] = [core[a], core[b]]
+            changed = True
+            break
+    if len(cores) < 2:
+        return None
+    total = float(sum(w[c].sum() for c in cores))
+    mids = [(float(tmid[ok][c].min()), float(tmid[ok][c].max())) for c in cores]
+    bounds = [(mids[j][1] + mids[j + 1][0]) / 2.0 for j in range(len(cores) - 1)]
+    look_of = np.searchsorted(np.asarray(bounds), tmid, side="right")
+    spans = [[int(t0[ok][c].min()), int(t1[ok][c].max())] for c in cores]
+    for j in range(len(spans) - 1):  # a change seen in one camera before another: both meet at the overlap's middle
+        if spans[j][1] > spans[j + 1][0]:
+            spans[j][1] = spans[j + 1][0] = (spans[j][1] + spans[j + 1][0]) // 2
+    out = []
+    for j, c in enumerate(cores):
+        ids = tracklets[ok][c]
+        out.append({"core": sorted(int(t) for t in ids),
+                    "tracklets": sorted(int(t) for t in tracklets[look_of == j]),
+                    "t0": spans[j][0], "t1": spans[j][1],
+                    "share": round(float(w[c].sum()) / total, 4)})
+    return out

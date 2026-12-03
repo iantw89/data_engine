@@ -6,7 +6,7 @@
 // same_as, with preview), "Not the same" records it (apart).
 // identityTool(V, {onMerged}) -> {el, startSame, startRename, openGap, refresh()}; fragmentCard(f, opts) is shared
 // with the People page's Unassigned list (its "More images" expansion; its name opens the Person page in a new tab).
-import { clock, commit, count, ctx, fill, get, h, kbd, nameOf, preview, say, span, t, thumbImg } from './kit.js';
+import { clock, commit, count, ctx, fill, get, h, kbd, looksRows, nameOf, preview, say, span, t, thumbImg } from './kit.js';
 import { imageCell } from './detection.js';
 import { chooser } from './chooser.js';
 import { againstView, previewButtons } from './preview.js';
@@ -14,14 +14,16 @@ import { trackClass } from './viewer.js';
 import { layer } from './keys.js';
 
 export function identityTool(V, o = {}) {
-  const T = { reps: [], pending: null, renaming: false, gap: null, el: h('section', { class: 'id-tool', 'aria-label': nameOf(V.person) }) };
+  const T = { reps: [], looks: [], pending: null, renaming: false, gap: null, el: h('section', { class: 'id-tool', 'aria-label': nameOf(V.person) }) };
   const person = () => V.person;
 
   async function loadReps() {
     try {
       const data = await get(`/edit/thumbs?identities=${person().id}&k=5`, { quiet: true });
-      T.reps = (data.people[String(person().id)] || {}).thumbs || [];
-    } catch (_) { T.reps = (person().reps || []).map((d) => d.det); }
+      const b = data.people[String(person().id)] || {};
+      T.reps = b.thumbs || [];
+      T.looks = b.looks || [];
+    } catch (_) { T.reps = (person().reps || []).map((d) => d.det); T.looks = []; }
     paint();
   }
   function facts() {
@@ -40,7 +42,7 @@ export function identityTool(V, o = {}) {
         h('div', { class: 'id-name' },
           h('h1', {}, nameOf(p), p.label ? h('span', { class: 'muted id-number' }, ` (${t('identity.person', { n: String(p.id) })})`) : null),
           facts(), actions, timeline()),
-        h('div', { class: 'id-reps' }, T.reps.slice(0, 5).map((d) => imageCell(d, 'small')))),
+        looksRows(T.looks, (d) => imageCell(d, 'small')) || h('div', { class: 'id-reps' }, T.reps.slice(0, 5).map((d) => imageCell(d, 'small')))),
       h('div', { class: 'id-panel' }, panel()),
       T.gap ? T.gap.el : null);
   }

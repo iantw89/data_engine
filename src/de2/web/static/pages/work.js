@@ -17,7 +17,7 @@
 // it ("Still not sure" / Skip move on); it ends, said in a line, when nothing of it is left.
 import { warmCrops } from '../crop.js';
 import {
-  clock, commit, count, ctx, describe, failureBox, fill, get, h, kbd, keepPlace, loadCatalogue, nameOf, onChanged, post, preview, report, say, setContext, span, t, timings, toast, when,
+  clock, commit, count, ctx, describe, failureBox, fill, get, h, kbd, keepPlace, loadCatalogue, looksRows, nameOf, onChanged, post, preview, report, say, setContext, span, t, timings, toast, when,
 } from '../tools/kit.js';
 import { actOnImage, imageCell } from '../tools/detection.js';
 import { trackClass } from '../tools/viewer.js';
@@ -446,7 +446,7 @@ export async function render(main, context) {
         onclick: async () => { if (st.open.has(id)) st.open.delete(id); else await openViewer(id); paint(); } }, st.open.has(id) ? t('tools.work.closer_hide') : t('tools.work.closer'));
       const refCard = foldable(h('div', { class: 'ref-card', 'data-identity': String(refId) },
         h('div', {}, h('strong', {}, refName), h('div', { class: 'muted small-text' }, `${span(ref.t0, ref.t1)} · ${count('cameras', (ref.cameras || []).length)} · ${count('dets', ref.n)}`), closer(refId)),
-        h('div', { class: 'ch-thumbs' }, (ref.thumbs || []).slice(0, 5).map((d) => imageCell(d, 'small')))), refId, 'cand-view ref-view');
+        looksRows(ref.looks, (d) => imageCell(d, 'small'), 2) || h('div', { class: 'ch-thumbs' }, (ref.thumbs || []).slice(0, 5).map((d) => imageCell(d, 'small')))), refId, 'cand-view ref-view');
       const list = h('div', { class: 'cand-list' });
       cands.forEach((c, k) => {
         const a = st.answers.get(c.identity);
@@ -461,7 +461,8 @@ export async function render(main, context) {
               h('small', {}, b.t0 !== undefined ? `${span(b.t0, b.t1)} · ${count('dets', b.n)}` : ''),
               c.kind === 'tracklet' ? h('small', { class: 'muted' }, t('tools.work.one_tracklet')) : null),
             h('span', { class: 'cand-acts' }, btn('yes', t('tools.work.same'), 'Y'), btn('no', t('tools.work.not_same'), 'X'), btn('unsure', t('edit.tracklet.not_sure'), 'Q'),
-              closer(c.identity))));
+              closer(c.identity))),
+          c.kind === 'tracklet' ? null : looksRows(b.looks, (d) => imageCell(d, 'small'), 2));
         list.append(foldable(card, c.identity, 'cand-view'));
       });
       const stake = p.reason ? Math.min(ref.n || Infinity, ...cands.map((c) => (briefs.people[String(c.identity)] || {}).n ?? Infinity)) : 0;

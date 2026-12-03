@@ -380,27 +380,6 @@ def chains(st: State) -> Chains:
     return ch
 
 
-# --------------------------------------------------------------------------- per-epoch person means (appearance)
-def _person_means(st: State, ch: Chains, wanted) -> dict:
-    """{person: unit mean vector | None} for the wanted people at the epoch, filled on first use (epoch cache
-    ``groups.means``; looks.mean_vector is content-keyed): only the people seen around an entry are ever read."""
-    from . import looks
-    c = st.derived.epoch_cache("groups.means", 2)
-    held = c.get("means")
-    if held is None:
-        held = {}
-        c.put("means", held, ch.epoch)
-        if c.get("means") is not held:  # not this epoch any more: computed, not kept
-            held = {}
-    for p in wanted:
-        if p not in held:
-            try:
-                held[p] = looks.mean_vector(st, p)
-            except KeyError:
-                held[p] = None
-    return {p: held[p] for p in wanted if held.get(p) is not None}
-
-
 # --------------------------------------------------------------------------- the suggestion of one entry
 def _member_tracklets(st: State, ch: Chains, members) -> list[int]:
     """The members' tracklets that the 3D check measures: the largest GROUPS_ATTACH_TRACKLETS by detections."""
@@ -564,7 +543,8 @@ def _usable_dets(st: State, ch: Chains, members) -> np.ndarray:
 
 
 def _looks(st: State, ch: Chains, members, persons, dets=None):
-    """The appearance signal: the members' mean vector against the people seen within LOOK_GAP_NEAR_S and not in a
+    """The appearance signal: the members' mean vector against the people (``looks.similarity``: the best of a person's
+    looks) seen within LOOK_GAP_NEAR_S and not in a
     member's camera at the same time; {person, sim, vectors} | None | "pending" (the vectors are still loading)."""
     from . import looks
     if not looks.vectors_ready(st):
@@ -578,15 +558,15 @@ def _looks(st: State, ch: Chains, members, persons, dets=None):
     t0, t1 = _span(ch, members)
     near = config.LOOK_GAP_NEAR_S * config.SYNC_HZ
     around = sorted(p for p in persons if p in ch.spans and ch.spans[p][0] <= t1 + near and t0 - near <= ch.spans[p][1])
-    means = _person_means(st, ch, around)
     sims = []
     for p in around:
-        mv = means.get(p)
-        if mv is None:
+        try:
+            sim = looks.similarity(st, p, mine)  # the best of the person's looks (a change of clothes), else its mean
+        except KeyError:
             continue
-        if _clash(st, ch, members, p):
+        if sim is None or _clash(st, ch, members, p):
             continue
-        sims.append((float(mine @ mv), p))
+        sims.append((sim, p))
     sims.sort(reverse=True)
     if sims and sims[0][0] >= config.LOOK_SUGGEST_MIN_SIM and \
             (len(sims) == 1 or sims[0][0] - sims[1][0] >= config.GROUPS_LOOKS_MARGIN):

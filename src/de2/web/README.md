@@ -89,6 +89,10 @@ else selected is dropped.
 - **One-line folds.** While a pre-selection is shown, every other track, lane and tracklet row is one 28 px line (time
   range, camera, count, a fold icon).
 - Thumbnails for a person or tracklet are chosen for clarity and for being typical of it, not the first frame.
+- A person who changed clothes (two or three looks) is shown with a row of images per look, each saying when it was
+  worn ("Look 1 until 21:57 · Look 2 from 26:26"): on the People lanes, the Person page, and Work's reference card and
+  person candidates (two images per look there, so the pinned card stays one row high). Smaller cards (the person
+  chooser) show the looks' images in turn, so two images already show both outfits.
 
 ### The split session
 

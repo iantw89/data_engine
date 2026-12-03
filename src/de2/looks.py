@@ -3,12 +3,18 @@ State and the appearance vectors (``de2.appearance``, dense per-detection unit v
 sorted by detection id); nothing here writes.
 
 * ``thumbs(st, identity, k)`` - the person's face on a card: clear detections nearest the person's MEAN appearance
-  vector, per camera, spread over time; detections in the farthest ``1 - LOOK_THUMB_KEEP`` of their camera are never
+  vector, per camera, spread over time (with looks: ``look_thumbs`` per look, taken in turn, so even two images show
+  both outfits); detections in the farthest ``1 - LOOK_THUMB_KEEP`` of their camera are never
   picked (a thumbnail must look like the person the name stands for). Without vectors: clear views spread over time
   and cameras (``questions._spread``). Kept by the identity's content key (``identity_key``: its tracklets, their
   detections and flags, the detection table's epoch, the vector set loaded; docs/REDESIGN.md 5a).
+* ``appearances(st, identity)`` - the person's looks (a clothing change: ``appearance.split_looks``), None for one look;
+  ``similarity(st, identity, u)`` - how much a unit vector looks like the person: the best of its looks' means, or its
+  mean. Every person-level appearance score here and in de2.groups is ``similarity`` (a tracklet in the second outfit
+  is compared with the second outfit, not with a blend of both).
 * ``agreement(st, identity)`` - how little each tracklet agrees with the rest of its person: the cosine distance between
-  the tracklet's mean vector and the mean of the rest of the person; the tracklets far above the person's own spread
+  the tracklet's mean vector and the mean of the rest of the person (with looks: the rest of the look its time falls in,
+  so a tracklet on the wrong side of a change stands out); the tracklets far above the person's own spread
   (median + LOOK_FIRST_MAD x MAD, at least LOOK_FIRST_MIN_DIST, at most LOOK_FIRST_SHARE of them) are "Look at these
   first", and for those the 3D check of ``propose.attach`` (the person measured without the tracklet) adds whether the
   pose agrees, when the recording's geometry is built. Kept like thumbs.
@@ -188,23 +194,114 @@ def _pick_medoids(st: State, d: np.ndarray, x: np.ndarray, k: int) -> list[int]:
     return out
 
 
+def _medoid_thumbs(st: State, alld: np.ndarray, k: int) -> list[int]:
+    """k detections of these that look most like their mean, per camera, spread over time; without vectors, clear
+    views spread over time and cameras."""
+    from .questions import _spread
+    with st.lock:
+        d = _usable(st, alld, clear=True)
+        if len(d) < config.LOOK_THUMB_MIN_VECTORS:
+            d = _usable(st, alld)
+    have, x = vectors(st, d)
+    if have.sum() >= config.LOOK_THUMB_MIN_VECTORS:
+        got = _pick_medoids(st, d[have], x, k)
+        if got:
+            return got
+    with st.lock:
+        return _spread(st, alld, k)
+
+
 def thumbs(st: State, identity: int, k: int = 3) -> list[int]:
-    """Detections that look most like the person, per camera, spread over time (see the module docstring)."""
+    """Detections that look most like the person, per camera, spread over time (see the module docstring); with looks,
+    the looks' images taken in turn (look 1's first, look 2's first, ...)."""
     def compute():
-        from .questions import _spread
+        got = look_thumbs(st, identity)
+        if got:
+            rows = [g["thumbs"] for g in got]
+            return [r[j] for j in range(max(len(r) for r in rows)) for r in rows if j < len(r)]
         with st.lock:
             alld = _dets_of_identity(st, identity)
-            d = _usable(st, alld, clear=True)
-            if len(d) < config.LOOK_THUMB_MIN_VECTORS:
-                d = _usable(st, alld)
-        have, x = vectors(st, d)
-        if have.sum() >= config.LOOK_THUMB_MIN_VECTORS:
-            got = _pick_medoids(st, d[have], x, config.LOOK_THUMBS_KEPT)
-            if got:
-                return got
-        with st.lock:
-            return _spread(st, alld, config.LOOK_THUMBS_KEPT)
+        return _medoid_thumbs(st, alld, config.LOOK_THUMBS_KEPT)
     return list(_cached(st, "thumbs", identity, compute))[:k]
+
+
+# --------------------------------------------------------------------------- looks (clothing changes)
+def _raw_tracklet_stats(st: State, tracklets) -> dict:
+    """tracklet -> (float64 sum of its usable stored vectors, count, first instant, last instant) - the stored float16
+    vectors summed as they are (exact in float64 whatever the order), as de2.propose sums them: both find the same
+    looks. Empty while the vectors load."""
+    from .suspects import _vecs
+    if not vectors_ready(st):
+        return {}
+    v = _vecs(st)
+    if v is None:
+        return {}
+    det_sorted, vec, order = v
+    out = {}
+    if not len(det_sorted):
+        return out
+    with st.lock:
+        parts = [(int(t), _usable(st, np.asarray(st.dets_of(t), np.int64))) for t in tracklets]
+    for t, d in parts:
+        pos = np.clip(np.searchsorted(det_sorted, d), 0, len(det_sorted) - 1)
+        have = det_sorted[pos] == d
+        if not have.any():
+            continue
+        rows = pos[have] if order is None else order[pos[have]]
+        rows = np.sort(rows)
+        tt = st.det["t"][d[have]]
+        out[t] = (np.asarray(vec[rows], np.float64).sum(axis=0), int(have.sum()), int(tt.min()), int(tt.max()))
+    return out
+
+
+def appearances(st: State, identity: int) -> list[dict] | None:
+    """The person's looks (``appearance.split_looks`` over its tracklets), each with ``centre``: the unit mean of its
+    core (float32); None for one look or while the vectors load (kept by the identity's content key)."""
+    def compute():
+        from .appearance import split_looks
+        with st.lock:
+            tls = list(st.tracklets_of(int(identity)))
+            cam = {t: st.tracklet_summary(t)["camera"] for t in tls}
+        stats = _raw_tracklet_stats(st, tls)
+        if len(stats) < config.LOOKS_MIN_PERSON_TRACKLETS:
+            return None
+        ids = sorted(stats)
+        got = split_looks(ids, np.stack([stats[t][0] for t in ids]), [stats[t][1] for t in ids],
+                          [stats[t][2] for t in ids], [stats[t][3] for t in ids], [cam[t] for t in ids])
+        if got is None:
+            return None
+        for g in got:
+            g["centre"] = _unit(sum(stats[t][0] for t in g["core"])).astype(np.float32)
+        return got
+    return _cached(st, "appearances", identity, compute)
+
+
+def similarity(st: State, identity: int, u) -> float | None:
+    """How much the unit vector u looks like the person: the best cosine over its looks' means, or with its mean."""
+    got = appearances(st, identity)
+    if got:
+        return max(float(g["centre"] @ u) for g in got)
+    m = mean_vector(st, identity)
+    return None if m is None else float(m @ u)
+
+
+def look_thumbs(st: State, identity: int) -> list[dict] | None:
+    """[{t0, t1, share, thumbs: [det]}] per look in time order (LOOKS_THUMBS images from the look's core each), or None
+    for one look. What a card shows of a person who changed clothes (de2.web: one row per look)."""
+    got = appearances(st, identity)
+    if not got:
+        return None
+
+    def compute():
+        out = []
+        for g in got:
+            with st.lock:
+                d = np.concatenate([np.asarray(st.dets_of(t), np.int64) for t in g["core"] if st.has_tracklet(t)]
+                                   or [np.zeros(0, np.int64)])
+            out.append({"t0": g["t0"], "t1": g["t1"], "share": g["share"],
+                        "thumbs": _medoid_thumbs(st, d, config.LOOKS_THUMBS)})
+        return out
+    return _cached(st, "look_thumbs", identity, compute)
 
 
 def _cameras(st: State, identity: int) -> list[str]:
@@ -212,12 +309,14 @@ def _cameras(st: State, identity: int) -> list[str]:
 
 
 def brief(st: State, identity: int, k: int = 3) -> dict:
-    """What a card shows of a person: {identity, label, n, n_clear, t0, t1, cameras, tracklets, thumbs: [det]}."""
+    """What a card shows of a person: {identity, label, n, n_clear, t0, t1, cameras, tracklets, thumbs: [det], looks:
+    [{t0, t1, share, thumbs}] (empty for one look)}."""
     with st.lock:
         r = st.identity_summary(int(identity))
         cams = _cameras(st, identity)
     return {"identity": r["id"], "label": r["label"], "n": r["n"], "n_clear": r["n_clear"], "t0": r["t0"], "t1": r["t1"],
-            "cameras": cams, "tracklets": r["n_tracklets"], "thumbs": thumbs(st, r["id"], k)}
+            "cameras": cams, "tracklets": r["n_tracklets"], "thumbs": thumbs(st, r["id"], k),
+            "looks": look_thumbs(st, r["id"]) or []}
 
 
 # --------------------------------------------------------------------------- agreement
@@ -248,12 +347,16 @@ def agreement(st: State, identity: int, admin: bool = False) -> dict:
             tls = list(st.tracklets_of(int(identity)))
             n_of = {t: st.tracklet_summary(t)["n"] for t in tls}
         sums = _tracklet_sums(st, tls)
-        total = sum((s for s, _ in sums.values()), np.zeros(1, np.float32)) if sums else None
+        # the rest of the person, or with looks the rest of the look the tracklet's time falls in (a tracklet on the
+        # wrong side of a clothing change is far from the rest of its look)
+        groups = [set(g["tracklets"]) for g in (appearances(st, identity) or [])] or [set(sums)]
+        group_of = {t: j for j, g in enumerate(groups) for t in g}
+        totals = [sum((sums[t][0] for t in g if t in sums), np.zeros(1, np.float32)) for g in groups]
         dist = {}
         for t, (s, c) in sums.items():
-            if c < config.LOOK_MIN_VECTORS:
+            if c < config.LOOK_MIN_VECTORS or t not in group_of:
                 continue
-            rest = _unit(total - s)
+            rest = _unit(totals[group_of[t]] - s)
             mine = _unit(s)
             if rest is None or mine is None:
                 continue
@@ -320,7 +423,7 @@ def _set_mean(st: State, dets) -> np.ndarray | None:
 
 def suggest(st: State, tracklets, exclude=(), limit: int = config.LOOK_SUGGEST_LIMIT, admin: bool = False) -> list:
     """Where these tracklets may go, best first: [brief + why]. 3D (propose.attach over the largest tracklets, when
-    the geometry is built) first, then appearance (their mean against every sizeable person's mean)."""
+    the geometry is built) first, then appearance (their mean against every sizeable person: ``similarity``)."""
     from .edits import _geometry
     tls = [int(t) for t in dict.fromkeys(tracklets)]
     skip = {int(x) for x in exclude}
@@ -354,10 +457,9 @@ def suggest(st: State, tracklets, exclude=(), limit: int = config.LOOK_SUGGEST_L
             i = r["id"]
             if i in skip:
                 continue
-            m = mean_vector(st, i)
-            if m is None:
+            sim = similarity(st, i, mine)
+            if sim is None:
                 continue
-            sim = float(mine @ m)
             if sim >= config.LOOK_SUGGEST_MIN_SIM or i in found:
                 found.setdefault(i, {"match": 0, "compared": 0, "sim": None})["sim"] = sim
     ranked = sorted(found.items(), key=lambda kv: (-kv[1]["match"], -(kv[1]["sim"] or -1.0), kv[0]))
@@ -463,9 +565,8 @@ def gap_candidates(st: State, identity: int, t0: int, t1: int, limit: int = conf
             if clash:
                 continue
             cands.append((r, cams, tls))
-    mine_mean = mean_vector(st, me["id"])
     sims = {}
-    if mine_mean is not None and cands:
+    if cands:
         with st.lock:
             parts = [(r["id"], _usable(st, _dets_of_identity(st, r["id"]))) for r, _c, _t in cands]
         d = np.concatenate([p for _, p in parts] or [np.zeros(0, np.int64)])
@@ -479,8 +580,9 @@ def gap_candidates(st: State, identity: int, t0: int, t1: int, limit: int = conf
             sums = np.add.reduceat(x[order], first, axis=0)
             for k, f in enumerate(first):
                 u = _unit(sums[k])
-                if u is not None:
-                    sims[int(o[f])] = float(u @ mine_mean)
+                sim = similarity(st, me["id"], u) if u is not None else None
+                if sim is not None:
+                    sims[int(o[f])] = sim
     scored = []
     for r, cams, tls in cands:
         reasons, score = [], 0.0
@@ -654,11 +756,20 @@ def part_suggestions(st: State, tracklet: int, at, identity: int | None = None, 
                     break
         if not placed:
             labels.append([i])
-    rest_mean = None
+    # the rest of the person without this tracklet: its looks' cores (or all of it) - a part in the second outfit is
+    # compared with the second outfit
+    rest_means = []
     if rest_tls:
-        with st.lock:
-            rd = np.concatenate([np.asarray(st.dets_of(t), np.int64) for t in rest_tls])
-        rest_mean = _set_mean(st, rd)
+        groups = [[t for t in g["core"] if t != int(tracklet)] for g in (appearances(st, me) or [])] or [rest_tls]
+        for g in groups:
+            if not g:
+                continue
+            with st.lock:
+                rd = np.concatenate([np.asarray(st.dets_of(t), np.int64) for t in g if st.has_tracklet(t)]
+                                    or [np.zeros(0, np.int64)])
+            m_ = _set_mean(st, rd)
+            if m_ is not None:
+                rest_means.append(m_)
     out_labels = []
     measures = []
     for j, grp in enumerate(labels):
@@ -668,16 +779,16 @@ def part_suggestions(st: State, tracklet: int, at, identity: int | None = None, 
         t1 = max(parts[i]["t1"] for i in grp)
         measured = attach_dets(st, dets, tracklet, me) if parts else []
         top = measured[0] if measured and measured[0]["n_match"] >= config.LOOK_SUGGEST_MIN_MATCH else None
-        sim_me = float(m @ rest_mean) if m is not None and rest_mean is not None else None
+        sim_me = max(float(m @ r) for r in rest_means) if m is not None and rest_means else None
         best = None
         if m is not None:
             win = config.LOOK_GAP_NEAR_S * config.SYNC_HZ
             for r in st.identities(config.LOOK_SUGGEST_MIN_CLEAR):
                 if r["id"] == me or not (r["t0"] <= t1 + win and t0 - win <= r["t1"]):
                     continue
-                mv = mean_vector(st, r["id"])
-                if mv is not None and (best is None or float(m @ mv) > best[1]):
-                    best = (r["id"], float(m @ mv))
+                sim = similarity(st, r["id"], m)
+                if sim is not None and (best is None or sim > best[1]):
+                    best = (r["id"], sim)
         measures.append({"top": top, "sim_me": sim_me, "best": best, "n": int(sum(parts[i]["n"] for i in grp))})
     # which label is this person: one the 3D says so, else the one that looks most like the rest of the person, else
     # the largest (only a suggestion: the person paints)
@@ -922,64 +1033,27 @@ def lookalikes(st: State, tracklet: int, admin: bool = False) -> dict:
     return out
 
 
-def _two_groups(x: np.ndarray, w: np.ndarray, iters: int = 25):
-    """Weighted spherical 2-means on unit rows: (labels, 0 = the larger side; separation 1 - cos(centres); minority
-    share) or None. The measurement of 2026-11-28 (two_means of the study)."""
-    k = len(x)
-    if k < 2:
-        return None
-    sim = x @ x.T
-    i0 = int(np.argmax(w))
-    seeds = [(i0, int(np.argmin(sim[i0])))]
-    rng = np.random.default_rng(0)
-    for _ in range(4):
-        a, b = rng.choice(k, 2, replace=False)
-        seeds.append((int(a), int(b)))
-    best = None
-    for a, b in seeds:
-        c = np.stack([x[a], x[b]])
-        for _ in range(iters):
-            lab = np.argmax(x @ c.T, axis=1)
-            new = []
-            for g in (0, 1):
-                u = _unit((x[lab == g] * w[lab == g, None]).sum(0)) if (lab == g).any() else None
-                new.append(u if u is not None else c[g])
-            new = np.stack(new)
-            if np.allclose(new, c):
-                break
-            c = new
-        lab = np.argmax(x @ c.T, axis=1)
-        if lab.min() == lab.max():
-            continue
-        inertia = float((w * (1 - np.max(x @ c.T, axis=1))).sum())
-        if best is None or inertia < best[0]:
-            best = (inertia, c, lab)
-    if best is None:
-        return None
-    _, c, lab = best
-    if w[lab == 1].sum() > w[lab == 0].sum():
-        lab = 1 - lab
-    share = float(w[lab == 1].sum() / w.sum())
-    return lab, float(1.0 - c[0] @ c[1]), share
-
-
 def purity(st: State, identity: int, admin: bool = False) -> dict:
-    """Does this person look like two? (A, imported recordings' old links) The two-group split of its tracklet mean
-    vectors (each with at least LOOK_MIN_VECTORS); score = separation x min(1, minority share / PURITY_MIN_SHARE); the
+    """Does this person look like two? (A, imported recordings' old links) Never for a person with looks (a change of
+    clothes in time, ``appearances``: its wrong-side tracklets are in agreement's "Look at these first"). The two-group
+    split of its tracklet mean vectors (each with at least LOOK_MIN_VECTORS); score = separation x min(1, minority share / PURITY_MIN_SHARE); the
     tracklets of the smaller group are the ``suspects`` when the score >= PURITY_SCORE. ``similar``: the cosine
     between the two groups' mean appearance (what the "these look different" line says)."""
     def compute():
+        from .appearance import two_groups
+        blank = {"score": 0.0, "suspects": [], "similar": None, "share": 0.0}
+        if appearances(st, identity):  # two looks in time (a clothing change) explain the split: no suspects
+            return blank
         sums = _identity_sums(st, identity)
         ok = [(t, s, c) for t, (s, c) in sums.items() if c >= config.LOOK_MIN_VECTORS]
-        blank = {"score": 0.0, "suspects": [], "similar": None, "share": 0.0}
         if len(ok) < 2:
             return blank
         x = np.stack([_unit(s) for _, s, _ in ok]).astype(np.float64)
         w = np.array([c for _, _, c in ok], np.float64)
-        got = _two_groups(x, w)
+        got = two_groups(x, w)
         if got is None:
             return blank
-        lab, sep, share = got
+        lab, _centres, sep, share = got
         score = sep * min(1.0, share / config.PURITY_MIN_SHARE)
         sus = sorted(int(t) for (t, _, _), g in zip(ok, lab) if g == 1)
         return {"score": round(score, 3), "suspects": sus if score >= config.PURITY_SCORE else [],

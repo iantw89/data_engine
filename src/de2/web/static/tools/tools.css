@@ -24,6 +24,18 @@ main:has(> .tools) { max-width: 92rem; }
 .id-name h1 { margin: 0; font-size: 1.45rem; }
 .id-number { font-size: 1rem; font-weight: 400; }
 .id-reps { display: flex; gap: .25rem; flex: none; }
+/* a person who changed clothes: one row of images per look (kit.looksRows) */
+.looks { display: flex; flex-wrap: wrap; gap: .3rem .75rem; flex: none; align-items: flex-end; }
+.look { display: flex; flex-direction: column; gap: .15rem; min-width: 0; }
+.look + .look { border-left: 1px solid var(--line); padding-left: .75rem; }
+.look-when { font-size: .8rem; color: var(--muted); white-space: nowrap; }
+.look-when strong { color: var(--ink); font-weight: 600; }
+.look-thumbs { display: flex; gap: .25rem; }
+.cand > .looks { padding: .2rem 0 .1rem 2rem; }
+/* the pinned reference card stays one row high: the looks shrink (their images clip) rather than wrap below */
+.ref-card > .looks { flex: 1 1 0; min-width: 0; flex-wrap: nowrap; }
+.ref-card .look { flex: 0 1 auto; }
+.ref-card .look-thumbs { overflow: hidden; }
 .id-actions { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin-top: .3rem; }
 .id-actions .button { font-size: .9rem; padding: .25rem .7rem; }
 .rename-row { display: flex; gap: .4rem; align-items: center; margin-top: .3rem; flex-wrap: wrap; }

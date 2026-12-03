@@ -162,6 +162,18 @@ function restoreFocus(node, f) {
   if (!target || !target.focus) return;
   if (f.keyboard) focusByKeyboard(target, { preventScroll: true }); else target.focus({ preventScroll: true });
 }
+// a person who changed clothes (looks.look_thumbs): one row per look, in time order, each with when it was worn
+// ("until 21:50", "from 26:27", between for a middle one) and its images made by `cell(det)`; null for one look
+export function looksRows(looks, cell, per = 3) {
+  if (!looks || looks.length < 2) return null;
+  const last = looks.length - 1;
+  return h('div', { class: 'looks', role: 'group', 'aria-label': t('looks.aria', { count: looks.length }) },
+    looks.map((lk, j) => h('div', { class: 'look' },
+      h('span', { class: 'look-when' }, h('strong', {}, t('looks.n', { n: j + 1 })), ' ',
+        j === 0 ? t('looks.until', { t: clock(lk.t1) }) : j === last ? t('looks.from', { t: clock(lk.t0) })
+          : t('looks.between', { from: clock(lk.t0), to: clock(lk.t1) })),
+      h('span', { class: 'look-thumbs' }, (lk.thumbs || []).slice(0, per).map((d) => cell(d))))));
+}
 export function kbd(k) { return k ? h('kbd', { class: 'kbd', 'aria-hidden': 'true' }, k) : null; }
 export function clock(instant) {
   if (instant === null || instant === undefined || instant < 0) return '–';

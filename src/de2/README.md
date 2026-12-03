@@ -20,7 +20,7 @@ Everything a page shows is derived from that state.
 | Pipeline ([pipeline/](pipeline/README.md)) | A new recording's inputs and stage manifests | Video, data_management's alignment and calibration | Creating the state (grouping); a change path for a new alignment or calibration |
 | Grouping and join decision (`grouping/`, `propose.py`, `reconcile.py`, `sametime.py`) | The machine's rules and the one decision over their evidence | Detections, geometry, appearance | Machine links, added or withdrawn, always through the state's checks |
 | Geometry (`geometry3d.py`) | 3D positions and the geometric checks | Detections, calibration, alignment | Nothing; it warns and vetoes |
-| Appearance (`appearance.py`, `embed.py`, `reid_train.py`, `looks.py`) | Per-detection vectors from a generic and a recording-specific model | Crops | Nothing; it ranks, suggests and raises suspicions |
+| Appearance (`appearance.py`, `embed.py`, `reid_train.py`, `looks.py`) | Per-detection vectors from a generic and a recording-specific model; a person's looks (clothing changes) | Crops | Nothing; it ranks, suggests and raises suspicions |
 | Edit path (`edits.py`) | The catalogue of what a person can say; preview, commit, undo | The state, geometry, appearance | Human statements, one atomic answer each |
 | Prompts (`questions.py`) | Which question to ask next and when it is settled | The state, proposers | Nothing; an answer goes through the edit path |
 | Pages and tools ([web/](web/README.md)) | What the person sees and the one pending edit | Everything above, over HTTP | The edit path only |
@@ -74,6 +74,13 @@ Layout: [REDESIGN 2](../../docs/REDESIGN.md); where workspaces live: [operations
 - An **identity** is a connected group of tracklets over the active `same` links.
 - A **track** is a time-contiguous part of an identity (gaps up to `config.TRACK_GAP_S`), named in time order.
 - **3D positions** are triangulated per identity per instant from its member detections; nothing is interpolated.
+- **Looks** (`appearance.split_looks`): when a person's tracklets split by appearance into a before and an after (a
+  jacket taken off, a bag picked up to leave), seen on two or more cameras each, the person has two (up to three)
+  looks. Every appearance score against a person uses its best look, not a blend of all of them: suggestions, the link
+  ranking, "Look at these first" (a tracklet against the rest of the look its time falls in) and the person cards (a
+  row of images per look). A person with looks gets no "looks like two people" prompt. Tracklets on the wrong side of
+  a change are never a look's image and stay in "Look at these first". The rule and its measurement:
+  `config.LOOKS_*`, [REDESIGN 13.4](../../docs/REDESIGN.md).
 
 **Requirements.**
 
@@ -328,7 +335,10 @@ including open questions about them. A recording's progress is the share of clea
   "same" statement, and its "not a person" paint does not cut the painted part out. A fix is designed and waits for the
   owner (roadmap).
 - The "these look different" warning on a person's join fires on most joins of occluded fragments and does not
-  discriminate.
+  discriminate. It and the join decision's `two_looks` suspicion (`grouping/decide.py`, fingerprinted) still compare
+  blended means, not looks: a person who changed clothes can still be warned about or raised as two looks there.
+- A person's looks and look images need the appearance vectors: while they load after a server start, cards show
+  plain thumbnails until the page is read again.
 - Large people are slow to refresh in place: about 2 s for a 3,000-tracklet view. A "Not the same" preview on a
   3,000-tracklet person takes over 1 s.
 - A mixed person held together by many machine links is neither cut nor raised; a low-priority purity hint for those

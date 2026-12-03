@@ -309,7 +309,7 @@ class _Index:
         self.vectors: dict = {}
         self._groups: dict = {}  # model -> (tracklet of each vector, order by tracklet, sorted tracklets)
         self.app: dict[str, dict] = {}  # model -> identity -> vector indices (time order)
-        self._pooled_vec: dict[str, dict] = {}  # model -> identity -> unit pooled mean
+        self._pooled_vec: dict[str, dict] = {}  # model -> identity -> unit means (L, D): one per look (_set_looks)
         self._pooled_cache: dict = {}
         self._sums: dict[str, dict] = {}  # model -> identity -> its pooled sum when exact (_set_appearance)
         self.tracks: dict = {}  # identity -> (instants, roots) where it was measured in 3D
@@ -355,14 +355,16 @@ class _Index:
 
     @property
     def pooled(self) -> dict:
-        """model -> (positions k, unit pooled mean vectors) of every identity with vectors (rows in identity order)."""
+        """model -> (positions k, unit mean vectors) of every identity with vectors: one row per look of the identity
+        (its pooled mean when it has one look; ``_set_looks``), rows in identity order, an identity's looks in time
+        order (k repeats for each of them)."""
         out = {}
         for model, vecs in self._pooled_vec.items():
             c = self._pooled_cache.get(model)
             if c is None:
                 ids = sorted(i for i in vecs if i in self.pos_of)
-                ks = np.array([self.pos_of[i] for i in ids], np.int64)
-                mat = np.array([vecs[i] for i in ids], np.float32).reshape(len(ids), -1)
+                ks = np.array([self.pos_of[i] for i in ids for _ in range(len(vecs[i]))], np.int64)
+                mat = np.concatenate([vecs[i] for i in ids]).astype(np.float32) if ids else np.zeros((0, 1), np.float32)
                 c = self._pooled_cache[model] = (ks, mat)
             out[model] = c
         return out
@@ -522,10 +524,56 @@ class _Index:
                 norm = float(np.linalg.norm(s))
                 if norm > 1e-9:
                     # float32: the only reader (pooled) makes the matrix float32 from it - the same values
-                    self._pooled_vec[model][i] = (s / norm).astype(np.float32)
+                    self._pooled_vec[model][i] = (s / norm).astype(np.float32)[None]
                 else:
                     self._pooled_vec[model].pop(i, None)
             self._pooled_cache.pop(model, None)
+        self._set_looks(members)
+
+    def _set_looks(self, members: dict) -> None:
+        """Replace the pooled mean of each identity in `members` that has looks (a change of clothes:
+        ``appearance.split_looks`` over its tracklets, in the first model of LOOK_MODELS that has vectors, the one the
+        person pages use) by one unit mean per look per model, over the look's core tracklets. The tracklet sums are
+        float64 sums of the stored vectors (exact whatever the order), as de2.looks makes them: the same looks."""
+        from .appearance import split_looks
+        pm = next((m for m in ("recording", "generic") if m in self.vectors), None)
+        if pm is None:
+            return
+        det, vec, cam, t = self.vectors[pm]
+        tl_of = self._groups[pm][0]
+        for i in members:
+            rows = self.app.get(pm, {}).get(i)
+            if rows is None or not len(rows):
+                continue
+            tl = tl_of[rows]
+            ids, counts = np.unique(tl, return_counts=True)
+            if (counts >= config.LOOK_MIN_VECTORS).sum() < config.LOOKS_MIN_PERSON_TRACKLETS:
+                continue
+            order = np.argsort(tl, kind="stable")
+            r = rows[order]
+            first = np.r_[0, np.cumsum(counts)[:-1]]
+            sums = np.add.reduceat(np.asarray(vec[r], np.float64), first, axis=0)
+            tt = t[r]
+            looks = split_looks(ids, sums, counts, np.minimum.reduceat(tt, first), np.maximum.reduceat(tt, first),
+                                cam[r][first])
+            if looks is None:
+                continue
+            for model in self.vectors:
+                mrows = self.app.get(model, {}).get(i)
+                if mrows is None or not len(mrows):
+                    continue
+                mtl = self._groups[model][0][mrows]
+                _, mvec, _, _ = self.vectors[model]
+                cents = []
+                for g in looks:
+                    sel = mrows[np.isin(mtl, g["core"])]
+                    c = np.asarray(mvec[np.sort(sel)], np.float64).sum(axis=0) if len(sel) else None
+                    norm = float(np.linalg.norm(c)) if c is not None else 0.0
+                    if norm > 1e-9:
+                        cents.append((c / norm).astype(np.float32))
+                if cents:
+                    self._pooled_vec[model][i] = np.stack(cents)
+                self._pooled_cache.pop(model, None)
 
     @staticmethod
     def _delta_sum(vec, held, old, rows):
@@ -773,14 +821,21 @@ def pair_features(state: State, identity: int, idx=None, rows=None) -> tuple:
             ks, mat = pooled
             row = np.flatnonzero(ks == q)
             if len(row):
+                # the best pair of looks (one row per look; the pooled mean for one look); each row's value as in the
+                # full product whatever the rows asked for (pooled_similarity), the max of exact values exact
                 if rows is None:
-                    sim[ks] = pooled_similarity(mat, mat[row[0]])
-                    has = ks
-                else:  # the pooled rows of these candidates (each row's value as in the full product)
+                    sel = np.arange(len(ks))
+                    slot = ks
+                else:  # the pooled rows of these candidates
                     inv = np.full(len(idx.ids), -1, np.int64)
-                    inv[ks] = np.arange(len(ks))
-                    has = np.flatnonzero(inv[pos] >= 0)
-                    sim[has] = pooled_similarity(mat[inv[pos[has]]], mat[row[0]])
+                    inv[pos] = np.arange(n)
+                    sel = np.flatnonzero(inv[ks] >= 0)
+                    slot = inv[ks[sel]]
+                best = np.full(n, -np.inf)
+                for r in row.tolist():
+                    np.maximum.at(best, slot, pooled_similarity(mat[sel], mat[r]))
+                has = np.unique(slot)
+                sim[has] = best[has]
                 kn[has] = 1.0
                 near = has[~same[has] & (gap_s[has] <= config.LINK_MOTION_MAX_GAP_S) & others[has]]
                 mine = {}  # the query's own windows (its end, its start), read when a near candidate needs one

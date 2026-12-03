@@ -17,7 +17,7 @@
 // The edit bar of both lists is one bar at the bottom; after a commit both lists are read again (kit.onChanged).
 import { api, recordingPath } from '../api.js';
 import {
-  clock, commit, count, ctx, fill, get, guardLeave, h, kbd, loadCatalogue, nameOf, onChanged, preview, say, setContext, sum, t, timings,
+  clock, commit, count, ctx, fill, get, guardLeave, h, kbd, loadCatalogue, looksRows, nameOf, onChanged, preview, say, setContext, sum, t, timings,
 } from '../tools/kit.js';
 import { layer } from '../tools/keys.js';
 import { showRecent } from '../tools/answers.js';
@@ -166,7 +166,7 @@ export async function render(main, context) {
       return V;
     }
     const li = h('li', { class: `lane${view.selected.has(p.id) ? ' on' : ''}` }, check,
-      p.reps.length ? h('div', { class: 'lane-thumbs' }, p.reps.map((d) => imageCell(d, 'small'))) : h('span', { class: 'crop-missing' }, '–'),
+      looksRows(p.looks, (d) => imageCell(d, 'small'), 2) || (p.reps.length ? h('div', { class: 'lane-thumbs' }, p.reps.map((d) => imageCell(d, 'small'))) : h('span', { class: 'crop-missing' }, '–')),
       h('div', { class: 'lane-name' }, h('a', { href: `/r/${encodeURIComponent(context.recording)}/people/${p.id}` }, nameOf(p)),
         h('span', { class: 'muted small-text' }, t('people.lane_facts', { count: p.n, cameras: count('cameras', p.cameras.length) })), statusOf(p), openMark(p), toggle),
       bars);

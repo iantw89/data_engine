@@ -71,6 +71,7 @@ Owner's definitions; do not drift.
 | Pure | A track or tracklet which is confirmed to only follow one identity without any defects described in Raw. |
 | Fragmented | A track or tracklet which doesn't group all possible detections. If two track(lets) follow the same object, one from 0-5 and the other from 5-10, they are fragmented. Alternatively, if two tracks both follow an object from 0-10, but each track holds different cameras, they are fragmented. |
 | Complete | A track(let) which is pure and not fragmented. |
+| Look | A stretch of an identity's time with one appearance: a person who arrives in a jacket and takes it off has two looks, one before and one after. Derived from appearance and time, never stored or edited; at most three per identity. |
 
 Not used: piece, component, atom, cluster, linked track, global track.
 
