@@ -721,7 +721,7 @@ def _clear(state: State, cam: int, boxes: np.ndarray, keypoints: np.ndarray, fra
     try:
         from data_engine.config import RECIPE
 
-        from .importer import clear_views
+        from .clear_view import clear_views
         size = _inputs(state)["sizes"][cam]
     except Exception:  # no dataset.json (synthetic workspaces): not a clear view
         return np.zeros(len(boxes), bool)

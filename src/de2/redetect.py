@@ -291,7 +291,7 @@ def plan_replace(state: State, new_store_dir, progress=None) -> ReplacePlan:
     cache: dict = {}
     cams, totals = {}, {"current": 0, "matched": 0, "retired": 0, "new": 0, "new_kept": 0, "ambiguous": 0,
                          "new_rows": 0}
-    from .importer import clear_views
+    from .clear_view import clear_views
     from data_engine.config import RECIPE
     for c, name in enumerate(state.cameras):
         report("camera", c, len(state.cameras))

@@ -105,7 +105,7 @@ def read(dataset_json: Path, sync_table: Path, store: Path, tracklets: Path, fwd
     from data_engine.geometry import load_calibration
     from data_engine.store import load_camera
 
-    from ..importer import clear_views
+    from ..clear_view import clear_views
 
     started = time.perf_counter()
     dataset = Dataset.load(dataset_json)

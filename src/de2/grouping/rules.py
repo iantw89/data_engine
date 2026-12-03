@@ -38,18 +38,20 @@ SENTENCES = {
 # measured at one place, a projected pose matching) - the two tracklets are one person while both are seen; False = a
 # join across time (one ends where / when another begins). Read by de2.reid_train (only simultaneous links may make a
 # training part; owner: "a machine join is never feedback - only measured geometry and human answers are") through
-# ``simultaneous(rule)``, which also knows the importer's and the recovery's rules. Every rule declares it.
+# ``simultaneous(rule)``, which also knows the recovery's rules and the import rules of the two recordings imported
+# from the retired engine (REDESIGN 19.3). Every rule declares it.
 SIMULTANEOUS = {"autofit": True, "geometry": True, "colocated": True, "attach": True,
                 "handoff": False, "continuation": False}
+# The retired engine's grouping as imported: inside an old component (same instants), between components (a join).
+IMPORTED = {"import:assoc": True, "import:link": False}
 
 
 def simultaneous(rule: str) -> bool | None:
     """Does a link of ``rule`` (a machine rule's name, without 'machine:') rest on simultaneous measurement? None for a
     rule nobody declared."""
-    from ..importer import RULE_SIMULTANEOUS as imported
     from ..recover import RULE_SIMULTANEOUS as recovered
 
-    for table in (SIMULTANEOUS, imported, recovered):
+    for table in (SIMULTANEOUS, IMPORTED, recovered):
         if rule in table:
             return bool(table[rule])
     return None
