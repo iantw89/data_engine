@@ -103,6 +103,8 @@ the engine exports, and how, is in [docs/publishing.md](docs/publishing.md).
 | A new recording | Pipeline stages, fingerprints, alignment, calibration and recalibration, re-identification | [src/de2/pipeline/README.md](src/de2/pipeline/README.md) |
 | Pages and tools | Pages, the shared tools, keys, errors and language | [src/de2/web/README.md](src/de2/web/README.md) |
 | Publishing | Label sets, of interest, confirmation, the boundary with data_management, calibration | [docs/publishing.md](docs/publishing.md) |
+| Activity labelling | Planned design: statements, tools, prelabels, publishing | [docs/activity.md](docs/activity.md) |
+| Labelling guide | How to recognise each exercise and its phases, for labelers | [docs/labelling_guide.md](docs/labelling_guide.md) |
 | Operations | Checkouts, running, settings, data root, backups and restore, the imported recordings, the machine | [docs/operations.md](docs/operations.md) |
 | Support library | `src/data_engine`: what de2 still runs of the retired engine | [src/data_engine/README.md](src/data_engine/README.md) |
 | Tests | Commands, duration, what the suite enforces | [tests_de2/README.md](tests_de2/README.md) |
@@ -146,6 +148,14 @@ it produces move into the README that owns them. Known defects without a plan ar
 | Self-contained recordings | golden @refix and felix 12-23 still read about 1 GB of shared inputs (detections, frame index, tracklets, alignment, re-id model) from the retired engine's workspaces ([operations](docs/operations.md#the-two-imported-recordings)). Move them into each recording, byte-identical because detection ids are row numbers, then delete the old workspaces. This item also removes the last import-era traces: the `import:assoc` / `import:link` rule names the log and chain view show as "earlier engine", the `import/` snapshot, and the `old_workspace` / `round` / `snapshot` fields of their `source.json` | Planned; next |
 | Off-disk copy of state backups | A backup is the only rebuild path for golden @refix and felix 12-23. Backups on the same volume hard-link every file but the database, so they do not survive a lost disk ([operations](docs/operations.md#backing-up-and-restoring-a-recordings-state)) | Proposed |
 | Show why Publish is disabled | The Publish button is disabled while something blocks publication; the blocking reason should be shown beside the button | Proposed |
+| Kinematic prelabeler and class census | Counts reps per class on the existing recordings to confirm the class list, and gives the first prelabels ([prelabels](docs/activity.md#prelabels-and-ingest)) | Planned (activity initiative M0) |
+| Labelling guide per exercise | Labelers are not exercise scientists and work from a closed vocabulary and a written guide ([labelling guide](docs/labelling_guide.md)) | Planned (activity initiative M0 outline, M2 complete) |
+| Activity statements | Reps, holds, other-exercise, reviewed and cant-tell spans anchored on detection ids ([statements](docs/activity.md#statements)) | Planned (activity initiative M1) |
+| Golden workspace extended to the full recording | Activity labels need the whole 44 minutes of golden ([open questions](docs/activity.md#open-questions)) | Planned (activity initiative M1) |
+| Clip cache and timeline editor | There is no video playback today; reps are labelled on looping clips in a per-identity lane ([labelling tools](docs/activity.md#labelling-tools)) | Planned (activity initiative M2; needs the owner's mock-up approval) |
+| Review prompts and blind re-label QA | Prompts order the activity work; a blind re-label measures label agreement ([labelling tools](docs/activity.md#labelling-tools)) | Planned (activity initiative M2) |
+| Publish the activity label set | Activity labels reach training as one more label set of a publication ([publishing](docs/activity.md#publishing)) | Planned (activity initiative M2; after data_management's type) |
+| Ingest model prelabels | Model prelabels from unified_perception pre-fill proposals and order the work ([prelabels](docs/activity.md#prelabels-and-ingest)) | Planned (activity initiative M4) |
 | New recording for felix 12-23 15:30 | Its detection store exists in a retired-engine workspace (kept for this); adopt it into a new pipeline recording (`new --detections-from`) | Planned by the owner |
 | Recalibrate felix 12-23 in the engine | It still uses the previous calibration; the dataset's active version is the new per-date one (Admin → Calibration, by version) | Waiting for the owner |
 | Tracklet split tool | A pre-filled label is recorded as a human statement; a "not a person" paint does not cut ([known issue](src/de2/README.md#known-issues)) | Designed; the owner is investigating further |

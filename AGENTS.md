@@ -26,6 +26,8 @@ not. The build spec ([docs/REDESIGN.md](docs/REDESIGN.md)) holds the detail the 
   - Publishing and data_management: [docs/publishing.md](docs/publishing.md).
   - Checkouts, settings and backups: [docs/operations.md](docs/operations.md).
   - Tests: [tests_de2/README.md](tests_de2/README.md).
+  - Activity labelling (planned): [docs/activity.md](docs/activity.md); the labelling guide:
+    [docs/labelling_guide.md](docs/labelling_guide.md).
 - **Current state only.** READMEs describe the system as it is, not how it got there. History appears only as a known
   risk or dead end to avoid repeating ([docs/design.md](docs/design.md#lessons-and-dead-ends)). Remove what a change
   makes obsolete; do not mark it as "was".

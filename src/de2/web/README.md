@@ -53,6 +53,9 @@ Do not add files to `static/` that are not part of the application. `static/*` i
   e-mail address, which is the name the statement log records.
 - **Accounts** are added and removed on the Users page or with `python -m de2 user add|remove|list`.
 
+An activity timeline editor and clip player on the Person page are planned, not built
+([labelling tools](../../../docs/activity.md#labelling-tools)).
+
 ## The shared tools
 
 One component per level of the data model, used by every page (`static/tools/`). A person who has learned a tool on

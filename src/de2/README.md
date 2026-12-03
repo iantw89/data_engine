@@ -97,6 +97,7 @@ There are three things a person can change, so there are three tools and one ser
 | Tracklet | It changes person here (cut, several allowed) · it is not a person · it is one person all the way |  |
 | Membership | These tracklets ARE this person · ARE NOT this person · these two people are one · are not one | One relation between two sides, each seen as one object. Never a bag of pairs. "Someone else" on an image is a membership statement about its tracklet. |
 | Identity | Rename · of interest or not (for publishing) |  |
+| Activity (planned) | Reps, holds, other exercise, reviewed and cant-tell spans of an identity | Not built; [activity statements](../../docs/activity.md#statements) |
 | (not a statement) | Not sure · skip | About the decision, not the object. Nothing is recorded as evidence; it is remembered per user. |
 
 **What the person saw.** Every membership statement stores, per side, the detection ids that were on the screen, the
