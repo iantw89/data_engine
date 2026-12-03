@@ -99,8 +99,9 @@ Without human statements: regroup from scratch (the group and warm stages). With
 `State.change_detections` statement (source `machine:generation`) sets every detection's sync instant from the new
 table and names the new inputs in source.json, the geometry is rebuilt, and `de2.reconcile` plan / apply reruns the
 grouping rules with the statements fixed (under the recording lock). The plan lists statements made on detections
-whose instant moved. At publication (refused in code for now) `pipeline/writeback.py` writes the confirmed generation
-and decision back to data_management.
+whose instant moved. At a confirmed publication `pipeline/writeback.py` writes the confirmed alignment generation back to
+data_management through the store publication opened (section 18). It does not write the calibration: a calibration
+is registered and activated only by the publisher's explicit choice in that confirmation (17).
 
 ## 3. Detections  (`arrays/det.npz`)
 
@@ -432,11 +433,9 @@ user and minute on the server, 5 per minute and 20 per page load on the page; on
 re-id, embed, dm-migrate, align-confirm), `gpu-stage` (only under gpuq), `group` (from a pipeline's inputs) and
 `backup` (19.4). Old engine workspaces are no longer imported (owner, 2026-12-02: "no more imports").
 
-## 11. Later milestones (not now)
+## 11. What is planned
 
-Reconcile with a reviewable difference; replacing detections (`gen`); comparison against the old solution and
-the golden @refix reference; publishing whole recordings; measured machine join rules; recovery of missed
-detections as first-class detections.
+Planned and parked work is tracked in the Roadmap table of the root [README](../README.md#roadmap), not here.
 
 ## 12. Edit tools (owner's decisions of 2026-11-27; replaces sections 8 and 9 wherever they differ)
 
