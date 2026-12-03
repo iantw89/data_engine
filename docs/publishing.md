@@ -15,7 +15,8 @@ engine does and why, not the fields.
   CVAT-era `cvat_identity` sets. It goes through data_management's label store, never by writing files into it. A
   correction is a newer version: tag `de2_<scene>_v<N>`, which names the previous de2 version's sets in `supersedes`.
   There is no undo.
-- Four sets, in publication order: `frame_alignment`, `two_d_tracklets`, `three_d_tracks`, `identities`.
+- Four sets, in publication order: `frame_alignment`, `two_d_tracklets`, `three_d_tracks`, `identities`. An activity
+  label set is planned as a fifth ([activity publishing](activity.md#publishing)).
 - **Scope: only the identities of interest** (owner, 2026-12-02, "for now"; `config.PUBLISH_ONLY_OF_INTEREST` = True).
   Their 2D detections, identity rows and 3D tracks are exported; everyone else is left out of all four sets. Each set's
   production notes begin with the scope sentence and the counts left out. The images therefore contain people with no
