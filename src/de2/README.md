@@ -300,6 +300,7 @@ including open questions about them. A recording's progress is the share of clea
 | `recover.py`, `redetect.py` | Recovery of missed detections as first-class detections; replacing detections while keeping ids |
 | `recalibrate.py` | A new calibration version for an imported recording ([pipeline](pipeline/README.md#calibration)) |
 | `done.py`, `interest.py`, `publish.py`, `compare_ref.py`, `dm_adapter.py`, `dm_migrate.py` | Done; publishing and the data_management boundary ([publishing](../../docs/publishing.md)) |
+| `activity_kin.py` | Dormant: candidate rep bouts with a class guess from an identity's 3D joints, for the census and first prelabels only; nothing imports it ([activity](../../docs/activity.md#kinematic-census-m0)) |
 | `config.py` | Every threshold, with where its value comes from |
 | `cli.py` | `python -m de2 ...` ([operations](../../docs/operations.md#commands)) |
 | `pipeline/`, `web/` | [pipeline/README.md](pipeline/README.md), [web/README.md](web/README.md) |
