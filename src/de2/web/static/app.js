@@ -69,8 +69,12 @@ function header(recording, tab) {
   }
   const tabs = recording
     ? TABS.concat(user && user.role === 'admin' ? ['admin'] : []).map((name) => h('a', { href: `/r/${encodeURIComponent(recording)}/${name}`, 'aria-current': name === tab ? 'page' : false }, t(`nav.${name}`)))
-    : ['/', '/help'].concat(user && user.role === 'admin' && !context.dev ? ['/users'] : []).map((path) => h('a', {
-      href: path, 'aria-current': location.pathname === path ? 'page' : false }, t(`nav.${path === '/' ? 'recordings' : path.slice(1)}`)));
+    : [h('a', { href: '/', 'aria-current': location.pathname === '/' ? 'page' : false }, t('nav.recordings')),
+      h('a', { href: '/help', 'aria-current': location.pathname === '/help' ? 'page' : false }, t('nav.help'))];
+  // Accounts belong to no recording: the admin's link to them is beside the name, on every page.
+  const users = user && user.role === 'admin' && !context.dev
+    ? h('a', { class: 'button', href: '/users', 'aria-current': location.pathname === '/users' ? 'page' : false }, t('nav.users'))
+    : null;
   const who = context.dev
     ? h('span', { class: 'badge warn' }, t('header.dev'))
     : h('span', { class: 'user' }, t('header.user', { name: user.display || user.name }),
@@ -81,7 +85,7 @@ function header(recording, tab) {
   const bar = document.getElementById('header');
   bar.replaceChildren(
     h('div', { class: 'header-row' }, h('div', { class: 'header-left' }, left),
-      h('div', { class: 'header-right' }, sizeSwitch(), languageSwitch(), who, signOut)),
+      h('div', { class: 'header-right' }, sizeSwitch(), languageSwitch(), who, users, signOut)),
     h('nav', { class: 'tabs', 'aria-label': t('nav.label') }, tabs),
   );
   if (recording) showProgress(recording);

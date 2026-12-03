@@ -317,6 +317,21 @@ def test_google_needs_the_state_it_was_sent_with(root):
     assert fresh.get("/oauth2callback?state=x&code=abc").headers["location"] == "/login?error=login.google_failed"
 
 
+def test_every_page_of_the_shell_loads_by_its_address(root):
+    """A page the client routes to must also load when its address is typed or reloaded (the server serves the
+    shell for it), and the shell must route it: every client route literal in app.js has a server route."""
+    boss = client(root, "boss")
+    for path in ("/", "/help", "/users", "/r/rec_a/work", "/r/rec_a/admin"):
+        r = boss.get(path)
+        assert r.status_code == 200 and "app.js" in r.text, path
+    assert client(root).get("/users").headers["location"] == "/login?next=/users"
+    script = (STATIC / "app.js").read_text(encoding="utf-8")
+    top = set(re.findall(r"pattern: /\^\\/(\w*)\$/", script))
+    assert top >= {"", "help", "users"}, top
+    for name in top:
+        assert boss.get(f"/{name}").status_code == 200, name
+
+
 def test_admins_come_only_from_signin_toml(root):
     boss = client(root, "boss")
     assert boss.get("/api/me").json()["user"]["role"] == "admin"

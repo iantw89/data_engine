@@ -18,7 +18,7 @@ Do not add files to `static/` that are not part of the application. `static/*` i
 | Person | One identity in depth | Its tracks, each expandable into tracklets per camera, with images; "What is left for this person"; rename; same person as… | The full tracklet tool; "What is left" appears when ready and never blocks the page |
 | Log | The record | Every statement with who, when, what it changed, and undo | Opening a person from here uses a dialog, the one place a dialog hosts a viewer |
 | Help | The key sheet and how to work | — | — |
-| Users (admin only) | The accounts | Every account with its role and recording; add a manager or labeler by e-mail, switch between the two, remove | Admins are listed but cannot be changed here; removing signs the person out at once |
+| Users (admin only; the **Users** button beside the name in the header, on every page) | The accounts | Every account with its role and recording; add a manager or labeler by e-mail, switch between the two, remove | Admins are listed but cannot be changed here; removing signs the person out at once |
 | Admin (admin only) | Preparing and finishing a recording | Sections: **Pipeline** (stages and progress), **Alignment** (confirm a generation stretch by stretch, or correct it), **Calibration** (a pipeline recording's camera decisions; for an imported recording, its version and "Active differs", switch by version), **Reconcile** (plan, then apply; the same-time rule over every person), **Publish** ([publishing](../../../docs/publishing.md)) | Every plan is shown before it is applied, and applied exactly as shown |
 
 **Common to all pages.**

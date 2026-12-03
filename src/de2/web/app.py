@@ -19,7 +19,7 @@
 * the edit tools (``edit/catalogue``, ``edit/preview``, ``edit/commit``, ``edit/undo``, ``edit/overrides``, the reads
   ``edit/person/{id}``, ``edit/about``, ``edit/reasons``, ``edit/someone-else``, ``edit/split-suggest``) and prompts
   (``prompt/next``, ``prompt/skip``, ``prompt/unsure``): ``api_edit.py`` (the one edit path, ``de2.edits``)
-* pages: ``/``, ``/help``, ``/r/{dataset}/...`` all serve ``static/index.html``; ``static/app.js`` routes on the client
+* pages: ``/``, ``/help``, ``/users``, ``/r/{dataset}/...`` all serve ``static/index.html``; ``static/app.js`` routes on the client
 
 Seams for the parts other modules provide:
 
@@ -358,7 +358,7 @@ def create_app(data_root: Path | str | None = None, dev: bool = False, warm: boo
     def shell() -> FileResponse:
         return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
-    for path in ("/", "/help", "/r/{dataset}", "/r/{dataset}/{rest:path}"):
+    for path in ("/", "/help", "/users", "/r/{dataset}", "/r/{dataset}/{rest:path}"):
         app.add_api_route(path, shell, methods=["GET"], include_in_schema=False)
 
     app.mount("/static", _Static(directory=STATIC), name="static")
