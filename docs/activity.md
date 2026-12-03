@@ -12,7 +12,7 @@ activity labels fit them.
 | Part | Owner |
 |---|---|
 | The taxonomy (`gym_v1`: squat, deadlift, bench press, overhead press, push press, clean, hang clean, row, pull-up, curl), its phase templates by family, coarse fallback groups and versioning | data_management |
-| The published label type (working name `activity_segments`) and its validator | data_management |
+| The published label type `exercise_activity` (data file `activity.json`), its validator and the rule that derives sets | data_management: [activity_recognition.md](../../data_management/docs/activity_recognition.md) in that repository. The schema is not repeated here |
 | The model that predicts activity (a joint task on the per-track token) | unified_perception |
 | Statements, labelling tools, the [labelling guide](labelling_guide.md), prelabel ingest, publishing | de2 (this page) |
 
@@ -168,13 +168,17 @@ labeler on the same recording is not possible without a change there ([open ques
 
 ## Publishing
 
-Activity labels publish as one more label set of a de2 publication: data_management's type (working name
-`activity_segments`), depending on the `identities` and `frame_alignment` sets of the same tag. Whole recording, people
+Activity labels publish as one more label set of a de2 publication: data_management's type `exercise_activity`
+(its schema and checks are in data_management's `docs/activity_recognition.md`), depending on the `identities` and `frame_alignment` sets of the same tag. Whole recording, people
 of interest only, with a person's confirmation as today ([publishing](publishing.md)).
 
-- **Content, per identity:** reps (start and end aligned index, class, taxonomy version, side, quality, phases), holds,
-  other-exercise spans, reviewed spans, cant-tell spans. Outside reviewed spans is masked. Only human statements are
-  published. No sets: they are derived by the shared rule data_management owns.
+- **Content, per identity:** reps (start and end aligned index, class or fallback group, side, quality, phases), holds,
+  other-exercise spans and reviewed spans, in the form the type defines. Only human statements are published. No sets:
+  they are derived by the shared rule data_management owns.
+- **Can't tell is not published.** The type has no masked item: masked time is everything outside the reviewed spans
+  that carries no label. A cant-tell statement therefore only keeps a reviewed span from covering its range (the export
+  cuts reviewed spans around it), and a rep, hold or other-exercise span never crosses a reviewed span's edge, as the
+  type requires.
 - **Order:** the type lands in data_management first; de2 does not modify data_management.
 - **Versions:** `next_tag` numbers a publication across all kinds (`publish.py`), so the first activity publication of a
   recording is a new version of all its sets.
@@ -185,7 +189,54 @@ of interest only, with a person's confirmation as today ([publishing](publishing
 
 ## Kinematic census (M0)
 
-Results are added here when the census has run.
+Run on 2026-12-03 with the dormant kinematic prelabeler `src/de2/activity_kin.py` over scratch copies of the three
+recordings (CPU, about 15 s per recording hour). Files: `C:\data_engine_data\_activity_census\2026-12-03\`
+(`census.csv`, `summary.md`, the spot-check sample, judgements and 38 contact sheets).
+
+**Method.** Per identity with at least 300 clear detections and 30 s of measured 3D root, the module reads
+`Geometry.positions`, splits on joint gaps over 1 s, and derives eight signals (hip and shoulder height; knee, hip and
+elbow angle; wrist height against the shoulders; wrist spread; torso incline). A 12 s window counts when the root stays
+in place and one signal repeats with a period of 1 to 8 s; windows join into bouts, reps come from a cycle counter (at
+least 3), and posture rules guess the class. The thresholds (`config.ACTIVITY_KIN_*`) are first guesses, not measured.
+
+**The class guesses are not usable as counts per class.** In a by-eye check of 38 sampled bouts (fixed seed, at least
+3 per class where that many existed) the class guess was right in 6, wrong in 23 and could not be judged in 9 (the
+person was hidden by racks). 22 of the 38 were exercise of some kind, 8 were not, 8 could not be told. Read the table
+as an upper bound on repetitive motion in place, not as reps per class. The numbers are small and are not extrapolated.
+
+| Recording | Eligible identities (all of interest) | Person-minutes with 3D | Instants with an unmeasured body joint |
+|---|---|---|---|
+| golden @refix | 15 | 137.6 | 18.4% |
+| felix 12-23 | 33 | 726.9 | 16.5% |
+| felix 12-22 (machine grouping only) | 99 | 666.6 | 15.9% |
+
+Candidate bouts with at least 3 reps: bouts / reps / person-minutes.
+
+| Guess | golden | felix 12-23 | felix 12-22 | Total | Spot-check: class right / wrong / can't judge |
+|---|---|---|---|---|---|
+| squat | 0 | 8 / 37 / 2.5 | 33 / 330 / 25.9 | 41 / 367 / 28.4 | 1 / 2 / 0 |
+| deadlift | 1 / 14 / 0.5 | 23 / 203 / 9.5 | 2 / 11 / 0.8 | 26 / 228 / 10.9 | 1 / 1 / 1 |
+| bench press | 2 / 24 / 1.2 | 41 / 569 / 23.3 | 6 / 64 / 6.9 | 49 / 657 / 31.4 | 2 / 3 / 1 |
+| overhead press | 0 | 1 / 3 / 0.3 | 3 / 17 / 0.9 | 4 / 20 / 1.2 | 0 / 3 / 0 |
+| push press | 6 / 63 / 4.0 | 21 / 118 / 8.1 | 6 / 30 / 2.9 | 33 / 211 / 15.0 | 0 / 2 / 1 |
+| clean | 13 / 149 / 8.0 | 6 / 61 / 5.3 | 4 / 30 / 4.9 | 23 / 240 / 18.2 | 0 / 2 / 1 |
+| hang clean | 6 / 53 / 1.7 | 0 | 4 / 57 / 3.7 | 10 / 110 / 5.5 | 0 / 2 / 1 |
+| row | 0 | 0 | 1 / 5 / 1.1 | 1 / 5 / 1.1 | 0 / 1 / 0 |
+| pull-up | 0 | 1 / 3 / 0.1 | 0 | 1 / 3 / 0.1 | 0 / 1 / 0 |
+| curl | 2 / 10 / 1.4 | 99 / 600 / 38.8 | 40 / 269 / 23.9 | 141 / 879 / 64.1 | 0 / 5 / 1 |
+| fits no class | 35 / 354 / 18.6 | 69 / 444 / 30.7 | 64 / 484 / 37.1 | 168 / 1282 / 86.3 | 2 / 1 / 3 |
+
+**What the sampled bouts really were.** Right: a barbell front squat, two dumbbell bench presses, a deadlift-like
+hinge, push-ups and a band hinge (both correctly "fits no class"). Wrong: rowing machine (4, guessed squat, row, curl),
+air bike (1 or 2, guessed curl), box step-ups, barbell hip thrust, kettlebell swing, pull-ups on rings, inverted row, a
+barbell deadlift guessed clean, barbell cleans guessed "fits no class". Not exercise: floor stretching (2), loading
+plates, standing and talking (4), lying down.
+
+**What it supports.** It does not confirm or reject the ten classes. Seen by eye among 38 bouts: squat, bench press,
+deadlift, clean and pull-up variants are present; overhead press, push press, hang clean, row and curl were not seen.
+Movements outside the ten that look frequent: rowing machine, air bike, kettlebell swing, box step-up, push-up, hip
+thrust, inverted row, mobility work. Recall was not measured. golden's bouts come mostly from one class workout and
+are correlated; felix 12-22 identities may be fragmented or mixed.
 
 ## Known issues
 

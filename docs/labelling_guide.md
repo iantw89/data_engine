@@ -151,6 +151,26 @@ boundaries; you correct them. Each boundary is a visible event.
   the catch or the lockout; recover = standing up to the finished position; return = bringing the weight back down.
   Each exercise below defines them concretely.
 
+### Explosive reps: which phases may be missing, and where recover ends (proposal)
+
+data_management's taxonomy leaves two things open for this guide to propose. Both are proposals until the owner
+agrees and the taxonomy records them.
+
+- **Drive and receive are required** for a complete rep. **Load, recover and return are optional**: each may have
+  zero length or be absent.
+  - No load: a clean from the floor (the bar is already at the start), or a hang clean that starts in the hang.
+  - No recover: the person caught the bar standing tall, or locked out a push press with the knees already straight,
+    and the weight starts down in the very next frame.
+  - No return: the bar is dropped from the top (the rep ends at the last frame the hands hold the bar), or the next
+    rep starts from the top position.
+- **Recover ends, and return starts, at the first frame the weight moves down out of the finished position**: off the
+  shoulders for a clean or hang clean, down from straight arms overhead for a push press. Until that frame the person
+  is still in recover, however long they stand holding the weight. Standing up from the catch and standing still with
+  the weight are both recover.
+- **Return ends** when the weight is still at the place the next rep starts from (floor, hang, or the shoulders for a
+  push press), or leaves the hands.
+- A rep with a drive but no receive (the bar never reached the shoulders, or never locked out) is partial or failed.
+
 ## 4. The exercises
 
 Every exercise has the same sub-headings. Where a variant is a judgment call, the default is marked "(proposal)".
@@ -509,6 +529,15 @@ guessing. Closed list (proposal; data_management's taxonomy defines the final li
 | Exercise, can't tell which | any of the ten, or other exercise | You can see the person is exercising, not what |
 | Can't tell if exercising | exercise or not exercise | You cannot see enough of the person |
 
+**How this list relates to the published taxonomy.** data_management's `gym_v1` defines two groups today:
+`overhead_press_any` ("overhead press of some kind") and `clean_any` ("clean of some kind"). "Pull from the floor of
+some kind" is not in the taxonomy; until it is, use "exercise, can't tell which" for it. The two "can't tell" options
+are not published as labels: the stretch is left out of the reviewed time and goes to the owner.
+
+**Side in the published taxonomy.** `gym_v1` allows left or right only for row and curl. For every other exercise the
+tool offers "both" only, so a one-arm press, clean, bench press or deadlift is labelled "both" for now, and there is no
+"side: can't tell" (both are open questions below: the guide proposes sides for all one-arm work).
+
 A pull-up has no coarser option: it is the only pulling-on-a-bar class. A pull-up where you cannot see whether the
 legs swing is "exercise, can't tell which" (proposal).
 
@@ -560,16 +589,21 @@ Collected from the "(proposal)" marks above.
 9. **Dead hang** (and any timed hold) is marked other exercise until an isometric class exists.
 10. **Clean and jerk**: the clean is labelled clean and the jerk is other exercise. **Clean pull** is other exercise.
 11. **Dumbbell and kettlebell cleans and hang cleans** count as clean / hang clean.
-12. **Phase definitions of the explosive family**: load has zero length for a clean from the floor (getting set is
+12. **Explosive family, optional phases and the recover/return boundary** (asked for by data_management's taxonomy):
+    drive and receive required; load, recover and return optional; return starts at the first frame the weight moves
+    down out of the finished position ([section 3](#explosive-reps-which-phases-may-be-missing-and-where-recover-ends-proposal)).
+    **Phase definitions per exercise**: load has zero length for a clean from the floor (getting set is
     setup); drive ends when the elbows start to turn under; receive ends at the bottom of the catch; for the push
     press, receive is the lockout and recover is the still moment overhead (often zero).
 13. **Picking the bar off the floor before the first hang clean** is setup, not a deadlift rep.
 14. **Quality of a clean**: catch depth does not make a clean partial (power and squat cleans are one class).
 15. **Side of one-arm work**: one-arm deadlift, bench press, press and clean take the side of the working arm;
     alternating presses and curls are one rep per arm, each with its side. **Side "can't tell"** exists when the
-    person's facing direction cannot be seen.
+    person's facing direction cannot be seen. The taxonomy `gym_v1` currently allows a side only for row and curl and
+    has no "can't tell" side: extend it, or keep "both" for other one-arm work?
 16. **Pause threshold**: a pause exists when the moving body part is still for at least 3 frames (0.3 s).
-17. **Coarser options**: overhead press of some kind, clean of some kind, pull from the floor of some kind, exercise
+17. **Coarser options** (the taxonomy has `overhead_press_any` and `clean_any`; "pull from the floor of some kind"
+    would be a third group, deadlift or clean): overhead press of some kind, clean of some kind, pull from the floor of some kind, exercise
     can't tell which, can't tell if exercising; a pull-up whose legs are hidden goes to "exercise, can't tell which".
 </content>
 </invoke>
