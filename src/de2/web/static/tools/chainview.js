@@ -2,7 +2,8 @@
 // previewed (A = B, B = C, ... and now "the last is not the first"). The person decides which link is wrong (or, for a
 // chain held through machine links, accepts the default: the machine's weakest links give way), so every LINK must be
 // judgeable and every TRACKLET in it inspectable. chainView(item, memo, {onChange, onNode}) -> {el, ready}
-// * the one-row diagram (chainlayout.js): tracklets and links, long chains collapsed; a tracklet opens its strip;
+// * the one-row diagram (chainlayout.js): tracklets and links, long chains collapsed; a tracklet (its image with the
+//   skeleton, which fades under the pointer) opens its strip;
 // * the links, one compact line each (all of them, however long the chain): which two tracklets, who said what and
 //   when (or the machine's rule and its strength), and the link's own choice - "This one is wrong" for a person's
 //   answer, "gives way by default" / "stays" for a machine link. Opening a link shows what it was based on (the
@@ -115,7 +116,7 @@ export function chainView(item, memo, { onChange, onNode, place = null } = {}) {
       const shown = tl && memo.strips.includes(tl.tracklet);
       return h('button', { type: 'button', class: `chain-node${k === 0 ? ' mine' : ''}${again ? ' again' : ''}${shown ? ' shown' : ''}${newNode(k) && !again ? ' differs' : ''}`,
         title: t(shown ? 'tools.chain.hide_tl' : 'tools.chain.show_tl'), 'aria-pressed': String(Boolean(shown)), onclick: () => toggleStrip(k) },
-      det !== null ? thumbImg(det) : null,
+      det !== null ? thumbImg(det, '', { pose: true }) : null,
       h('span', { class: 'muted' }, tl && tl.camera ? `${tl.camera} ${clock(tl.t0)}` : t('tools.pv.chain_unknown')),
       tl && tl.cut_from !== null && tl.cut_from !== undefined ? h('span', { class: 'muted' }, t('tools.pv.chain_cut_now')) : null,
       again ? h('span', { class: 'chain-again' }, t('tools.pv.chain_again')) : null,

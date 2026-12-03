@@ -256,6 +256,7 @@ main:has(> .tools) { max-width: 92rem; }
 .chain-node.mine { border-color: var(--accent); }
 .chain-node { max-width: 6rem; text-align: center; }
 .chain-node .thumb-img { max-width: 5.5rem; object-fit: contain; }
+.thumb-pose { position: relative; display: inline-block; line-height: 0; } /* kit.thumbImg {pose}: the skeleton's layer */
 .chain-box .chain.stacked .chain-node .thumb-img { height: 3rem; }
 .chain-link .chain-also { color: var(--muted); font-style: italic; }
 .chain-node .chain-again { font-size: .7rem; line-height: 1.2; color: var(--accent); font-weight: 600; }

@@ -8,7 +8,7 @@
 // * leave guards: a tool holding an unsaved edit registers one (guardLeave); a navigation inside the app asks first.
 import { api, h, recordingPath, toast } from '../api.js';
 import { language, t } from '../i18n.js';
-import { cropSource, loadNear, requestHeight } from '../crop.js';
+import { cropSource, loadNear, poseOver, requestHeight } from '../crop.js';
 import { describe, failureBox, noteSaved, report, reportContext } from '../report.js';
 
 export { h, t, toast, describe, failureBox, report };
@@ -414,10 +414,14 @@ export async function undo(answerId) {
   return reply;
 }
 
-// a plain image (inside buttons and cards: no nested controls)
-export function thumbImg(det, cls = '') { // (loaded near the window, a few at a time: crop.js loadNear)
+// a plain image (inside buttons and cards: no nested controls); {pose: true} draws the detection's skeleton over it
+// (crop.js poseOver: on with K, fading under the pointer, as on every <de-crop>)
+export function thumbImg(det, cls = '', { pose = false } = {}) { // (loaded near the window, a few at a time: crop.js loadNear)
   const img = h('img', { class: `thumb-img ${cls}`.trim(), alt: t('crop.alt', { det }), decoding: 'async', 'data-det': String(det) });
   loadNear(img, cropSource(ctx.recording, det, requestHeight('small')));
   img.addEventListener('error', () => { if (!img.aborting && img.getAttribute('src')) img.replaceWith(h('span', { class: 'crop-missing small' }, t('crop.missing'))); });
-  return img;
+  if (!pose) return img;
+  const box = h('span', { class: 'thumb-pose' }, img);
+  poseOver(box, img, ctx.recording, det);
+  return box;
 }

@@ -135,7 +135,8 @@ is real, and such a group should be checked member by member.
 
 A chain asks which earlier answer is wrong, so every link must be judgeable and every tracklet inspectable.
 
-- The chain is drawn as a loop closed on the first tracklet; long chains collapse the middle.
+- The chain is drawn as a loop closed on the first tracklet; long chains collapse the middle. Each tracklet's image
+  in it carries the skeleton (K; it fades under the pointer), like every other image.
 - **Every link on one line**, with its own choice: "This one is wrong" on a person's answer; "gives way by default" or
   "stays" on a machine link.
 - **Opening a link shows what it was based on.**

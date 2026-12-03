@@ -286,6 +286,13 @@ function skeletonLayer(layer, img) {
   };
 }
 
+// The same skeleton over a plain crop <img> (kit.thumbImg with {pose: true}): `layer` wraps the image
+// (position: relative); the pose comes with the caption batch; K and the pointer work as on <de-crop>.
+export function poseOver(layer, img, recording, det) {
+  const skeleton = skeletonLayer(layer, img);
+  caption(recording, det).then((info) => { if (info && info.pose) skeleton.set(info.pose, false); });
+}
+
 // ------------------------------------------------------------------ magnifier (the image without the skeleton)
 let lens = null;
 function hideLens() { if (lens) { lens.remove(); lens = null; } }
