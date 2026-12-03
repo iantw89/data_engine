@@ -5,7 +5,7 @@ beyond the suite (on screen, before/after grouping): [AGENTS.md](../AGENTS.md#ho
 
 ## Running
 
-From the checkout (or worktree) root, with the shared interpreter:
+From the checkout root, with the shared interpreter:
 
 ```powershell
 $env:PYTHONPATH = "src"; $env:CUDA_VISIBLE_DEVICES = ""

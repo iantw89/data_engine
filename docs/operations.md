@@ -8,7 +8,7 @@ restored. Back to the [root README](../README.md). The rules about these (who ma
 
 | Checkout | Branch | What |
 |---|---|---|
-| `C:\Users\iantw\git\data_engine` | `main` | The main line. Each change is made in its own git worktree on a branch made from `main` and merged back into `main`. This checkout also holds the shared `.venv`. |
+| `C:\Users\iantw\git\data_engine` | `main` | The main line, where changes are made and committed (no separate worktree per change). This checkout also holds the shared `.venv`. |
 | `C:\Users\iantw\git\data_engine-live` | `live` | The stable checkout the owner's server (port 8610) runs from. It moves only by fast-forward to a `main` commit that passed the full suite, when the owner is about to restart. |
 
 **The owner restarts his server himself**, when told a release is ready. Pages and server must come from the same
@@ -49,7 +49,7 @@ no GPU.
 - **Site settings** (repositories, interpreters, models, `publish_real_store_cleared`) default to `SITE_DEFAULTS` in
   `src/data_engine/config.py`. They are overridden by `engine.local.json` at the root of the checkout the process runs
   from, or by the file `$DATA_ENGINE_CONFIG` names. Each checkout therefore has its own: the `live` checkout's
-  `engine.local.json` is what the owner's server reads. A builder's worktree has none and runs on the defaults
+  `engine.local.json` is what the owner's server reads. The `data_engine` checkout has none and runs on the defaults
   (publishing refused).
 - **Thresholds** are in `src/de2/config.py`, each with where its value comes from.
 

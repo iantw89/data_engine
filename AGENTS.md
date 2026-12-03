@@ -79,11 +79,12 @@ not. The build spec ([docs/REDESIGN.md](docs/REDESIGN.md)) holds the detail the 
   recording ([the list](src/de2/pipeline/README.md#fingerprints)).
 - Every de2 threshold lives in `src/de2/config.py`, with where its value comes from.
 - Checkouts ([docs/operations.md](docs/operations.md#checkouts)): never edit the stable `live` checkout, and never stop
-  or restart the owner's server. The owner restarts it himself; say when a restart is needed. Work in your own worktree
-  on a branch made from `main`, and merge it back into `main`.
+  or restart the owner's server. The owner restarts it himself; say when a restart is needed. Work in the standard
+  `data_engine` checkout on `main`; do not make a separate worktree per feature or bug (the `live` checkout is what
+  protects the server). Agents working there at the same time touch only their own files and commit only their own.
 - Python: the shared interpreter with `PYTHONPATH=<checkout>\src`. Never create a venv, a `.venv` junction or a symlink
-  in a worktree. Never run `git worktree remove` or `git clean` near one: a forced remove once followed a junction and
-  deleted part of the shared venv.
+  in a checkout. Never run `git worktree remove` or `git clean` near the checkouts: a forced remove once followed a
+  junction and deleted part of the shared venv.
 - Real workspaces under `C:\data_engine_data\_next` and the retired engine's workspaces under `C:\data_engine_data` are
   read only for builders; work on scratch copies. Before any operation on golden @refix or felix 12-23 that is not
   backed up automatically, take a backup ([operations](docs/operations.md#backing-up-and-restoring-a-recordings-state)).
@@ -138,7 +139,7 @@ The owner's standing instruction: "Don't allow many small bugfixes to accumulate
 
 **Released.**
 
-- Builders edit their own checkout. The owner's server runs from the stable `live` checkout, which moves forward only
+- Builders edit the `data_engine` checkout, never `live`. The owner's server runs from the stable `live` checkout, which moves forward only
   to a commit that passed the full suite, and only when the owner is about to restart.
 - Pages and server must always match. Serving from a folder being edited caused false errors three times.
 
