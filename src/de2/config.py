@@ -787,3 +787,44 @@ SIGNIN_CODE_RESEND_S = 60
 SIGNIN_MAX_CODES_PER_HOUR = 30
 SIGNIN_EMAIL_SESSION_H = 24
 SIGNIN_GOOGLE_SESSION_H = 720
+
+# Kinematic activity prelabeler (de2.activity_kin; dormant: census and first prelabels only, not the activity model).
+# Names start with ACTIVITY_KIN_ so that no stage's recorded settings include them. Every value below is a first
+# guess (census 2026-12-03), not measured, unless its comment says otherwise.
+# A gap in an identity's measured joints longer than this splits the series; shorter gaps are bridged linearly for
+# the signal analysis only (never written as labels). First guess: 1 s (TRACK_GAP_S), not measured.
+ACTIVITY_KIN_MAX_GAP_S = 1.0
+# Sliding analysis window and its step. 12 s holds three reps of a 4 s period. First guess, not measured.
+ACTIVITY_KIN_WINDOW_S = 12.0
+ACTIVITY_KIN_STEP_S = 2.0
+# Rep periods looked for (a rep lasts about 1.5-5 s; design brief 2026-12-03). First guess bounds.
+ACTIVITY_KIN_PERIOD_MIN_S = 1.0
+ACTIVITY_KIN_PERIOD_MAX_S = 8.0
+# A window is periodic in a signal when the normalised autocorrelation peaks at a lag within the period range at or
+# above this value. First guess, not measured.
+ACTIVITY_KIN_ACF_MIN = 0.5
+# Moving-average smoothing of every signal before analysis (3 instants at 10 Hz). First guess.
+ACTIVITY_KIN_SMOOTH_S = 0.3
+# Stationary: in a window the root's horizontal position stays within this distance of its median, and its median
+# horizontal speed (over 1 s) stays below this. Walking at ~1 m/s fails both. First guesses, not measured.
+ACTIVITY_KIN_MAX_TRAVEL_M = 0.6
+ACTIVITY_KIN_MAX_SPEED_MPS = 0.3
+# Least robust amplitude (90th - 10th percentile in a window) for a signal to count as cycling, per signal: metres
+# for heights and distances, degrees for angles. Chosen above triangulation noise seen on golden (joint jitter of a
+# few cm); first guesses, not measured.
+ACTIVITY_KIN_MIN_AMPLITUDE = {"hip_height": 0.12, "shoulder_height": 0.12, "knee_angle": 30.0, "hip_angle": 30.0,
+                              "elbow_angle": 40.0, "wrist_height": 0.20, "wrist_spread": 0.20,
+                              "torso_incline": 25.0}
+# Cycles needed for a candidate bout; bouts with ACTIVITY_KIN_LOW_CYCLES up to one fewer are kept, flagged low
+# confidence. First guesses (3 and 2), not measured.
+ACTIVITY_KIN_MIN_CYCLES = 3
+ACTIVITY_KIN_LOW_CYCLES = 2
+# Periodic windows closer than this join into one bout. First guess.
+ACTIVITY_KIN_MERGE_GAP_S = 2.0
+# Posture rules of the class guess (degrees of torso from vertical; metres). Lying: torso beyond SUPINE_DEG with the
+# hips below SUPINE_HIP_M above the feet (a bench is ~0.45 m); bent over: torso between INCLINED_DEG and SUPINE_DEG.
+# Overhead: wrists at least OVERHEAD_M above the shoulders. First guesses from body proportions, not measured.
+ACTIVITY_KIN_SUPINE_DEG = 60.0
+ACTIVITY_KIN_SUPINE_HIP_M = 0.8
+ACTIVITY_KIN_INCLINED_DEG = 30.0
+ACTIVITY_KIN_OVERHEAD_M = 0.15
