@@ -152,8 +152,9 @@ export function createEditBar(V, o = {}) {
     }
     const next = { action: 'split', targets: [tracklet], memo: {}, open: opts };
     if (!start({ ...next, select: [tracklet] })) return true; // asked first; the question says what happens
-    V.reveal(tracklet, false);
-    (bar.el?.querySelector('.strip-panel') || bar.el)?.scrollIntoView({ block: 'start' });
+    V.reveal(tracklet, false, { scroll: false });
+    // the panel in view, the row's top never scrolled away - once the bar holding the panel is placed under the row
+    requestAnimationFrame(() => requestAnimationFrame(() => V.showUnder(tracklet, bar.el?.querySelector('.strip-panel') || bar.el)));
     return true;
   };
   // "Someone else" on an image of this viewer (someone.js): on a long tracklet the split session with a mark there,

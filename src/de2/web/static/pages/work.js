@@ -443,6 +443,7 @@ export async function render(main, context) {
     const data = await personData(subjectOf(p).identity);
     if (!data.tracks || !rowsHold(data, tl())) throw Object.assign(new Error('stale'), { code: 'edit.stale' });
     const V = promptViewer(data, { openTracks: [] });
+    V.focusOnSubject = true; // the subject whole, the rest of the person one line (runs of rows one line each)
     V.open.add(V.byId(tl()).track);
     const at = () => (W.prompt.focus && W.prompt.focus.at ? W.prompt.focus.at : null);
     const why = () => (W.prompt.focus && W.prompt.focus.reasons && W.prompt.focus.reasons.length ? W.prompt.focus.reasons.map((r) => say(r)).join(' ') : null);

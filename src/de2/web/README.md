@@ -63,7 +63,9 @@ Selecting a track selects its tracklets. The tracklet tool is always multi-selec
 
 One session per tracklet, the same from every way in: the Split action, a change prompt, "split it first", the done box,
 "someone else" on a long tracklet, or an image verdict whose neighbours look the same. It opens inline in the viewer's
-edit bar, never as a dialog over a task, and never two at once.
+edit bar, never as a dialog over a task, and never two at once. Opening it scrolls only as far as needed to show the
+panel's head, never past the tracklet's own row. A change prompt shows its tracklet whole and the rest of the person
+one line, as a pre-selection does ([one-line folds](../../../docs/REDESIGN.md)).
 
 - A strip of 12 image slots in one row that scrolls sideways. Zooming between two images, or out to the whole
   tracklet, never changes its height.

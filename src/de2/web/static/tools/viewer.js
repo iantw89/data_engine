@@ -45,6 +45,7 @@ export function createViewer(data, opts = {}) {
     flagged: [], flaggedAll: false, el: h('section', { class: 'tl-tool', 'aria-label': t('tools.tl.title') }),
     topSlot: h('div', { class: 'tl-top' }), // the follow-up of this viewer's last answers (editbar.js puts it here)
     expanded: new Set(), // rows a person unfolded while a pre-selection folds the others to one line
+    runsOpen: new Set(), // rows of a run (consecutive one-line rows shown as one line) that a person listed
     // what an open prompt asks about (Work sets it from the server's prompt after every commit): highlighted, never a
     // one-line row; not the selection, so a commit's clearing of the selection never takes it away
     subject: new Set(),
@@ -119,7 +120,9 @@ export function createViewer(data, opts = {}) {
   function render() {
     const fl = flaggedSet();
     const list = h('div', { class: 'tl-list' });
-    V.focusMode = Boolean(V.marks && [...V.marks.values()].some((m) => m === 'pre'));
+    // focus: what the page points at is shown whole and everything else one line - a pre-selection (purity, look-alikes)
+    // or, where the page asks it (a split prompt: V.focusOnSubject), the prompt's subject
+    V.focusMode = Boolean((V.marks && [...V.marks.values()].some((m) => m === 'pre')) || (V.focusOnSubject && V.subject.size));
     for (const tr of tracks()) list.append(trackSection(tr, fl));
     const head = opts.compact ? null : h('div', { class: 'tl-toolbar' },
       h('h2', {}, t('tools.tl.title'), ' ', h('span', { class: 'muted' }, `(${V.rows.length})`)),
@@ -166,7 +169,8 @@ export function createViewer(data, opts = {}) {
     for (const id of ids) { const r = byId(id); if (r) { open1(r); any = true; } }
     if (any && redraw) render();
   };
-  function reveal(id, select = false) {
+  // `scroll: false`: the caller places the page itself (a split session: editbar.openSession)
+  function reveal(id, select = false, { scroll = true } = {}) {
     const r = byId(id);
     if (!r) return;
     V.open.add(r.track);
@@ -182,10 +186,26 @@ export function createViewer(data, opts = {}) {
     render();
     changed();
     const node = V.el.querySelector(`.trk-row[data-row="${id}"]`);
-    node?.scrollIntoView({ block: 'center' });
+    if (scroll) node?.scrollIntoView({ block: 'center' });
     node?.focus({ preventScroll: true });
   }
   V.reveal = reveal;
+  // the least scroll that shows `below` (something under the row, e.g. its split panel) while keeping the row's top in
+  // view: the row - and what is above it, when it fits - stays the reader's context
+  V.showUnder = (id, below) => {
+    const row = V.el.querySelector(`.trk-row[data-row="${id}"]`);
+    if (!row) return;
+    const sticky = [...document.querySelectorAll('.answer-bar')].map((b) => b.getBoundingClientRect().top).filter((y) => y > 0 && y < innerHeight);
+    const floor = Math.min(innerHeight, ...sticky) - 8; // the sticky answer bar covers the bottom of the window
+    const top = row.getBoundingClientRect().top;
+    // what `below` needs is its head (a split panel: its title and images); it is still near empty and grows downward
+    // while its images load, so a fixed depth under its top is aimed at, not its bottom of the moment
+    const b = (below || row).getBoundingClientRect();
+    const bottom = below ? b.top + Math.max(320, innerHeight * 0.5) : b.bottom;
+    let dy = bottom > floor ? bottom - floor : 0;
+    if (top - dy < 8) dy = top - 8; // never past the row's top (and up to it when it is above the window)
+    if (dy) window.scrollBy(0, dy);
+  };
   // the track timeline's click: open this track, fold the others (add = keep them)
   V.openOnly = (k, add = false) => {
     if (!add) { V.open.clear(); V.openCam.clear(); }
@@ -230,7 +250,7 @@ export function createViewer(data, opts = {}) {
     const ids = list.map((r) => r.id);
     const flags = list.filter((r) => fl.has(r.id)).length;
     // while a pre-selection is shown, a lane without a pre-selected row is one line until it is unfolded
-    const line = !open && V.focusMode && !list.some((r) => V.marks.get(r.id) || V.subject.has(r.id));
+    const line = !open && V.focusMode && !list.some((r) => (V.marks && V.marks.get(r.id)) || V.subject.has(r.id));
     if (line) {
       return [h('div', { class: 'lane-row oneline', 'data-lane': key, 'data-ids': ids.join(','), tabindex: '-1',
         onclick: (e) => selectMany(ids, e.shiftKey || e.ctrlKey || e.metaKey) },
@@ -289,9 +309,17 @@ export function createViewer(data, opts = {}) {
     const shorts = list.filter((r) => r.n < SHORT);
     const out = [];
     const limit = V.shown.get(key) || CHUNK;
-    for (const r of longs.slice(0, limit)) {
+    // beside what is in focus, a run of two or more one-line rows is ONE line ("26 tracklets ▸"): the rows between the
+    // top of the lane and the subject never stand between the question and what it asks about
+    const shownLongs = longs.slice(0, limit);
+    for (let i = 0; i < shownLongs.length;) {
+      let j = i;
+      while (j < shownLongs.length && oneLine(shownLongs[j]) && !V.runsOpen.has(shownLongs[j].id)) j += 1;
+      if (j - i >= 2) { out.push(runRow(shownLongs.slice(i, j))); i = j; continue; }
+      const r = shownLongs[i];
       out.push(trackletRow(r, fl));
       if (V.look && V.look.row === r.id) out.push(V.look.el);
+      i += 1;
     }
     if (longs.length > limit) {
       const more = h('div', { class: 'more-rows' }, h('button', { type: 'button', class: 'linkish', onclick: () => { V.shown.set(key, limit + CHUNK * 3); render(); } },
@@ -329,12 +357,26 @@ export function createViewer(data, opts = {}) {
     }, { rootMargin: '200px' });
     setTimeout(() => { if (node.isConnected) io.observe(node); }, 50);
   }
+  // beside what is in focus a row is one line unless a person unfolded it; selected, subject and suggested rows are
+  // always shown whole. `foldable`: unfolded by the person only - it folds back the way it opened (▾, or ←)
+  const foldableRow = (r) => V.focusMode && !(V.marks && V.marks.get(r.id)) && !V.sel.has(r.id) && !V.subject.has(r.id);
+  const oneLine = (r) => foldableRow(r) && !V.expanded.has(r.id);
+  // a run of one-line rows as one line: ▸ lists them (one line each, each unfoldable); click selects them all
+  function runRow(list) {
+    const ids = list.map((r) => r.id);
+    const node = h('div', { class: 'trk-row oneline run', tabindex: '-1', 'data-ids': ids.join(','),
+      onclick: (e) => selectMany(ids, e.shiftKey || e.ctrlKey || e.metaKey) },
+    h('input', { type: 'checkbox', tabindex: '-1', 'aria-label': t('tools.tl.run', { count: list.length }) }),
+    h('button', { type: 'button', class: 'fold-btn', 'aria-expanded': 'false', title: t('tools.tl.unfold'),
+      onclick: (e) => { e.stopPropagation(); for (const id of ids) V.runsOpen.add(id); render(); } }, '▸'),
+    h('span', {}, t('tools.tl.run', { count: list.length })), h('span', {}, span(list[0].t0, list[list.length - 1].t1)),
+    h('span', { class: 'muted' }, count('dets', sum(list, (r) => r.n))), selBadge(ids));
+    return node;
+  }
   function trackletRow(r, fl, small = false) {
     const mark = V.marks && V.marks.get(r.id); // a suggested selection's row (suggest.js): pre-ticked / listed
-    // beside a pre-selection a row is one line unless a person unfolded it; selected, subject and suggested rows are
-    // always shown whole. `foldable`: unfolded by the person only - it folds back the way it opened (▾, or ←)
-    const foldable = V.focusMode && !mark && !V.sel.has(r.id) && !V.subject.has(r.id);
-    if (foldable && !V.expanded.has(r.id)) { // one line beside a pre-selection
+    const foldable = foldableRow(r);
+    if (foldable && !V.expanded.has(r.id)) { // one line beside what is in focus
       const node = h('div', { class: 'trk-row oneline', role: 'checkbox', tabindex: V.focus === r.id ? '0' : '-1', 'data-row': String(r.id),
         'aria-checked': 'false', 'aria-label': `${r.camera} ${span(r.t0, r.t1)}, ${count('dets', r.n)}` },
       h('input', { type: 'checkbox', tabindex: '-1', 'aria-hidden': 'true' }),
