@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from de2 import config, done
+from de2 import config, done, questions
 from de2.state import State
 from synthetic import make_tiny
 from test_geometry3d import build_scene, ident
@@ -55,7 +55,8 @@ def test_candidates_keep_it_from_complete(tiny, monkeypatch):
     assert not c["ok"] and c["undecided"] == 1 and c["likeliest"][0]["identity"] == b
     assert c["estimate"] == pytest.approx(n / (n + 50), abs=1e-4) and e["status"] == "open"
     # a "not sure" answer leaves the candidate undecided, marked
-    st.asked_set("same.pair", {"a": [dets[0][0]], "b": [dets[2][0]]}, "unsure", "ana")
+    questions.record_unsure(st, "ana", None, {"level": "identity", "targets": [b], "seen": [dets[2][0]],
+                                              "other": {"identity": a, "seen": [dets[0][0]]}})
     assert done.of_identity(st, a)["checks"]["complete"]["likeliest"][0]["left_unsure"]
 
 

@@ -179,6 +179,9 @@ def _spread(st: State, dets: np.ndarray, k: int) -> list[int]:
 
 
 _STALE = threading.local()  # .ok: this thread takes the cached rankings as they are (prompt/next)
+# .back: skipped questions come back (the queue had nothing else); .since: a review run of set-aside questions
+# started then (only what was set aside during it keeps a question out) - de2.aside
+_VIEW = threading.local()
 
 
 class Engine:
@@ -422,20 +425,9 @@ class Engine:
                     and (states is None or r["state"] in states) and (by is None or r["by"] == by)]
 
     def _set_aside_keys(self, user: str | None) -> set:
-        """Question ids this user answered unsure or skipped (plus every answered object question)."""
-        latest: dict = {}  # (key, by) -> the latest row (old rows are updated in place, new ones appended)
-        for r in self._rows():
-            key = r["anchors"].get("key")
-            if not key:
-                continue
-            k = (key, r["by"])
-            if k not in latest or (r["ts"] or "", r["id"]) >= (latest[k]["ts"] or "", latest[k]["id"]):
-                latest[k] = r
-        keys = set()
-        for (key, by), r in latest.items():  # rows 'answered' (written before 2026-11-29) set nothing aside
-            if r["state"] in ("unsure", "skipped") and (user is None or by == user):
-                keys.add(key)
-        return keys
+        """Prompt keys this user set aside and that are not back (user None: anybody's) - de2.aside."""
+        from . import aside
+        return aside.aside_keys(self, user, getattr(_VIEW, "back", False), getattr(_VIEW, "since", None))
 
     def _ident(self, det: int) -> int | None:
         st = self.st
@@ -445,19 +437,10 @@ class Engine:
         return st.identity_of(tl)
 
     def _excluded_pairs(self, user: str | None) -> set:
-        """{(identity a, identity b)} this user set aside in a same question (unsure or skipped), mapped through the
-        anchors to the identities they are in now."""
-        out = set()
-        if user is None:
-            return out
-        for r in self._rows("same.pair", ("unsure", "skipped"), user):
-            ia = {self._ident(d) for d in r["anchors"]["a"]} - {None}
-            ib = {self._ident(d) for d in r["anchors"]["b"]} - {None}
-            for x in ia:
-                for y in ib:
-                    out.add((x, y))
-                    out.add((y, x))
-        return out
+        """{(identity a, identity b)} kept out of this user's same questions: what they set aside and is not back,
+        and for everybody the pairs a manager marked "can't tell" (de2.aside)."""
+        from . import aside
+        return aside.excluded_pairs(self, user, getattr(_VIEW, "back", False), getattr(_VIEW, "since", None))
 
     # ------------------------------------------------------------------ candidates
     def candidates(self, ref: int, user: str | None, excluded: set | None = None) -> list[dict]:
@@ -708,7 +691,7 @@ class Engine:
         big = [r for r in ids if r["n_clear"] >= config.PEOPLE_MIN_CLEAR]
         det = st.det
         clear_total = int((det["clear"] & (st.tracklet_of >= 0) & ((st.flags & OUT) == 0)).sum())
-        excluded = set()
+        excluded = self._excluded_pairs(None)  # "can't tell" pairs are decided (de2.aside)
         open_refs, checked, settled = 0, 0, 0
         for r in big:
             if self._links_c.stale_value(r["id"]) is None:
@@ -1159,6 +1142,34 @@ def prompt_options(state: State, user: str | None, scan: bool = True) -> list[di
 
 
 def _prompt_options(eng: Engine, user, t0, scan: bool = True) -> list[dict]:
+    """The queue: what is not set aside; when nothing is left, the questions this user skipped come back (de2.aside).
+    A question that came back carries ``returned`` {code, values} (the page says why it is asked again)."""
+    from . import aside
+    out = _options(eng, user, t0, scan)
+    back = False
+    if not out and aside.has_skipped(eng, user):
+        _VIEW.back = True
+        try:
+            out = _options(eng, user, t0, scan)
+        finally:
+            _VIEW.back = False
+        back = True
+    rt = aside.returned(eng, user)
+    for p in out:
+        if back:
+            p["returned"] = {"code": "aside.back_skipped", "values": {}}
+            continue
+        if p["kind"] == "compare":
+            ref = p["targets"]["identity"]
+            hit = [rt["pairs"][(ref, c["identity"])] for c in p["targets"]["candidates"] if (ref, c["identity"]) in rt["pairs"]]
+            if hit:
+                p["returned"] = hit[0]
+        elif _prompt_key(p["id"]) in rt["keys"]:
+            p["returned"] = rt["keys"][_prompt_key(p["id"])]
+    return out
+
+
+def _options(eng: Engine, user, t0, scan: bool = True) -> list[dict]:
     aside = eng._set_aside_keys(user)
     sticky_det = eng._sticky.get(user) if user is not None else None
     sticky_ref = eng._ident(sticky_det) if sticky_det is not None else None
@@ -1881,10 +1892,16 @@ def _current(state: State, prompt_id: str, user, people=None) -> tuple[dict | No
     return p, ""
 
 
-def prompt_status(state: State, prompt_id: str, user, people=None) -> dict:
+def prompt_status(state: State, prompt_id: str, user, people=None, since: str | None = None) -> dict:
     """Is this prompt settled? ``{settled, why: i18n code | '', prompt: the prompt as the state describes it now (its
-    open part only; the same id) | None}``. BadAnswer for something that is not a prompt id."""
-    p, why = _current(state, prompt_id, user, people)
+    open part only; the same id) | None}``. BadAnswer for something that is not a prompt id. ``since``: the prompt was
+    opened from the set-aside list then (Work's review run): what this user had set aside before does not settle it,
+    only what they set aside since (de2.aside)."""
+    _VIEW.since = since
+    try:
+        p, why = _current(state, prompt_id, user, people)
+    finally:
+        _VIEW.since = None
     if p is not None and not (p["subject"]["tracklets"] or p["subject"]["candidates"]):
         p, why = None, "prompt.settled.gone"  # the invariant: an open prompt always names what it asks about
     return {"settled": p is None, "why": why, "prompt": p}
@@ -1907,7 +1924,8 @@ def prompt_unsure(state: State, prompt_id: str, user: str, candidates=None) -> l
             wanted = None if candidates is None else {int(n) for n in candidates}
             for c in p["targets"]["candidates"]:
                 if wanted is None or c["n"] in wanted:
-                    ids += _new_rows(eng, "same.pair", {"a": ref, "b": c["seen"]}, "unsure", user)
+                    ids += _new_rows(eng, "same.pair", {"a": ref, "b": c["seen"]}, "unsure", user,
+                                     evidence={"judged": "b"})  # the candidate (de2.aside: what a return watches)
             if wanted is not None and not ids:
                 raise BadAnswer("candidates")
         if candidates is None:
@@ -1921,14 +1939,18 @@ def prompt_skip(state: State, prompt_id: str, user: str) -> list[int]:
     meanwhile is set aside all the same (nothing to undo: skipping states nothing)."""
     eng = Engine.of(state)
     _prompt_kind(prompt_id)
-    p, _ = _current(state, prompt_id, user)
+    try:  # the cards as the prompt named them, as prompt_unsure (a prompt opened again from the set-aside list is
+        p = resolve_prompt(state, prompt_id)  # already set aside for this user: _current alone would find it settled)
+    except Stale:
+        p, _ = _current(state, prompt_id, user)
     ids = []
     with state.lock:
         if p is None:
             return _new_rows(eng, _PROMPT_SHAPE[_prompt_kind(prompt_id)[0]], _prompt_anchors(prompt_id), "skipped", user)
         if p["kind"] == "compare":
             for c in p["targets"]["candidates"]:
-                ids += _new_rows(eng, "same.pair", {"a": p["targets"]["seen"], "b": c["seen"]}, "skipped", user)
+                ids += _new_rows(eng, "same.pair", {"a": p["targets"]["seen"], "b": c["seen"]}, "skipped", user,
+                                 evidence={"judged": "b"})
             eng._sticky.pop(user, None)
         for pid in dict.fromkeys([prompt_id, p["id"]]):  # a change prompt re-formed on a part: both ids
             ids += _new_rows(eng, _PROMPT_SHAPE[p["kind"]], _prompt_anchors(pid), "skipped", user)
@@ -1943,7 +1965,7 @@ def record_unsure(state: State, user: str, prompt_id: str | None, request: dict)
     with state.lock:
         if other.get("seen") and request.get("seen"):
             return _new_rows(eng, "same.pair", {"a": list(request["seen"]), "b": list(other["seen"])}, "unsure",
-                             user)
+                             user, evidence={"judged": "a"})  # the card judged; `other` is the reference
     if prompt_id:
         try:
             return prompt_unsure(state, prompt_id, user)

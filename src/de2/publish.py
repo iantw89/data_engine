@@ -708,7 +708,7 @@ def build_draft(state: State, out: Path | None = None, stride: int | None = None
                  exported={"identities": id_stats["identities"], "detections": total},
                  previous=_previous_scope(state, final.name))
     notes = _notes(state, counts, total, in_3d, human_rows, stride, a["summary"], len(rec["det"]), interpolated,
-                   scope)
+                   scope, _cant_tell(state, exported))
     dependencies = {"frame_alignment": [], "two_d_tracklets": [names["frame_alignment"]],
                     "three_d_tracks": [names["two_d_tracklets"], names["frame_alignment"]],
                     "identities": [names["two_d_tracklets"], names["three_d_tracks"], names["frame_alignment"]]}
@@ -866,8 +866,17 @@ def _set_classes(payload: dict, dense: np.ndarray, ident: np.ndarray, classes: d
                 d["class"] = cls
 
 
+def _cant_tell(state, exported) -> list[tuple[int, int]]:
+    """The pairs of exported identities a manager marked "can't tell" (de2.aside): said in the identities' notes."""
+    from . import aside
+    from .questions import Engine
+    keep = set(exported) if exported is not None else None
+    return sorted({(min(a, b), max(a, b)) for a, b in aside.cant_tell_pairs(Engine.of(state))
+                   if keep is None or (a in keep and b in keep)})
+
+
 def _notes(state, counts, total, in_3d, human_rows, stride, done_summary, recovered, interpolated=0,
-           scope: dict | None = None) -> dict:
+           scope: dict | None = None, cant_tell=()) -> dict:
     sample = "every sync instant (10 Hz)" if stride == 1 else f"every {stride}th sync instant"
     scope = scope or {"kind": "all"}
     lead = " " + SCOPE_TEXT[scope["kind"]] + ((f" Left out: {scope['left_out']['identities']} identities, "
@@ -890,7 +899,9 @@ def _notes(state, counts, total, in_3d, human_rows, stride, done_summary, recove
                               + common,
             "identities": "Every de2 identity (also those seen by one camera only) as its 2D tracklets, with "
                           "of_interest (a person's statement, else the machine default) and its 3D track if any."
-                          + common}
+                          + common + (f" Pairs nobody could tell apart (kept as two identities): {len(cant_tell)}, de2 "
+                                      "identities " + "; ".join(f"{a} and {b}" for a, b in cant_tell) + "."
+                                      if cant_tell else "")}
 
 
 # --------------------------------------------------------------------------- validation (data_management, scratch)

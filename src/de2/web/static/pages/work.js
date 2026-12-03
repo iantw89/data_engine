@@ -10,9 +10,14 @@
 // on the tracklet, zoomed at the suggested place; "One person all the way"), person ("Yes, a person" / "Not a
 // person"), purity (the person view with the suspect tracklets pre-selected; "They are all <name>" / Not this person),
 // one detection (?det=<id>, for testing). A prompt by id: ?prompt=<id> (GET prompt/show).
+// Set-aside questions (de2/aside.py): a prompt that came back says why (`returned`), and one this user said "not sure"
+// to or skipped before says when (`set_aside`). A REVIEW RUN (?aside=1, of one person with &person=N) goes through what this
+// user set aside, as GET prompt/aside lists it (back first, then the most at stake): each is shown with review=1 and
+// its status asked with `since` = the server's time it was shown, so only what is set aside DURING the review closes
+// it ("Still not sure" / Skip move on); it ends, said in a line, when nothing of it is left.
 import { warmCrops } from '../crop.js';
 import {
-  clock, commit, count, ctx, describe, failureBox, fill, get, h, kbd, keepPlace, loadCatalogue, nameOf, onChanged, post, preview, report, say, setContext, span, t, timings, toast,
+  clock, commit, count, ctx, describe, failureBox, fill, get, h, kbd, keepPlace, loadCatalogue, nameOf, onChanged, post, preview, report, say, setContext, span, t, timings, toast, when,
 } from '../tools/kit.js';
 import { actOnImage, imageCell } from '../tools/detection.js';
 import { trackClass } from '../tools/viewer.js';
@@ -22,6 +27,7 @@ import { helpSheet, layer } from '../tools/keys.js';
 import { noteRecent, showRecent } from '../tools/answers.js';
 import { sessionFor } from '../tools/registry.js';
 import { modal } from '../popup.js';
+import { asideLink } from '../tools/aside.js';
 
 const GUIDE_KEY = 'de2.work.guide.v2';
 let detach = null;
@@ -49,8 +55,10 @@ export async function render(main, context) {
   // run (the server sets them aside for this user, so the run moves past them). Ends, said in a line, when the person's
   // number no longer exists (an answer changed it): person numbers are not followed through edits.
   const runId = /^\d+$/.test(params.get('person') || '') ? Number(params.get('person')) : null;
-  const R = runId === null ? null : { id: runId, name: t('identity.person', { n: String(runId) }), left: null, aside: 0 };
-  const runPath = () => (R ? `${location.pathname}?person=${R.id}` : location.pathname);
+  // a review run of what this user set aside (?aside=1; &person=N: only that person's): see the top of this file
+  const A = params.get('aside') === '1' ? { person: runId, name: runId === null ? null : t('identity.person', { n: String(runId) }), since: null, key: null, done: new Set(), left: null } : null;
+  const R = runId === null || A ? null : { id: runId, name: t('identity.person', { n: String(runId) }), left: null, aside: 0 };
+  const runPath = () => (A ? `${location.pathname}?aside=1${A.person !== null ? `&person=${A.person}` : ''}` : R ? `${location.pathname}?person=${R.id}` : location.pathname);
   const head = h('div', { class: 'work-top' });
   const banner = h('div', { class: 'work-banner', 'aria-live': 'polite' });
   const body = h('div', { class: 'prompt' });
@@ -73,7 +81,10 @@ export async function render(main, context) {
     let data = reply;
     try {
       if (!data && W.det) data = { ready: true, prompt: { kind: 'detection', id: `detection:${W.det}`, det: Number(W.det) }, progress: null };
-      else if (!data && W.wanted) {
+      else if (A) {
+        data = await asideNext(W.wanted);
+        if (!data) return; // nothing of it left (said, and back where the review started)
+      } else if (!data && W.wanted) {
         const got = await get(`/prompt/show?id=${encodeURIComponent(W.wanted)}`, { quiet: true });
         data = { ready: true, prompt: got.prompt, progress: null };
         if (R) await runCount();
@@ -87,7 +98,7 @@ export async function render(main, context) {
       // in a person run: a question asked for by id that is gone gives way to the person's next; the person's list
       // failing is said (never the queue's next under the run's line)
       if (R && asked) { await load(null, after); return; }
-      if (R) { drawHead(); fill(body, failureBox(err, { saved: after.saved || W.justSaved ? true : null })); return; }
+      if (R || A) { drawHead(); fill(body, failureBox(err, { saved: after.saved || W.justSaved ? true : null })); return; }
       // (a prompt asked for by id may be gone: the next one instead; when that fails too, it is said - never an
       // endless "getting ready")
       try { data = await get('/prompt/next', { quiet: true }); } catch (err2) {
@@ -96,7 +107,7 @@ export async function render(main, context) {
         return;
       }
     }
-    if (R || W.wanted || W.det) try { history.replaceState(null, '', runPath()); } catch (_) { /* ignore */ }
+    if (A || R || W.wanted || W.det) try { history.replaceState(null, '', runPath()); } catch (_) { /* ignore */ }
     W.wanted = null;
     W.det = null;
     if (!data.ready) {
@@ -108,6 +119,35 @@ export async function render(main, context) {
     }
     await show(data.prompt, data, after);
   }
+  // ---------------------------------------------------------------- a review run of what was set aside
+  // the next item of the review as a load's data (`wanted`: the prompt id the run was opened at), or null when it ended
+  async function asideNext(wanted = null) {
+    const got = await get(`/prompt/aside${A.person !== null ? `?identity=${A.person}` : ''}`, { quiet: true });
+    if (A.person !== null && got.items.length) {
+      const k = got.items[0].identities.indexOf(A.person);
+      if (k >= 0 && got.items[0].names) A.name = got.items[0].names[k];
+    }
+    const mine = (got.items || []).filter((x) => x.mine && x.open && !A.done.has(x.key));
+    A.left = mine.length;
+    const item = (wanted && mine.find((x) => x.open === wanted)) || mine[0];
+    if (!item) { asideEnd(); return null; }
+    A.key = item.key;
+    let shown;
+    try { shown = await get(`/prompt/show?id=${encodeURIComponent(item.open)}&review=1`, { quiet: true }); } catch (_) {
+      A.done.add(item.key); // it no longer fits (an answer changed it meanwhile): the next
+      return asideNext();
+    }
+    A.since = shown.now;
+    return { ready: true, prompt: shown.prompt, progress: null };
+  }
+  function asideEnd() {
+    toast(t('aside.review_done'));
+    const back = A.person !== null ? `/r/${encodeURIComponent(context.recording)}/people/${A.person}` : `/r/${encodeURIComponent(context.recording)}/work`;
+    context.navigate(back, { replace: A.person === null });
+  }
+  // the item shown is done with in this review (answered, still not sure, skipped): the next
+  function asideMoveOn() { if (A && A.key) A.done.add(A.key); }
+
   // ---------------------------------------------------------------- a person run
   // the person's open questions now (null while the questions are still being prepared); the name with its label
   async function runList() {
@@ -137,8 +177,17 @@ export async function render(main, context) {
     const { id, name, aside } = R;
     let exists = true;
     try { await personData(id); } catch (_) { exists = false; }
+    if (exists && aside) { // what was set aside in this run: offered for a second look before going back
+      W.prompt = null;
+      drawHead();
+      fill(body, h('div', { class: 'run-end' }, h('h1', { class: 'question-text' }, t('tools.work.run_done_aside', { name, count: aside })),
+        h('p', { class: 'run-end-acts' },
+          h('a', { class: 'button primary', href: `/r/${encodeURIComponent(context.recording)}/work?person=${id}&aside=1` }, t('aside.look_again_n', { count: aside })),
+          ' ', h('a', { class: 'button', href: `/r/${encodeURIComponent(context.recording)}/people/${id}` }, t('tools.work.run_back', { name })))));
+      return;
+    }
     if (exists) {
-      toast(aside ? t('tools.work.run_done_aside', { name, count: aside }) : t('tools.work.run_done', { name }));
+      toast(t('tools.work.run_done', { name }));
       context.navigate(`/r/${encodeURIComponent(context.recording)}/people/${id}`);
       return;
     }
@@ -146,6 +195,11 @@ export async function render(main, context) {
     toast(t('tools.work.run_gone', { name }));
   }
   function runLine() {
+    if (A) {
+      return h('span', { class: 'run-line' }, h('strong', {}, A.person !== null ? t('aside.review_line_person', { name: A.name, count: A.left ?? 0 }) : t('aside.review_line', { count: A.left ?? 0 })),
+        ' · ', h('a', { href: A.person !== null ? `/r/${encodeURIComponent(context.recording)}/people/${A.person}` : `/r/${encodeURIComponent(context.recording)}/work` },
+          A.person !== null ? t('tools.work.run_back', { name: A.name }) : t('aside.review_stop')));
+    }
     if (!R) return null;
     return h('span', { class: 'run-line' }, h('strong', {}, R.left === null ? t('tools.work.run_line_n', { name: R.name }) : t('tools.work.run_line', { name: R.name, count: R.left })),
       ' · ', h('a', { href: `/r/${encodeURIComponent(context.recording)}/people/${R.id}` }, t('tools.work.run_back', { name: R.name })));
@@ -178,6 +232,7 @@ export async function render(main, context) {
     const pr = W.progress;
     fill(head, runLine(),
       h('span', { class: 'muted small-text' }, pr ? t('tools.work.progress', { people: pr.people ?? 0, share: `${((pr.settled_share ?? 0) * 100).toFixed(1)}%` }) : ''),
+      A ? null : asideLink(pr && pr.aside_mine, context.recording),
       h('span', { class: 'work-buttons' },
         h('button', { type: 'button', class: 'linkish', onclick: guide }, t('tools.work.how')),
         h('button', { type: 'button', class: 'linkish', onclick: () => helpSheet() }, t('help.keys.title'), kbd('?'))));
@@ -223,7 +278,8 @@ export async function render(main, context) {
     const people = p.kind === 'compare' ? [p.targets.identity, ...p.targets.candidates.map((c) => c.identity)].join(',')
       : p.kind === 'purity' ? String(subjectOf(p).identity) : '';
     let got;
-    try { got = await get(`/prompt/status?id=${encodeURIComponent(p.id)}${people ? `&people=${people}` : ''}`, { quiet: true }); } catch (_) { return; }
+    const since = A && A.since ? `&since=${encodeURIComponent(A.since)}` : '';
+    try { got = await get(`/prompt/status?id=${encodeURIComponent(p.id)}${people ? `&people=${people}` : ''}${since}`, { quiet: true }); } catch (_) { return; }
     if (seq !== W.seq) return;
     if (got.settled) { settled(got.why, reply); return; }
     W.prompt = got.prompt;
@@ -275,6 +331,7 @@ export async function render(main, context) {
   // settled: the next prompt, unless the follow-up of the last answer ("Where do these go?") is still open on the page
   function settled(why, reply = null) {
     W.settled = { why };
+    asideMoveOn();
     // the answer just given has a follow-up (its card is put under the edit right after this check), or an earlier one
     // is still open
     const coming = Boolean(reply && (reply.follow_up_pending || (reply.follow_up || []).length));
@@ -308,26 +365,34 @@ export async function render(main, context) {
     const reply = await post('/prompt/unsure', { prompt: W.prompt.id }, { quiet: true }).catch((err) => { toast(t(describe(err).code, err.values || {}), 'error'); return null; });
     if (!reply) return;
     if (R) R.aside += 1;
+    asideMoveOn();
     noteRecent({ code: 'tools.work.noted_unsure', values: { sentence: say(W.prompt.sentence) } });
-    await load(reply);
+    await load(A ? null : reply);
   }
   async function skip() {
     W.justSaved = false;
     if (W.prompt.kind === 'detection') { await load(); return; }
     const reply = await post('/prompt/skip', { prompt: W.prompt.id }, { quiet: true }).catch(() => null);
     if (R && reply) R.aside += 1;
+    asideMoveOn();
     noteRecent({ code: 'tools.work.noted_skip', values: { sentence: say(W.prompt.sentence) } });
-    await load(reply);
+    await load(A ? null : reply);
   }
   function bottom(extra = [], { unsure = true } = {}) {
     const p = W.prompt;
     const about = p ? h('span', { class: 'answer-about' }) : null;
     setTimeout(drawAbout, 0); // once the bar is on the page
     return h('div', { class: 'answer-bar' }, h('div', { class: 'answer-open', 'aria-live': 'polite' }), about, ...extra,
-      unsure ? h('button', { type: 'button', class: 'button', onclick: () => notSure() }, kbd('4'), t('edit.tracklet.not_sure')) : null,
+      unsure ? h('button', { type: 'button', class: 'button', onclick: () => notSure() }, kbd('4'), A ? t('aside.still_not_sure') : t('edit.tracklet.not_sure')) : null,
       h('button', { type: 'button', class: 'button', onclick: skip }, kbd('N'), t('tools.work.skip')));
   }
-  function sentence(p) { return h('h1', { class: 'question-text', tabindex: '-1' }, say(p.sentence)); }
+  // the question, and why it is asked again: it came back (`returned`), or this user set it aside before (`said`)
+  function sentence(p) {
+    const before = p.set_aside || (p.said || []).find((x) => x.state === 'unsure' || x.state === 'skipped');
+    const again = p.returned ? h('p', { class: 'asked-again back' }, '↺ ', say(p.returned), before ? ` ${t(`aside.said.${before.state}`, { when: when(before.ts) })}` : '')
+      : before ? h('p', { class: 'asked-again' }, t(`aside.said.${before.state}`, { when: when(before.ts) })) : null;
+    return h('div', { class: 'question-wrap' }, h('h1', { class: 'question-text', tabindex: '-1' }, say(p.sentence)), again);
+  }
   // a person's tracks as one bar on the recording's time; `mark`: an instant to point at
   function mini(data, mark = null) {
     const bar = h('div', { class: 'tl-bars mini' });

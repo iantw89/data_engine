@@ -24,7 +24,7 @@ CODES = (
     # generic
     "error.not_found", "error.method", "error.invalid", "error.internal", "error.forbidden_origin",
     # signing in, who may do what
-    "auth.required", "auth.admin_only", "auth.dev_mode",
+    "auth.required", "auth.admin_only", "auth.manager_only", "auth.dev_mode",
     "login.bad_email", "login.bad_code", "login.wait", "login.google_unavailable", "login.google_failed",
     "login.unknown_account",
     # accounts (the Users page)

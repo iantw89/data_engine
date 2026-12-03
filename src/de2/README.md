@@ -65,8 +65,9 @@ Layout: [REDESIGN 2](../../docs/REDESIGN.md); where workspaces live: [operations
   a single spanning link.
 - **The statement log.** Append-only. Each entry records who, when (the time the statement was made), what kind, what
   the person saw, what it changed, and its status: applied, no change, superseded or retracted.
-- **Asked rows.** What a person skipped or was not sure about, per user, so the same thing is not put the same way
-  again.
+- **Asked rows.** What a person skipped or was not sure about, per user. The question is set aside for that user
+  until it comes back by rule, and it is listed until the state settles it ([set-aside
+  questions](#set-aside-questions)).
 
 **What is derived, never stored as truth.**
 
@@ -98,7 +99,7 @@ There are three things a person can change, so there are three tools and one ser
 | Membership | These tracklets ARE this person · ARE NOT this person · these two people are one · are not one | One relation between two sides, each seen as one object. Never a bag of pairs. "Someone else" on an image is a membership statement about its tracklet. |
 | Identity | Rename · of interest or not (for publishing) |  |
 | Activity (planned) | Reps, holds, other exercise, reviewed and cant-tell spans of an identity | Not built; [activity statements](../../docs/activity.md#statements) |
-| (not a statement) | Not sure · skip | About the decision, not the object. Nothing is recorded as evidence; it is remembered per user. |
+| (not a statement) | Not sure · skip | About the decision, not the object. Nothing is recorded as evidence; it is remembered per user and set aside for them ([set-aside questions](#set-aside-questions)). |
 
 **What the person saw.** Every membership statement stores, per side, the detection ids that were on the screen, the
 tracklets and identity they stood for, and the state version. It takes effect on whole tracklets. After a later cut it
@@ -244,7 +245,23 @@ rank first among comparisons. One reference is kept until it is built, so the pe
   change prompt, that is any statement on that tracklet made with the suspected point in view (a cut, one person, a
   painted stretch, not a person), or one side of the point being flagged out.
 - Undo re-opens whatever it had settled by the same rule. No "answered" bookkeeping exists.
-- Skip and Not sure are explicit acts, remembered per user.
+- Skip and Not sure are explicit acts, remembered per user ([set-aside questions](#set-aside-questions)).
+
+### Set-aside questions
+
+A "not sure" or a skip keeps the question out of that user's queue. It never ends the question for anyone else.
+Details are in [REDESIGN 12.4.1](../../docs/REDESIGN.md); the code is `aside.py`.
+
+- **It comes back by rule.** A skip comes back when the user's queue has nothing else. A "not sure" comes back when a
+  person's answer later changes what was judged: the candidate of a pair (joined to something, or something moved out
+  of it), or a prompt's tracklet. A plain "not the same as someone else" does not bring it back. On felix 12-23 this
+  brought back 6 of 32 still-open pairs, each once.
+- **It is listed until it is settled**, on the Person page under the check it keeps open, with Look again (Work's
+  review run). A note from the edit bar's "not sure" outside a prompt is listed until a person's statement touches
+  those tracklets, or its author removes it.
+- **"Can't tell"** (a manager's, on a pair two or more people were not sure about) takes the pair out of every queue.
+  The person's Complete check passes with the pair listed, and the export's notes name it. It is not evidence: the
+  two stay apart.
 
 **An open prompt always shows what it asks.** Every prompt carries its *subject*: the tracklet with the suspected point,
 the suspects still open, or the candidates still undecided. It also carries what *remains*, formed by the server from

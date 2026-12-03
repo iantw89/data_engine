@@ -1563,6 +1563,28 @@ class State:
                 out.append(e.as_dict() | {"other": e.other(t)})
             return out
 
+    def people_changes(self, tracklets, since_ts: str) -> list[int]:
+        """The statements of people still in force (status applied, made after `since_ts`) that changed who is with
+        these tracklets: a `same` link such a statement made with an end in one of them, or a link it withdrew (cut_by)
+        with an end in one of them. A statement that only said "not the same" about them changed nothing and is not
+        one. Their ids, ascending (the set-aside questions' return rule, questions.Engine._aside)."""
+        with self._lock:
+            ph = ",".join("?" * len(HUMAN_SOURCES))
+            ids = {r[0] for r in self._conn.execute(
+                f"SELECT id FROM evidence WHERE source IN ({ph}) AND status='applied' AND ts > ?",
+                (*HUMAN_SOURCES, since_ts))}
+            if not ids:
+                return []
+            out = set()
+            for t in tracklets:
+                for i in self._adj.get(int(t), ()):
+                    e = self._edges[i]
+                    if e.kind == "same" and e.evidence in ids:
+                        out.add(int(e.evidence))
+                    if e.cut_by is not None and e.cut_by in ids:
+                        out.add(int(e.cut_by))
+            return sorted(out)
+
     def statements(self, sources=HUMAN_SOURCES, statuses=("applied", "noop"), exclude_kinds=("undo",),
                    limit=None) -> list[dict]:
         """Evidence rows, newest first, filtered by source (None: all), status (None: all) and kinds left out."""

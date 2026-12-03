@@ -70,15 +70,18 @@ def _geometry(st: State):
 
 
 def _reasons_unsure(st: State) -> set:
-    """{(identity a, identity b)} a person set aside as "not sure" in a same question (any user)."""
-    out = set()
-    for r in st.asked_get(shape="same.pair"):
-        if r["state"] not in ("unsure", "skipped") or not isinstance(r["anchors"], dict):
-            continue
-        ia = {_ident(st, d) for d in r["anchors"].get("a", [])} - {None}
-        ib = {_ident(st, d) for d in r["anchors"].get("b", [])} - {None}
-        out |= {(x, y) for x in ia for y in ib} | {(y, x) for x in ia for y in ib}
-    return out
+    """{(identity a, identity b)} somebody set aside ("not sure" or skipped) in a same question and that is not back
+    for them (de2.aside: the one reading of those rows)."""
+    from . import aside
+    from .questions import Engine
+    return aside.set_aside_pairs(Engine.of(st))
+
+
+def _cant_tell(st: State) -> dict:
+    """{(a, b): {by, ts}} the pairs a manager marked "can't tell" (de2.aside): not undecided, listed under Complete."""
+    from . import aside
+    from .questions import Engine
+    return aside.cant_tell_pairs(Engine.of(st))
 
 
 def _ident(st: State, det: int) -> int | None:
@@ -228,11 +231,14 @@ def _entry(st: State, identity: int, who: dict, inside: dict, issues: dict, unsu
         undecided.append({"identity": int(c["identity"]), "kind": c.get("kind"), "tracklet": c.get("tracklet"),
                           "p": round(p, 3), "n_clear": n, "left_unsure": (identity, int(c["identity"])) in unsure})
     undecided.sort(key=lambda x: -x["p"])
+    cant = sorted(({"identity": int(b), **v} for (a, b), v in _cant_tell(st).items() if a == identity),
+                  key=lambda x: x["identity"])
     questions = who.get(identity, [])
     checks["complete"] = {"ok": not undecided and not questions,
                           "estimate": round(head / (head + missing), 4) if head + missing > 0 else 1.0,
                           "undecided": len(undecided), "likeliest": undecided[:config.DONE_SHOWN],
-                          "expected_missing_clear": int(round(missing)), "questions": questions}
+                          "expected_missing_clear": int(round(missing)), "questions": questions,
+                          "cant_tell": cant}
 
     # pure
     members, clear_of = static["members"], static["clear_of"]

@@ -92,12 +92,13 @@ LABELER_API = [(methods.split(), re.compile(f"^{path}$")) for methods, path in (
                  r"neighbours|purity|track-instant)"),
     ("GET", _R + r"/edit/(follow-up|recent|undo-preview)"),
     ("POST", _R + r"/edit/(preview|commit|undo)"),
-    ("GET", _R + r"/prompt/(next|show|open|status)"),
-    ("POST", _R + r"/prompt/(skip|unsure)"),
+    ("GET", _R + r"/prompt/(next|show|open|status|aside)"),
+    ("POST", _R + r"/prompt/(skip|unsure|dismiss)"),
 )]
 MANAGER_API = [(methods.split(), re.compile(f"^{path}$")) for methods, path in (
     ("GET", r"/api/accounts"),  # the labelers, to give recordings to
     ("POST", _R + r"/labeler"),
+    ("POST", _R + r"/prompt/(cant-tell|reopen)"),  # set-aside questions: a pair nobody can tell (de2.aside)
 )]
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (

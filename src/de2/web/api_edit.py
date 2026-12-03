@@ -76,7 +76,14 @@ Prompts (12.4)
   (the same as ``GET prompt/next``). Answering a prompt is an ordinary ``edit/commit``; ``prompt`` = its id is only
   the answer's context. ``GET prompt/status?id=&people=`` -> ``{settled, why, prompt}``: a prompt ends when its
   question is settled in the state (questions.prompt_status), never because an answer was committed; a page asks this
-  after every commit and undo made while the prompt is open.
+  after every commit and undo made while the prompt is open. A prompt that came back (de2.aside: a skip when nothing
+  else is left, a "not sure" whose subject a person's answer changed) carries ``returned {code, values}``.
+* Set-aside questions (de2.aside): ``GET prompt/aside?identity=`` -> ``{items, cant_tell, mine, now}`` (what is still
+  open, the user's own and others'; ``now``: the server's time, which a review run sends back as ``since``);
+  ``GET prompt/show?id=&review=1`` adds ``now``, and ``GET prompt/status?...&since=`` settles a prompt opened from the
+  list only by what was set aside since. ``POST prompt/dismiss {key}`` removes one of the user's notes; a manager's
+  ``POST prompt/cant-tell {a, b}`` and ``POST prompt/reopen {a, b}`` (detections of the two people) mark a pair two or
+  more people were not sure about as "can't tell", and take it back.
 * ``GET edit/recent?limit=`` -> ``{answers: [{answer, ts, in_force, said, prompt}]}`` (the Recent answers panel);
   ``GET edit/undo-preview?answers=1,2`` -> ``{previews: [{answer, possible, sentence, why, ...}]}`` (State.undo_preview).
 
@@ -90,7 +97,7 @@ import logging
 import numpy as np
 from fastapi import APIRouter, Body, Query, Request
 
-from .. import config, edits, groups, looks, questions
+from .. import aside, config, edits, groups, looks, questions
 from ..questions import BadAnswer, Engine
 from ..questions import Stale as QuestionStale
 from ..state import BAD_POSE, MIXED, NOT_OBJECT, UNUSABLE, EditError, NeedsAccept, NeedsChoice, Stale
@@ -508,11 +515,24 @@ def present_prompt(st, p: dict | None, admin: bool, lang: str = "en", user: str 
     out = {"id": p["id"], "kind": p["kind"], "tool": p["tool"], "sentence": sentence, "targets": t,
            "subject": dict(p["subject"]), "remains": remains,
            "focus": focus, "cause": p.get("cause"), "said": questions.prompt_said(st, p["id"], user)}
+    mine = aside.set_aside_by(Engine.of(st), user, p)  # set aside by this user before (de2.aside): said with when
+    if mine:
+        out["set_aside"] = {"state": mine["state"], "ts": mine["ts"]}
+    back = p.get("returned") or (mine or {}).get("returned")
+    if back:  # it came back (de2.aside): the page says why it is asked again
+        out["returned"] = _returned(st, back, lang)
     if p.get("reason"):  # the machine's suspicion: why it asks (the page says it beside the comparison)
         out["reason"] = p["reason"]
     if admin:
         out["details"] = p.get("details")
     return out
+
+
+def _returned(st, info: dict, lang: str) -> dict:
+    v = dict(info.get("values") or {})
+    if v.get("identity") is not None:
+        v["identity_name"] = edits.person_name(st, v["identity"], lang)
+    return {"code": info["code"], "values": v}
 
 
 def _next(request: Request, st) -> dict:
@@ -525,7 +545,7 @@ def _next(request: Request, st) -> dict:
     return {"ready": True, "status": dict(eng.status),
             "prompt": present_prompt(st, opts[0] if opts else None, admin, lang, _user(request)),
             "upcoming": present_prompt(st, opts[1] if len(opts) > 1 else None, admin, lang, _user(request)),
-            "progress": eng.progress()}
+            "progress": {**eng.progress(), "aside_mine": aside.items(st, _user(request))["mine"]}}
 
 
 @router.get("/prompt/next")
@@ -567,24 +587,30 @@ def prompt_open(request: Request, dataset: str, identity: int | None = Query(Non
 
 @router.get("/prompt/show")
 def prompt_show(request: Request, dataset: str, id: str = Query(..., min_length=3, max_length=4000),  # noqa: A002
-                again: bool = Query(False), people: str | None = Query(None, max_length=400)) -> dict:
+                again: bool = Query(False), people: str | None = Query(None, max_length=400),
+                review: bool = Query(False)) -> dict:
     """One prompt by its id, as the state describes it now (a link, a test): {prompt}; 409 edit.stale when it no
     longer fits. ``again``: the same prompt formed again after an edit made inside it (questions.refresh_prompt: the
     same people, their thumbnails picked again; ``people``: the identities the page showed, reference first)."""
     st = api_state._state(request, dataset)
     shown = _id_list(people, "people") if again and people else None
+    now = questions._now()  # before the prompt is read: a review run's `since` (set-aside questions, de2.aside)
     p = _guard(st, lambda: questions.refresh_prompt(st, id, shown) if again else questions.resolve_prompt(st, id))
-    return {"prompt": present_prompt(st, p, _admin(request), _lang(request), _user(request))}
+    out = {"prompt": present_prompt(st, p, _admin(request), _lang(request), _user(request))}
+    if review:
+        out["now"] = now
+    return out
 
 
 @router.get("/prompt/status")
 def prompt_status(request: Request, dataset: str, id: str = Query(..., min_length=3, max_length=4000),  # noqa: A002
-                  people: str | None = Query(None, max_length=400)) -> dict:
+                  people: str | None = Query(None, max_length=400),
+                  since: str | None = Query(None, min_length=10, max_length=40)) -> dict:
     """Is this prompt settled (questions.prompt_status)? Asked by a page after every commit and undo made while the
     prompt is open: {settled, why, prompt: the same prompt as the state describes it now (its open part) | null}."""
     st = api_state._state(request, dataset)
     shown = _id_list(people, "people") if people else None
-    got = _guard(st, lambda: questions.prompt_status(st, id, _user(request), shown))
+    got = _guard(st, lambda: questions.prompt_status(st, id, _user(request), shown, since))
     return {"settled": got["settled"], "why": got["why"],
             "prompt": present_prompt(st, got["prompt"], _admin(request), _lang(request), _user(request))}
 
@@ -614,3 +640,72 @@ def prompt_unsure(request: Request, dataset: str, body: dict = Body(...)) -> dic
         raise AppError(422, "error.invalid", field="candidates")
     ids = _guard(st, lambda: questions.prompt_unsure(st, pid, _user(request), cands))
     return {"asked": ids, **_next(request, st)}
+
+
+# --------------------------------------------------------------------------- set-aside questions (de2.aside)
+def _aside_view(request: Request, st, identity: int | None) -> dict:
+    got = _guard(st, lambda: aside.items(st, _user(request), identity))
+    lang = _lang(request)
+    for x in got["items"]:
+        if x.get("returned"):
+            x["returned"] = _returned(st, x["returned"], lang)
+        if x.get("sentence"):
+            v = x["sentence"] = dict(x["sentence"], values=dict(x["sentence"]["values"]))
+            if v["values"].get("identity") is not None:
+                v["values"]["identity_name"] = edits.person_name(st, v["values"]["identity"], lang)
+        x["names"] = [edits.person_name(st, i, lang) for i in x["identities"]]
+    for x in got["cant_tell"]:
+        x["names"] = [edits.person_name(st, i, lang) for i in x["identities"]]
+    return _clean({**got, "now": questions._now()})
+
+
+@router.get("/prompt/aside")
+def prompt_aside(request: Request, dataset: str, identity: int | None = Query(None, ge=0)) -> dict:
+    """The set-aside questions still open (de2.aside.items): the user's own and others', back first."""
+    st = api_state._state(request, dataset)
+    return _aside_view(request, st, identity)
+
+
+def _dets_field(body: dict, name: str) -> list[int]:
+    v = body.get(name) if isinstance(body, dict) else None
+    if not isinstance(v, list) or not 1 <= len(v) <= 64 or not all(isinstance(x, int) and not isinstance(x, bool) for x in v):
+        raise AppError(422, "error.invalid", field=name)
+    return v
+
+
+def _manager(request: Request) -> None:
+    user = request.state.user
+    if not user or user["role"] not in ("admin", "manager"):
+        raise AppError(403, "auth.manager_only")
+
+
+@router.post("/prompt/cant-tell")
+def prompt_cant_tell(request: Request, dataset: str, body: dict = Body(...)) -> dict:
+    """A manager: nobody can tell whether these two are one person (only on a pair two or more people were not sure
+    about). Not evidence; the two stay apart and the Person page's Complete passes with a note."""
+    _manager(request)
+    st = api_state._state(request, dataset)
+    a, b = _dets_field(body, "a"), _dets_field(body, "b")
+    ids = _guard(st, lambda: aside.cant_tell(st, _user(request), a, b))
+    return {"asked": ids}
+
+
+@router.post("/prompt/reopen")
+def prompt_reopen(request: Request, dataset: str, body: dict = Body(...)) -> dict:
+    """A manager takes a "can't tell" back: the pair is a question again."""
+    _manager(request)
+    st = api_state._state(request, dataset)
+    a, b = _dets_field(body, "a"), _dets_field(body, "b")
+    ids = _guard(st, lambda: aside.reopen(st, _user(request), a, b))
+    return {"asked": ids}
+
+
+@router.post("/prompt/dismiss")
+def prompt_dismiss(request: Request, dataset: str, body: dict = Body(...)) -> dict:
+    """The user removes one of their own notes (a "not sure" in the edit bar outside a prompt)."""
+    st = api_state._state(request, dataset)
+    key = body.get("key") if isinstance(body, dict) else None
+    if not isinstance(key, str) or not key.startswith("note:") or len(key) > 4000:
+        raise AppError(422, "error.invalid", field="key")
+    ids = _guard(st, lambda: aside.dismiss(st, _user(request), key))
+    return {"asked": ids}

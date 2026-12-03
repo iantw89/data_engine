@@ -1,13 +1,15 @@
 // Person: the identity tool + the tracklet viewer + the edit bar (docs/REDESIGN.md 12.5), composed of the shared tools
 // in ../tools/ (no page keeps its own idea of state: after every commit or undo the person is read again from the
 // server - GET edit/person/{id} - and every part re-renders from it). "What is left for this person" (GET done) is
-// loaded after the page. Keys: the one key map of the tools (keys.js; the "?" sheet is drawn from it) - this page adds
+// loaded after the page, with what was set aside ("not sure", skipped: GET prompt/aside, tools/aside.js) under the check
+// each item keeps open. Keys: the one key map of the tools (keys.js; the "?" sheet is drawn from it) - this page adds
 // none of its own.
 import { api, recordingPath } from '../api.js';
 import { count, ctx, fill, get, h, loadCatalogue, nameOf, onChanged, say, setContext, t, timings } from '../tools/kit.js';
 import { host, viewerWithBar } from '../tools/someone.js';
 import { identityTool } from '../tools/identity.js';
 import { showRecent } from '../tools/answers.js';
+import { asideEntries } from '../tools/aside.js';
 
 let detach = null; // the previous Person page's listeners
 
@@ -56,9 +58,10 @@ export async function render(main, context) {
     const call = ++leftCall;
     clearTimeout(leftRetry);
     const person = V.person.id;
-    const [doneReply, openReply] = await Promise.all([
+    const [doneReply, openReply, asideReply] = await Promise.all([
       api(recordingPath(context.recording, `/done?identity=${person}`), { quiet: true }).catch(() => null),
       api(recordingPath(context.recording, `/prompt/open?identity=${person}`), { quiet: true }).catch(() => null),
+      api(recordingPath(context.recording, `/prompt/aside?identity=${person}`), { quiet: true }).catch(() => null),
     ]);
     if (call !== leftCall || !root.isConnected) return;
     const left = doneReply && doneReply.identity;
@@ -81,18 +84,26 @@ export async function render(main, context) {
     const item = (ok, title, kids) => h('li', { class: `check ${ok ? 'ok' : 'open'}` }, h('strong', {}, ok ? '✓ ' : '• ', title), kids && kids.length ? h('ul', { class: 'plain' }, kids) : null);
     // a tracklet that may change person: its split session here (the one entry path of the edit bar)
     const qlink = (q) => h('li', {}, h('button', { type: 'button', class: 'linkish', onclick: () => bar.openSession(q.tracklet, {}) }, t('done.question.cut')));
+    // set aside ("not sure", skipped), each under the check it keeps open; a manager may say a pair nobody can tell
+    const manager = Boolean(context.dev || (context.user && ['admin', 'manager'].includes(context.user.role)));
+    const aside = asideEntries(asideReply, { person, recording: context.recording, manager, onChanged: () => loadLeft() });
+    const asideHead = (list) => (list.length ? [h('li', { class: 'aside-head muted small-text' }, t('aside.title'))] : []);
     fill(leftBox,
       h('h2', {}, t('done.left.title'), ' ', h('span', { class: `badge status-${left.status}` }, t(`done.status.${left.status}`))),
       later ? h('p', { class: 'muted small-text left-pending' }, t('done.pending')) : null,
       h('ul', { class: 'plain checks' },
         otherAsks.length ? item(false, t('done.check.asked', { count: otherAsks.length }), otherAsks.slice(0, 8).map(askItem)) : null,
+        aside.asked.length ? item(false, t('aside.check_asked'), aside.asked) : null,
         item(c.complete.ok, t('done.check.complete'), [
           ...c.complete.likeliest.map((x) => h('li', {}, t('done.likely', { name: t('identity.person', { n: String(x.identity) }), count: x.n_clear }), ' ',
+            x.left_unsure ? h('span', { class: 'aside-tag' }, t('aside.tag')) : null, ' ',
             h('a', { href: `/r/${encodeURIComponent(context.recording)}/people/${x.identity}` }, t('tools.open')))),
-          ...c.complete.questions.map(qlink)]),
-        item(c.pure.ok && !pureAsks.length, t('done.check.pure'), [...c.pure.questions.map(qlink), ...pureAsks.map(askItem),
+          ...c.complete.questions.map(qlink), ...asideHead(aside.complete), ...aside.complete, ...aside.cantTell]),
+        item(c.pure.ok && !pureAsks.length && !aside.pure.length, t('done.check.pure'), [...c.pure.questions.map(qlink), ...pureAsks.map(askItem),
           // measured overlaps no open prompt is about yet (the rule is separating them, or they wait on the answer asked)
-          c.pure.suspicions.length && !pureAsks.length ? h('li', { class: 'muted' }, t('done.pure_measured', { count: c.pure.suspicions.length })) : null].filter(Boolean)),
+          c.pure.suspicions.length && !pureAsks.length ? h('li', { class: 'muted' }, t('done.pure_measured', { count: c.pure.suspicions.length })) : null,
+          ...asideHead(aside.pure), ...aside.pure].filter(Boolean)),
+        aside.notes.length ? item(false, t('aside.check_notes'), aside.notes) : null,
         item(c.covered.ok, t('done.check.covered'), c.covered.gaps.map((g) => h('li', {},
           h('button', { type: 'button', class: 'button small', onclick: () => T.openGap({ t0: Math.round(g.from_s * ctx.hz), t1: Math.round(g.to_s * ctx.hz) }) },
             t('tools.gap.show', { from: fmt(g.from_s), to: fmt(g.to_s) }))))),

@@ -454,7 +454,7 @@ three tools, and one server path per action. Nothing here may be solved by a spe
   out of identities, never used as evidence, reference image or appearance, and left out of publication
   altogether), and `fine` (clears an earlier verdict). The latest verdict on a detection wins.
 * **Not sure** is not a verdict: it is about the decision, not the detection. Nothing is recorded as evidence; it
-  is remembered (`asked`) so the same thing is not put the same way again.
+  is remembered (`asked`): set aside for that user until it comes back by rule, and listed until settled (12.4.1).
 * **Tracklet, intrinsic**: it changes person at these detections (`cut`, several allowed); it is not a person
   (`not_object` for the tracklet); it is one person all the way.
 * **Membership**: ONE relation between two sides, each of which the person saw as ONE object:
@@ -516,6 +516,56 @@ tool focused on the split, zoomed at the suggested place); is this a person (tra
 stay as they are. `asked` rows are per ANSWER (never overwritten in place by a repeat). A prompt ends when its question
 is settled in the state (12.7, rule 1); an answer given inside it records nothing in `asked` (since 2026-11-29: the
 prompt is only the answer's `context.prompt`).
+
+### 12.4.1 Set-aside questions  (`de2/aside.py`, `static/tools/aside.js`; owner's go-ahead 2026-12-03)
+
+"Not sure" and skip stay what they were, rows in the per-user `asked` memory and never evidence. What they mean is
+derived from those rows and the state by ONE module, `aside.py` (one snapshot per State epoch and number of rows). The
+queue reads it through `questions.Engine._set_aside_keys` / `_excluded_pairs`, the pages through `aside.items`, and
+`done` through `aside.set_aside_pairs` / `cant_tell_pairs`.
+* **An item** is the latest row of one user for one question:
+  * a pair (`same.pair`), mapped through its detections to the people they are in now, keyed `people:<a>,<b>`;
+  * a prompt (`object` / `change` / `purity`), keyed by the prompt's key;
+  * a note (`edit.unsure`: "not sure" in the edit bar with no prompt open), keyed by the selected detections.
+
+  A compare prompt's own key row (`same:`) sets nothing aside: its pairs do (prompt_unsure and prompt_skip write a
+  pair row for every candidate).
+* **Settled items are not items.** That is a pair whose people are one now, that a person said are not the same, or
+  one of whose people is gone; a prompt `questions._current` settles; a note that a later statement of a person
+  touched, or that its author dismissed.
+* **A skip comes back** when the user's queue has nothing else: `_prompt_options` asks a second time with skips let
+  through and marks those prompts `returned: aside.back_skipped`.
+* **A "not sure" comes back** when a person's answer after it changed what was judged. For a pair that is the
+  candidate: the side `evidence.judged` names, recorded since this release (prompt_unsure and prompt_skip store the
+  reference first, the edit tools' Compare cards the card first). Rows from before fall back to the smaller person
+  now. For a prompt it is its tracklets. "Changed" is `State.people_changes`: a `same` link made, or a link withdrawn,
+  by a statement of a person still in force. A plain "not the same as someone else" is not a change. Measured on
+  felix 12-23 (2026-12-03, its 55 rows, side `b` as the candidate): 6 of the 32 still-open pairs would have come back,
+  each once, after their candidate was changed. The rule "any statement touching the candidate" brought 25 of 43 back,
+  half within 9 minutes. A prompt that came back carries `returned {code, values}`, and Work says it ("Asked again:
+  …").
+* **The Person page lists** what is still open under the check it keeps open: pairs under Complete, purity and
+  change prompts under Pure, is-this-a-person prompts and notes on their own lines. It is the user's own with whose
+  and when; others' are one folded line for a labeller and shown for a manager. Each item has **Look again**, which
+  opens Work's review run at that item. A note has Show (its tracklets in the viewer) and Remove note.
+* **Work's review run** (`/work?aside=1`, of one person with `&person=N`; from Look again, from the head's "Set aside
+  by you: N", or from the end of a person run that set something aside) goes through the user's items in the list's
+  order: what came back first, then what two or more people were not sure about, then the most clear images at stake.
+  Each is shown with `prompt/show?review=1`, which returns the server's `now`, and its status is asked with
+  `since=now`. Only what the user sets aside during the review closes it ("Still not sure" and Skip write new rows and
+  move on); a real answer settles it as always. The run ends, said in a line, back where it started. Every prompt
+  says when this user set it aside before (`set_aside`, from `aside.set_aside_by`, whatever the rows were stored
+  under).
+* **"Can't tell"** is a manager's, offered on a pair two or more people were not sure about (`POST prompt/cant-tell`,
+  refused otherwise). It takes the pair out of everybody's queue (also user None, so the progress counts it decided),
+  and done's Complete passes with the pair listed under it (`complete.cant_tell`). The identities set's production
+  notes list such pairs among the exported identities. It is not evidence and joins nothing: the two stay apart.
+  `POST prompt/reopen` takes it back.
+* States and events (per user): open → "not sure" → set aside; open → skip → skipped; any → a real answer by anyone
+  → settled (leaves the list); set aside → a person's answer changes the candidate → back in the queue (marked);
+  skipped → nothing else left → back (marked); back or opened → "not sure" again → set aside, with the return rule
+  counting from the new row; settled → its answer undone → what the latest row says; a change prompt formed again
+  under a new id after a cut → a new question (offered again).
 
 ### 12.5 The three tools in the page  (`static/tools/detection.js`, `tracklet.js`, `identity.js`)
 
