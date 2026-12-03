@@ -665,7 +665,12 @@ holds its tracklet (not this person; a split session with a mark there when the 
 remembered after the commit (the page-wide flagged list and the server's "still inside" banner are gone). A new
 intention on the same tracklet joins the pending edit; on another target, while the pending edit holds content (a
 touched split session, a "not this person" with a destination chosen), the bar asks inline: "You have <the unsaved
-edit>. Discarding it starts: <the new one>." - Enter keep it, D discard it.
+edit>. Discarding it starts: <the new one>." - Enter keep it, D discard it. A pending edit lives only while its holder
+is on the page: the leave guard (`kit.guardLeave`) of a split session or edit bar whose element is no longer on the page
+is silent (as `registry.sessionFor` and the key map already treat it), and the person's viewer that "someone else"
+opens in a dialog asks before closing over an unsaved edit (`modal`'s `dirty`, and its own Close button) and discards
+that edit on close (`bar.discard`). Before 2026-12-03 a session removed without `close()` - a dialog closed, a host
+redrawn - kept asking "leave and lose it?" on every navigation until a reload.
 
 **Rule 3 - one split session per tracklet, one implementation** (`session.js`, opened by `editbar.openSession` from
 every entry path: Split… (3), a change prompt (a normal viewer + bar, nothing moved out of it), "split it first", the

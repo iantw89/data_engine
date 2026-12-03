@@ -104,10 +104,13 @@ async function inDialog(info) {
   }
   const box = h('dialog', { class: 'panel-dialog se-dialog', 'aria-label': t('tools.se.title') });
   const V = viewerWithBar(data, { onCommitted: () => box.close() });
+  // closing the dialog (its button, Escape, the backdrop) asks first when its pending edit holds content, and then
+  // lets that edit go: nothing of it outlives the dialog (no leave guard left behind)
+  const unsaved = () => Boolean(V.bar.unsaved());
   fill(box, h('div', { class: 'panel-dialog-bar' }, h('h2', {}, t('tools.se.title_of', { name: data.person.label || t('identity.person', { n: String(info.identity) }) })),
-    h('button', { type: 'button', class: 'button', onclick: () => box.close() }, t('crop.close'))), V.el);
-  modal(box);
-  box.addEventListener('close', () => box.remove(), { once: true });
+    h('button', { type: 'button', class: 'button', onclick: () => { if (!unsaved() || window.confirm(t('popup.discard'))) box.close(); } }, t('crop.close'))), V.el);
+  box.addEventListener('close', () => V.bar.discard(), { once: true });
+  modal(box, { dirty: unsaved });
   return V;
 }
 

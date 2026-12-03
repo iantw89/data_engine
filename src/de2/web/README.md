@@ -108,6 +108,9 @@ one line, as a pre-selection does ([one-line folds](../../../docs/REDESIGN.md)).
 - **"Someone else"** on an image is a mark in the session.
 - No assumption about which part keeps the original person: the person says who each part is.
 - One confirm is ONE answer with one undo. Cancelling a touched session asks first.
+- Leaving the page with a touched session (or a "not this person" with a destination chosen) asks first. A session or
+  edit bar no longer on the page holds nothing and asks nothing. The person's viewer that "Someone else" opens in a
+  dialog asks before it closes over an unsaved edit, and lets the edit go when it closes.
 
 ### Suggested selections
 

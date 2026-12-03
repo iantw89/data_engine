@@ -7,7 +7,8 @@
 // new intention never silently replaces it: on the same tracklet it joins it (a mark in its split session, the same
 // "not this person"); on another target the person is asked, inline, to keep it or discard it (Enter keep · D discard).
 // createEditBar(V, {prompt, onCommitted, resultNote, note}) -> bar (note() -> an element shown at the bar's top or null): bar.render(), bar.choose(action), bar.cancel(),
-// bar.openSession(tracklet, opts), bar.someoneElse(info, det), bar.pending, bar.selectionChanged(previous).
+// bar.openSession(tracklet, opts), bar.someoneElse(info, det), bar.pending, bar.selectionChanged(previous),
+// bar.unsaved(), bar.discard().
 import { action, commit, count, fill, get, guardLeave, h, kbd, preview, say, sum, t, timings, toast } from './kit.js';
 import { suggestRows } from './suggest.js';
 import { chooser, choiceName } from './chooser.js';
@@ -54,7 +55,11 @@ export function createEditBar(V, o = {}) {
     drop(q.p);
     start(q.next);
   }
-  guardLeave(() => (V.el.isConnected && dirty(bar.pending) ? what(bar.pending) : null));
+  // what an unsaved pending edit would lose (a sentence) or null; discard() lets it go without asking (a host that
+  // removes this viewer from the page, after asking with unsaved())
+  bar.unsaved = () => (dirty(bar.pending) ? what(bar.pending) : null);
+  bar.discard = () => { bar.question = null; drop(bar.pending); };
+  guardLeave(() => (V.el.isConnected ? bar.unsaved() : null));
 
   function render() {
     bar.el?.remove();

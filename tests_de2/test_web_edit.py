@@ -579,6 +579,19 @@ def test_one_someone_else_mechanism_for_every_page():
     assert "tools.work.flagged_inside" not in CATALOG
 
 
+def test_leave_guards_hold_nothing_off_the_page():
+    """Rule 2: a pending edit lives only while its holder is on the page. Every leave guard asks only while its element
+    is connected (a session or bar removed without being closed - a dialog closed, a host redrawn - must not ask
+    "leave and lose it?" forever), and the "someone else" dialog asks before closing over an unsaved edit and drops it."""
+    js = {p.name: p.read_text(encoding="utf-8") for p in list((STATIC / "pages").glob("*.js")) + list((STATIC / "tools").glob("*.js"))}
+    calls = [(n, m) for n, s in js.items() if n != "kit.js" for m in re.finditer(r"guardLeave\((.*?)\);\s*$", s, re.M | re.S)]
+    assert len(calls) >= 3, calls
+    for name, m in calls:
+        assert ".isConnected" in m.group(1), (name, m.group(0))
+    dialog = js["someone.js"].split("async function inDialog")[1].split("\n}\n")[0]
+    assert "dirty:" in dialog and "bar.discard()" in dialog and "bar.unsaved()" in dialog
+
+
 def test_one_key_map_and_one_split_session():
     """Rule 4: one module owns keydown (keys.js); the tools register layers, no page or tool listens for keys itself
     (an open image menu excepted). Rule 3: one split session implementation (session.js), opened through the edit

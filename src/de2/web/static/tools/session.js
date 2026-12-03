@@ -532,7 +532,8 @@ export function openSession(o) {
       run: () => { S.commitNow(); return true; } },
     { keys: ['Escape'], label: 'help.keys.esc', run: () => { o.onCancel && o.onCancel(S); return true; } },
   ] });
-  const unguard = guardLeave(() => (S.dirty() && !S.closed ? t('tools.sp.unsaved', { camera: row.camera }) : null));
+  // a session no longer on the page holds nothing to lose (as registry.sessionFor and keys.js treat it)
+  const unguard = guardLeave(() => (S.dirty() && !S.closed && root.isConnected ? t('tools.sp.unsaved', { camera: row.camera }) : null));
 
   // ---------------------------------------------------------------- opening
   const title = t('tools.sp.title', { camera: row.camera, from: clock(row.t0), to: clock(row.t1), dets: count('dets', n) });
