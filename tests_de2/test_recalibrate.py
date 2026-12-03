@@ -381,9 +381,9 @@ def test_admin_routes_plan_then_apply(rec, tmp_path, monkeypatch):
     from de2 import config, dm_adapter
 
     from de2.web.app import create_app
-    from de2.web.auth import Book
+    from accounts import accounts, login
     password = "correct horse battery"
-    with Book(tmp_path) as book:
+    with accounts(tmp_path) as book:
         book.add_user("boss", password, "admin")
         book.add_user("ana", password, "labeler")
     post = {"X-Requested-With": "de2"}
@@ -396,10 +396,10 @@ def test_admin_routes_plan_then_apply(rec, tmp_path, monkeypatch):
     store.register_calibration(dsid, rec.b, "B", {"by": "test"})
     store.activate_calibration(dsid, "B", "test", "a newer fit")
     with TestClient(create_app(tmp_path), follow_redirects=False) as c:
-        assert c.post("/api/login", json={"name": "ana", "password": password}, headers=post).status_code == 200
+        assert login(c, "ana").status_code == 200
         assert c.get(f"/api/r/{ds}/admin/recalibration").status_code == 403
         c.post("/api/logout", headers=post)
-        assert c.post("/api/login", json={"name": "boss", "password": password}, headers=post).status_code == 200
+        assert login(c, "boss").status_code == 200
         got = c.get(f"/api/r/{ds}/admin/recalibration").json()
         assert got["current"]["calibration"]["sha256"] == recalibrate.describe(rec.a)["sha256"] and got["job"] is None
         dm = got["data_management"]

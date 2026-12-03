@@ -103,17 +103,16 @@ def test_done_route(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
     from de2.web.app import create_app
-    from de2.web.auth import Book
+    from accounts import accounts, login
     from synthetic import make_workspace
     data = Path(tmp_path) / "data"
     data.mkdir()
-    with Book(data) as book:
+    with accounts(data) as book:
         book.add_user("boss", "correct horse battery", "admin")
     make_workspace(data, name="syn")
     monkeypatch.setattr(done, "_candidates", lambda st, identity: [])
     c = TestClient(create_app(data), follow_redirects=False)
-    assert c.post("/api/login", json={"name": "boss", "password": "correct horse battery"},
-                  headers={"X-Requested-With": "de2"}).status_code == 200
+    assert login(c, "boss").status_code == 200
     r = c.get("/api/r/syn/done")
     assert r.status_code == 200 and "summary" in r.json() and "lanes" in r.json()
     some = next(iter(r.json()["lanes"]))

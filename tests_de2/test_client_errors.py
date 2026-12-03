@@ -23,7 +23,7 @@ def test_a_labeler_may_report_and_it_is_written_with_the_client_marker(root):  #
     r = c.post("/api/client-error", json={**REPORT, "password": PASSWORD, "cookie": "secret"}, headers=POST)
     assert r.status_code == 200 and r.json() == {"written": True}
     text = log_text(root)
-    assert "CLIENT work.draw compare user=ana route=/r/rec_a/work recording=rec_a prompt=compare:1,2;3" in text
+    assert "CLIENT work.draw compare user=ana@example.com route=/r/rec_a/work recording=rec_a prompt=compare:1,2;3" in text
     assert "answer_saved_just_before=yes" in text and "TypeError: x is undefined" in text and "work.js:133:7" in text
     assert PASSWORD not in text and "secret" not in text  # only the known fields are kept
 

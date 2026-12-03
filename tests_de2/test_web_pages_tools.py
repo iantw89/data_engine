@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from de2 import config, edits, looks, suspects
 from de2.state import NOT_OBJECT, UNUSABLE, State
 from de2.web.app import STATIC, create_app
-from de2.web.auth import Book
+from accounts import accounts, login
 from synthetic import make_tiny, state_hash
 
 PASSWORD = "correct horse battery"
@@ -42,7 +42,7 @@ def _inline(monkeypatch):
 def rec(tmp_path: Path):
     data = tmp_path / "data"
     data.mkdir()
-    with Book(data) as book:
+    with accounts(data) as book:
         book.add_user("boss", PASSWORD, "admin")
         book.add_user("ana", PASSWORD, "labeler", language="es")
         book.assign("tiny", "ana", by="boss")
@@ -52,7 +52,7 @@ def rec(tmp_path: Path):
 
 def client(data: Path, who: str = "boss") -> TestClient:
     c = TestClient(create_app(data), follow_redirects=False)
-    assert c.post("/api/login", json={"name": who, "password": PASSWORD}, headers=POST).status_code == 200
+    assert login(c, who).status_code == 200
     return c
 
 

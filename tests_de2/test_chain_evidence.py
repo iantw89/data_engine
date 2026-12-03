@@ -12,7 +12,7 @@ import pytest
 from de2 import edits
 from de2.grouping.rules import SIMULTANEOUS
 from de2.state import State
-from de2.web.auth import Book
+from accounts import accounts, login
 from synthetic import make_tiny
 from test_web_edit import (CATALOG, PASSWORD, SPANS, apart, call, chain_ends_resolve, client, known, not_this,
                            same_as)
@@ -27,7 +27,7 @@ def _inline_follow_ups(monkeypatch):
 def rec(tmp_path: Path):
     data = tmp_path / "data"
     data.mkdir()
-    with Book(data) as book:
+    with accounts(data) as book:
         book.add_user("boss", PASSWORD, "admin")
         book.add_user("ben", PASSWORD, "labeler")
         book.assign("tiny", "ben", by="boss")
@@ -65,7 +65,7 @@ def test_a_people_chain_shows_what_each_person_saw(rec):
     every_link_explained(st, chain)
     by_ev = {x["evidence"]: x for x in chain["links"]}
     first = by_ev[ab["answer"]]["basis"]
-    assert first["origin"] == "compare" and first["author"] == "boss" and first["ts"]
+    assert first["origin"] == "compare" and first["author"] == "boss@example.com" and first["ts"]
     assert first["relation"] == "same" and first["said"]["code"] == "edit.said.belong"
     assert [[x["det"] for x in s["seen"]] for s in first["sides"]] == [[d[0][2]], [d[4][3]]]
     assert all(x["here"] for s in first["sides"] for x in s["seen"])  # both seen images lie in the link's two tracklets
@@ -145,7 +145,7 @@ def test_machine_links_show_their_rule_pair_and_measurements(tmp_path: Path, mon
     measurements were not kept."""
     data = tmp_path / "data"
     data.mkdir()
-    with Book(data) as book:
+    with accounts(data) as book:
         book.add_user("boss", PASSWORD, "admin")
     create = State.create
 

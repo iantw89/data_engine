@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from de2 import edits
 from de2.web.app import create_app
-from de2.web.auth import Book
+from accounts import accounts, login
 from test_geometry3d import build_scene
 
 PASSWORD = "correct horse battery"
@@ -33,7 +33,7 @@ def rec(tmp_path: Path):
     person tracked twice: the same place, the same instants). Person 2 stands elsewhere at those instants."""
     data = tmp_path / "data"
     data.mkdir()
-    with Book(data) as book:
+    with accounts(data) as book:
         book.add_user("boss", PASSWORD, "admin")
     sc = build_scene(data, name="geo", extra=[("p2c3", 3, 2, 32, 59, 0), ("q0", 0, 1, 0, 59, 2),
                                               ("q1", 1, 1, 0, 59, 2), ("q2", 2, 1, 0, 59, 2)])
@@ -45,7 +45,7 @@ def rec(tmp_path: Path):
 
 def client(data: Path) -> TestClient:
     c = TestClient(create_app(data), follow_redirects=False)
-    assert c.post("/api/login", json={"name": "boss", "password": PASSWORD}, headers=POST).status_code == 200
+    assert login(c, "boss").status_code == 200
     return c
 
 

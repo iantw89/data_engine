@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from de2 import config, edits, groups
 from de2.derived import AttemptAccess, Registry
 from de2.web.app import STATIC, create_app
-from de2.web.auth import Book
+from accounts import accounts, login
 from synthetic import make_tiny
 
 PASSWORD = "correct horse battery"
@@ -52,7 +52,7 @@ def _tracker_of(dets):
 def rec(tmp_path, monkeypatch):
     data = tmp_path / "data"
     data.mkdir()
-    with Book(data) as book:
+    with accounts(data) as book:
         book.add_user("boss", PASSWORD, "admin")
         book.add_user("ana", PASSWORD, "labeler", language="es")
         book.assign("tiny", "ana", by="boss")
@@ -63,7 +63,7 @@ def rec(tmp_path, monkeypatch):
 
 def client(data, who="ana"):
     c = TestClient(create_app(data), follow_redirects=False)
-    assert c.post("/api/login", json={"name": who, "password": PASSWORD}, headers=POST).status_code == 200
+    assert login(c, who).status_code == 200
     return c
 
 

@@ -24,8 +24,11 @@ CODES = (
     # generic
     "error.not_found", "error.method", "error.invalid", "error.internal", "error.forbidden_origin",
     # signing in, who may do what
-    "auth.required", "auth.wrong", "auth.locked", "auth.no_accounts", "auth.admin_only",
-    "auth.dev_mode",
+    "auth.required", "auth.admin_only", "auth.dev_mode",
+    "login.bad_email", "login.bad_code", "login.wait", "login.google_unavailable", "login.google_failed",
+    "login.unknown_account",
+    # accounts (the Users page)
+    "account.bad_email", "account.bad_role", "account.is_admin", "account.exists", "account.unknown",
     # recordings and who works on them
     "recording.unknown", "assign.unknown_user", "assign.not_labeler", "assign.labeler_busy",
     "account.bad_language",

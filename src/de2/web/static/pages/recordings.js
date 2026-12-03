@@ -1,5 +1,6 @@
 // Recordings: GET /api/recordings -> {recordings: [{dataset, summary: {imported, detections, cameras, progress (shown)},
-// labeler (admin only)}]}. An admin gives a recording to a labeler: GET /api/users, POST /api/r/{dataset}/labeler {name|null}.
+// labeler (admins and managers)}]}. An admin or a manager gives a recording to a labeler (one each way):
+// GET /api/accounts, POST /api/r/{dataset}/labeler {name (the labeler's e-mail) | null}.
 import { api, h, toast } from '../api.js';
 import { t } from '../i18n.js';
 
@@ -34,11 +35,12 @@ function labelerChoice(item, labelers) {
 
 export async function render(main, context) {
   const admin = context.user.role === 'admin';
+  const assigns = admin || context.user.role === 'manager';
   const [{ recordings }, users] = await Promise.all([
     api('/api/recordings'),
-    admin ? api('/api/users', { quiet: true }).catch(() => ({ users: [] })) : Promise.resolve({ users: [] }),
+    assigns ? api('/api/accounts', { quiet: true }).catch(() => ({ accounts: [] })) : Promise.resolve({ accounts: [] }),
   ]);
-  const labelers = (users.users || []).filter((user) => user.role === 'labeler' && user.active);
+  const labelers = (users.accounts || []).filter((user) => user.role === 'labeler');
   main.append(h('h1', {}, t('recordings.title')));
   if (!recordings.length) {
     if (admin) {
@@ -61,5 +63,5 @@ export async function render(main, context) {
   main.append(h('ul', { class: 'cards' }, recordings.map((item) => item.preparing ? preparing(item) : h('li', { class: 'card' },
     h('h2', {}, h('a', { href: `/r/${encodeURIComponent(item.dataset)}/work` }, item.dataset)),
     h('p', { class: 'facts' }, facts(item.summary)),
-    admin && labelers.length ? labelerChoice(item, labelers) : null))));
+    assigns && labelers.length ? labelerChoice(item, labelers) : null))));
 }

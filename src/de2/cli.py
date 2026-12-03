@@ -5,14 +5,15 @@
     warm DATASET                   appearance vectors, 3D positions and the proposers' index
     backup DATASET                 the state now into <data root>/_backups (REDESIGN 19.4)
     serve [--host H] [--port P] [--dev]
-    user add NAME --role admin|labeler [--language en|es]    the password is asked for, twice
+    user add EMAIL --role manager|labeler   an account (admins are only the admin_emails of <data root>/signin.toml)
+    user remove EMAIL                       the account, its sessions and its recording
+    user list                               every account, its role and recording
 
 Every command takes ``--data-root`` (default ``de2.workspace.DATA_ROOT``).
 """
 from __future__ import annotations
 
 import argparse
-import getpass
 import sys
 from pathlib import Path
 
@@ -39,10 +40,11 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--no-warm", action="store_true", help="open no recording at start-up")
 
     users = commands.add_parser("user", help="accounts").add_subparsers(dest="action", required=True)
-    command = users.add_parser("add", parents=[common], help="add an account (the password is asked for)")
-    command.add_argument("name")
-    command.add_argument("--role", required=True, choices=("admin", "labeler"))
-    command.add_argument("--language", default="en", choices=("en", "es"))
+    command = users.add_parser("add", parents=[common], help="add a manager or labeler account")
+    command.add_argument("email")
+    command.add_argument("--role", required=True, choices=("manager", "labeler"))
+    users.add_parser("remove", parents=[common], help="remove an account").add_argument("email")
+    users.add_parser("list", parents=[common], help="every account")
     _done_publish_recover_parsers(commands, common)
     _reconcile_parsers(commands, common)
     _embed_parsers(commands, common)
@@ -115,28 +117,36 @@ def _serve(args) -> int:
     return 0
 
 
-def _user_add(args) -> int:
-    from data_engine.accounts import AccountError
-
-    from .web.auth import Book
-    password = getpass.getpass("Password (10 characters or more): ")
-    if getpass.getpass("The same password again: ") != password:
-        print("The two passwords differ; nothing was changed.", file=sys.stderr)
-        return 1
-    try:
-        with Book(args.data_root or workspaces.DATA_ROOT) as book:
-            user = book.add_user(args.name, password, args.role, language=args.language)
-    except AccountError as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
-    print(f"added {user['role']} '{user['name']}'")
+def _user(args) -> int:
+    from .web.auth import SETTINGS_FILE, Book, SettingsFile
+    from .web.errors import AppError
+    root = Path(args.data_root or workspaces.DATA_ROOT)
+    with Book(root, SettingsFile(root / SETTINGS_FILE).get().admin_emails) as book:
+        try:
+            if args.action == "add":
+                account = book.add(args.email, args.role, by="cli")
+                print(f"added {account['role']} {account['email']}")
+            elif args.action == "remove":
+                row = book.account(args.email)
+                if row is None:
+                    print(f"no account {args.email}", file=sys.stderr)
+                    return 1
+                book.remove(row["id"])
+                print(f"removed {row['email']}")
+            else:
+                for account in book.accounts():
+                    print(f"{account['role']:8} {account['email']}"
+                          + (f"  ({account['recording']})" if account.get("recording") else ""))
+        except AppError as exc:
+            print(f"{exc.code} {exc.values}", file=sys.stderr)
+            return 1
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "user":
-        return _user_add(args)
+        return _user(args)
     return {"status": _status, "verify": _verify, "warm": _warm,
             "serve": _serve, **DONE_PUBLISH_RECOVER, **RECONCILE, **EMBED, **BACKUP, **REID, **GROUP,
             **PIPELINE}[args.command](args)

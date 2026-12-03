@@ -94,6 +94,13 @@ svg.skel.hidden { opacity: 0; }
 .login-page main.login-box { max-width: 26rem; margin: 10vh auto; background: var(--panel); border: 1px solid var(--line);
   border-radius: var(--radius); padding: 1.5rem; }
 .login-box .button { width: 100%; margin: .25rem 0 1rem; }
+.login-box a.button { display: block; box-sizing: border-box; text-align: center; text-decoration: none; }
+.login-box a.button[hidden] { display: none; }
+.login-or { text-align: center; margin: 0 0 1rem; }
+.users-add { align-items: flex-end; }
+.users-add input[type=email] { min-width: 18rem; }
+.users-table { margin: 1rem 0 .5rem; }
+.users-table th, .users-table td { padding: .3rem .6rem; text-align: left; }
 
 /* ---------------------------------------------------------------- People, Person, Log (api_state.py) */
 .small-text { font-size: .8rem; }

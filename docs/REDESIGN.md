@@ -409,8 +409,11 @@ crops; direct edits: join with another person, "not this person" on a tracklet o
 person, bad pose); Log (the evidence log with undo = retract). Every answer and edit shows what it changed.
 Crops come from the shared video through the old package's `data_engine.render` / `data_engine.video`.
 Every user-visible string, including errors, is an i18n key with English and Spanish text; the server returns
-`{code, values}` for errors, never English prose. Sign-in reuses `data_engine.accounts` with its own database
-under `C:\data_engine_data\_next\app.sqlite3`; roles admin and labeler; one labeler per recording.
+`{code, values}` for errors, never English prose. Sign-in (owner, 2026-12-03: "the same auth system as gymview") is
+GymView's: Google or a one-time code e-mailed through Resend, admitting only addresses with an account, in
+`C:\data_engine_data\_next\app.sqlite3`. Roles: admin (only the addresses in the private `signin.toml`), manager (every
+recording; gives recordings to labelers) and labeler (only the recording given to them, or none); one labeler per
+recording. The admin adds and removes manager and labeler accounts on the Users page. Detail: `de2/web/auth.py`.
 
 **Errors are told truthfully (2026-11-30, `static/report.js`, `errors.py`).** The owner was told twice "Something went
 wrong on the server" after Done when the server had saved the answer and the PAGE had failed (the Work page showed any

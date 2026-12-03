@@ -363,7 +363,6 @@ ALLOWED = {
     "reconcile.Job._jobs": "running reconcile plan jobs (bookkeeping)",
     "reconcile._active": "the recording lock markers (bookkeeping)",
     "recover.RecoveredStore._cache": "recovered detections keyed by the store's file signature (content)",
-    "web.auth._dummy": "a dummy password hash for timing-safe sign-in (not derived state)",
     "web.errors._client_sent": "client error reports per user and minute (rate limit)",
     "web.images.Images._memory": "rendered JPEGs keyed by detection, size and generation (content)",
 }

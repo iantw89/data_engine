@@ -775,3 +775,15 @@ RECAL_JUMP_MAX_GAP_S = 0.5
 RECAL_REPROJ_STRIDE = 10
 RECAL_SHARE_LISTED = 40
 RECAL_FOLLOWUP_WAIT_S = 120.0
+
+# Signing in (web/auth.py): GymView's values (data_management gymview.toml [auth], 2026-12-03), so both sites behave
+# alike. A code expires after SIGNIN_CODE_TTL_MIN, allows SIGNIN_MAX_CODE_ATTEMPTS tries, can be asked for once per
+# SIGNIN_CODE_RESEND_S per address, and at most SIGNIN_MAX_CODES_PER_HOUR are sent in all. A session lasts
+# SIGNIN_EMAIL_SESSION_H after a code and SIGNIN_GOOGLE_SESSION_H (30 days) after Google.
+SIGNIN_CODE_TTL_MIN = 10
+SIGNIN_CODE_LENGTH = 6
+SIGNIN_MAX_CODE_ATTEMPTS = 5
+SIGNIN_CODE_RESEND_S = 60
+SIGNIN_MAX_CODES_PER_HOUR = 30
+SIGNIN_EMAIL_SESSION_H = 24
+SIGNIN_GOOGLE_SESSION_H = 720

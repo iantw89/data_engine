@@ -12,7 +12,7 @@ import pytest
 from de2 import config, edits, looks, questions, suspects
 from de2.questions import Engine
 from de2.state import MIXED
-from de2.web.auth import Book
+from accounts import accounts, login
 from synthetic import make_tiny, state_hash
 from test_web_pages_tools import PASSWORD, call, client, no_internals, read
 
@@ -32,7 +32,7 @@ def _inline(monkeypatch):
 def rec(tmp_path: Path):
     data = tmp_path / "data"
     data.mkdir()
-    with Book(data) as book:
+    with accounts(data) as book:
         book.add_user("boss", PASSWORD, "admin")
         book.add_user("ana", PASSWORD, "labeler", language="es")
         book.assign("tiny", "ana", by="boss")

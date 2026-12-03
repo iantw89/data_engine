@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from de2.pipeline import alignment, core
 from de2.pipeline.core import Pipeline, Result
 from de2.web.app import create_app
-from de2.web.auth import Book
+from accounts import accounts, login
 from synthetic import make_tiny
 from test_pipeline_alignment import fake_worker
 
@@ -25,7 +25,7 @@ def data(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(alignment, "_worker", fake_worker)
     root = tmp_path / "data"
     root.mkdir()
-    with Book(root) as book:
+    with accounts(root) as book:
         book.add_user("boss", PASSWORD, "admin")
         book.add_user("ana", PASSWORD, "labeler")
         book.assign(NAME, "ana", by="boss")
@@ -42,7 +42,7 @@ def data(tmp_path: Path, monkeypatch):
 
 def client(root: Path, who: str) -> TestClient:
     c = TestClient(create_app(root), follow_redirects=False)
-    assert c.post("/api/login", json={"name": who, "password": PASSWORD}, headers=POST).status_code == 200
+    assert login(c, who).status_code == 200
     return c
 
 
@@ -97,7 +97,7 @@ def test_admin_confirms_the_alignment_through_the_page_routes(data):
     r = boss.get(f"/api/r/{NAME}/admin/alignment/check", params={"gen": 1, "stretch": "cam7:0-1"})
     assert r.status_code == 409 and r.json()["code"] == "alignment.unknown_stretch"
     said = alignment.statements(p)
-    assert said[0]["by"] == "boss" and said[0]["shown"]["note"] == "orchestrator"
+    assert said[0]["by"] == "boss@example.com" and said[0]["shown"]["note"] == "orchestrator"
 
 
 def test_every_error_code_of_the_pipeline_routes_has_text(data):

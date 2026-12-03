@@ -33,6 +33,7 @@ expensive.
 
 - **The owner / admin.** A power user and co-designer. Confirms calibration and alignment for a new recording, labels,
   reviews, decides publication.
+- **A manager.** Sees every recording and gives recordings to labelers; may label any of them.
 - **A labeler.** Possibly new, possibly Spanish-only. One labeler per recording. Must be able to work from the prompt
   sentence, the pictures and the buttons alone.
 

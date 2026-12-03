@@ -14,7 +14,7 @@ from de2 import edits, publish, questions
 from de2.questions import Engine
 from de2.state import UNUSABLE, State
 from de2.web.app import STATIC, create_app
-from de2.web.auth import Book
+from accounts import accounts, login
 from synthetic import make_scene, make_tiny, state_hash
 from test_questions import fake_links
 from de2.workspace import Workspace
@@ -38,7 +38,7 @@ def _inline_follow_ups(monkeypatch):
 def rec(tmp_path: Path):
     data = tmp_path / "data"
     data.mkdir()
-    with Book(data) as book:
+    with accounts(data) as book:
         book.add_user("boss", PASSWORD, "admin")
         book.add_user("ana", PASSWORD, "labeler", language="es")
         book.add_user("ben", PASSWORD, "labeler")
@@ -50,7 +50,7 @@ def rec(tmp_path: Path):
 
 def client(data: Path, who: str = "boss") -> TestClient:
     c = TestClient(create_app(data), follow_redirects=False)
-    r = c.post("/api/login", json={"name": who, "password": PASSWORD}, headers=POST)
+    r = login(c, who)
     assert r.status_code == 200, r.text
     return c
 
@@ -122,7 +122,7 @@ def test_direct_override_needs_accept_then_supersedes_and_undo_restores(rec):
     body = not_this(st, d, 0, 4)
     p = call(c, "edit/preview", body)
     [item] = [i for i in p["against"] if i["kind"] == "statement"]
-    assert item["evidence"] == first["answer"] and item["author"] == "boss" and item["ts"]
+    assert item["evidence"] == first["answer"] and item["author"] == "boss@example.com" and item["ts"]
     assert item["said"]["code"] == "edit.said.belong" and {x["det"] for x in item["seen"]} == {d[0][0], d[4][0]}
     assert p["needs_accept"] and p["accept"] == [first["answer"]] and not item["differing_views"]
     refused = call(c, "edit/commit", body, 409)
@@ -238,7 +238,7 @@ def two_rules(tmp_path: Path, monkeypatch):
     """Tracklets 0..3 at one time on four cameras; 0 and 1 linked by TWO machine rules (link and geometry)."""
     data = tmp_path / "data"
     data.mkdir()
-    with Book(data) as book:
+    with accounts(data) as book:
         book.add_user("boss", PASSWORD, "admin")
     create = State.create
 
@@ -368,7 +368,7 @@ def test_role_scoping(rec):
     r = ana.get("/api/r/tiny/edit/overrides")
     assert r.status_code == 403 and r.json()["code"] == "auth.admin_only"
     assert boss.get("/api/r/tiny/edit/overrides").json()["overrides"] == []
-    with Book(data) as book:  # give the recording to ben: he may not undo ana's answer, the admin may
+    with accounts(data) as book:  # give the recording to ben: he may not undo ana's answer, the admin may
         book.assign("tiny", "ben", by="boss")
     assert call(ben, "edit/undo", {"answer": out["answer"]}, 403)["code"] == "edit.not_yours"
     call(boss, "edit/undo", {"answer": out["answer"]})
@@ -385,11 +385,11 @@ def test_override_of_another_person_is_listed_for_review(rec):
     ana, boss = client(data, "ana"), client(data)
     first = call(ana, "edit/commit", same_as(st, d, 0, 4))
     p = call(boss, "edit/preview", not_this(st, d, 0, 4))
-    assert {"kind": "other_author", "evidence": first["answer"], "author": "ana"} in p["against"]
+    assert {"kind": "other_author", "evidence": first["answer"], "author": "ana@example.com"} in p["against"]
     assert [i for i in p["against"] if i["kind"] == "statement"][0]["other_author"]
     out = call(boss, "edit/commit", {**not_this(st, d, 0, 4), "accept": True})
     [o] = boss.get("/api/r/tiny/edit/overrides?other_only=true").json()["overrides"]
-    assert (o["evidence"], o["by"], o["author"], o["by_author"]) == (first["answer"], out["answer"], "ana", "boss")
+    assert (o["evidence"], o["by"], o["author"], o["by_author"]) == (first["answer"], out["answer"], "ana@example.com", "boss@example.com")
 
 
 # --------------------------------------------------------------------------- prompts
@@ -397,7 +397,7 @@ def test_override_of_another_person_is_listed_for_review(rec):
 def prompts(tmp_path: Path, monkeypatch):
     data = tmp_path / "data"
     data.mkdir()
-    with Book(data) as book:
+    with accounts(data) as book:
         book.add_user("boss", PASSWORD, "admin")
         book.add_user("ana", PASSWORD, "labeler")
         book.assign("syn", "ana", by="boss")

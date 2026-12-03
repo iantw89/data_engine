@@ -179,12 +179,12 @@ def test_admin_routes_plan_apply_and_the_lock(tmp_path):
     import time
     from fastapi.testclient import TestClient
     from de2.web.app import create_app
-    from de2.web.auth import Book
+    from accounts import accounts, login
 
     password, post = "correct horse battery", {"X-Requested-With": "de2"}
     data = tmp_path / "data"
     data.mkdir()
-    with Book(data) as book:
+    with accounts(data) as book:
         book.add_user("boss", password, "admin")
         book.add_user("ana", password, "labeler")
         book.assign("tiny", "ana", by="boss")
@@ -193,7 +193,7 @@ def test_admin_routes_plan_apply_and_the_lock(tmp_path):
 
     def client(who):
         c = TestClient(create_app(data), follow_redirects=False)
-        assert c.post("/api/login", json={"name": who, "password": password}, headers=post).status_code == 200
+        assert login(c, who).status_code == 200
         return c
 
     ana, boss = client("ana"), client("boss")

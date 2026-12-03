@@ -12,6 +12,7 @@ const page = (name) => () => import(`./pages/${name}.js`);
 const ROUTES = [
   { pattern: /^\/$/, load: page('recordings') },
   { pattern: /^\/help$/, load: page('help') },
+  { pattern: /^\/users$/, load: page('users') },
   { pattern: /^\/r\/([^/]+)\/?$/, redirect: (recording) => `/r/${recording}/work` },
   { pattern: /^\/r\/([^/]+)\/work$/, load: page('work'), tab: 'work' },
   { pattern: /^\/r\/([^/]+)\/people$/, load: page('people'), tab: 'people' },
@@ -68,12 +69,12 @@ function header(recording, tab) {
   }
   const tabs = recording
     ? TABS.concat(user && user.role === 'admin' ? ['admin'] : []).map((name) => h('a', { href: `/r/${encodeURIComponent(recording)}/${name}`, 'aria-current': name === tab ? 'page' : false }, t(`nav.${name}`)))
-    : [h('a', { href: '/', 'aria-current': location.pathname === '/' ? 'page' : false }, t('nav.recordings')),
-      h('a', { href: '/help', 'aria-current': location.pathname === '/help' ? 'page' : false }, t('nav.help'))];
+    : ['/', '/help'].concat(user && user.role === 'admin' && !context.dev ? ['/users'] : []).map((path) => h('a', {
+      href: path, 'aria-current': location.pathname === path ? 'page' : false }, t(`nav.${path === '/' ? 'recordings' : path.slice(1)}`)));
   const who = context.dev
     ? h('span', { class: 'badge warn' }, t('header.dev'))
     : h('span', { class: 'user' }, t('header.user', { name: user.display || user.name }),
-      user.role === 'admin' ? h('span', { class: 'badge' }, t('role.admin')) : null);
+      user.role ? h('span', { class: 'badge' }, t(`role.${user.role}`)) : null);
   const signOut = context.dev ? null : h('button', { type: 'button', class: 'button', onclick: async () => {
     try { await api('/api/logout', { method: 'POST' }); } finally { location.assign('/login'); }
   } }, t('header.signout'));

@@ -145,11 +145,11 @@ def test_publish_routes(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
     from de2.web.app import create_app
-    from de2.web.auth import Book
+    from accounts import accounts, login
     from synthetic import make_workspace
     data = tmp_path / "data"
     data.mkdir()
-    with Book(data) as book:
+    with accounts(data) as book:
         book.add_user("boss", "correct horse battery", "admin")
         book.add_user("ana", "correct horse battery", "labeler")
         book.assign("syn", "ana", by="boss")
@@ -159,7 +159,7 @@ def test_publish_routes(tmp_path, monkeypatch):
 
     def client(who):
         c = TestClient(create_app(data), follow_redirects=False)
-        assert c.post("/api/login", json={"name": who, "password": "correct horse battery"}, headers=head).status_code == 200
+        assert login(c, who).status_code == 200
         return c
     boss, ana = client("boss"), client("ana")
     r = boss.get("/api/r/syn/publish").json()

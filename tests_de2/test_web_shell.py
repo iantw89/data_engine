@@ -4,7 +4,8 @@ Accounts are throwaway ones in a temporary data root. The real-image test runs o
 workspace exists; it reads that workspace and its videos and writes only under the temporary directory."""
 from __future__ import annotations
 
-import hashlib
+import asyncio
+import base64
 import json
 import re
 import sqlite3
@@ -21,7 +22,8 @@ from starlette.routing import Mount
 from de2 import cli
 from de2.web import auth as auth_module
 from de2.web.app import STATIC, create_app
-from de2.web.auth import COOKIE, LABELER_API, PUBLIC, Book
+from de2.web.auth import COOKIE, LABELER_API, MANAGER_API, PUBLIC
+from accounts import accounts, email, login, write_settings
 from de2.web.errors import CODES
 
 PASSWORD = "correct horse battery"
@@ -64,21 +66,21 @@ def fake_old_workspace(root: Path, frames: int = 10) -> Path:
 def root(tmp_path: Path) -> Path:
     data = tmp_path / "data"
     data.mkdir()
-    with Book(data) as book:
-        book.add_user("boss", PASSWORD, "admin")
-        book.add_user("ana", PASSWORD, "labeler", language="es")
-        book.add_user("ben", PASSWORD, "labeler")
+    with accounts(data) as book:
+        book.add_user("boss", role="admin")
+        book.add_user("ana", role="labeler", language="es")
+        book.add_user("ben", role="labeler")
+        book.add_user("mia", role="manager")
     old = fake_old_workspace(tmp_path)
     make_recording(data, "rec_a", old, {"cam": [0, 0, 0], "frame": [0, 1, 2], "idx": [0, 0, 0], "cameras": ["cam0"]})
     make_recording(data, "rec_b")
     return data
 
 
-def client(root: Path, who: str | None = None, dev: bool = False) -> TestClient:
-    c = TestClient(create_app(root, dev=dev), follow_redirects=False)
+def client(root: Path, who: str | None = None, dev: bool = False, **seams) -> TestClient:
+    c = TestClient(create_app(root, dev=dev, **seams), follow_redirects=False)
     if who:
-        r = c.post("/api/login", json={"name": who, "password": PASSWORD}, headers=POST)
-        assert r.status_code == 200, r.text
+        login(c, who)
     return c
 
 
@@ -148,61 +150,217 @@ def test_changing_calls_need_the_header(root):
     assert c.get("/api/me").status_code == 200
 
 
-def test_no_accounts_means_no_service(tmp_path):
+def test_nobody_gets_in_without_a_session(tmp_path):
     c = client(tmp_path)
-    is_error(c.get("/api/recordings"), 503, "auth.no_accounts")
-    is_error(c.post("/api/login", json={"name": "x", "password": "y"}, headers=POST), 503, "auth.no_accounts")
+    is_error(c.get("/api/recordings"), 401, "auth.required")
+    r = c.get("/r/x/work")
+    assert r.status_code == 303 and r.headers["location"] == "/login?next=/r/x/work"
+    assert c.get("/api/login/options").json() == {"google": False, "email": False, "dev": False, "code_minutes": 10}
 
 
-def test_login_and_logout(root):
-    c = client(root)
-    is_error(c.post("/api/login", json={"name": "boss", "password": "wrong password"}, headers=POST), 401, "auth.wrong")
-    is_error(c.post("/api/login", json={"name": "nobody", "password": PASSWORD}, headers=POST), 401, "auth.wrong")
-    r = c.post("/api/login", json={"name": "BOSS ", "password": PASSWORD}, headers=POST)
-    assert r.status_code == 200 and r.json()["user"]["name"] == "boss" and "password" not in r.json()["user"]
-    assert "httponly" in r.headers["set-cookie"].lower() and "samesite=lax" in r.headers["set-cookie"].lower()
-    assert PASSWORD not in r.text and c.cookies.get(COOKIE) not in r.text
-    assert c.get("/api/me").json()["user"]["role"] == "admin"
-    assert c.get("/").status_code == 200
-    assert c.post("/api/logout", headers=POST).status_code == 200
-    c.cookies.clear()
-    is_error(c.get("/api/me"), 401, "auth.required")
+class Mail:
+    """Captures the e-mailed codes instead of sending them."""
+
+    def __init__(self, fail: bool = False):
+        self.sent, self.fail = [], fail
+
+    async def __call__(self, to, code, settings):
+        if self.fail:
+            raise RuntimeError("Resend is down")
+        self.sent.append((to, code))
 
 
-def test_logout_ends_the_session_on_the_server(root):
-    c = client(root, "boss")
+def code_client(root: Path, mail: Mail | None = None) -> tuple[TestClient, Mail]:
+    write_settings(root, [email("boss")], resend_api_key="test-key")
+    mail = mail or Mail()
+    return client(root, send_code=mail), mail
+
+
+def test_a_code_signs_in_and_logout_ends_the_session(root):
+    c, mail = code_client(root)
+    r = c.post("/api/login/code", json={"email": " ANA@example.com "}, headers=POST)
+    assert r.status_code == 200 and r.json() == {"sent": True, "minutes": 10}
+    assert [to for to, _ in mail.sent] == ["ana@example.com"]
+    code = mail.sent[0][1]
+    assert len(code) == 6 and code.isdigit() and code not in r.text
+    is_error(c.post("/api/login/verify", json={"email": "ana@example.com", "code": "000000" if code != "000000" else "111111"},
+                    headers=POST), 401, "login.bad_code")
+    r = c.post("/api/login/verify", json={"email": "ana@example.com", "code": code, "next": "//evil.example/x"}, headers=POST)
+    assert r.status_code == 200 and r.json()["next"] == "/" and r.json()["user"]["name"] == "ana@example.com"
+    cookie = r.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "samesite=lax" in cookie and "max-age=86400" in cookie
+    assert c.cookies.get(COOKIE) not in r.text
+    assert c.get("/api/me").json()["user"]["role"] == "labeler"
+    is_error(c.post("/api/login/verify", json={"email": "ana@example.com", "code": code}, headers=POST), 401,
+             "login.bad_code")  # a code is used once
     token = c.cookies.get(COOKIE)
-    c.post("/api/logout", headers=POST)
+    assert c.post("/api/logout", headers=POST).status_code == 200
     other = client(root)
     other.cookies.set(COOKIE, token)
     is_error(other.get("/api/me"), 401, "auth.required")
 
 
-def test_sign_in_does_the_same_work_for_unknown_names(root, monkeypatch):
-    auth_module.dummy_hash()  # computed once per process, before any sign-in is timed
-    calls = []
-    real = hashlib.scrypt
-    monkeypatch.setattr(hashlib, "scrypt", lambda *a, **k: calls.append(1) or real(*a, **k))
-    counts = {}
-    with Book(root) as book:
-        for name, password in (("nobody", PASSWORD), ("boss", "wrong password"), ("", "")):
-            calls.clear()
-            with pytest.raises(auth_module.AppError):
-                book.sign_in(name, password)
-            counts[name] = len(calls)
-        calls.clear()
-        book.sign_in("boss", PASSWORD)
-        counts["right"] = len(calls)
-    assert set(counts.values()) == {1}, counts
+def test_a_code_request_says_the_same_for_every_address(root):
+    c, mail = code_client(root)
+    answers = [c.post("/api/login/code", json={"email": who}, headers=POST) for who in
+               ("ana@example.com", "stranger@example.com", "boss@example.com")]
+    assert {(r.status_code, r.text) for r in answers} == {(200, answers[0].text)}
+    assert [to for to, _ in mail.sent] == ["ana@example.com", "boss@example.com"]  # never the stranger
+    is_error(c.post("/api/login/verify", json={"email": "stranger@example.com", "code": "123456"}, headers=POST), 401,
+             "login.bad_code")
+    is_error(c.post("/api/login/code", json={"email": "not an address"}, headers=POST), 422, "login.bad_email")
 
 
-def test_too_many_attempts_lock_the_name(root):
-    c = client(root)
+def test_codes_are_throttled_expire_and_allow_few_attempts(root, monkeypatch):
+    c, mail = code_client(root)
+    assert c.post("/api/login/code", json={"email": "ben@example.com"}, headers=POST).status_code == 200
+    r = c.post("/api/login/code", json={"email": "ben@example.com"}, headers=POST)
+    is_error(r, 429, "login.wait")
+    assert 1 <= r.json()["values"]["count"] <= 60
+    code = mail.sent[0][1]
+    wrong = "000000" if code != "000000" else "111111"
     for _ in range(5):
-        c.post("/api/login", json={"name": "ben", "password": "wrong password"}, headers=POST)
-    r = c.post("/api/login", json={"name": "ben", "password": PASSWORD}, headers=POST)
-    is_error(r, 429, "auth.locked")
-    assert r.json()["values"]["count"] >= 1
+        is_error(c.post("/api/login/verify", json={"email": "ben@example.com", "code": wrong}, headers=POST), 401,
+                 "login.bad_code")
+    is_error(c.post("/api/login/verify", json={"email": "ben@example.com", "code": code}, headers=POST), 401,
+             "login.bad_code")  # five wrong tries spend the code
+    store = c.app.state.auth.codes
+    now = [1000.0]
+    monkeypatch.setattr(store, "clock", lambda: now[0])
+    late = store.issue("ben@example.com")
+    now[0] += 10 * 60 + 1
+    assert not store.verify("ben@example.com", late)
+
+
+def test_a_failed_delivery_is_not_told_and_frees_the_address(root):
+    c, mail = code_client(root, Mail(fail=True))
+    r = c.post("/api/login/code", json={"email": "ana@example.com"}, headers=POST)
+    assert r.status_code == 200 and r.json()["sent"] is True
+    assert c.post("/api/login/code", json={"email": "ana@example.com"}, headers=POST).status_code == 200  # not throttled
+
+
+def test_no_resend_key_sends_nothing(root):
+    mail = Mail()
+    c = client(root, send_code=mail)  # signin.toml without resend_api_key
+    assert c.post("/api/login/code", json={"email": "ana@example.com"}, headers=POST).status_code == 200
+    assert mail.sent == [] and c.get("/api/login/options").json()["email"] is False
+
+
+def id_token(claims: dict) -> str:
+    part = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")  # noqa: E731
+    return f"{part({'alg': 'RS256'})}.{part(claims)}.signature"
+
+
+def google_client(root: Path, claims: dict | None, seen: list):
+    write_settings(root, [email("boss")], google={"client_id": "cid", "client_secret": "secret"},
+                   public_url="https://de.example.test")
+
+    async def exchange(code, redirect_uri, settings):
+        seen.append((code, redirect_uri))
+        return id_token(claims) if claims is not None else None
+
+    return client(root, exchange=exchange)
+
+
+def google_round(c, claims_for_nonce) -> "httpx.Response":
+    from urllib.parse import parse_qs, urlparse
+    r = c.get("/auth/google?next=/r/rec_a/people")
+    assert r.status_code == 303
+    query = parse_qs(urlparse(r.headers["location"]).query)
+    assert r.headers["location"].startswith("https://accounts.google.com/")
+    assert query["redirect_uri"] == ["https://de.example.test/oauth2callback"] and query["client_id"] == ["cid"]
+    claims_for_nonce(query["nonce"][0])
+    return c.get(f"/oauth2callback?state={query['state'][0]}&code=abc")
+
+
+def test_google_signs_in_a_known_verified_address(root):
+    claims, seen = {}, []
+    c = google_client(root, claims, seen)
+    assert c.get("/api/login/options").json()["google"] is True
+    r = google_round(c, lambda nonce: claims.update(iss="https://accounts.google.com", aud="cid", sub="1",
+                                                    exp=time.time() + 300, nonce=nonce, email="Mia@Example.com",
+                                                    email_verified=True))
+    assert r.status_code == 303 and r.headers["location"] == "/r/rec_a/people"
+    assert seen == [("abc", "https://de.example.test/oauth2callback")]
+    assert "max-age=2592000" in r.headers["set-cookie"].lower()
+    assert c.get("/api/me").json()["user"] == {**c.get("/api/me").json()["user"], "name": "mia@example.com",
+                                               "role": "manager"}
+
+
+@pytest.mark.parametrize("change, error", [
+    ({"email": "stranger@example.com"}, "login.unknown_account"),
+    ({"email_verified": False}, "login.google_failed"),
+    ({"aud": "someone-else"}, "login.google_failed"),
+    ({"exp": 1}, "login.google_failed"),
+    ({"nonce": "replayed"}, "login.google_failed"),
+    ({"iss": "https://evil.example"}, "login.google_failed"),
+])
+def test_google_refuses_what_is_not_a_known_verified_address(root, change, error):
+    claims, seen = {}, []
+    c = google_client(root, claims, seen)
+
+    def fill(nonce):
+        claims.update(iss="https://accounts.google.com", aud="cid", sub="1", exp=time.time() + 300, nonce=nonce,
+                      email="ana@example.com", email_verified=True)
+        claims.update(change)
+    r = google_round(c, fill)
+    assert r.status_code == 303 and r.headers["location"] == f"/login?error={error}"
+    is_error(c.get("/api/me"), 401, "auth.required")
+
+
+def test_google_needs_the_state_it_was_sent_with(root):
+    c = google_client(root, {"email": "ana@example.com"}, [])
+    c.get("/auth/google")
+    r = c.get("/oauth2callback?state=forged&code=abc")
+    assert r.headers["location"] == "/login?error=login.google_failed"
+    fresh = google_client(root, {"email": "ana@example.com"}, [])
+    assert fresh.get("/oauth2callback?state=x&code=abc").headers["location"] == "/login?error=login.google_failed"
+
+
+def test_admins_come_only_from_signin_toml(root):
+    boss = client(root, "boss")
+    assert boss.get("/api/me").json()["user"]["role"] == "admin"
+    is_error(boss.post("/api/accounts", json={"email": "boss@example.com", "role": "manager"}, headers=POST), 409,
+             "account.is_admin")
+    is_error(boss.post("/api/accounts", json={"email": "x@example.com", "role": "admin"}, headers=POST), 422,
+             "account.bad_role")
+    admin_id = next(a["id"] for a in boss.get("/api/accounts").json()["accounts"] if a["role"] == "admin")
+    is_error(boss.delete(f"/api/accounts/{admin_id}", headers=POST), 409, "account.is_admin")
+    write_settings(root, [])  # off the list: no access at once, with the same cookie
+    is_error(boss.get("/api/me"), 401, "auth.required")
+
+
+def test_the_admin_adds_changes_and_removes_accounts(root):
+    boss, ana = client(root, "boss"), client(root, "ana")
+    r = boss.post("/api/accounts", json={"email": " Cara@Example.com", "role": "labeler"}, headers=POST)
+    assert r.status_code == 200 and r.json()["account"]["email"] == "cara@example.com"
+    is_error(boss.post("/api/accounts", json={"email": "cara@example.com", "role": "manager"}, headers=POST), 409,
+             "account.exists")
+    is_error(boss.post("/api/accounts", json={"email": "nope", "role": "labeler"}, headers=POST), 422, "account.bad_email")
+    listed = {a["email"]: a for a in boss.get("/api/accounts").json()["accounts"]}
+    assert [a["role"] for a in boss.get("/api/accounts").json()["accounts"]][0] == "admin"
+    assert listed["cara@example.com"]["role"] == "labeler" and listed["mia@example.com"]["role"] == "manager"
+    ana_id = listed["ana@example.com"]["id"]
+    boss.post("/api/r/rec_a/labeler", json={"name": "ana@example.com"}, headers=POST)
+    assert boss.post(f"/api/accounts/{ana_id}/role", json={"role": "manager"}, headers=POST).json()["account"]["role"] == "manager"
+    assert ana.get("/api/me").json()["user"]["role"] == "manager"  # applies to the open session at once
+    assert [r["labeler"] for r in boss.get("/api/recordings").json()["recordings"]] == [None, None]  # off the recording
+    boss.post(f"/api/accounts/{ana_id}/role", json={"role": "labeler"}, headers=POST)
+    assert boss.delete(f"/api/accounts/{ana_id}", headers=POST).json()["removed"]["email"] == "ana@example.com"
+    is_error(ana.get("/api/me"), 401, "auth.required")
+    is_error(boss.delete(f"/api/accounts/{ana_id}", headers=POST), 404, "account.unknown")
+
+
+def test_only_the_admin_manages_accounts(root):
+    for who in ("mia", "ana"):
+        c = client(root, who)
+        is_error(c.post("/api/accounts", json={"email": "z@example.com", "role": "labeler"}, headers=POST), 403,
+                 "auth.admin_only")
+        is_error(c.delete("/api/accounts/1", headers=POST), 403, "auth.admin_only")
+        is_error(c.post("/api/accounts/1/role", json={"role": "manager"}, headers=POST), 403, "auth.admin_only")
+    is_error(client(root, "ana").get("/api/accounts"), 403, "auth.admin_only")
+    seen = client(root, "mia").get("/api/accounts").json()["accounts"]
+    assert {a["email"] for a in seen} == {"ana@example.com", "ben@example.com"}  # the labelers only
 
 
 def test_language_is_per_account(root):
@@ -217,8 +375,8 @@ def test_labeler_sees_only_the_recording_assigned(root):
     admin, ana = client(root, "boss"), client(root, "ana")
     assert [r["dataset"] for r in admin.get("/api/recordings").json()["recordings"]] == ["rec_a", "rec_b"]
     assert ana.get("/api/recordings").json()["recordings"] == []
-    r = admin.post("/api/r/rec_a/labeler", json={"name": "ana"}, headers=POST)
-    assert r.status_code == 200 and r.json()["labeler"] == "ana"
+    r = admin.post("/api/r/rec_a/labeler", json={"name": "ana@example.com"}, headers=POST)
+    assert r.status_code == 200 and r.json()["labeler"] == "ana@example.com"
     seen = ana.get("/api/recordings").json()["recordings"]
     assert [r["dataset"] for r in seen] == ["rec_a"] and "labeler" not in seen[0]
     assert ana.get("/api/r/rec_a/summary").status_code == 200
@@ -226,13 +384,26 @@ def test_labeler_sees_only_the_recording_assigned(root):
     is_error(ana.get("/api/r/rec_b/crop?det=0"), 404, "recording.unknown")
     is_error(ana.get("/api/r/nothing/summary"), 404, "recording.unknown")
     # one labeler per recording, one recording per labeler
-    is_error(admin.post("/api/r/rec_b/labeler", json={"name": "ana"}, headers=POST), 409, "assign.labeler_busy")
-    is_error(admin.post("/api/r/rec_b/labeler", json={"name": "boss"}, headers=POST), 422, "assign.not_labeler")
-    is_error(admin.post("/api/r/rec_b/labeler", json={"name": "zed"}, headers=POST), 404, "assign.unknown_user")
-    assert admin.post("/api/r/rec_a/labeler", json={"name": "ben"}, headers=POST).json()["labeler"] == "ben"
+    is_error(admin.post("/api/r/rec_b/labeler", json={"name": "ana@example.com"}, headers=POST), 409, "assign.labeler_busy")
+    is_error(admin.post("/api/r/rec_b/labeler", json={"name": "boss@example.com"}, headers=POST), 422, "assign.not_labeler")
+    is_error(admin.post("/api/r/rec_b/labeler", json={"name": "zed@example.com"}, headers=POST), 404, "assign.unknown_user")
+    assert admin.post("/api/r/rec_a/labeler", json={"name": "ben@example.com"}, headers=POST).json()["labeler"] == "ben@example.com"
     is_error(ana.get("/api/r/rec_a/summary"), 404, "recording.unknown")
     assert admin.post("/api/r/rec_a/labeler", json={"name": None}, headers=POST).json()["labeler"] is None
     assert [r["labeler"] for r in admin.get("/api/recordings").json()["recordings"]] == [None, None]
+
+
+def test_a_manager_sees_every_recording_and_gives_them_to_labelers(root):
+    mia, ana = client(root, "mia"), client(root, "ana")
+    assert [r["dataset"] for r in mia.get("/api/recordings").json()["recordings"]] == ["rec_a", "rec_b"]
+    assert mia.get("/api/r/rec_b/summary").status_code == 200
+    r = mia.post("/api/r/rec_b/labeler", json={"name": "ana@example.com"}, headers=POST)
+    assert r.status_code == 200 and r.json()["labeler"] == "ana@example.com"
+    assert [r["dataset"] for r in ana.get("/api/recordings").json()["recordings"]] == ["rec_b"]
+    is_error(mia.post("/api/r/rec_a/labeler", json={"name": "mia@example.com"}, headers=POST), 422, "assign.not_labeler")
+    for method, path in routes(mia.app):  # nothing of the admin's
+        if path.startswith("/api/r/rec_a/admin/"):
+            is_error(mia.request(method, path, headers=POST, json={}), 403, "auth.admin_only")
 
 
 def test_labeler_cannot_reach_admin_routes(root):
@@ -245,7 +416,7 @@ def test_labeler_cannot_reach_admin_routes(root):
             continue
         is_error(ana.request(method, path, headers=POST, json={}), 403, "auth.admin_only")
         admin_only += 1
-    assert admin_only >= 2  # /api/users, /api/r/{dataset}/labeler
+    assert admin_only >= 4  # /api/accounts (4 routes), /api/r/{dataset}/labeler
 
 
 def test_dev_mode_is_admin_local_without_sign_in(root):
@@ -267,16 +438,16 @@ def test_dev_server_refuses_other_hosts(capsys):
     assert "127.0.0.1" in capsys.readouterr().err
 
 
-def test_cli_user_add_asks_for_the_password_twice(tmp_path, monkeypatch, capsys):
-    answers = iter([PASSWORD, PASSWORD])
-    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": next(answers))
-    assert cli.main(["user", "add", "carla", "--role", "labeler", "--language", "es", "--data-root", str(tmp_path)]) == 0
-    answers = iter([PASSWORD, PASSWORD + "x"])
-    assert cli.main(["user", "add", "dora", "--role", "admin", "--data-root", str(tmp_path)]) == 1
-    out = capsys.readouterr()
-    assert PASSWORD not in out.out + out.err
-    with Book(tmp_path) as book:
-        assert book.user("carla")["language"] == "es" and book.user("dora") is None
+def test_cli_user_add_list_remove(tmp_path, capsys):
+    write_settings(tmp_path, ["boss@example.com"])
+    root = ["--data-root", str(tmp_path)]
+    assert cli.main(["user", "add", "Carla@example.com", "--role", "labeler", *root]) == 0
+    assert cli.main(["user", "add", "boss@example.com", "--role", "manager", *root]) == 1
+    assert cli.main(["user", "list", *root]) == 0
+    out = capsys.readouterr().out
+    assert "admin    boss@example.com" in out and "labeler  carla@example.com" in out
+    assert cli.main(["user", "remove", "carla@example.com", *root]) == 0
+    assert cli.main(["user", "remove", "carla@example.com", *root]) == 1
 
 
 # --------------------------------------------------------------------------- errors
@@ -284,7 +455,7 @@ def test_errors_are_codes_never_prose(root):
     c = client(root, "boss")
     is_error(c.get("/api/does-not-exist"), 404, "error.not_found")
     is_error(c.put("/api/recordings", headers=POST), 405, "error.method")
-    r = c.post("/api/login", content=b"not json", headers={**POST, "Content-Type": "application/json"})
+    r = c.post("/api/login/code", content=b"not json", headers={**POST, "Content-Type": "application/json"})
     is_error(r, 422, "error.invalid")
 
 
@@ -379,8 +550,8 @@ def test_real_crops_from_golden(tmp_path):
     frames = [int(f) for f in np.flatnonzero(counts)[[0, 50, 51, 400]]]
     cameras = list(dataset.cameras)
     data = tmp_path / "data"
-    with Book(data) as book:
-        book.add_user("boss", PASSWORD, "admin")
+    with accounts(data) as book:
+        book.add_user("boss", role="admin")
     ws = make_recording(data, "golden", GOLDEN, {"cam": [0] * 4, "frame": frames, "idx": [0] * 4, "cameras": cameras})
     c = client(data, "boss")
     index_before = sorted(p.name for p in (GOLDEN / "frame_index").iterdir())

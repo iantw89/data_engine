@@ -26,7 +26,7 @@ There is no venv in a checkout. Set `CUDA_VISIBLE_DEVICES=""` for everything but
 | Command | Does |
 |---|---|
 | `serve [--port P]` | The web application |
-| `user add NAME --role admin\|labeler` | Accounts |
+| `user add EMAIL --role manager\|labeler`, `user remove EMAIL`, `user list` | Accounts (also on the Users page; admins only come from `signin.toml`, [below](#signing-in)) |
 | `new DATASET [...]`, `pipeline DATASET`, `align-confirm` | A new recording ([pipeline](../src/de2/pipeline/README.md)) |
 | `group` | Group a pipeline recording natively (no human input) |
 | `status`, `verify`, `done` | What a workspace holds; the stored state against a full rebuild; what is left |
@@ -53,11 +53,35 @@ no GPU.
   (publishing refused).
 - **Thresholds** are in `src/de2/config.py`, each with where its value comes from.
 
+### Signing in
+
+Sign-in works like GymView's: Google, or a one-time code e-mailed through Resend. Only addresses with an account
+get in. The behaviour and the roles are described in [web/](../src/de2/web/README.md#accounts-and-signing-in).
+
+- **`<data root>\signin.toml`** (private, never in a repository; re-read when it changes):
+  ```toml
+  admin_emails = ["..."]                  # the only admins; nothing else makes one
+  email_from = "Autofit Data Engine <login@getautofit.com>"
+  # public_url = "https://..."            # optional: the Google redirect is <public_url>/oauth2callback;
+                                          # without it, the address the browser used
+  resend_api_key = "..."                  # GymView's key (C:\srv\fitcam\config\gymview.secrets.toml)
+  [google]                                # GymView's OAuth client; leave out to offer only e-mailed codes
+  client_id = "..."
+  client_secret = "..."
+  ```
+  The Google client needs `<public address>/oauth2callback` among its authorized redirect URIs. Without the file
+  nobody can sign in.
+- **The server** for the tunnel: `python -m de2 serve` (no `--dev`) on 127.0.0.1:8610. cloudflared connects on
+  loopback and sends `X-Forwarded-Proto: https`, so the session cookie is marked Secure. `--dev` turns sign-in off
+  and makes everybody who reaches the port the admin: never run it while the tunnel routes to 8610.
+- Codes live in the server's memory, so a restart discards codes that were sent but not used. Sessions are kept in
+  `app.sqlite3` and survive restarts.
+
 ## Data root and workspaces
 
 - de2's data root is `C:\data_engine_data\_next` (`DE2_DATA_ROOT` overrides it; `src/de2/workspace.py`). It holds one
-  workspace per recording (`<data root>\<dataset>`; golden's is `golden_20250505071549_20250505080000@refix`), the accounts database `app.sqlite3`,
-  `_backups\`, `_logs\` and `_dm_cache\`. A recording in preparation is hidden from labelers.
+  workspace per recording (`<data root>\<dataset>`; golden's is `golden_20250505071549_20250505080000@refix`), the accounts database `app.sqlite3`, the
+  private sign-in settings `signin.toml` ([signing in](#signing-in)), `_backups\`, `_logs\` and `_dm_cache\`. A recording in preparation is hidden from labelers.
 - The retired engine's workspaces under `C:\data_engine_data\<dataset>` are read only. Two recordings still read from
   them (next section), and a pipeline may adopt a detection store from one (`new --detections-from`).
 

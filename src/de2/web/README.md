@@ -12,23 +12,46 @@ Do not add files to `static/` that are not part of the application. `static/*` i
 
 | Page | For | Shows | Requirements |
 |---|---|---|---|
-| Recordings | Choosing a recording | Ready recordings; for admins also recordings in preparation with stage and progress ("Not ready yet") | A labeler sees only their recording |
+| Recordings | Choosing a recording | Ready recordings; for admins also recordings in preparation with stage and progress ("Not ready yet"); for admins and managers, who labels each one, with a choice to change it | A labeler sees only their recording |
 | Work | The guided queue | One prompt at a time, the answer buttons at the bottom, Recent answers at the side | Stays on a prompt until it is settled; "Next question" waits for an open follow-up; never an endless "getting ready". A **person run** (`/work?person=N`, from "N open questions" on People or a question on a Person page) serves only that person's open questions, says so at the top ("Open questions about Person N: k left · Back to Person N"), and returns to the person's page when none are left (saying how many were set aside); any other way into Work is the usual queue; the run ends, said, when the person's number no longer exists |
 | People | The whole recording at a glance | One lane per identity over time, largest first, thumbnails chosen for clarity and consistency, a marker for open questions; the Unassigned list with suggested groups | Join two people; order by open questions; bigger thumbnails at the person's image size |
 | Person | One identity in depth | Its tracks, each expandable into tracklets per camera, with images; "What is left for this person"; rename; same person as… | The full tracklet tool; "What is left" appears when ready and never blocks the page |
 | Log | The record | Every statement with who, when, what it changed, and undo | Opening a person from here uses a dialog, the one place a dialog hosts a viewer |
 | Help | The key sheet and how to work | — | — |
+| Users (admin only) | The accounts | Every account with its role and recording; add a manager or labeler by e-mail, switch between the two, remove | Admins are listed but cannot be changed here; removing signs the person out at once |
 | Admin (admin only) | Preparing and finishing a recording | Sections: **Pipeline** (stages and progress), **Alignment** (confirm a generation stretch by stretch, or correct it), **Calibration** (a pipeline recording's camera decisions; for an imported recording, its version and "Active differs", switch by version), **Reconcile** (plan, then apply; the same-time rule over every person), **Publish** ([publishing](../../../docs/publishing.md)) | Every plan is shown before it is applied, and applied exactly as shown |
 
 **Common to all pages.**
 
-- Sign-in with roles admin and labeler; every route is behind it (`auth.py`). Accounts are made with
-  `python -m de2 user add NAME --role R`; an admin assigns one labeler per recording. A development mode on the local
-  machine signs in as a local admin.
+- Every route is behind sign-in ([accounts and signing in](#accounts-and-signing-in)). A development mode on the
+  local machine signs in as a local admin.
 - Nothing a labeler can fetch carries file paths, engine internals, scores or another person's work.
 - One image-size setting applies everywhere.
 - Scroll position and focus are preserved across every redraw.
 - Leaving a page with an unsaved edit asks first.
+
+## Accounts and signing in
+
+`auth.py`; the server's settings are in [operations](../../../docs/operations.md#signing-in), the timings in `config.py`
+(`SIGNIN_*`).
+
+- **Signing in** is GymView's: "Sign in with Google", or an e-mail address, then the 6-digit code sent to it through
+  Resend. Only an address with an account gets in. A code request always answers "If an account exists for … you will
+  receive a sign-in code", with the same status and timing, so the page cannot be used to find out who has an account.
+  Codes expire after 10 minutes, allow 5 tries, can be asked for once a minute per address and 30 times an hour in all.
+  A session lasts 24 hours after a code and 30 days after Google. Signing out ends the session on the server.
+- **Roles.**
+
+  | Role | Who | Sees | May |
+  |---|---|---|---|
+  | admin | Only the addresses in `signin.toml` `admin_emails` | Everything | Everything, including the Admin pages and the Users page |
+  | manager | Accounts the admin adds | Every recording | Label like a labeler on any recording; give recordings to labelers (Recordings page) |
+  | labeler | Accounts the admin adds | Only the recording given to them; nothing when they have none | Label that recording |
+
+  One labeler per recording and one recording per labeler. Taking an address off `admin_emails`, removing an account
+  or changing its role applies to its open sessions at once. A removed person's answers stay in the logs under their
+  e-mail address, which is the name the statement log records.
+- **Accounts** are added and removed on the Users page or with `python -m de2 user add|remove|list`.
 
 ## The shared tools
 
@@ -174,7 +197,7 @@ chain view, split session, edit bar, prompt, viewer, page.
 
 | File | Purpose |
 |---|---|
-| `app.py`, `auth.py`, `errors.py`, `images.py` | The application and routes; sign-in, roles, assignment; the error format; crops and frames from the shared video |
+| `app.py`, `auth.py`, `errors.py`, `images.py` | The application and routes; sign-in, accounts, roles, assignment; the error format; crops and frames from the shared video |
 | `api_state.py`, `api_edit.py`, `api_admin.py`, `api_publish.py` | Reads (People, Log); the edit path and prompts; reconcile, recalibration, same-time; done and publishing |
 | `static/pages/*.js` | One module per page (`publish.js` is the Admin → Publish section) |
 | `static/tools/*.js` | The shared tools, key map and preview |

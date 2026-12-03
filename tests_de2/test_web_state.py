@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from de2 import edits
 from de2.web import api_state
 from de2.web.app import STATIC, create_app
-from de2.web.auth import Book
+from accounts import accounts, login
 from synthetic import make_workspace
 
 PASSWORD = "correct horse battery"
@@ -33,7 +33,7 @@ def _inline(monkeypatch):
 def rec(tmp_path: Path):
     data = tmp_path / "data"
     data.mkdir()
-    with Book(data) as book:
+    with accounts(data) as book:
         book.add_user("boss", PASSWORD, "admin")
         book.add_user("ana", PASSWORD, "labeler", language="es")
         book.add_user("ben", PASSWORD, "labeler")
@@ -43,7 +43,7 @@ def rec(tmp_path: Path):
 
 def client(data: Path, who: str = "boss") -> TestClient:
     c = TestClient(create_app(data), follow_redirects=False)
-    r = c.post("/api/login", json={"name": who, "password": PASSWORD}, headers=POST)
+    r = login(c, who)
     assert r.status_code == 200, r.text
     return c
 
@@ -121,7 +121,7 @@ def test_log_rows_filters_and_undo_through_edit_undo(rec):
     log = c.get("/api/r/syn/log").json()
     rows = log["entries"]
     assert [r["id"] for r in rows] == sorted((r["id"] for r in rows), reverse=True)
-    assert log["total"] == len(st.log(10 ** 6)) and set(log["authors"]) >= {"boss", "import"}
+    assert log["total"] == len(st.log(10 ** 6)) and set(log["authors"]) >= {"boss@example.com", "import"}
     newest = rows[0]
     assert newest["answer"] == answer["answer"] and newest["undo_answer"] == answer["answer"]
     machine = next(r for r in rows if r["id"] == 1)
@@ -153,7 +153,7 @@ def test_labeler_scoping_and_no_paths(rec, tmp_path):
     ana, ben, boss = client(data, "ana"), client(data, "ben"), client(data, "boss")
     is_error(ana.get("/api/r/syn/people"), 404, "recording.unknown")
     is_error(ana.post("/api/r/syn/edit/commit", json={}, headers=POST), 404, "recording.unknown")
-    boss.post("/api/r/syn/labeler", json={"name": "ana"}, headers=POST)
+    boss.post("/api/r/syn/labeler", json={"name": "ana@example.com"}, headers=POST)
     a, b = two_people(st)
     texts = []
     for path in ("people", "log", "summary", f"edit/person/{a}", "prompt/next"):
@@ -161,7 +161,7 @@ def test_labeler_scoping_and_no_paths(rec, tmp_path):
         assert r.status_code == 200, (path, r.text)
         texts.append(r.text)
     r = ana.post("/api/r/syn/edit/commit", json={**same_as(st, a, b), "accept": True}, headers=POST)
-    assert r.status_code == 200 and st.evidence(r.json()["answer"])["author"] == "ana"
+    assert r.status_code == 200 and st.evidence(r.json()["answer"])["author"] == "ana@example.com"
     texts.append(r.text)
     assert ana.post("/api/r/syn/edit/undo", json={"answer": r.json()["answer"]}, headers=POST).status_code == 200
     for text in texts:

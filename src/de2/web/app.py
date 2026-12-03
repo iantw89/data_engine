@@ -2,9 +2,11 @@
 
 ``create_app(data_root=None, dev=False)`` builds it. Routes:
 
-* ``/login`` and ``/api/login``, ``/api/logout``, ``/api/me`` (GET, POST language), ``/api/users`` (admin): ``auth.py``
-* ``GET /api/recordings``: the recordings this user may see, each with ``summary`` (``recording_summary``)
-* ``GET /api/r/{dataset}/summary``; ``POST /api/r/{dataset}/labeler`` ``{name | null}`` (admin)
+* signing in and accounts (``/login``, ``/auth/google``, ``/oauth2callback``, ``/api/login/*``, ``/api/logout``,
+  ``/api/me``, ``/api/accounts``): ``auth.py``
+* ``GET /api/recordings``: the recordings this user may see, each with ``summary`` (``recording_summary``); for
+  admins and managers also ``labeler``
+* ``GET /api/r/{dataset}/summary``; ``POST /api/r/{dataset}/labeler`` ``{name | null}`` (admin, manager)
 * ``GET /api/r/{dataset}/crop?det=&h=`` (``h``: pixel height, rounded up to ``images.SIZES``), ``/room?det=&w=``
   (whole frame, box highlighted) and ``/frame``: JPEGs without skeletons (``images.py``);
   ``GET /api/r/{dataset}/dets?ids=``: captions (camera, sync instant) and ``pose`` (crop window, frame size, joints)
@@ -44,7 +46,7 @@ from .. import workspace as workspaces
 from ..config import SYNC_HZ
 from ..workspace import Workspace
 from . import api_admin, api_state, errors
-from .auth import Auth
+from .auth import Auth, sees_all
 from .errors import AppError
 from .images import MAX_W, MIN_W, PAD, Images
 
@@ -203,7 +205,8 @@ def recording_summary(workspace: Workspace, images: Images) -> dict:
     return summary
 
 
-def create_app(data_root: Path | str | None = None, dev: bool = False, warm: bool = True) -> FastAPI:
+def create_app(data_root: Path | str | None = None, dev: bool = False, warm: bool = True, **auth_seams) -> FastAPI:
+    """``auth_seams``: ``send_code`` / ``exchange`` for ``auth.Auth`` (tests replace e-mail and Google)."""
     data_root = Path(data_root or workspaces.DATA_ROOT)
     images = Images(data_root)
 
@@ -223,7 +226,7 @@ def create_app(data_root: Path | str | None = None, dev: bool = False, warm: boo
 
     app = FastAPI(title="de2", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     errors.install(app, log_dir=Path(data_root) / "_logs")
-    auth = Auth(data_root, dev, STATIC)
+    auth = Auth(data_root, dev, STATIC, **auth_seams)
     @app.middleware("http")
     async def rebuilding(request: Request, call_next):
         """A recording the pipeline is rebuilding: release it and answer "being prepared" (runs after the sign-in
@@ -246,12 +249,6 @@ def create_app(data_root: Path | str | None = None, dev: bool = False, warm: boo
         auth.check(request, dataset, workspaces.datasets(data_root))
         return Workspace.of(dataset, data_root)
 
-    def admin(request: Request) -> dict:
-        user = request.state.user
-        if user is None or user["role"] != "admin":
-            raise AppError(403, "auth.admin_only")
-        return user
-
     # ------------------------------------------------------------------ recordings
     @app.get("/api/recordings")
     def recordings(request: Request) -> dict:
@@ -259,10 +256,10 @@ def create_app(data_root: Path | str | None = None, dev: bool = False, warm: boo
         found = []
         with auth.book() as book:
             for dataset in workspaces.datasets(data_root):
-                if user["role"] != "admin" and not dev and book.recording_of(user["id"]) != dataset:
+                if not sees_all(user) and book.recording_of(user["id"]) != dataset:
                     continue
                 item = {"dataset": dataset, "summary": recording_summary(Workspace.of(dataset, data_root), images)}
-                if user["role"] == "admin":
+                if sees_all(user):
                     labeler = book.labeler_of(dataset)
                     item["labeler"] = labeler["name"] if labeler else None
                 found.append(item)
@@ -276,8 +273,9 @@ def create_app(data_root: Path | str | None = None, dev: bool = False, warm: boo
 
     @app.post("/api/r/{dataset}/labeler")
     def assign(request: Request, dataset: str, body: dict = Body(...)) -> dict:
-        """Admin: give the recording to a labeler (``{"name": "ana"}``) or to nobody (``{"name": null}``)."""
-        user = admin(request)
+        """Admin or manager (the gate lets no one else through): give the recording to a labeler
+        (``{"name": "ana@example.com"}``) or to nobody (``{"name": null}``)."""
+        user = request.state.user
         recording(request, dataset)
         name = body.get("name")
         with auth.book() as book:

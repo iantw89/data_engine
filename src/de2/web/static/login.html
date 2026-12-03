@@ -13,15 +13,22 @@
 <main class="login-box">
   <p class="brand" data-i18n="app.name"></p>
   <h1 data-i18n="login.title"></h1>
-  <form id="form">
-    <label class="field"><span data-i18n="login.name"></span>
-      <input id="name" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="40"></label>
-    <label class="field"><span data-i18n="login.password"></span>
-      <input id="password" name="password" type="password" autocomplete="current-password" required></label>
-    <p id="error" class="error" role="alert" hidden></p>
-    <div id="first" hidden><p data-i18n="login.first_admin"></p><pre class="command"><code>python -m de2 user add NAME --role admin</code></pre></div>
-    <button id="button" class="button primary" type="submit" data-i18n="login.button"></button>
+  <p id="error" class="error" role="alert" hidden></p>
+  <a id="google" class="button" href="/auth/google" hidden data-i18n="login.google"></a>
+  <p id="or" class="muted login-or" hidden data-i18n="login.or"></p>
+  <form id="ask" hidden>
+    <label class="field"><span data-i18n="login.email"></span>
+      <input id="email" name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" required maxlength="254"></label>
+    <button id="ask-button" class="button primary" type="submit" data-i18n="login.send_code"></button>
   </form>
+  <form id="verify" hidden>
+    <p id="sent" class="muted" role="status"></p>
+    <label class="field"><span data-i18n="login.code"></span>
+      <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" required maxlength="12"></label>
+    <button id="verify-button" class="button primary" type="submit" data-i18n="login.button"></button>
+    <button id="again" class="button" type="button" data-i18n="login.other_email"></button>
+  </form>
+  <p id="none" class="muted" hidden data-i18n="login.unavailable"></p>
   <p class="muted" data-i18n="login.help"></p>
   <label class="language"><span data-i18n="lang.label"></span>
     <select id="language"><option value="en">English</option><option value="es">Español</option></select></label>
