@@ -10,7 +10,7 @@ Owner's decisions are in the "Redesign in progress" section of the Data Engine h
   contiguous in time, one object), **identity** (the physical object itself; class `person` for now, other
   classes will come - never hard-code "person" into schema or logic). raw / pure / fragmented / complete as in
   the handoff doc. Do not use: piece, component, atom, cluster, linked track, global track (except when naming
-  an old file's field in the importer).
+  an old file's field, e.g. in an imported recording's `import/` snapshot).
 * Never publish labels into the real data_management label store without the admin's explicit confirmation (section
   17: typed tag, every gate passed, the site setting `publish_real_store_cleared`). Never print or commit credentials.
 * Do not stop or start processes you did not start. The old engine is retired (its web server, rounds, solver and
@@ -430,7 +430,7 @@ user and minute on the server, 5 per minute and 20 per page load on the page; on
 `python -m de2 --help` lists them: `new` / `pipeline` (a new recording), `status`, `verify`, `warm`,
 `serve [--port P]`, `user add NAME --role R`, the admin operations (reconcile, recalibrate, publish drafts, recovery,
 re-id, embed, dm-migrate, align-confirm), `gpu-stage` (only under gpuq), `group` (from a pipeline's inputs) and
-`reimport` (section 19.3). Old engine workspaces are no longer imported (owner, 2026-12-02: "no more imports").
+`backup` (19.4). Old engine workspaces are no longer imported (owner, 2026-12-02: "no more imports").
 
 ## 11. Later milestones (not now)
 
@@ -532,13 +532,13 @@ prompt is only the answer's `context.prompt`).
 
 ### 12.6 Import: only what maps exactly
 
-(How golden @refix and felix 12-23 were imported, and what `reimport` repeats; no new recording is imported, 19.3.)
-The importer keeps an old human answer only when it maps onto 12.1 exactly: a detection verdict on detections
+golden @refix and felix 12-23 were imported from the retired engine (19.3); nothing is imported any more. Their
+state holds an old human answer only where it mapped onto 12.1 exactly: a detection verdict on detections
 that exist; a cut inside one tracklet; a membership statement whose two sides were each ONE object on the old
 screen, whose shown images are known from the old task payload, and which no other imported statement
 contradicts (directly or through a chain) - of a contradicted pair of answers both are dropped. Everything else
-is dropped and counted in the import report. No hints are kept. The old machine grouping is imported as machine
-links as before. Statements made in de2 itself are replayed after a re-import.
+was dropped and counted in the import report (`import/report.json`, `import/dropped.json`). No hints were kept.
+The old machine grouping is their machine links (rules `import:assoc`, `import:link`).
 
 ### 12.7 Edit flows: when a prompt ends, one pending edit, one split session, one key map, results beside the work (built 2026-11-29)
 
@@ -1310,8 +1310,8 @@ only through the existing prompt kinds, actions, views and keys.
   zlib + base64 - `state.pack_ints`; `accepted_conflicts_n` the count). A pair is accepted while such an answer is in
   force and its two tracklets hold those detections (`State.answer_accepts`); undoing the answer un-accepts them. Pairs
   that arise later (new detections, a later join) are new measurements and are asked anew. An accepted pair is still a
-  pair (it holds its identity as `held`) but is never asked again and does not make the person impure. A re-import's
-  replay records no accept (it never saw the measurement). The geometry item says the claim: "One camera shows both
+  pair (it holds its identity as `held`) but is never asked again and does not make the person impure. An imported
+  statement records no accept (it never saw the measurement). The geometry item says the claim: "One camera shows both
   at once, as two people, at N moments; between these two parts there are P such overlaps in K cameras. One person
   anyway? Your answer covers all of them." (`edit.geometry.two_poses_sides`).
 * **Status of one identity** (`sametime.status`): `clear` (no pair) - `held` (some pair is held: the machine cuts
@@ -1349,7 +1349,7 @@ pass outside the State's lock.
 * `sametime.standing` is registered as `State.standing` (new, beside checks / warnings): an answer's OWN human `same`
   links meet it once, after all its actions, whichever identities they are in (14.3, R4).
 * The repair (`enforce`) runs after every operation that can leave machine links holding a pair: the import (over every
-  identity, after the replay; a re-import after its own statements), every answer and undo (`edits.commit` / `undo`:
+  identity, after the replay), every answer and undo (`edits.commit` / `undo`:
   the identities `State.changed_since(epoch before)` names - the journal's record, so a verdict or a noop belong counts),
   `reconcile.apply` (what it changed), the change path (`pipeline/change.py`: every identity, instants moved),
   `redetect` (every identity), and the admin's pass over every person (14.6). After an answer or undo the pass is the
@@ -1593,14 +1593,13 @@ is per GROUP formed by evidence, with a default and images; (3) "unassociated" l
   (on a same-time prompt this does NOT apply: it is a comparison - Person 4's 1,410-tracklet part stays Person 4).
 * **What one answer records.** The action keeps `others: {group key: choice}` and `others_exact`; the row's
   `result.others` keeps `follow_z` / `unassoc_z` (the decided sets as detection ids, packed like `verdict_range`), counts
-  and per group key, reason, default, choice, size. A redo AND a re-import replay the SETS (`_others_z`; the importer
-  maps them through detection keys), never the groups; "Still" is its own row and replays itself. Group keys = a digest
+  and per group key, reason, default, choice, size. A redo replays the SETS (`_others_z`), never the groups; "Still" is its own row and replays itself. Group keys = a digest
   of their tracklets' first detections; a commit with `others_exact` naming a group that is not there, or missing one,
   is `edit.stale`. Decided once per statement and identity (earlier answers that give way later in the settle only
   remove human links). Batch planning (12.11) is untouched (a not_belong inside one person is never batched).
 * **Splits.** A painted split or a track split whose leaving part a not_belong of the same answer moves: the cuts are made first, the moves next (their partition meets the cut's own `different`: `then_moves`), the rest of the answer after; and when the leaving part is apart already (all its links hang on it), the partition is still made over the two persons that held the one person (`_apart_already`), so what hangs on the part alone is shown and, by default, becomes unassigned instead of being carried along silently (before this release a split carried it with the part).
 * **The direction is machine evidence.** Each withdrawn link gets one `different` at the same two detections, source `machine:direction`, owned by the answer (`evidence` = the moving statement). It is NOT human evidence: no footprint, never an earlier answer in a preview, never in `overrides()`; `_settle`'s rule "a machine `different` held inside by human links gives way" applies, so a person's later join across it is applied without asking (it is cut by that join); a machine merge meets it like any `different` and is refused (reconcile, grouping, follow-up attaches); undo removes it with the answer; the proposers and the suggested groups read only HUMAN `different`s, so "the machine said different" is never a reason shown to anyone. Count = withdrawn links (Person 5's X: 2; golden's 2434/86 move: 17): rows in `edges` and one adjacency entry per end. Considered instead: consulting the answers' recorded sets in the machine-merge check - exact too, but a second standing structure the caches would have to follow; the edge reuses the existing `different` semantics and the journal, so it is the simpler exact one.
-* **Redo accepts nothing the answer did not accept** (docs 14.1). A redo is the state as it was before the undo: it reproduces the answer's effect (its checks pass as they passed then) and records exactly the measured pairs THAT answer recorded as accepted (`accepted_conflicts_z`) - none when it recorded none, so its conflicts stay held and are asked about, as they were. Refusing with a needs-accept preview was the alternative; it would make redo something other than "as before". Accepts are recorded only for a person's own answer given now (`source human`), never for an imported statement or a re-import's replay.
+* **Redo accepts nothing the answer did not accept** (docs 14.1). A redo is the state as it was before the undo: it reproduces the answer's effect (its checks pass as they passed then) and records exactly the measured pairs THAT answer recorded as accepted (`accepted_conflicts_z`) - none when it recorded none, so its conflicts stay held and are asked about, as they were. Refusing with a needs-accept preview was the alternative; it would make redo something other than "as before". Accepts are recorded only for a person's own answer given now (`source human`), never for an imported statement.
 * **An already-apart move** (the split case below) cannot have a `held` group: anything joined by people's answers to the person and linked to what moved would connect them, so they would not be apart; the code resolves one like the other path all the same.
 * **Old requests** (no `others` field) keep the released result including fall-off prompts; every page sends the field
   since this release, so that path remains for API compatibility and the tests only.
@@ -1870,7 +1869,7 @@ on <date>[: note]" or "machine default: ..."; only on of_interest true). 3D trac
 * **Statement** (`State.say_interest(seen, of_interest, author, note)`, `POST publish/interest`, keys I / N on the row
   under the pointer): evidence kind `interest`, source human, append-only, anchored on the detections the publisher saw
   (the row's images). It holds for the identity that contains any of its seen detections NOW (it survives merges,
-  renumbering, re-imports - replayed by detection keys - like a membership statement's warrant, 12.1); a piece split off
+  renumbering - by detection keys - like a membership statement's warrant, 12.1); a piece split off
   without a seen detection carries none. Among an identity's statements the latest wins; a retract withdraws one. People
   marked differently and then joined: the latest wins and the row says "statements disagree".
 * **Default** (never written as a statement): of interest iff lived >= `INTEREST_MIN_SPAN_S` (30 s), >=
@@ -2131,17 +2130,44 @@ engine's experiments).
 
 ### 19.3 No more imports; the two imported recordings
 
-Owner (2026-12-02): "No longer matters, delete, no more imports." A new recording comes only from the pipeline
-(2.1); `new --detections-from OLD_WORKSPACE` still adopts an existing detection store (read in place, checked for
-layout and coverage), which is how felix 12-22 was made. The `import` command and `group --from-old-workspace` are
-gone.
+Owner (2026-12-02): "No longer matters, delete, no more imports"; on rebuilding them: "Remove it, we can use state
+backups." A new recording comes only from the pipeline (2.1); `new --detections-from OLD_WORKSPACE` still adopts an
+existing detection store (read in place, checked for layout and coverage), as felix 12-22 was made. There is no
+import, re-import or other rebuild from an old workspace.
 
-golden @refix and felix 12-23 were imported (their `source.json` names `old_workspace`, `old_database`, `round`) and
-keep working from it at run time: the detection store, `dataset.json`, frame index, tracklets, the old cluster
-index's appearance vectors and the recording's old re-id model are read in place from the old workspace
-(`detstore`, `web/images`, `embed`, `groups`, `recover`, `appearance`, `publish`), and their machine links carry the
-import rules `import:assoc` / `import:link` (`importer.RULE_SIMULTANEOUS`). Their old workspaces under
-`C:\data_engine_data` must therefore stay. `python -m de2 reimport DATASET` (`importer.reimport`, with `extract`,
-`load` and the replay of de2's own statements) rebuilds such a recording's state from its old workspace plus the
-statements made in de2, keeping the previous state as a dated backup; it is kept as the only rebuild path for these
-two recordings until the owner decides otherwise.
+golden @refix and felix 12-23 were imported (their `source.json` names `old_workspace`, `old_database`, `round`,
+`snapshot`). At run time they read from the old workspace in place: the detection store, `dataset.json`, frame index,
+tracklets, the old cluster index's appearance vectors and the recording's old re-id model (`detstore`, `web/images`,
+`embed`, `groups`, `recover`, `appearance`, `publish`); so those old workspaces under `C:\data_engine_data` must stay.
+Their machine links carry the import rules `import:assoc` / `import:link` (`grouping.rules.IMPORTED`), which the log
+and the chain view still name ("earlier engine"); `import/` holds the snapshot of the old round taken at import. Their
+only rebuild path is a state backup (19.4).
+
+### 19.4 Backing up and restoring a recording's state
+
+* **What a backup is.** `reconcile.snapshot`: under the State's lock, `state.sqlite3` by SQLite's backup API (a
+  consistent copy, also while the server runs), `arrays/` (`det.npz`, `tracklet_of.npy`, `flags.npy`, `arrays.gen`),
+  `source.json` and `import/`, into `<backup>/ws/`. Files other than the database are HARD-LINKED when the backup is
+  on the same volume (they are only ever replaced, never written in place, so a link keeps the old content); a link
+  costs no space but does not protect against a lost disk - copy `_backups` elsewhere for that. Not in a backup:
+  caches (`cache/`: positions, appearance vectors, crops - recomputed by `python -m de2 warm` and on demand), reports
+  (`grouping/`, `reconcile/`, `recalibrate/`) and a pipeline workspace's `inputs/` and `pipeline/` (they are inputs, not
+  state). State-only sizes on 2026-12-02: golden @refix 44.7 MB, felix 12-23 200.2 MB (115 MB of it the import
+  snapshot's `tracks3d.npz`), felix 12-22 59.3 MB.
+* **Where.** `<data root>\_backups\<recording>.<why>-<YYYYmmdd-HHMMSS>\ws\` (`C:\data_engine_data\_next\_backups`).
+* **Taken automatically** by the operations that rewrite much of a state at once: a recalibration's apply
+  (`.before_recalibration-`, 16) and the same-time rule's admin apply (`.before_same_time-`, 14.6).
+* **On demand**: `python -m de2 backup DATASET [--backup-root DIR]` (`reconcile.backup`; `.backup-`): the same
+  snapshot without caches; refused while a locked operation (reconcile, recalibration, detection replacement, the
+  same-time apply) holds the recording; prints the path, evidence and identity counts and size. Take one before any
+  operation on golden @refix or felix 12-23 that is not backed up automatically.
+* **Restore** (the owner stops the server that has the recording open first): move the recording's `state.sqlite3`,
+  `state.sqlite3-wal`, `state.sqlite3-shm`, `arrays\`, `source.json` and `import\` aside, copy the backup's `ws\`
+  contents into the recording's folder (`cache\` may stay: the positions memo is keyed by detection content and the
+  calibration descriptor, `geometry3d.memo_folder`), then
+  `python -m de2 verify DATASET` (the stored state against a full rebuild) and `python -m de2 status DATASET`
+  (identities) before starting the server again.
+* **Checked** (2026-12-02, scratch copies of all three recordings): a `backup` restored into a fresh folder passes
+  `verify` and has the same evidence count and the same identities (each identity's summary compared) as the state it
+  was taken from: golden 1,079 evidence rows / 1,711 identities, felix 12-23 1,769 / 13,851, felix 12-22 42 / 12,032.
+  `tests_de2/test_backup.py` repeats this on a synthetic state and checks the refusal while locked.

@@ -42,6 +42,22 @@ C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe -m de2 pipeline DATASET 
 GPU stages (`detect`, `reid-finetune`, `embed`, `recover-run`) are only written as queue lines and run only under
 the owner's GPU queue (`gpuq run`); `python -m de2 gpu-stage` refuses to start outside it.
 
+## Backing up and restoring a recording's state
+
+A state backup is the only way to rebuild a recording's state; for golden @refix and felix 12-23 (imported from the
+retired engine) there is no other. Details in REDESIGN section 19.4.
+
+- **What:** `state.sqlite3` (SQLite backup API, consistent while the server runs), `arrays\`, `source.json`, `import\`
+  in `<backup>\ws\`; no caches. Files other than the database are hard links when on the same volume: copy
+  `_backups` elsewhere to survive a lost disk.
+- **Where:** `C:\data_engine_data\_next\_backups\<recording>.<why>-<time>\ws\`.
+- **Automatic:** before a recalibration's apply and before the same-time rule's admin apply.
+- **On demand:** `python -m de2 backup DATASET` (refused while a reconcile, recalibration, detection replacement or
+  same-time apply holds the recording).
+- **Restore**, with the server that has the recording open stopped: move the recording's `state.sqlite3*`, `arrays\`,
+  `source.json` and `import\` aside, copy the backup's `ws\` contents into the recording's folder, then check with
+  `python -m de2 verify DATASET` and `python -m de2 status DATASET` before starting the server.
+
 ## Tests
 
 ```powershell
