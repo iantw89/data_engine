@@ -723,7 +723,8 @@ surviving neighbour takes its place.
   repaint, and an Unassigned box stays in place when it expands or folds.
 
 **One-line folds.** While a pre-selection is shown (purity, look-alikes) every other track, lane and tracklet row is one
-line of 28 px (time range, camera, count, a fold icon) until unfolded by click or →.
+line of 28 px (time range, camera, count, a fold icon) until unfolded by click or →. An unfolded row folds back
+the same way (its ▾, or ←), closing what it had open; selected, subject and suggested rows are always shown whole.
 
 State table (what the person sees; every pending edit lives in one edit bar):
 

@@ -331,7 +331,10 @@ export function createViewer(data, opts = {}) {
   }
   function trackletRow(r, fl, small = false) {
     const mark = V.marks && V.marks.get(r.id); // a suggested selection's row (suggest.js): pre-ticked / listed
-    if (V.focusMode && !mark && !V.expanded.has(r.id) && !V.sel.has(r.id) && !V.subject.has(r.id)) { // one line beside a pre-selection
+    // beside a pre-selection a row is one line unless a person unfolded it; selected, subject and suggested rows are
+    // always shown whole. `foldable`: unfolded by the person only - it folds back the way it opened (▾, or ←)
+    const foldable = V.focusMode && !mark && !V.sel.has(r.id) && !V.subject.has(r.id);
+    if (foldable && !V.expanded.has(r.id)) { // one line beside a pre-selection
       const node = h('div', { class: 'trk-row oneline', role: 'checkbox', tabindex: V.focus === r.id ? '0' : '-1', 'data-row': String(r.id),
         'aria-checked': 'false', 'aria-label': `${r.camera} ${span(r.t0, r.t1)}, ${count('dets', r.n)}` },
       h('input', { type: 'checkbox', tabindex: '-1', 'aria-hidden': 'true' }),
@@ -344,7 +347,10 @@ export function createViewer(data, opts = {}) {
     const node = h('div', { class: `trk-row${small ? ' small' : ''}${mark ? ` sug-${mark}` : ''}`, role: 'checkbox', tabindex: V.focus === r.id ? '0' : '-1', 'data-row': String(r.id),
       'aria-checked': 'false', 'aria-label': `${r.camera} ${span(r.t0, r.t1)}, ${count('dets', r.n)}` },
     h('input', { type: 'checkbox', tabindex: '-1', 'aria-hidden': 'true' }),
-    h('div', { class: 'tl-meta' }, h('span', {}, span(r.t0, r.t1)), h('span', { class: 'muted' }, count('dets', r.n)),
+    h('div', { class: 'tl-meta' },
+      foldable ? h('button', { type: 'button', class: 'fold-btn', 'aria-expanded': 'true', title: t('tools.tl.fold'),
+        onclick: (e) => { e.stopPropagation(); foldRow(r.id); } }, '▾') : null,
+      h('span', {}, span(r.t0, r.t1)), h('span', { class: 'muted' }, count('dets', r.n)),
       fl.has(r.id) ? h('span', { class: 'flag-chip' }, '⚑ ', t('tools.tl.flag_short')) : null,
       r.one ? h('span', { class: 'tl-badge' }, '✓ ', t('tools.tl.one_person')) : null,
       h('span', { class: 'subject-tag' }, '? ', t('tools.tl.subject')),
@@ -373,6 +379,13 @@ export function createViewer(data, opts = {}) {
         ctx.admin ? h('p', { class: 'muted small-text' }, t('tools.tl.ids', { tracklet: String(r.id), identity: String(V.person.id) })) : null);
     });
     return box;
+  }
+  // a row the person unfolded beside a pre-selection, back to one line (▾ or ←): with what it had open (More, Over time)
+  function foldRow(id, draw = true) {
+    V.expanded.delete(id);
+    V.more.delete(id);
+    if (V.look && V.look.row === id) V.look = null;
+    if (draw) { render(); focusRow(id); }
   }
   function toggleMore(id) { if (V.more.has(id)) V.more.delete(id); else V.more.add(id); V.expanded.add(id); render(); focusRow(id); }
   V.toggleMore = toggleMore;
@@ -544,7 +557,7 @@ export function createViewer(data, opts = {}) {
     if (!c) return false;
     if (c.classList.contains('track-head')) { const k = Number(c.dataset.track); if (open) V.open.add(k); else V.open.delete(k); }
     else if (c.classList.contains('lane-row')) { const k = c.dataset.lane; if (open) V.openCam.add(k); else V.openCam.delete(k); }
-    else { const id = Number(c.dataset.row); if (open) V.expanded.add(id); else V.expanded.delete(id); }
+    else { const id = Number(c.dataset.row); if (open) V.expanded.add(id); else { foldRow(id, false); } }
     const sel = V.cursor;
     render();
     if (sel) cursorTo(V.el.querySelector(sel));
