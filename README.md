@@ -1,68 +1,159 @@
 # Data Engine (de2)
 
-Human-in-the-loop labelling of multi-camera recordings: 2D detections, tracklets, tracks and identities, built by
-machine rules and corrected by people, then exported as label sets into data_management.
+The Data Engine turns multi-camera gym video into complete, pure person identities. A machine proposes, a person
+decides, and every human statement takes effect the moment it is given. Its label sets are the ground truth for model
+training, published through data_management.
 
-The specification is [docs/REDESIGN.md](docs/REDESIGN.md) (section 0: ground rules and nomenclature).
+This README is for two kinds of reader: agents working in this repository, and applications or agents that use the
+engine's inputs and outputs. The goal, the nomenclature and the operating constraints ([AGENTS.md](AGENTS.md)) are the
+owner's and take precedence over everything else in these documents. The detailed build spec is
+[docs/REDESIGN.md](docs/REDESIGN.md); the READMEs link into its sections.
 
-## Layout
+## Goal (the owner's words)
 
-| Path | What |
+The engine's job is to take a set of videos from a site and produce a set of identities and complete tracks for those identities. It produces the ground truth for all model training, so it must be as accurate as possible. However, it must balance accuracy against cost ($ and time).
+
+The engine can use state-of-the-art models for detection, tracking (both in 2d and 3d), re-identification combined with physical laws and reasoning to automatically produce results. It can also produce tasks for people to complete when something is undecidable automatically.
+
+A one hour recording from multiple cameras has millions of detections. The system works as a human-in-the-loop system, generalizing the human responses to combine with the information it already has to apply those choices at scale, keeping the human input to a tractable amount.
+
+Data Engine currently uses custom fine-tuned RF-DETR 2XL, ViTPose-H, and RE-ID models along with a BoTSort 2D tracker and autofit (a physics & model-based 3d tracker) along with camera alignments and calibration to autogenerate raw tracks/tracklets.
+
+## What it is and why
+
+**What it is.** A human-in-the-loop labeler for multi-camera recordings of people. From raw video it produces one
+identity for every person in the room. That identity holds all of the person's detections, in every camera, for the
+whole recording, and nothing of anyone else. The chain it works along is detection → tracklet → track → identity.
+
+**Why it exists.** The labels train and evaluate perception models. A mixed identity (two people under one name) is
+poison; a fragmented identity is only incomplete. The product is therefore biased: a wrong cut is cheap, a missed mix is
+expensive.
+
+**Who uses it.**
+
+- **The owner / admin.** A power user and co-designer. Confirms calibration and alignment for a new recording, labels,
+  reviews, decides publication.
+- **A labeler.** Possibly new, possibly Spanish-only. One labeler per recording. Must be able to work from the prompt
+  sentence, the pictures and the buttons alone.
+
+**What success looks like.**
+
+- Every person in a recording ends as one identity that is *complete*, *pure*, *covered*, *solved* and *seen for the
+  whole recording*. A person seen only part of the time is at most "settled within its time"
+  ([done](src/de2/README.md#done)).
+- A person's answer takes effect at once, visibly, and can be undone exactly. There are no rounds to wait for.
+- A new recording goes from video to "ready for labeling" through one resumable pipeline, with a human confirming only
+  what needs a human.
+- A first-time labeler is never asked something they cannot answer from what is on the screen. They are never left in a
+  state where it is unclear what they are answering.
+- Acceptance is measured on the refixed golden recording ([docs/design.md](docs/design.md#acceptance)).
+
+**Non-goals for now.** Other object classes (people only, but nothing may hard-code "person" into schema or logic).
+Several labelers on one recording. Publishing parts of a recording. The retired engine: its code is removed and de2 is
+the system of record.
+
+## Nomenclature
+
+Owner's definitions; do not drift.
+
+| Term | Meaning |
 |---|---|
-| `src/de2/` | the system: state (`state.py`), geometry, grouping, proposers, questions, edits, export (`publish.py`), the data_management boundary (`dm_adapter.py`), the pipeline of a new recording (`pipeline/`), the web application (`web/`), the CLI (`cli.py`) |
-| `src/data_engine/` | the support library de2 runs from the retired old engine: video and detection store readers, calibration and triangulation helpers, the old stage functions the pipeline calls, and the workers that run in data_management's and Autofit's interpreters (REDESIGN section 19) |
-| `tests_de2/` | the test suite (no GPU, no models; a few tests read golden or real workspaces when present and skip otherwise) |
-| `docs/REDESIGN.md` | the specification |
+| Site | A collection of cameras and calibrations (intrinsic and extrinsic) which define a viewing area and 2d-3d correspondence. |
+| Scene | A set of images from all cameras in a site, where the images are taken at the same time (cameras are never perfectly timed, this really means that the images are sufficiently close). Scenes are indexed by 0, 1, 2... |
+| Alignment | A mapping of images from each camera into their scene index. |
+| Detection | A single box (and keypoints) on the image from one camera at a specific time, indicating the existence of an object. Has a stable id that survives re-detection. |
+| Tracklet | A sequence over time of 2d detections from a single camera which represent the same physical object. |
+| Track | One or more tracklets across all cameras which together are contiguous and possibly overlapping in time, all representing the same physical object. E.g. cameras 0 and 1 may see the same object at indices 0 - 5, then camera 2 sees the same object from 5-10, while cameras 0 and 1 lose sight of it. This track then exists from indices 0-10. An identity may be fragmented into several tracks. A container for viewing, never an edit unit. |
+| 3D Track | A Track that has an estimated 3D position (based on 2D-3D correspondence or 2D + depth signals). A Track can be 3D during part of its frames and have no 3D position estimate for other parts. |
+| Identity | A unique physical object (a person, a weight, etc) which Tracks and Tracklets are intended to represent. Tracks or Tracklets may be incomplete, fragmented, or come and go, but the identity is always fixed whether the object is being observed or not. Class `person` today. |
+| Raw | A raw track or tracklet is not confirmed to accurately follow the same identity throughout its duration. It may have an identity switch, detect a non-object, or have detections which mix two objects together. |
+| Pure | A track or tracklet which is confirmed to only follow one identity without any defects described in Raw. |
+| Fragmented | A track or tracklet which doesn't group all possible detections. If two track(lets) follow the same object, one from 0-5 and the other from 5-10, they are fragmented. Alternatively, if two tracks both follow an object from 0-10, but each track holds different cameras, they are fragmented. |
+| Complete | A track(let) which is pure and not fragmented. |
 
-Workspaces live under `C:\data_engine_data\_next\<dataset>` (the data root is a site setting). Site settings
-(repositories, interpreters, models, data root) are in `src/data_engine/config.py` (`SITE_DEFAULTS`), overridden by
-`engine.local.json` at the repository root or `$DATA_ENGINE_CONFIG`.
+Not used: piece, component, atom, cluster, linked track, global track.
 
-## Checkouts
+## Interfaces to other applications
 
-| Checkout | Branch | What |
+| Direction | What | Where it is defined |
 |---|---|---|
-| `C:\Users\iantw\git\data_engine-live` | `live` | the stable checkout the owner's server (port 8610) runs from; moves only by fast-forward to a `redesign` commit that passed the full suite, when the owner is about to restart |
-| `C:\Users\iantw\git\data_engine-next` | `redesign` | the builders' main; each builder works in its own worktree on a branch made from it |
-| `C:\Users\iantw\git\data_engine` | | holds the shared `.venv` and `engine.local.json`; not worked in |
+| In | Video references and the confirmed time alignment of a dataset | `data_management` |
+| In | Camera calibration: versioned, one active version per dataset | `data_management` calibration store |
+| In | Detections, poses and 3D proposals from the detector, pose model, 2D tracker and Autofit | the engine's [pipeline stages](src/de2/pipeline/README.md) |
+| Out | Label sets per recording: frame alignment, 2D tracklets, identities (with the of-interest mark), 3D tracks (with per-position source and number of views) | `data_management` label store |
+| Out | The calibration version a recording's labels were made with, registered and activated for the dataset | `data_management` calibration store |
 
-## Running
+A consumer of labels needs only `data_management`. It lists a dataset's video references, alignment, active calibration
+and label sets. The field-by-field label interface (units, clocks, scope, how to use the of-interest mark when training)
+is data_management's `docs/dataset_interface.md` (in the data_management repository). It is not repeated here. What
+the engine exports, and how, is in [docs/publishing.md](docs/publishing.md).
 
-Use the shared interpreter `C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe` with `PYTHONPATH=<checkout>\src`
-(no venv in a checkout).
+**Published so far.** Golden: `golden_20250505071549_20250505080000.{frame_alignment,two_d_tracklets,three_d_tracks,identities}.de2_golden_v1`
+(2026-12-02, people of interest only, calibration `v12_static_S9all`) is the current golden reference. The CVAT-era
+`cvat_identity` sets of that dataset remain in the store, untouched; de2 never replaces or supersedes them.
+
+## Where to read
+
+| Area | What it covers | Read |
+|---|---|---|
+| Rules for agents | Binding rules, how a change is designed, built, verified and released, operating constraints, keeping these documents current | [AGENTS.md](AGENTS.md) |
+| Design | Design principles, acceptance, measurements on record, lessons and dead ends | [docs/design.md](docs/design.md) |
+| The system | Parts and how they change the state, the stored state, the edit path, the machine's grouping and join decision, prompts, derived state, done | [src/de2/README.md](src/de2/README.md) |
+| A new recording | Pipeline stages, fingerprints, alignment, calibration and recalibration, re-identification | [src/de2/pipeline/README.md](src/de2/pipeline/README.md) |
+| Pages and tools | Pages, the shared tools, keys, errors and language | [src/de2/web/README.md](src/de2/web/README.md) |
+| Publishing | Label sets, of interest, confirmation, the boundary with data_management, calibration | [docs/publishing.md](docs/publishing.md) |
+| Operations | Checkouts, running, settings, data root, backups and restore, the imported recordings, the machine | [docs/operations.md](docs/operations.md) |
+| Support library | `src/data_engine`: what de2 still runs of the retired engine | [src/data_engine/README.md](src/data_engine/README.md) |
+| Tests | Commands, duration, what the suite enforces | [tests_de2/README.md](tests_de2/README.md) |
+| Build spec | Section by section detail, measurements, owner's decisions | [docs/REDESIGN.md](docs/REDESIGN.md) |
+
+## Repository layout
+
+```
+src/de2/              the system: state, geometry, grouping, proposers, prompts, edits, export, CLI   -> src/de2/README.md
+  grouping/           the machine's rules and the join decision (fingerprinted as a whole)           -> src/de2/README.md
+  pipeline/           a new recording from video to READY                                            -> src/de2/pipeline/README.md
+  web/                the web application (FastAPI + static pages, no build step)                    -> src/de2/web/README.md
+src/data_engine/      support library kept from the retired engine (partly fingerprinted)            -> src/data_engine/README.md
+tests_de2/            the test suite (CPU)                                                            -> tests_de2/README.md
+docs/                 design, operations, publishing, the build spec
+```
+
+## Quick start
 
 ```powershell
 $env:PYTHONPATH = "src"; $env:CUDA_VISIBLE_DEVICES = ""
-C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe -m de2 --help
-C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe -m de2 serve --port PORT     # the web application (8610 is the owner's, from live)
-C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe -m de2 new DATASET           # pipeline of a new recording
-C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe -m de2 pipeline DATASET      # its state per stage
+$py = "C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe"
+& $py -m de2 --help                    # every command
+& $py -m de2 serve --port PORT         # the web application (port 8610 is the owner's server, from the live checkout)
+& $py -m de2 new DATASET               # the pipeline of a new recording (resumable)
+& $py -m de2 pipeline DATASET          # its state per stage
+& $py -m de2 backup DATASET            # back up a recording's state now
 ```
 
-GPU stages (`detect`, `reid-finetune`, `embed`, `recover-run`) are only written as queue lines and run only under
-the owner's GPU queue (`gpuq run`); `python -m de2 gpu-stage` refuses to start outside it.
+Which checkout to run from, the settings and the full command list: [docs/operations.md](docs/operations.md). Tests:
+[tests_de2/README.md](tests_de2/README.md).
 
-## Backing up and restoring a recording's state
+## Roadmap
 
-A state backup is the only way to rebuild a recording's state; for golden @refix and felix 12-23 (imported from the
-retired engine) there is no other. Details in REDESIGN section 19.4.
+Planned and parked work, most valuable first. Kept current in the same change that starts, finishes, reorders or
+rescopes an item (rule in [AGENTS.md](AGENTS.md)). An item leaves this table when it is released; the decisions and rules
+it produces move into the README that owns them. Known defects without a plan are in each area's "Known issues".
 
-- **What:** `state.sqlite3` (SQLite backup API, consistent while the server runs), `arrays\`, `source.json`, `import\`
-  in `<backup>\ws\`; no caches. Files other than the database are hard links when on the same volume: copy
-  `_backups` elsewhere to survive a lost disk.
-- **Where:** `C:\data_engine_data\_next\_backups\<recording>.<why>-<time>\ws\`.
-- **Automatic:** before a recalibration's apply and before the same-time rule's admin apply.
-- **On demand:** `python -m de2 backup DATASET` (refused while a reconcile, recalibration, detection replacement or
-  same-time apply holds the recording).
-- **Restore**, with the server that has the recording open stopped: move the recording's `state.sqlite3*`, `arrays\`,
-  `source.json` and `import\` aside, copy the backup's `ws\` contents into the recording's folder, then check with
-  `python -m de2 verify DATASET` and `python -m de2 status DATASET` before starting the server.
-
-## Tests
-
-```powershell
-$env:PYTHONPATH = "src"; $env:CUDA_VISIBLE_DEVICES = ""
-C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe -m pytest tests_de2 -q -p no:cacheprovider
-```
-
-About five minutes on the CPU.
+| Item | Why | State |
+|---|---|---|
+| Self-contained recordings | golden @refix and felix 12-23 still read about 1 GB of shared inputs (detections, frame index, tracklets, alignment, re-id model) from the retired engine's workspaces ([operations](docs/operations.md#the-two-imported-recordings)). Move them into each recording, byte-identical because detection ids are row numbers, then delete the old workspaces. This item also removes the last import-era traces: the `import:assoc` / `import:link` rule names the log and chain view show as "earlier engine", the `import/` snapshot, and the `old_workspace` / `round` / `snapshot` fields of their `source.json` | Planned; next |
+| Off-disk copy of state backups | A backup is the only rebuild path for golden @refix and felix 12-23. Backups on the same volume hard-link every file but the database, so they do not survive a lost disk ([operations](docs/operations.md#backing-up-and-restoring-a-recordings-state)) | Proposed |
+| Show why Publish is disabled | The Publish button is disabled while something blocks publication; the blocking reason should be shown beside the button | Proposed |
+| New recording for felix 12-23 15:30 | Its detection store exists in a retired-engine workspace (kept for this); adopt it into a new pipeline recording (`new --detections-from`) | Planned by the owner |
+| Recalibrate felix 12-23 in the engine | It still uses the previous calibration; the dataset's active version is the new per-date one (Admin → Calibration, by version) | Waiting for the owner |
+| Tracklet split tool | A pre-filled label is recorded as a human statement; a "not a person" paint does not cut ([known issue](src/de2/README.md#known-issues)) | Designed; the owner is investigating further |
+| Calibration, cameras 0 and 2 together | One weak region remains (camera 0 upper middle, camera 2 lower right). The corrected measurement still refuses one owner-confirmed link on golden there, and three links on felix 12-23 ([REDESIGN 6.1](docs/REDESIGN.md)) | Deferred by the owner; options are a few static points or a refit from listed track segments |
+| Camera-shift check in data_management | Run on a per-date calibration version it would offer the same rotation again; the engine no longer offers it, data_management's command line still would | Proposed |
+| Remaining root comparisons | The proposers' "tracked twice" feature and the choice of re-id training negatives still compare roots; move them onto the corrected measurement ([REDESIGN 6.1](docs/REDESIGN.md)) | Small follow-up |
+| 3D pose status | No per-joint "solved" status; no floor area of interest; short-gap interpolation exists only in the export | Open design |
+| Boxes of unlabeled people as ignore regions | Only needed if a model is trained to find every person in a frame from a partial publication | Idea |
+| data_management over the network | The engine runs data_management's code directly through its interpreter; a small service would let it talk to the container instead | Idea; contained by `dm_adapter.py` |
+| Dead code in fingerprinted files | `data_engine/stages/ingest.py` keeps an unused old `run`; `workers/autofit_tracks.py`'s docstring names a removed script. Removing them changes stage fingerprints of every recording | At the next deliberate fingerprint change |
+</content>
+</invoke>

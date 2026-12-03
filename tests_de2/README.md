@@ -1,0 +1,63 @@
+# tests_de2: the test suite
+
+The suite runs on the CPU, with no GPU and no models. Back to the [root README](../README.md). How changes are verified
+beyond the suite (on screen, before/after grouping): [AGENTS.md](../AGENTS.md#how-a-change-is-made).
+
+## Running
+
+From the checkout (or worktree) root, with the shared interpreter:
+
+```powershell
+$env:PYTHONPATH = "src"; $env:CUDA_VISIBLE_DEVICES = ""
+C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe -m pytest tests_de2 -q -p no:cacheprovider
+```
+
+The whole suite takes about 4 to 7 minutes. Give it a deadline, and stop it if it hangs: a hung suite once stalled an
+agent all night. A single file: `... -m pytest tests_de2/test_state_edits.py -q -p no:cacheprovider`.
+
+`conftest.py` isolates every test:
+- `DE2_DATA_ROOT` points at a temporary folder, so nothing touches the real data root;
+- `DE2_PUBLISH_FORBID_REAL` is set, so no test can open data_management's real label store;
+- registered state checks are reset, and every opened state is closed.
+
+Most tests build a synthetic recording (`synthetic.py`, `cache_world.py`).
+
+**Skipped when their inputs are absent** (a skip is not a pass; say so in reports):
+- tests that read golden @refix or another real workspace (read only);
+- tests that need data_management's interpreter;
+- tests that need `torch`, `av`, an H.264 encoder or fast-reid weights;
+- tests that need `node` (the chain layout, the key routing).
+
+## On demand, never in the normal run
+
+These point at a **scratch copy** of a recording and a dev server you start and stop yourself. Never point them at the
+owner's workspaces or server.
+
+| File | Checks | Needs |
+|---|---|---|
+| `test_cache_fuzz_real.py` | The long differential cache test on a real workspace copy | `DE2_FUZZ_WORKSPACE` (a path containing `_scratch`), `DE2_FUZZ_STEPS` |
+| `test_groups_browser.py`, `test_scroll_browser.py` | Suggested groups; scroll stability (REDESIGN 12.7 rule 6) in a real browser | Playwright, `DE2_BROWSER_URL` |
+| `browser_groups_check.py`, `browser_others_check.py`, `browser_publish_check.py`, `browser_scroll_check.py` | Scripted screen checks with screenshots | A dev server on a scratch copy; see each file's docstring |
+
+## What the suite enforces
+
+Tests enforce the principle, not the instance. Examples:
+
+- every action has exactly one server implementation;
+- preview never changes state;
+- commit then undo restores the identical state;
+- every image a warning shows belongs to the person it is shown for;
+- every cached read equals a fresh computation, with reader threads running (`test_cache_discipline.py`);
+- no data path of data_management in de2 or the old-engine code it runs (`test_dm_boundary.py`);
+- the real label store is never opened, and a confirmed publication cannot be undone (`test_publish.py`,
+  `test_export*.py`);
+- a backup restores to the same evidence and identities (`test_backup.py`);
+- the state at the scale of a real recording: 2 million detections, 26 thousand tracklets (`test_state_scale.py`).
+
+The suite does not read the READMEs or `docs/`. It does read `src/de2/**/*.py` and `src/de2/web/static/**`.
+
+## Known issues
+
+- No automated test covers the pages end to end in a browser in the normal run; the browser checks above are on
+  demand.
+</content>

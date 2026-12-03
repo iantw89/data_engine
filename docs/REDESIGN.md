@@ -1,7 +1,7 @@
 # de2: the redesigned Data Engine core (build spec)
 
-Status: in progress, started 2026-11-26. This file is the contract every builder works from.
-Owner's decisions are in the "Redesign in progress" section of the Data Engine handoff doc.
+The detailed build spec every builder works from; the READMEs (map in [README.md](../README.md)) summarize it and link
+into its sections. The owner's decisions are recorded, quoted, in the sections they shaped.
 
 ## 0. Ground rules (binding)
 
@@ -9,7 +9,7 @@ Owner's decisions are in the "Redesign in progress" section of the Data Engine h
   **tracklet** (detections of ONE camera over time, one object), **track** (tracklets of any cameras,
   contiguous in time, one object), **identity** (the physical object itself; class `person` for now, other
   classes will come - never hard-code "person" into schema or logic). raw / pure / fragmented / complete as in
-  the handoff doc. Do not use: piece, component, atom, cluster, linked track, global track (except when naming
+  the owner's nomenclature table in [README.md](../README.md#nomenclature). Do not use: piece, component, atom, cluster, linked track, global track (except when naming
   an old file's field, e.g. in an imported recording's `import/` snapshot).
 * Never publish labels into the real data_management label store without the admin's explicit confirmation (section
   17: typed tag, every gate passed, the site setting `publish_real_store_cleared`). Never print or commit credentials.
@@ -17,18 +17,18 @@ Owner's decisions are in the "Redesign in progress" section of the Data Engine h
   task screens were removed 2026-12-02); its workspaces under `C:\data_engine_data\<dataset>` stay READ ONLY (the
   two imported recordings read from them in place, 19.3; a pipeline may adopt a detection store from one). `src/data_engine` is now only the support library
   de2 runs (section 19); five of its files are fingerprinted by the pipeline and must not change (19.1).
-* No GPU work of any kind (the machine's GPU is managed by a queue; nothing here needs it).
+* GPU work only through the owner's GPU queue (`gpuq`): the pipeline writes queue lines and `python -m de2 gpu-stage`
+  refuses to run outside `gpuq run`; the web application and the test suite need no GPU.
 * Human evidence is append-only and keyed by detection ids. A human statement is only ever superseded by a
   later explicit human statement (a `retract` row, or an answer to a conflict question).
 * Never invent labels: no interpolation, no default identity. (One owner's exception, 2026-12-02: the export fills 3D
   gaps of at most 5 instants and marks every such position `interpolated`, section 17.4.)
 * New code lives in `src/de2/` and `tests_de2/` only. State lives under `C:\data_engine_data\_next\`.
-* Python: `C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe` with
-  `PYTHONPATH=C:\Users\iantw\git\data_engine-next\src`. Tests:
-  `... -m pytest tests_de2 -q` from `C:\Users\iantw\git\data_engine-next`. Do NOT create a venv, a `.venv`
-  junction or symlink in this worktree, and do not `pip install` anything.
-* Do not `git commit`, `git push`, switch branches or touch other worktrees. Only edit the files you own (your
-  brief names them). If you need a change in someone else's file, say so in your report.
+* Python: `C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe` with `PYTHONPATH=<checkout>\src`
+  ([docs/operations.md](operations.md)); tests: [tests_de2/README.md](../tests_de2/README.md). Do NOT create a venv, a
+  `.venv` junction or symlink in a worktree, and do not `pip install` anything.
+* Each builder works in its own worktree on a branch made from `redesign`; never push, and never touch another
+  worktree or the stable `live` checkout ([AGENTS.md](../AGENTS.md)).
 * Keep it minimal: no feature flags, no legacy paths, no speculative options. Every threshold in `de2/config.py`.
 
 ## 1. The idea
@@ -530,7 +530,7 @@ prompt is only the answer's `context.prompt`).
   `keyroute.js`: 12.7, rule 4). A key whose action is unavailable says why in place, never nothing.
 * A first-time labeler (possibly Spanish only) must be able to work from the prompt sentence and the buttons.
 
-### 12.6 Import: only what maps exactly
+### 12.6 What the two imported recordings hold
 
 golden @refix and felix 12-23 were imported from the retired engine (19.3); nothing is imported any more. Their
 state holds an old human answer only where it mapped onto 12.1 exactly: a detection verdict on detections

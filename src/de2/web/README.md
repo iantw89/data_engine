@@ -1,0 +1,185 @@
+# web: pages and shared tools
+
+The web application: a FastAPI server returning JSON, plus static pages (vanilla ES modules, no build step) in
+`static/`. Pages only compose the shared tools; they own no edit logic, and every change goes through the one edit path
+([src/de2/README.md](../README.md#what-a-person-can-say-and-the-one-edit-path)). Back to the
+[root README](../../../README.md). Detail: [docs/REDESIGN.md](../../../docs/REDESIGN.md) sections 9, 12-15. Running it:
+[operations](../../../docs/operations.md#commands).
+
+Do not add files to `static/` that are not part of the application. `static/*` is packaged, and the tests scan it.
+
+## Pages
+
+| Page | For | Shows | Requirements |
+|---|---|---|---|
+| Recordings | Choosing a recording | Ready recordings; for admins also recordings in preparation with stage and progress ("Not ready yet") | A labeler sees only their recording |
+| Work | The guided queue | One prompt at a time, the answer buttons at the bottom, Recent answers at the side | Stays on a prompt until it is settled; "Next question" waits for an open follow-up; never an endless "getting ready" |
+| People | The whole recording at a glance | One lane per identity over time, largest first, thumbnails chosen for clarity and consistency, a marker for open questions; the Unassigned list with suggested groups | Join two people; order by open questions; bigger thumbnails at the person's image size |
+| Person | One identity in depth | Its tracks, each expandable into tracklets per camera, with images; "What is left for this person"; rename; same person as… | The full tracklet tool; "What is left" appears when ready and never blocks the page |
+| Log | The record | Every statement with who, when, what it changed, and undo | Opening a person from here uses a dialog, the one place a dialog hosts a viewer |
+| Help | The key sheet and how to work | — | — |
+| Admin (admin only) | Preparing and finishing a recording | Sections: **Pipeline** (stages and progress), **Alignment** (confirm a generation stretch by stretch, or correct it), **Calibration** (a pipeline recording's camera decisions; for an imported recording, its version and "Active differs", switch by version), **Reconcile** (plan, then apply; the same-time rule over every person), **Publish** ([publishing](../../../docs/publishing.md)) | Every plan is shown before it is applied, and applied exactly as shown |
+
+**Common to all pages.**
+
+- Sign-in with roles admin and labeler; every route is behind it (`auth.py`). Accounts are made with
+  `python -m de2 user add NAME --role R`; an admin assigns one labeler per recording. A development mode on the local
+  machine signs in as a local admin.
+- Nothing a labeler can fetch carries file paths, engine internals, scores or another person's work.
+- One image-size setting applies everywhere.
+- Scroll position and focus are preserved across every redraw.
+- Leaving a page with an unsaved edit asks first.
+
+## The shared tools
+
+One component per level of the data model, used by every page (`static/tools/`). A person who has learned a tool on
+one page knows it on all of them.
+
+### The image
+
+Every picture of a detection is the same component: the crop at the person's chosen size, a caption with camera number
+and time, and a badge for any verdict in force.
+
+- **One key away:** skeleton overlay (on by default, fading under the pointer so the picture stays visible), room view
+  (where this person stands in 3D), magnifier, step earlier or later along its tracklet, enlarge.
+- **Verdict keys act on the image under the pointer**, wherever it is. If a split session is open on that image's
+  tracklet, the verdict goes into the session.
+- An image shown only for looking (inside a chain) has the viewing keys but no verdict keys, and says why.
+
+### The viewer and the edit bar
+
+An identity is shown as its few tracks; a track unfolds into lanes per camera; a lane into tracklet rows with images.
+Selecting a track selects its tracklets. The tracklet tool is always multi-select.
+
+- A selection docks an **edit bar** with the actions for it: not this person, not a person, split, not sure. Choosing
+  one makes it the pending edit and shows its preview line; Enter commits.
+- "Not this person" asks **where they go** with the one **person chooser**: suggested people first with thumbnails, a
+  new person, or "I don't know yet".
+- **One-line folds.** While a pre-selection is shown, every other track, lane and tracklet row is one 28 px line (time
+  range, camera, count, a fold icon).
+- Thumbnails for a person or tracklet are chosen for clarity and for being typical of it, not the first frame.
+
+### The split session
+
+One session per tracklet, the same from every way in: the Split action, a change prompt, "split it first", the done box,
+"someone else" on a long tracklet, or an image verdict whose neighbours look the same. It opens inline in the viewer's
+edit bar, never as a dialog over a task, and never two at once.
+
+- A strip of 12 image slots in one row that scrolls sideways. Zooming between two images, or out to the whole
+  tracklet, never changes its height.
+- It always has parts, starting with one whole part, "this person".
+- **"Starts here"** on an image begins a new part. Each part is painted as a person (A, B, …): this person, another
+  person or a new one. The first image shows "tracklet starts here".
+- **A verdict key** paints a stretch with that verdict. Painting a person cuts and assigns; painting a verdict does not
+  cut. The "after" bars show one lane with a hatched gap.
+- **"Someone else"** on an image is a mark in the session.
+- No assumption about which part keeps the original person: the person says who each part is.
+- One confirm is ONE answer with one undo. Cancelling a touched session asks first.
+
+### Suggested selections
+
+Three features share one behaviour:
+- a pre-selected set tagged "suggested", and a listed set shown unticked;
+- one reason line, with caps stated in words;
+- "Untick all";
+- the ordinary preview, counting exactly what is selected, and one confirm.
+
+Nothing happens to what stays unticked. The selection or verdict shows at once; the suggestion arrives after.
+
+- **Neighbours check.** A verdict on one image asks whether its neighbours look the same. If so, the split session
+  opens with the stretch marked and painted. The stretch extends as far as the neighbours keep looking the same, with
+  no fixed time window. Over 300 images it is offered ("Paint all N"), never pre-selected. For "not a person",
+  standing still is never the signal.
+- **Look-alikes.** Selecting one tracklet with "Not this person" pre-ticks that person's tracklets that look like it.
+  At most 30 tracklets and 5,000 detections are ticked, and never more than half the person. The rest are listed
+  unticked by camera lane, with an explicit "Tick all N (M detections)". After the move: "Look at the remaining N".
+- **Purity hints.** A prompt opens the person view with the suspects pre-selected. "They are all <name>" records a
+  statement, covers only the selected suspects, and says how many.
+
+**Suggested groups (Unassigned).** Unassigned people are offered as groups built from short tracker chains (gaps up to
+2 s), each with a strength band and a crowding warning. Accepting a group records one statement per member, planned
+together, so one wrong member gives way alone. Groups in crowded scenes (a row of bicycles) do mix people: the warning
+is real, and such a group should be checked member by member.
+
+### The chain view
+
+A chain asks which earlier answer is wrong, so every link must be judgeable and every tracklet inspectable.
+
+- The chain is drawn as a loop closed on the first tracklet; long chains collapse the middle.
+- **Every link on one line**, with its own choice: "This one is wrong" on a person's answer; "gives way by default" or
+  "stays" on a machine link.
+- **Opening a link shows what it was based on.**
+  - A person's answer: who, when, where it was given, and the images they saw.
+  - A machine link: the rule in words, a strength (strong, medium, weak; never a score), and the rule's anchor images.
+    The import rules of the two imported recordings are named "earlier engine".
+- **Each tracklet** opens as a strip inside the chain. "Find it in the list" jumps to it, with a button back to the
+  unsaved answer.
+
+### Recent answers
+
+A column at the side, never over the work: the last 8 answers of this person on this recording, one sentence each, with
+Undo beside each. An answer that cannot be undone now says why. The follow-up "Where do these go?" sits in the flow of
+the page, under the edit it belongs to.
+
+### Keys
+
+One key map with one listener (`tools/keys.js`, `tools/keyroute.js`). Keys are routed by the image under the pointer and
+by the open tool, never by keyboard focus. Scope order: unsaved-edit question, person chooser, image under the pointer,
+chain view, split session, edit bar, prompt, viewer, page.
+
+| Keys | Where | Does |
+|---|---|---|
+| F P M B U O | Image under the pointer | Fine · not a person · two people · bad pose · unusable · someone else |
+| V · , . | Image | Its menu · step along its tracklet |
+| K C L | Anywhere | Skeleton · room view · magnifier |
+| 1–8, 9, 0, + | Person chooser | A card · a new person · I don't know yet · more |
+| Enter / D | Unsaved-edit question | Keep it / discard it |
+| 1–9, Shift+P/M/U, 5 | Split session | Paint a part · verdict paints · one person all the way |
+| 1 2 3 4 | Edit bar | Not this person · not a person · split · not sure |
+| Y | Prompt | Its "nothing wrong here" answer |
+| X, Q, Shift+X, 1–8 | Compare | Not the same · not sure · none of the others · choose a card |
+| N | Prompt | Skip |
+| Arrows, Space, A W E T I | Viewer | Move · select · all · track · lane · over time · more |
+| S, G, Shift+G | Chain view | Next link · open it · this one is wrong |
+| I / N | Publish list, row under the pointer | Export this person / do not export |
+| Enter · Esc | Open tool | Its primary action · back one level |
+| Z · ? | Anywhere | Undo the newest answer · the key sheet |
+
+- Focus left by a mouse click, a redraw or a closing dialog never captures Enter or Space. Only a control reached with
+  Tab is pressed by them.
+- An unavailable action says why in place when its key is pressed; it never does nothing.
+- The "?" sheet lists only keys that work where the person is now.
+- The same key does the same thing on Work and Person.
+
+### Errors and language
+
+- Every failure says which kind it is:
+  - the server refused (its own sentence);
+  - the server crashed ("your answer was NOT saved");
+  - the server could not be reached ("not known whether saved");
+  - the page itself failed (never "the server").
+
+  After a saved answer, a page failure says "Your answer was saved", with a Reload button.
+- The server returns an error code and values, never English prose (`errors.py`). Every user-visible string exists in
+  English and Spanish (`static/i18n.json`).
+- Pop-ups are the application's own, not the browser's.
+- Unhandled server errors and reported browser errors go to one log file with request, stack, recording and prompt
+  ([operations](../../../docs/operations.md#error-log)).
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `app.py`, `auth.py`, `errors.py`, `images.py` | The application and routes; sign-in, roles, assignment; the error format; crops and frames from the shared video |
+| `api_state.py`, `api_edit.py`, `api_admin.py`, `api_publish.py` | Reads (People, Log); the edit path and prompts; reconcile, recalibration, same-time; done and publishing |
+| `static/pages/*.js` | One module per page (`publish.js` is the Admin → Publish section) |
+| `static/tools/*.js` | The shared tools, key map and preview |
+| `static/i18n.json` | Every string, English and Spanish |
+
+## Known issues
+
+- "Not a person" stretches can over-reach onto a seated real person.
+- Splitting several tracklets of one lane together was removed with the single split session; whole-track split
+  remains.
+- The Publish button does not say beside it why it is disabled (roadmap).
+</content>
