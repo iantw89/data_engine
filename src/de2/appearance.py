@@ -12,7 +12,7 @@ a tracklet, both models), and ``load`` prefers its vectors per model. ``build`` 
 the rows to det ids (row -> (frame, idx) of the generation-0 store -> the generation-0 det there, through
 ``de2.detstore``), keeps one unit vector per det and model and
 writes ``cache/appearance/<model>.{det,vec}.npy``; ``load`` memory-maps them (building them first when needed).
-The importer can call ``build(workspace, state.cameras, det_cam)`` right after creating the State.
+``python -m de2 warm`` calls ``build(workspace, state.cameras, det_cam)``.
 """
 from __future__ import annotations
 

@@ -119,7 +119,7 @@ class NoPlan(RecalError):
 
 # --------------------------------------------------------------------------- the file
 def describe(path) -> dict:
-    """The descriptor source.json keeps (path, sha256, size, mtime_ns), as the importer writes it."""
+    """The descriptor source.json keeps (path, sha256, size, mtime_ns), as the import wrote it."""
     p = Path(path).resolve()
     data = p.read_bytes()
     st = p.stat()

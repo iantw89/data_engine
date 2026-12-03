@@ -24,7 +24,7 @@
   "nav.help": {"en": "Help", "es": "Ayuda"},
   "recordings.title": {"en": "Recordings", "es": "Grabaciones"},
   "recordings.empty": {"en": "No recordings yet.", "es": "Todavía no hay grabaciones."},
-  "recordings.empty_how": {"en": "Import one on the computer that runs the server:", "es": "Importa una en la computadora donde corre el servidor:"},
+  "recordings.empty_how": {"en": "Start one on the computer that runs the server:", "es": "Empieza una en la computadora donde corre el servidor:"},
   "recordings.none_assigned": {"en": "No recording is assigned to you yet. The admin will give you one.", "es": "Todavía no tienes una grabación asignada. La persona administradora te va a asignar una."},
   "recordings.detections.one": {"en": "{count} detection", "es": "{count} detección"},
   "recordings.detections.other": {"en": "{count} detections", "es": "{count} detecciones"},

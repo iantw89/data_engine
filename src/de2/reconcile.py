@@ -400,6 +400,24 @@ def snapshot(state: State, directory: Path) -> tuple[Workspace, str, list]:
     return copy, fp, rows
 
 
+def backup(state: State, root: Path | None = None) -> dict:
+    """``python -m de2 backup DATASET``: the state now, as the automatic backups take it (``snapshot``), into
+    ``<root>/<recording>.backup-<time>/ws`` (root default ``<data root>/_backups``), without the regenerable caches.
+    Refused (``Locked``) while a locked operation runs. Returns {path, fingerprint, evidence, identities, bytes}."""
+    marker = is_locked(state)
+    if marker is not None:
+        raise Locked(marker)
+    root = Path(root) if root else Path(state.ws.root).parent / "_backups"
+    target = root / f"{Path(state.ws.root).name}.backup-{time.strftime('%Y%m%d-%H%M%S')}"
+    if target.exists():
+        raise FileExistsError(target)
+    copy, fp, rows = snapshot(state, target)
+    shutil.rmtree(copy.cache, ignore_errors=True)  # links to recomputable files only (warm rebuilds them)
+    size = sum(p.stat().st_size for p in Path(copy.root).rglob("*") if p.is_file())
+    return {"path": str(copy.root), "fingerprint": fp, "evidence": len(rows), "identities": len(state.identities()),
+            "bytes": size}
+
+
 def _geometry_for_copy(state: State, copy_state: State):
     """The copy shares the original's calibration and detection arrays (no rebuild of the keypoint cache)."""
     from .geometry3d import Geometry, seed_path

@@ -240,20 +240,14 @@ def test_the_rest_falling_apart_is_its_own_group_shown_never_hidden(tmp_path):
     st.verify()
 
 
-def test_a_recorded_direction_replays_as_decided_not_as_the_defaults(tmp_path):
-    """Non-default choices, then the statements made in de2 replayed onto a fresh copy of the same world (the re-import
-    path, importer._replay_own): the same partition and links. And on the original: no machine rule re-joins across
-    the direction (its machine `different`s), while a person's later join overrides it."""
-    from de2 import importer
+def test_a_recorded_direction_holds_against_machine_rules(tmp_path):
+    """Non-default choices: no machine rule re-joins across the direction (its machine `different`s), while a person's
+    later join overrides it."""
     st, d = scene(tmp_path / "a")
-    st2, _ = scene(tmp_path / "b")
     pv = edits.preview(st, move(st, d, others={}), "u")
     keys = {x["reason"]: x["key"] for x in pv["others"]["groups"]}
     choice = {keys["only_through"]: "follow", keys["mostly_through"]: "stay"}
     edits.commit(st, move(st, d, others=choice, exact=True), "u")
-    rep = importer._replay_own(st2, importer._own_statements(st))
-    assert not rep["stale"], rep
-    assert meaning(st2) == meaning(st)
     # a machine rule proposing 5 back to 1 (across the direction) is refused; a person's join is not
     out = st.add_machine_edges("machine:test", [(d[5][1], d[4][1], 0.9)], checks=True)
     assert st.identity_of(5) != st.identity_of(4) and out.changes.get("skipped")

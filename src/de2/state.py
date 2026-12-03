@@ -1,6 +1,6 @@
 """The de2 state: detections, tracklets, edges, identities (docs/REDESIGN.md sections 3, 4 and 5).
 
-Creating a workspace (the importer's entry point)
+Creating a workspace (the grouping's entry point)
 -------------------------------------------------
 ``State.create(workspace, det, tracklet_of, tracklets=None, machine_edges=(), source=None, flags=None, ts=None)``
 returns the open ``State``.
@@ -3726,8 +3726,7 @@ class State:
                     out["others_exact"] = True
                 if a.get("compare"):  # two shown things compared: the larger part keeps the number and name
                     out["compare"] = True
-                replay = not stale or bool(ctx and (ctx.get("context") or {}).get("reimport"))
-                if replay and isinstance(a.get("_others_z"), dict):  # a redo / re-import: the recorded direction
+                if not stale and isinstance(a.get("_others_z"), dict):  # a redo: the recorded direction
                     out["_others_z"] = dict(a["_others_z"])
             return out
         if kind == "rename":
@@ -4573,9 +4572,9 @@ class State:
                 ctx["blocked"] = True
                 ctx["blocked_at"] = len(ctx["actions"])
                 return
-            # recorded ONLY for a person's own answer given now with the accept: never for an imported statement or a
-            # re-import's replay (neither saw the measurement)
-            if ctx["source"] == "human" and not (ctx["context"] or {}).get("reimport"):
+            # recorded ONLY for a person's own answer given now with the accept: never for an imported statement
+            # (it did not see the measurement)
+            if ctx["source"] == "human":
                 ctx.setdefault("accepted_conflicts", []).extend(got.get("accepted") or [])
 
     BATCH = True  # tests switch it off to compare with the sequential plan

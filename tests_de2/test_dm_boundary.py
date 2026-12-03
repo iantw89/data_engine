@@ -341,20 +341,6 @@ def test_the_real_store_gate_is_a_site_setting(monkeypatch, tmp_path):
     assert "calibration" not in dec.SITE_DEFAULTS and "video_root" not in dec.SITE_DEFAULTS
 
 
-def test_the_importer_records_the_version_the_old_file_is(store, tmp_path):
-    from de2 import importer
-    old = tmp_path / "old_ws"
-    _cal(old / "calibration" / "calibration.json", note={"source": "v1.json"})
-    d = importer.calibration_descriptor(old, DS, store)
-    assert d["version"] == "v1" and d["match"] == "content" and d["file_sha256"] != d["sha256"]
-    _cal(old / "calibration" / "calibration.json", rvec=(0.7, 0, 0))
-    with pytest.raises(ValueError, match="import.calibration_unregistered"):
-        importer.calibration_descriptor(old, DS, store)
-    # without a reachable data_management (tests forbid the real one): recorded as it is, publication blocked
-    d = importer.calibration_descriptor(old, DS, None)
-    assert d["version"] is None and d["unresolved"] == "publish.real_store"
-
-
 # --------------------------------------------------------------------------- the real data_management, temporary stores
 def _real(tmp_path):
     from data_engine.config import load_site

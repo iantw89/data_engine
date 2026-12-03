@@ -16,8 +16,7 @@ DIFFERENT_MAX_PAIRS = 64
 MACHINE_SCORE_DEFAULT = 1.0
 CUT_MIN_WEIGHT = 1e-6
 
-# A clear view by the old engine's rule (section 3): used by the importer to fill det['clear'].
-CLEAR_MIN_JOINTS = 13
+# The clear-view height of the old engine's rule (section 3; de2.clear_view), the height a re-id crop needs.
 CLEAR_MIN_HEIGHT_PX = 96
 
 # Geometry (section 6.1, ``Geometry.measure``: are two groups measurably two people?). Names start with APART_ (not
@@ -117,19 +116,6 @@ LINK_TWICE_M = 0.3
 # Web (section 9): an identity with at least this many clear detections counts in the progress figure and is
 # shown on the People page by default (smaller ones are hidden and counted).
 PEOPLE_MIN_CLEAR = 50
-
-# ---------------------------------------------------------------------------------------------- IMPORT_* (importer)
-# de2/importer.py: scores of the machine `same` edges that reproduce the old engine's grouping. They only order
-# what a later minimum cut detaches first (weakly overlapping tracklets go first).
-IMPORT_ASSOC_CAP_INSTANTS = 50  # common instants at which an import:assoc edge reaches score 1 (5 s at 10 Hz)
-IMPORT_ASSOC_GAP_SCORE = 0.5 / IMPORT_ASSOC_CAP_INSTANTS  # tracklets of one old component that never overlap
-IMPORT_LINK_SCORE = 0.5  # import:link, between the components of one old linked track
-IMPORT_COPY_MAX_BYTES = 200 * 1024 * 1024  # larger old derived files are referenced by path, not copied
-# An old answer's detection counts as shown on its screen when the screen's image has its key, or (the 2026-11-24
-# detector backfill rewrote constraint keys, not stored screens) is of its camera within this many frames and its box
-# overlaps the detection's by this IoU.
-IMPORT_SHOWN_FRAMES = 2
-IMPORT_SHOWN_IOU = 0.5
 
 # ---------------------------------------------------------------------------------------------------------------
 # questions.py (section 8; appended by the questions builder, 2026-11-26). Leverage of a question =
@@ -474,7 +460,7 @@ LOOK_PARTS_CANDIDATES = 12
 # mis-association (owner, 2026-11-28), within parts that geometry or a person vouches for; every filter is counted.
 # ---------------------------------------------------------------------------------------------------------------
 # Which machine links may make a training part is each rule's own declaration (de2.grouping.rules.SIMULTANEOUS and
-# the importer's / recovery's RULE_SIMULTANEOUS), not a list here. A sample smaller than REID_MIN_CLASSES usable
+# grouping.rules.IMPORTED / the recovery's RULE_SIMULTANEOUS), not a list here. A sample smaller than REID_MIN_CLASSES usable
 # classes or REID_MIN_CROPS crops is a failure (the stage that removed everything is named), never trained on.
 REID_MIN_CLASSES = 20
 REID_MIN_CROPS = 1000

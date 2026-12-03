@@ -62,7 +62,7 @@ def _tracklets_dir(st: State) -> Path | None:
 def _load_tracker(st: State) -> np.ndarray | None:
     """int64 per detection: camera << 32 | the tracker's id, -1 where none; None when the recording has no tracker
     files that map onto its detections. Detection ids of generation 0 and store 0 are the store's rows camera by
-    camera (de2.importer, de2.grouping.inputs): checked per camera (one contiguous range as long as the file)."""
+    camera (de2.grouping.inputs; the imported recordings alike): checked per camera (one contiguous range as long as the file)."""
     d = _tracklets_dir(st)
     if d is None or not d.is_dir():
         return None

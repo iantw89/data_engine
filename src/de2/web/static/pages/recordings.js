@@ -3,7 +3,7 @@
 import { api, h, toast } from '../api.js';
 import { t } from '../i18n.js';
 
-const IMPORT_COMMAND = 'python -m de2 import DATASET';
+const NEW_COMMAND = 'python -m de2 new DATASET';
 
 function facts(summary) {
   if (!summary.imported) return [h('span', { class: 'muted' }, t('recordings.not_imported'))];
@@ -43,7 +43,7 @@ export async function render(main, context) {
   if (!recordings.length) {
     if (admin) {
       main.append(h('p', {}, t('recordings.empty')), h('p', {}, t('recordings.empty_how')),
-        h('pre', { class: 'command' }, h('code', {}, IMPORT_COMMAND)));
+        h('pre', { class: 'command' }, h('code', {}, NEW_COMMAND)));
     } else {
       main.append(h('p', {}, t('recordings.none_assigned')));
     }

@@ -2,7 +2,8 @@
 
     status DATASET                what the workspace holds
     verify DATASET                 check the stored state against a full rebuild (State.verify)
-    warm DATASET                   appearance vectors, 3D positions and the proposers' index (de2.importer.warm)
+    warm DATASET                   appearance vectors, 3D positions and the proposers' index
+    backup DATASET                 the state now into <data root>/_backups (REDESIGN 19.4)
     serve [--host H] [--port P] [--dev]
     user add NAME --role admin|labeler [--language en|es]    the password is asked for, twice
 
@@ -45,7 +46,7 @@ def _parser() -> argparse.ArgumentParser:
     _done_publish_recover_parsers(commands, common)
     _reconcile_parsers(commands, common)
     _embed_parsers(commands, common)
-    _reimport_parsers(commands, common)
+    _backup_parsers(commands, common)
     _reid_parsers(commands, common)
     _group_parsers(commands, common)
     _pipeline_parsers(commands, common)
@@ -58,8 +59,8 @@ def _status(args) -> int:
         print(f"{args.dataset}: no workspace at {ws.root}", file=sys.stderr)
         return 1
     print(f"workspace  {ws.root}")
-    if ws.source_json.is_file():
-        print(f"imported from  {ws.source().get('old_workspace')}")
+    if ws.source_json.is_file() and ws.source().get("old_workspace"):
+        print(f"imported from  {ws.source()['old_workspace']}")
     if ws.det_npz.is_file():
         from .web.images import load_det_table
         table = load_det_table(ws.det_npz)
@@ -79,13 +80,24 @@ def _verify(args) -> int:
 
 
 def _warm(args) -> int:
-    from .importer import warm
+    """Appearance vectors (``appearance.build``), then every identity's 3D positions and the proposers' index."""
+    import time
+
+    from . import appearance, propose
     from .state import State
     ws = Workspace.of(args.dataset, args.data_root)
     if not ws.db.is_file():
         print(f"{args.dataset}: no workspace at {ws.root}", file=sys.stderr)
         return 1
-    warm(State.open(ws))
+    state = State.open(ws)
+    started = time.perf_counter()
+    counts = appearance.build(state.ws, state.cameras, state.det["cam"])
+    print(f"  appearance vectors {counts} in {time.perf_counter() - started:.1f} s")
+    mark = time.perf_counter()
+    warmed = propose.warm(state)
+    print(f"  warm: {warmed['identities']} identities, geometry {warmed['geometry_s']} s "
+          f"({warmed['triangulated']} instants triangulated), proposers' index {warmed['index_s']} s, "
+          f"total {time.perf_counter() - mark:.1f} s")
     return 0
 
 
@@ -126,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "user":
         return _user_add(args)
     return {"status": _status, "verify": _verify, "warm": _warm,
-            "serve": _serve, **DONE_PUBLISH_RECOVER, **RECONCILE, **EMBED, **REIMPORT, **REID, **GROUP,
+            "serve": _serve, **DONE_PUBLISH_RECOVER, **RECONCILE, **EMBED, **BACKUP, **REID, **GROUP,
             **PIPELINE}[args.command](args)
 
 
@@ -432,27 +444,38 @@ def _fit_links(args) -> int:
 EMBED = {"embed": _embed, "fit-links": _fit_links}
 
 
-# --------------------------------------------------------------------------- reimport (appended)
-#   reimport DATASET   rebuild an existing workspace under the exact-only import rule (docs/REDESIGN.md 12.6),
-#                      the previous state kept as a dated backup, then replay the statements made in de2 (de2.importer)
+# --------------------------------------------------------------------------- backup (docs/REDESIGN.md 19.4)
+#   backup DATASET [--backup-root DIR]   the state now, as the automatic backups take it (reconcile.snapshot), into
+#                                        <data root>/_backups/<recording>.backup-<time>/ws; refused while locked
 
-def _reimport_parsers(commands, common) -> None:
-    command = commands.add_parser("reimport", parents=[common],
-                                  help="rebuild from the old workspace (exact-only), then replay de2's own statements")
+def _backup_parsers(commands, common) -> None:
+    command = commands.add_parser("backup", parents=[common],
+                                  help="back up a recording's state now (no caches); refused while it is locked")
     command.add_argument("dataset")
+    command.add_argument("--backup-root", type=Path, default=None, help="default: <data root>/_backups")
 
 
-def _reimport(args) -> int:
-    from .importer import reimport
+def _backup(args) -> int:
+    import json
+
+    from . import reconcile
+    from .state import State
     ws = Workspace.of(args.dataset, args.data_root)
     if not ws.db.is_file():
         print(f"{args.dataset}: no workspace at {ws.root}", file=sys.stderr)
         return 1
-    reimport(args.dataset, data_root=args.data_root)
+    try:
+        out = reconcile.backup(State.open(ws), args.backup_root)
+    except reconcile.Locked as exc:
+        print(f"{args.dataset}: locked by {exc.marker.get('what', 'an operation')} "
+              f"({exc.marker.get('by', '?')} since {exc.marker.get('since', '?')}); nothing was backed up",
+              file=sys.stderr)
+        return 1
+    print(json.dumps(out, indent=1))
     return 0
 
 
-REIMPORT = {"reimport": _reimport}
+BACKUP = {"backup": _backup}
 
 
 # --------------------------------------------------------------------------- reid-finetune / reid-eval (appended)
