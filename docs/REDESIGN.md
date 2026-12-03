@@ -27,7 +27,7 @@ into its sections. The owner's decisions are recorded, quoted, in the sections t
 * Python: `C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe` with `PYTHONPATH=<checkout>\src`
   ([docs/operations.md](operations.md)); tests: [tests_de2/README.md](../tests_de2/README.md). Do NOT create a venv, a
   `.venv` junction or symlink in a worktree, and do not `pip install` anything.
-* Each builder works in its own worktree on a branch made from `redesign`; never push, and never touch another
+* Each builder works in its own worktree on a branch made from `main`; never push, and never touch another
   worktree or the stable `live` checkout ([AGENTS.md](../AGENTS.md)).
 * Keep it minimal: no feature flags, no legacy paths, no speculative options. Every threshold in `de2/config.py`.
 

@@ -78,7 +78,7 @@ not. The build spec ([docs/REDESIGN.md](docs/REDESIGN.md)) holds the detail the 
 - Every de2 threshold lives in `src/de2/config.py`, with where its value comes from.
 - Checkouts ([docs/operations.md](docs/operations.md#checkouts)): never edit the stable `live` checkout, and never stop
   or restart the owner's server. The owner restarts it himself; say when a restart is needed. Work in your own worktree
-  on a branch made from `redesign`.
+  on a branch made from `main`, and merge it back into `main`.
 - Python: the shared interpreter with `PYTHONPATH=<checkout>\src`. Never create a venv, a `.venv` junction or a symlink
   in a worktree. Never run `git worktree remove` or `git clean` near one: a forced remove once followed a junction and
   deleted part of the shared venv.

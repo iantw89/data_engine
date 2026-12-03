@@ -8,9 +8,8 @@ restored. Back to the [root README](../README.md). The rules about these (who ma
 
 | Checkout | Branch | What |
 |---|---|---|
-| `C:\Users\iantw\git\data_engine-live` | `live` | The stable checkout the owner's server (port 8610) runs from. It moves only by fast-forward to a `redesign` commit that passed the full suite, when the owner is about to restart. |
-| `C:\Users\iantw\git\data_engine-next` | `redesign` | The builders' main. Each builder works in its own git worktree on a branch made from it. |
-| `C:\Users\iantw\git\data_engine` | | Holds the shared `.venv`; not worked in. |
+| `C:\Users\iantw\git\data_engine` | `main` | The main line. Each change is made in its own git worktree on a branch made from `main` and merged back into `main`. This checkout also holds the shared `.venv`. |
+| `C:\Users\iantw\git\data_engine-live` | `live` | The stable checkout the owner's server (port 8610) runs from. It moves only by fast-forward to a `main` commit that passed the full suite, when the owner is about to restart. |
 
 **The owner restarts his server himself**, when told a release is ready. Pages and server must come from the same
 commit.
