@@ -49,7 +49,9 @@ and time, and a badge for any verdict in force.
 ### The viewer and the edit bar
 
 An identity is shown as its few tracks; a track unfolds into lanes per camera; a lane into tracklet rows with images.
-Selecting a track selects its tracklets. The tracklet tool is always multi-select.
+Selecting a track selects its tracklets. The tracklet tool is always multi-select: a click on a tracklet, a track, a lane
+or a run of one-line rows (or W / E) adds it to the selection, or takes it out when all of it is already selected; nothing
+else selected is dropped.
 
 - A selection docks an **edit bar** with the actions for it: not this person, not a person, split, not sure. Choosing
   one makes it the pending edit and shows its preview line; Enter commits.

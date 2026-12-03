@@ -345,7 +345,7 @@ export function createEditBar(V, o = {}) {
       onChange: (how) => { if (how && how.local) { fillPreview(slot, p, rows); return; } p.server = undefined; refresh(p, rows, slot); },
       onNode: (tl) => tl && bar.openSession(tl.tracklet, {}),
       // a row ticked inside a group of the others: that tracklet joins the selection (the edit follows it)
-      onTick: (tl) => { if (!V.byId(tl)) return; V.selectMany([tl], true); V.reveal(tl, false); },
+      onTick: (tl) => { if (!V.byId(tl)) return; V.selectMany([tl]); V.reveal(tl, false); },
     });
     const scale = rows.length > 12 ? h('p', { class: 'muted small-text' }, t('tools.pv.scale', { tracks: count('tracks', new Set(rows.map((r) => r.track)).size), cameras: count('cameras', new Set(rows.map((r) => r.camera)).size) })) : null;
     p.commitNow = v.ready ? () => doCommit(p, body, pv, v) : null;

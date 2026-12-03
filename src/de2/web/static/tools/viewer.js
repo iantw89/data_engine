@@ -223,7 +223,7 @@ export function createViewer(data, opts = {}) {
     const sec = h('div', { class: `track-sec${open ? ' open' : ''}`, 'data-track': String(tr.k) });
     const line = V.focusMode && !open; // a pre-selection is shown elsewhere: this track is one line
     const head = h('div', { class: `track-head${line ? ' oneline' : ''}`, tabindex: '-1', 'data-track': String(tr.k), 'data-ids': ids.join(','),
-      onclick: (e) => selectMany(ids, e.shiftKey || e.ctrlKey || e.metaKey) },
+      onclick: () => selectMany(ids) },
     h('button', { type: 'button', class: 'fold-btn', 'aria-expanded': String(open), title: open ? t('tools.tl.fold') : t('tools.tl.unfold'),
       onclick: (e) => { e.stopPropagation(); if (open) V.open.delete(tr.k); else V.open.add(tr.k); render(); } }, open ? '▾' : '▸'),
     h('input', { type: 'checkbox', tabindex: '-1', 'aria-label': t('tools.tl.select_track') }),
@@ -253,7 +253,7 @@ export function createViewer(data, opts = {}) {
     const line = !open && V.focusMode && !list.some((r) => (V.marks && V.marks.get(r.id)) || V.subject.has(r.id));
     if (line) {
       return [h('div', { class: 'lane-row oneline', 'data-lane': key, 'data-ids': ids.join(','), tabindex: '-1',
-        onclick: (e) => selectMany(ids, e.shiftKey || e.ctrlKey || e.metaKey) },
+        onclick: () => selectMany(ids) },
       h('button', { type: 'button', class: 'fold-btn', 'aria-expanded': 'false', title: t('tools.tl.unfold_lane'),
         onclick: (e) => { e.stopPropagation(); V.openCam.add(key); render(); } }, '▸'),
       h('input', { type: 'checkbox', tabindex: '-1', 'aria-label': t('tools.tl.select_lane', { camera }) }),
@@ -261,7 +261,7 @@ export function createViewer(data, opts = {}) {
       h('span', { class: 'muted' }, `${count('tracklets', list.length)} · ${count('dets', sum(list, (r) => r.n))}`), selBadge(ids))];
     }
     const lane = h('div', { class: `lane-row${open ? ' open' : ''}`, 'data-lane': key, 'data-ids': ids.join(','), tabindex: '-1',
-      onclick: (e) => selectMany(ids, e.shiftKey || e.ctrlKey || e.metaKey) },
+      onclick: () => selectMany(ids) },
     h('button', { type: 'button', class: 'fold-btn', 'aria-expanded': String(open), title: open ? t('tools.tl.fold') : t('tools.tl.unfold_lane'),
       onclick: (e) => { e.stopPropagation(); if (open) V.openCam.delete(key); else V.openCam.add(key); render(); } }, open ? '▾' : '▸'),
     h('input', { type: 'checkbox', tabindex: '-1', 'aria-label': t('tools.tl.select_lane', { camera }) }),
@@ -330,7 +330,7 @@ export function createViewer(data, opts = {}) {
     if (shorts.length) {
       const sids = shorts.map((r) => r.id);
       const open = V.shortOpen.has(key);
-      out.push(h('div', { class: 'tl-short', 'data-ids': sids.join(','), onclick: () => selectMany(sids, true) },
+      out.push(h('div', { class: 'tl-short', 'data-ids': sids.join(','), onclick: () => selectMany(sids) },
         h('input', { type: 'checkbox', tabindex: '-1', 'aria-label': t('tools.tl.short', { count: shorts.length }) }),
         h('span', {}, t('tools.tl.short', { count: shorts.length }), ` · ${count('dets', sum(shorts, (r) => r.n))}`),
         h('span', { class: 'crops' }, pick(shorts, 3).map((d) => thumbImg(d.det, 'tiny'))),
@@ -365,7 +365,7 @@ export function createViewer(data, opts = {}) {
   function runRow(list) {
     const ids = list.map((r) => r.id);
     const node = h('div', { class: 'trk-row oneline run', tabindex: '-1', 'data-ids': ids.join(','),
-      onclick: (e) => selectMany(ids, e.shiftKey || e.ctrlKey || e.metaKey) },
+      onclick: () => selectMany(ids) },
     h('input', { type: 'checkbox', tabindex: '-1', 'aria-label': t('tools.tl.run', { count: list.length }) }),
     h('button', { type: 'button', class: 'fold-btn', 'aria-expanded': 'false', title: t('tools.tl.unfold'),
       onclick: (e) => { e.stopPropagation(); for (const id of ids) V.runsOpen.add(id); render(); } }, '▸'),
@@ -457,10 +457,11 @@ export function createViewer(data, opts = {}) {
     changed();
   }
   V.clickRow = clickRow;
-  function selectMany(ids, add) {
+  // a group (track, lane, run, the short tracklets; W / E) joins the selection, or leaves it when all of it is selected:
+  // the tool is always multi-select, the same as a row's click - nothing else selected is ever dropped
+  function selectMany(ids) {
     const all = ids.length > 0 && ids.every((x) => V.sel.has(x));
-    if (add) { for (const x of ids) if (all) V.sel.delete(x); else V.sel.add(x); }
-    else V.sel = all && V.sel.size === ids.length ? new Set() : new Set(ids);
+    for (const x of ids) if (all) V.sel.delete(x); else V.sel.add(x);
     V.anchor = ids[ids.length - 1] ?? null;
     changed();
   }
@@ -614,12 +615,12 @@ export function createViewer(data, opts = {}) {
       const c = current();
       if (!c) return false;
       if (c.classList.contains('trk-row')) clickRow(Number(c.dataset.row), { shiftKey: false });
-      else selectMany(c.dataset.ids.split(',').map(Number), true);
+      else selectMany(c.dataset.ids.split(',').map(Number));
       return true;
     } },
     { keys: ['A'], label: 'help.keys.all', run: () => { V.selectAll(); return true; } },
-    { keys: ['W'], label: 'help.keys.track', run: () => { const r = rowAt(); if (!r) return false; selectMany(V.rows.filter((x) => x.track === r.track).map((x) => x.id), false); return true; } },
-    { keys: ['E'], label: 'help.keys.camera', run: () => { const r = rowAt(); if (!r) return false; selectMany(V.rows.filter((x) => x.track === r.track && x.camera === r.camera).map((x) => x.id), false); return true; } },
+    { keys: ['W'], label: 'help.keys.track', run: () => { const r = rowAt(); if (!r) return false; selectMany(V.rows.filter((x) => x.track === r.track).map((x) => x.id)); return true; } },
+    { keys: ['E'], label: 'help.keys.camera', run: () => { const r = rowAt(); if (!r) return false; selectMany(V.rows.filter((x) => x.track === r.track && x.camera === r.camera).map((x) => x.id)); return true; } },
     { keys: ['T'], label: 'help.keys.t', run: () => { const r = rowAt(); if (!r) return false; toggleLook(r.id); return true; } },
     { keys: ['I'], label: 'help.keys.i', run: () => { const r = rowAt(); if (!r) return false; toggleMore(r.id); return true; } },
   ] });
