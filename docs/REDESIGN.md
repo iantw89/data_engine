@@ -786,7 +786,8 @@ LINK, what it was based on and, per TRACKLET, more than one image. Modules: `too
   tracklet instead" stays where the tracklet is in the edit bar's viewer.
 * **The diagram's tracklet images** are plain images inside the node buttons (`kit.thumbImg(det, '', {pose: true})`:
   no nested controls) with the detection's skeleton drawn over them (`crop.poseOver`, the same layer as `<de-crop>`'s:
-  K switches it, it fades while the pointer is over the person).
+  K switches it, it fades while the pointer is over the person). The people view's "Look at these first" images
+  (viewer.js `lookFirst`) use the same option.
 * **Images in the chain are for looking** (`imageCell(det, size, {look: true})`): skeleton K, room view C, magnifier L,
   enlarge, , . work; no corner menu, no badge x, and the verdict keys F P M B U O and V say "for looking: save or
   cancel this answer first" (also in the enlarged image) instead of acting. Decision: a verdict there would be a second

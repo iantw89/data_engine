@@ -68,6 +68,8 @@ and time, and a badge for any verdict in force.
 
 - **One key away:** skeleton overlay (on by default, fading under the pointer so the picture stays visible), room view
   (where this person stands in 3D), magnifier, step earlier or later along its tracklet, enlarge.
+- **Small images inside buttons** (a chain's tracklets, the people view's "Look at these first") are plain images
+  without those controls, but they carry the same skeleton: on with K, fading under the pointer.
 - **Verdict keys act on the image under the pointer**, wherever it is. If a split session is open on that image's
   tracklet, the verdict goes into the session.
 - An image shown only for looking (inside a chain) has the viewing keys but no verdict keys, and says why.
@@ -135,8 +137,7 @@ is real, and such a group should be checked member by member.
 
 A chain asks which earlier answer is wrong, so every link must be judgeable and every tracklet inspectable.
 
-- The chain is drawn as a loop closed on the first tracklet; long chains collapse the middle. Each tracklet's image
-  in it carries the skeleton (K; it fades under the pointer), like every other image.
+- The chain is drawn as a loop closed on the first tracklet; long chains collapse the middle.
 - **Every link on one line**, with its own choice: "This one is wrong" on a person's answer; "gives way by default" or
   "stays" on a machine link.
 - **Opening a link shows what it was based on.**

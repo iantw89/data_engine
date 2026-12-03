@@ -145,7 +145,7 @@ export function createViewer(data, opts = {}) {
     return h('div', { class: 'look-first' },
       h('strong', {}, '⚑ ', t('tools.tl.look_first', { count: items.length })),
       h('div', { class: 'lf-items' }, shown.map(({ f, r }) => h('button', { type: 'button', class: 'lf-item', onclick: () => reveal(r.id, true) },
-        r.samples.length ? thumbImg(r.samples[Math.floor(r.samples.length / 2)]) : null,
+        r.samples.length ? thumbImg(r.samples[Math.floor(r.samples.length / 2)], '', { pose: true }) : null,
         h('span', {}, h('strong', {}, r.camera), h('small', {}, `${span(r.t0, r.t1)} · ${count('dets', r.n)}`),
           h('small', { class: 'ch-why' }, f.reasons.map((x) => say({ ...x, values: { ...x.values, name: nameOf(V.person) } })).join(' ')))))),
       items.length > 4 ? h('button', { type: 'button', class: 'linkish', onclick: () => { V.flaggedAll = !V.flaggedAll; render(); } },
