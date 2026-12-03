@@ -43,6 +43,14 @@ export async function render(main, context) {
   main.append(root);
   const params = new URLSearchParams(location.search);
   const W = { prompt: null, upcoming: null, progress: null, view: null, settled: null, timer: null, wanted: params.get('prompt'), det: params.get('det'), seq: 0 };
+  // a person run ("N open questions" on People / a Person page: /work?person=ID): this person's open questions one after
+  // another, then back to the person's page. It lives in the address: any other way into Work (its tab, a link without
+  // ?person) is the usual queue. `left`: the person's open questions as last counted; `aside`: skipped / not sure in this
+  // run (the server sets them aside for this user, so the run moves past them). Ends, said in a line, when the person's
+  // number no longer exists (an answer changed it): person numbers are not followed through edits.
+  const runId = /^\d+$/.test(params.get('person') || '') ? Number(params.get('person')) : null;
+  const R = runId === null ? null : { id: runId, name: t('identity.person', { n: String(runId) }), left: null, aside: 0 };
+  const runPath = () => (R ? `${location.pathname}?person=${R.id}` : location.pathname);
   const head = h('div', { class: 'work-top' });
   const banner = h('div', { class: 'work-banner', 'aria-live': 'polite' });
   const body = h('div', { class: 'prompt' });
@@ -60,15 +68,26 @@ export async function render(main, context) {
   // so: the answer is safe, only the page failed)
   async function load(reply = null, after = {}) {
     clearTimeout(W.timer);
+    // in a person run a reply's next prompt (skip / not sure answer with the queue's next) is not this person's
+    if (R && reply) { if (reply.progress) W.progress = reply.progress; reply = null; }
     let data = reply;
     try {
       if (!data && W.det) data = { ready: true, prompt: { kind: 'detection', id: `detection:${W.det}`, det: Number(W.det) }, progress: null };
       else if (!data && W.wanted) {
         const got = await get(`/prompt/show?id=${encodeURIComponent(W.wanted)}`, { quiet: true });
         data = { ready: true, prompt: got.prompt, progress: null };
+        if (R) await runCount();
+      } else if (!data && R) {
+        data = await runNext();
+        if (!data) return; // the run ended (back to the person's page, or the usual queue with a line saying why)
       } else if (!data) data = await get('/prompt/next', { quiet: true });
     } catch (err) {
+      const asked = Boolean(W.wanted);
       W.wanted = null;
+      // in a person run: a question asked for by id that is gone gives way to the person's next; the person's list
+      // failing is said (never the queue's next under the run's line)
+      if (R && asked) { await load(null, after); return; }
+      if (R) { drawHead(); fill(body, failureBox(err, { saved: after.saved || W.justSaved ? true : null })); return; }
       // (a prompt asked for by id may be gone: the next one instead; when that fails too, it is said - never an
       // endless "getting ready")
       try { data = await get('/prompt/next', { quiet: true }); } catch (err2) {
@@ -77,7 +96,7 @@ export async function render(main, context) {
         return;
       }
     }
-    if (W.wanted || W.det) try { history.replaceState(null, '', location.pathname); } catch (_) { /* ignore */ }
+    if (R || W.wanted || W.det) try { history.replaceState(null, '', runPath()); } catch (_) { /* ignore */ }
     W.wanted = null;
     W.det = null;
     if (!data.ready) {
@@ -89,6 +108,49 @@ export async function render(main, context) {
     }
     await show(data.prompt, data, after);
   }
+  // ---------------------------------------------------------------- a person run
+  // the person's open questions now (null while the questions are still being prepared); the name with its label
+  async function runList() {
+    const [got, brief] = await Promise.all([get(`/prompt/open?identity=${R.id}`, { quiet: true }),
+      get(`/edit/thumbs?identities=${R.id}&k=1`, { quiet: true }).catch(() => null)]);
+    const b = brief && brief.people && brief.people[String(R.id)];
+    if (b) R.name = nameOf({ identity: R.id, label: b.label });
+    if (got.ready === false) return null;
+    R.left = (got.prompts || []).length;
+    return got.prompts || [];
+  }
+  async function runCount() { try { await runList(); } catch (_) { /* the count shows later */ } }
+  // the person's next open question as a load's data, or null when the run ended
+  async function runNext() {
+    const list = await runList();
+    if (list === null) return { ready: false, status: null };
+    if (list.length) {
+      const got = await get(`/prompt/show?id=${encodeURIComponent(list[0].id)}`, { quiet: true });
+      return { ready: true, prompt: got.prompt, progress: null };
+    }
+    await runEnd();
+    return null;
+  }
+  // nothing left about the person: back to the person's page, saying so; when the person's number is gone (an answer
+  // changed it) the run ends here, said, and Work goes on with the usual queue
+  async function runEnd() {
+    const { id, name, aside } = R;
+    let exists = true;
+    try { await personData(id); } catch (_) { exists = false; }
+    if (exists) {
+      toast(aside ? t('tools.work.run_done_aside', { name, count: aside }) : t('tools.work.run_done', { name }));
+      context.navigate(`/r/${encodeURIComponent(context.recording)}/people/${id}`);
+      return;
+    }
+    context.navigate(`/r/${encodeURIComponent(context.recording)}/work`, { replace: true });
+    toast(t('tools.work.run_gone', { name }));
+  }
+  function runLine() {
+    if (!R) return null;
+    return h('span', { class: 'run-line' }, h('strong', {}, R.left === null ? t('tools.work.run_line_n', { name: R.name }) : t('tools.work.run_line', { name: R.name, count: R.left })),
+      ' · ', h('a', { href: `/r/${encodeURIComponent(context.recording)}/people/${R.id}` }, t('tools.work.run_back', { name: R.name })));
+  }
+
   async function show(p, data = {}, after = {}) {
     W.seq += 1;
     W.prompt = p || null;
@@ -114,7 +176,7 @@ export async function render(main, context) {
   }
   function drawHead() {
     const pr = W.progress;
-    fill(head,
+    fill(head, runLine(),
       h('span', { class: 'muted small-text' }, pr ? t('tools.work.progress', { people: pr.people ?? 0, share: `${((pr.settled_share ?? 0) * 100).toFixed(1)}%` }) : ''),
       h('span', { class: 'work-buttons' },
         h('button', { type: 'button', class: 'linkish', onclick: guide }, t('tools.work.how')),
@@ -245,6 +307,7 @@ export async function render(main, context) {
     W.justSaved = false;
     const reply = await post('/prompt/unsure', { prompt: W.prompt.id }, { quiet: true }).catch((err) => { toast(t(describe(err).code, err.values || {}), 'error'); return null; });
     if (!reply) return;
+    if (R) R.aside += 1;
     noteRecent({ code: 'tools.work.noted_unsure', values: { sentence: say(W.prompt.sentence) } });
     await load(reply);
   }
@@ -252,6 +315,7 @@ export async function render(main, context) {
     W.justSaved = false;
     if (W.prompt.kind === 'detection') { await load(); return; }
     const reply = await post('/prompt/skip', { prompt: W.prompt.id }, { quiet: true }).catch(() => null);
+    if (R && reply) R.aside += 1;
     noteRecent({ code: 'tools.work.noted_skip', values: { sentence: say(W.prompt.sentence) } });
     await load(reply);
   }

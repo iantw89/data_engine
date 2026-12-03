@@ -452,6 +452,7 @@ body.has-recent.recent-folded { padding-right: 2.6rem; }
 
 /* the Work page: one prompt at a time */
 .work-top { display: flex; flex-wrap: wrap; gap: .4rem 1rem; align-items: center; justify-content: space-between; margin: .2rem 0 .4rem; }
+.work-top .run-line { flex: 1 0 100%; padding: .35rem .6rem; border: 1px solid var(--accent); border-radius: var(--radius); background: var(--panel); }
 .work-buttons { display: flex; gap: .8rem; align-items: center; font-size: .9rem; }
 .prompt .question-text { font-size: 1.45rem; margin: .3rem 0 .5rem; }
 .prompt .question-text:focus { outline: none; }

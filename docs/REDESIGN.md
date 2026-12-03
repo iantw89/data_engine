@@ -1273,8 +1273,11 @@ confirm = ONE answer with ONE undo. Nothing happens to what stays unticked. Thre
   `two_looks` rule is the only place appearance acts against a machine join.
 * Where they show - ONE source, the open prompts Work serves by leverage (`GET prompt/open`, which carries each
   suspicion's reason and stake from `questions.open_suspicions`): Work; the People page (a marker "N open questions"
-  on the lanes involved, opening that prompt in Work, and the order "With open questions first"); the Person page's
-  "What is left for this person".
+  on the lanes involved, opening that person's questions in Work, and the order "With open questions first"); the
+  Person page's "What is left for this person". From People and from the Person page, Work runs through that person's
+  open questions only (a person run, `?person=N` in the address: skipped and not-sure ones are set aside for the user
+  and passed), then returns to the person's page; leaving through any navigation ends the run. Person numbers are not
+  followed through edits: when the number no longer exists the run ends and says so.
 * Edit previews show `looks_different` (the two groups' mean appearance below `DECIDE_LOOKS_DIFFERENT_COS`) like the
   geometry warning, with example images of both sides; it never blocks. It is a State WARNING
   (`State.register_warning`): only a person's join meets it, never a machine merge.

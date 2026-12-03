@@ -116,7 +116,8 @@ export async function render(main, context) {
       let got;
       try { got = await get(`/prompt/open?identity=${p.id}`, { quiet: true }); } catch (_) { return; }
       const first = (got.prompts || [])[0];
-      if (first) location.assign(`/r/${encodeURIComponent(context.recording)}/work?prompt=${encodeURIComponent(first.id)}`);
+      // a person run: Work goes through this person's open questions, then back to the person's page
+      if (first) location.assign(`/r/${encodeURIComponent(context.recording)}/work?person=${p.id}&prompt=${encodeURIComponent(first.id)}`);
     } }, t('people.open_q', { count: n })));
   }
   async function markOpen() {
