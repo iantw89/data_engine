@@ -301,7 +301,30 @@ by-eye survey below.
 
 ### By-eye survey
 
-Results are added here when the survey has run.
+Run 2026-12-04 on the 497 census bouts with 3 or more reps and 60 random 20-second windows of eligible identities
+outside any candidate bout (20 per recording). Each was shown as a contact sheet (up to three cameras, 8 moments, no
+kinematic guess) to two independent surveyors (Opus agents) with the closed list of the guide; a third looked at
+every disagreement. Files: `C:\data_engine_data\_activity_census\2026-12-04-survey\` (`survey_results.csv` per
+bout and window, `results_summary.txt`). The owner's blind check of 40 sheets (`ian_sample\`) is not yet done, so
+these counts rest on agents only.
+
+- **Agreement** of the two surveyors: 82.6% raw, Cohen's kappa 0.79 (bouts 80.7%, 0.77; windows 98.3%, 0.96);
+  on exercising or not, 92.6%, kappa 0.83. Of the 97 disagreements the third surveyor sided with one of the two in
+  75; 22 bouts stay unresolved.
+- **Bouts** (497): not exercising 117, cardio machine 114, other exercise 43, deadlift 41, bench press 39, squat 36,
+  exercise of a class not seen 14, row 10, hold 9, clean or hang clean (start not seen) 7, kettlebell swing 7,
+  hang clean 6, kipping pull-up 5, pull-up 4, hip thrust 3, box jump 3, and 2 or fewer each of overhead press,
+  push press, strict or push press (legs not seen), snatch, push-up, lunge, box step-up, sit-up, wall ball; can't
+  tell 1; unresolved 22. So 140 bouts (28%) are one of the ten classes, and a periodic bout is not exercise almost
+  one time in four.
+- **Of the ten classes**: squat, deadlift, bench press, row, hang clean, pull-up, overhead press and push press are
+  present; no bout was settled as clean (7 are clean or hang clean) or curl. Squat is only in felix 12-22 (36);
+  deadlift (33 of 41) and bench press (36 of 39) are almost all in felix 12-23, the test-only recording; golden has
+  7 deadlift, 6 hang clean, 3 row, 2 bench press, 2 overhead press, 2 push press.
+- **Random windows** (60): not exercising 43, cardio machine 13, and one each of bench press, other exercise (a
+  mobility drill), exercise of a class not seen, can't tell. The kinematic finder therefore misses steady cardio
+  machine work and little else: 1 window in 60 held a listed exercise it did not propose.
+- **Kinematic class guess** against the settled label, on the 140 bouts settled as one of the ten: right in 93.
 
 ## Known issues
 
