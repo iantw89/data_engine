@@ -38,9 +38,12 @@ You label one person, over a stretch of time. You can mark:
 
 - **A rep**: where it starts and ends, the exercise, the side (left, right, both or not visible) and the quality
   (complete, partial or failed). A failed or partial rep is still a rep and is labelled. The exercise is one of the
-  ten, one of the two groups in [section 5](#5-coarser-options), "Other exercise" or "Exercise, can't see which".
-- **The phases inside a rep**: the machine proposes them; you move a boundary when it is wrong. A rep of "Other
-  exercise" or "Exercise, can't see which" has no phases.
+  ten, one of the two groups in [section 5](#5-coarser-options), or "Exercise, can't see which". You do not mark reps
+  of "Other exercise" (see below).
+- **The phases inside a rep**: on squat, bench press, deadlift, overhead press, row, pull-up and curl the machine
+  proposes them and you move a boundary when it is wrong. On push press, clean and hang clean you place one mark per
+  rep, the catch or the lockout ([section 3](#explosive-reps-the-catch-or-lockout-mark)). A rep of "Exercise, can't
+  see which" has no phases.
 - **A hold**: the person keeps a still position on purpose (a timed hold). No listed exercise is a hold yet; the tool
   has the option for later. Today a hold is marked as "other exercise" (open: the owner decides on an isometric class).
 - **Exercise without marked reps**: a stretch of time marked "Other exercise" or "Exercise, can't see which" without
@@ -57,13 +60,12 @@ pull-up, curl.
 |---|---|---|
 | Other exercise | You can see it is exercise, and it is NOT one of the ten | Published. Counts as exercise. Tells the model "none of the ten". |
 | Exercise, can't see which | You can see the person is exercising, but not which exercise; it could be one of the ten | Published as exercise time. Says nothing about which exercise. |
-| Can't tell if exercising | You cannot see enough to say whether the person is exercising at all | Not published. Left out of the reviewed time; goes to the owner. |
+| Can't tell if exercising | You cannot see enough to say whether the person is exercising at all | Not published. Left out of the reviewed time; goes to a review queue for the admin. |
 
 You do not type a name for other exercise; the owner groups these later. In the published taxonomy "Exercise, can't
-see which" is `any_exercise`. Both exercise choices can be given to a single rep, when you can see and mark the reps
-(the rep then gets a side and a quality, but no phases), or to a stretch of time without marking reps. Whether you are
-asked to mark the reps inside other-exercise time is open (the owner decides); until then, marking the stretch is
-enough.
+see which" is `any_exercise`. **You do not mark reps inside other-exercise time**: mark the stretch as "Other
+exercise" and leave its reps unmarked. "Exercise, can't see which" can be given to a single rep, when you can see and
+mark the rep (it then gets a side and a quality, but no phases), or to a stretch of time without marking reps.
 
 **The exercise is chosen for each rep**, not for the whole set. A person may do one clean and then hang cleans, or
 strict presses that turn into push presses when they get tired. Look at each rep.
@@ -93,9 +95,13 @@ start and end, done for reps, is exercise; holding a position or loosening up is
   [section 3](#3-phase-templates)).
 - A rep **ends** at the last frame before the next rep's first phase starts, or, for the last rep, at the last frame
   before the person stops the exercise (racks the bar, lets go, puts the weight down, walks away) (proposal).
+  **Push press, clean and hang clean end differently**: see
+  [section 3](#explosive-reps-the-catch-or-lockout-mark).
 - **A pause belongs to the rep it follows.** The still moment at the bottom of a deadlift is the end of the rep before
   it, not the start of the next one.
-- There is no gap between reps in a set: one rep ends on the frame before the next begins.
+- There is no gap between reps in a set: one rep ends on the frame before the next begins. The exception is push
+  press, clean and hang clean, where lowering the weight between reps belongs to no rep (proposal,
+  [section 3](#explosive-reps-the-catch-or-lockout-mark)).
 
 ### How to pick the frame
 
@@ -128,7 +134,7 @@ judge technique.
 
 ### Side
 
-Every rep of every exercise gets a side, including reps of "other exercise" and "exercise, can't see which".
+Every rep of every exercise gets a side, including reps of "exercise, can't see which".
 
 | Side | When |
 |---|---|
@@ -155,14 +161,15 @@ camera, the side is "not visible".
 
 ## 3. Phase templates
 
-Each exercise belongs to a family, and the family gives the phases in order. The machine proposes the phase
-boundaries; you correct them. Each boundary is a visible event.
+Each exercise belongs to a family, and the family gives the phases in order. Each boundary is a visible event. On the
+cyclic families the machine proposes the phase boundaries and you correct them; on the explosive family you place
+the one boundary yourself.
 
 | Family | Phases, in order | Exercises |
 |---|---|---|
 | Cyclic, lowering first | eccentric (going down), bottom pause, concentric (coming up), top pause | squat, bench press |
 | Cyclic, lifting first | concentric (lifting), top pause, eccentric (lowering), bottom pause | deadlift, overhead press, row, pull-up, curl |
-| Explosive | load, drive, receive, recover, return | clean, hang clean, push press |
+| Explosive | lift (rep start to the catch or lockout), finish (catch or lockout until the weight starts down or is dropped) | clean, hang clean, push press |
 | Isometric | hold | none yet |
 
 - **Eccentric** means the weight (or body) goes the way gravity pulls it: down. **Concentric** means the person
@@ -171,26 +178,28 @@ boundaries; you correct them. Each boundary is a visible event.
   (0.3 s). Shorter than that, the pause has zero length and the boundary is the turning frame.
 - **Partial reps keep only the phases that happened.** Lowering only (for example from the top of a pull-up) is an
   eccentric with no concentric, marked partial.
-- **Explosive phases**, in general: load = dipping or lowering to the start; drive = the fast push or pull; receive =
-  the catch or the lockout; recover = standing up to the finished position; return = bringing the weight back down.
-  Each exercise below defines them concretely (proposal).
 
-### Explosive reps: which phases may be missing, and where recover ends
+### Explosive reps: the catch or lockout mark
 
-- **Drive and receive are required** for a complete rep. **Load, recover and return are optional**: each may have
-  zero length or be absent.
-  - No load: a clean from the floor (the bar is already at the start), or a hang clean that starts in the hang.
-  - No recover: the person caught the bar standing tall, or locked out a push press with the knees already straight,
-    and the weight starts down in the very next frame.
-  - No return: the bar is dropped from the top (the rep ends at the last frame the hands hold the bar), or the next
-    rep starts from the top position.
-- **Recover ends, and return starts, at the first frame the weight moves down out of the finished position**: off the
-  shoulders for a clean or hang clean, down from straight arms overhead for a push press. Until that frame the person
-  is still in recover, however long they stand holding the weight. Standing up from the catch and standing still with
-  the weight are both recover.
-- **Return ends** when the weight is still at the place the next rep starts from (floor, hang, or the shoulders for a
-  push press), or leaves the hands.
-- A rep with a drive but no receive (the bar never reached the shoulders, or never locked out) is partial or failed.
+Push press, clean and hang clean have two phases, `lift` and `finish`. You place **one mark per rep**: the first frame
+of the catch or the lockout. `lift` runs from the rep's start up to and including that frame; `finish` starts on the
+next frame.
+
+- **The catch** (clean, hang clean): the first frame the bar rests on the shoulders with the elbows forward under it.
+  How deep the person is at that moment does not matter.
+- **The lockout** (push press): the first frame both arms are straight overhead.
+- **The rep starts** where each exercise says: clean, the first frame the bar leaves the floor; hang clean, the first
+  frame the bar moves down into the hang, or the first frame of the pull if the person is already still in the hang;
+  push press, the first frame the knees dip.
+- **The rep ends where `finish` ends**: the last frame before the weight starts coming down (off the shoulders, or
+  down from straight arms overhead), or the last frame the hands hold it when it is dropped. Standing up from the
+  catch and standing still with the weight are both `finish`, however long they last. **Lowering the weight back to
+  the start is not part of the rep**: it is the time between two reps and belongs to no rep (proposal).
+- **`finish` may have zero length**: the weight starts straight back down, or is dropped, in the frame after the catch
+  or lockout. The rep is then `lift` only and ends on the catch or lockout frame.
+- **No catch or lockout, no complete rep.** A lift that never reaches the catch or the lockout is partial or failed
+  (a clean pull stays a partial clean). It has `lift` only, and ends at the last frame before the weight starts back
+  down or leaves the hands.
 
 ## 4. The exercises
 
@@ -353,19 +362,17 @@ and the knees bend only once per rep. Dumbbells and kettlebells count.
 | Split jerk | other exercise (open: the owner decides) | The feet jump into a split stance, one forward and one back |
 | Thruster | other exercise (open: the owner decides) | The dip is a full squat (thighs about level with the floor or lower) |
 
-**Phases** (explosive) (proposal).
+**Phases** (explosive, [section 3](#explosive-reps-the-catch-or-lockout-mark)).
 
-- Load starts: the first frame the knees bend and the bar on the shoulders moves down (the dip).
-- Drive starts: the first frame the knees start straightening; the bar leaves the shoulders.
-- Receive starts: the arms reach straight; it lasts until the bar stops moving up (the lockout).
-- Recover starts: the bar is still overhead and the person stands still (often zero length).
-- Return starts: the first frame the bar moves down; it ends when the bar rests on the shoulders.
+- Lift starts: the first frame the knees dip.
+- Finish starts: the frame after the lockout (the first frame both arms are straight overhead).
 
-**Start and end of the rep.** The rep starts at the first frame of the dip. It ends at the last frame before the next
-dip, or, for the last rep, when the person racks or drops the bar or lowers it from the shoulders.
+**Start and end of the rep.** The rep starts at the first frame of the dip. It ends at the last frame before the bar
+starts down from overhead, or the last frame the hands hold it if it is dropped. Lowering the bar to the shoulders is
+not part of the rep.
 
-**Partial and failed.** Partial: the arms never get straight. Failed: the bar stops below the head and comes back
-down, or is dropped.
+**Partial and failed.** Partial: the arms never get straight (no lockout). Failed: the bar stops below the head and
+comes back down, or is dropped.
 
 **Left / right.** As for the overhead press.
 
@@ -385,23 +392,17 @@ clean. Dumbbell and kettlebell cleans from the floor count.
 | Snatch | other exercise (open: the owner decides) | The bar goes in one movement from the floor straight to overhead, with a very wide grip |
 | Clean and jerk | clean, then other exercise | Label the clean as clean; the jerk that follows (bar from shoulders to overhead with a second dip or split feet) is other exercise (open: the owner decides) |
 | Squat (front squat) | squat | The rep starts with the bar already on the shoulders |
-| Clean pull | partial clean | The bar is pulled up fast but never lands on the shoulders (a drive without a receive). You cannot see what the person meant to do, so it is a partial clean |
+| Clean pull | partial clean | The bar is pulled up fast but never lands on the shoulders (no catch). You cannot see what the person meant to do, so it is a partial clean |
 
-**Phases** (explosive) (proposal).
+**Phases** (explosive, [section 3](#explosive-reps-the-catch-or-lockout-mark)).
 
-- Load: lowering the bar to the start. For a clean from the floor this has zero length, because the bar is already at
-  the start; getting set over the bar is setup.
-- Drive starts: the first frame the bar leaves the floor. It lasts while the bar goes up, until the elbows start to
-  turn under the bar (the bar's highest free point).
-- Receive starts: the elbows turn under. It lasts until the bar sits on the shoulders and the person stops going down
-  (the catch, including sinking into the squat).
-- Recover starts: the first frame the person rises from the catch. It ends when the person stands tall, knees and hips
-  straight.
-- Return starts: the first frame the bar moves down from the shoulders. It ends when the bar touches the floor (or
-  hangs still at the hips, if the next rep starts from the hang).
+- Lift starts: the first frame the bar leaves the floor. Getting set over the bar is setup.
+- Finish starts: the frame after the catch (the first frame the bar rests on the shoulders with the elbows forward
+  under it). Sinking into the squat after that frame and standing up are part of finish.
 
-**Start and end of the rep.** The rep starts when the bar leaves the floor. It ends at the last frame before the next
-rep's first movement, or when the person lets go of the bar, drops it, or starts something else (for example a jerk).
+**Start and end of the rep.** The rep starts when the bar leaves the floor. It ends at the last frame before the bar
+starts down from the shoulders, or the last frame the hands hold it if it is dropped. Lowering the bar to the floor is
+not part of the rep, nor is a jerk that follows (other exercise).
 
 **Partial and failed.** Partial: the bar does not reach the shoulders but the person keeps hold of it and lowers it,
 for example it stops at the chest. A clean pull (the bar is pulled up fast but never lands on the shoulders) is a
@@ -425,20 +426,19 @@ the shoulders. Power and squat catches both count. Dumbbell and kettlebell hang 
 | Clean | clean | The bar starts on the floor |
 | Curl | curl | In a curl the body stays still and only the forearms move; in a hang clean the hips drive forward, the elbows swing around and the bar lands on the shoulders |
 | Kettlebell swing | other exercise (open: the owner decides) | The weight swings forward up to chest or head height instead of landing on the shoulders |
-| Clean pull from the hang | partial hang clean | The bar is pulled up fast from the hang but never lands on the shoulders (a drive without a receive) |
+| Clean pull from the hang | partial hang clean | The bar is pulled up fast from the hang but never lands on the shoulders (no catch) |
 | Romanian deadlift | other exercise (open: the owner decides) | The bar goes down to about the knees or shins and back up slowly, the arms stay straight, and there is no fast pull |
 
-**Phases** (explosive) (proposal).
+**Phases** (explosive, [section 3](#explosive-reps-the-catch-or-lockout-mark)).
 
-- Load starts: the first frame the bar moves down from standing to the hang position (the bar slides down the
-  thighs, the hips go back). Zero length if the person starts already in the hang.
-- Drive starts: the first frame the bar moves up from the hang. It lasts until the elbows start to turn under.
-- Receive, recover and return: as for the clean, except that return ends when the bar hangs still at the hips or
-  thighs, or when the next rep's load begins.
+- Lift starts: the first frame the bar moves down from standing to the hang position (the bar slides down the thighs,
+  the hips go back), or the first frame of the pull if the person is already still in the hang.
+- Finish starts: the frame after the catch, as for the clean.
 
-**Start and end of the rep.** The rep starts at the first frame of the load (or of the drive, if there is no load).
-Picking the bar up off the floor to get to the first hang is setup, not a deadlift rep. The rep ends at the
-last frame before the next rep's load or drive, or when the person puts the bar down.
+**Start and end of the rep.** The rep starts where lift starts. Picking the bar up off the floor to get to the first
+hang is setup, not a deadlift rep. The rep ends as for the clean: at the last frame before the bar starts down from
+the shoulders, or the last frame the hands hold it if it is dropped. Lowering the bar from the shoulders back to the
+hips is not part of the rep.
 
 **Partial and failed.** As for the clean: a pull from the hang that never lands on the shoulders is a partial hang
 clean.
@@ -611,17 +611,13 @@ the movements in items 1 to 9 are "other exercise".
 7. **Push-up**: other exercise today.
 8. **Cardio machines** (rowing machine, air bike, bike, ski machine): other exercise today.
 9. **An isometric class** (dead hang and other holds): holds are marked other exercise until one exists.
-10. **Reps inside other-exercise time**: are labelers asked to mark the reps of other exercise? It costs labeler time;
-    without it, counting of exercises outside the ten is neither trained nor measured. Today marking the stretch is
-    enough.
-11. **Phase boundaries of each explosive exercise** (proposal): for the clean and hang clean, drive ends when the
-    elbows start to turn under and receive ends at the bottom of the catch; load has zero length for a clean from the
-    floor (getting set is setup); for the push press, receive is the lockout and recover is the still moment overhead
-    (often zero). Which phases are required, and where return starts, are settled
-    ([section 3](#explosive-reps-which-phases-may-be-missing-and-where-recover-ends)).
-12. **End of the last rep of a set** (proposal): the last frame before the person stops the exercise (racks the bar,
+10. **End of the last rep of a set** (proposal): the last frame before the person stops the exercise (racks the bar,
     lets go, puts the weight down, walks away).
-13. **Stretching is not exercise** (proposal): holding a position to stretch, such as sitting in a deep squat or
+11. **Stretching is not exercise** (proposal): holding a position to stretch, such as sitting in a deep squat or
     hanging on a bar to stretch, is left unlabelled.
-14. **Partial means short of this person's own range** (proposal): a rep is partial when it does not reach the range
+12. **Partial means short of this person's own range** (proposal): a rep is partial when it does not reach the range
     the same person reaches on their other reps, not a fixed standard of depth.
+13. **Where an explosive rep ends** (proposal): the rep ends where `finish` ends (the weight starts down or is
+    dropped); lowering the weight back to the start belongs to no rep and is time between reps
+    ([section 3](#explosive-reps-the-catch-or-lockout-mark)). The phases must tile the rep exactly, so the lowering
+    cannot be a third phase in v1.

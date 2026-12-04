@@ -50,10 +50,22 @@ undo is exact. There is no free-text field in any of them.
 | `activity_hold` | range; class | An isometric hold, reported by duration. No `gym_v1` class uses it |
 | `activity_exercise` (working name) | range; class (`other` or `any_exercise`) | Exercise time whose reps were not marked: other exercise, or exercise of a class not seen. It means "reps were not marked", never "no reps happened" (published as an exercise span with `reps_marked: false`) |
 | `activity_reviewed` | range | Within it, for this identity, every rep, hold and exercise span was labelled, so the rest is not exercising |
-| `activity_cant_tell` | range | The labeler could not tell whether the person was exercising. de2 only, never published: the export cuts it out of reviewed spans, so it reaches the store as masked time. It is queued for the owner (admin); the admin's later statement over that time supersedes it through the ordinary path |
+| `activity_cant_tell` | range | The labeler could not tell whether the person was exercising. de2 only, never published: the export cuts it out of reviewed spans, so it reaches the store as masked time. It goes to a review queue for the admin; the admin's later statement over that time supersedes it through the ordinary path |
 
 One kind serves both kinds of exercise span, as one published primitive does: other exercise and exercise of a class
 not seen differ only in their class.
+
+**No reps inside other-exercise time in v1** (Ian, 2026-12-04): other exercise is labelled only as an
+`activity_exercise` span, so counting of unlisted exercises is neither trained nor measured in v1. The `activity_rep`
+kind and the published type keep class `other` on a rep for a later version.
+
+**Explosive phases.** The explosive family (push press, clean, hang clean) has two phases in `gym_v1`, `lift` (rep
+start to the catch or lockout) and `finish` (to the weight starting down or being dropped; may be empty), so the
+labeler places one mark per rep; the visible events are defined in the
+[guide](labelling_guide.md#explosive-reps-the-catch-or-lockout-mark). They were worked back from what a lifter or
+coach needs (count and made or missed, lift time, touch-and-go versus reset), because the finer events last 2 to 3
+frames at 10 fps. A later taxonomy may split `lift` (load, drive, pull-under) and `finish` (recover, return); labels
+made under `gym_v1` stay valid at the coarse level (phase tree in data_management's taxonomy).
 
 ### Anchoring
 
@@ -164,7 +176,8 @@ from the same image path. Proposed targets, in the spirit of [acceptance](design
 - Class, side and quality from the closed vocabulary only: the classes, the fallback groups, side with "not visible".
 - Three distinct buttons that are never merged: **Other exercise** (`activity_exercise`, class `other`), **Exercise,
   can't see which** (`activity_exercise`, class `any_exercise`) and **Can't tell whether exercising**
-  (`activity_cant_tell`). On a rep, the first two set the rep's class instead.
+  (`activity_cant_tell`). On a rep, Exercise, can't see which sets the rep's class instead; in v1 a rep cannot take
+  Other exercise.
 - The labelling guide entry for the selected class shown beside the clip.
 
 **Prompts** (planned sibling queue module `src/de2/activity_questions.py`; not in `questions.py`, which the `warm` stage
@@ -298,8 +311,6 @@ Results are added here when the survey has run.
 
 Owner: Ian unless stated.
 
-- Whether labelers mark reps inside other-exercise time. It costs labeler time; without it, counting of unlisted
-  exercises is neither trained nor measured in v1. The type allows both.
 - Who staffs blind QA (decided at M2).
 - Which movements `gym_v1` recognises beyond the ten classes: the movements listed in
   [section 7 of the labelling guide](labelling_guide.md#7-open-questions-for-the-owner).
