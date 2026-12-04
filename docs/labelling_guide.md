@@ -1,12 +1,13 @@
 # Activity labelling guide
 
-Outline (activity initiative M0). The tool that shows this guide is planned ([activity.md](activity.md)); reference
-clips and the Spanish text are added in M2.
+Outline (activity initiative M0). The rulings of 2026-12-04 are applied. Items marked "(open: the owner decides)" or
+"(proposal)" are listed in [section 7](#7-open-questions-for-the-owner) and are not settled; until they are, the
+default written here applies. The tool that shows this guide is planned ([activity.md](activity.md)); reference clips
+and the Spanish text are added in M2.
 
 How to label exercise in gym video, one person at a time. Back to the [root README](../README.md). The labels, the
 tool and how they are published are described in [activity.md](activity.md); this guide is what the labeler reads.
-Every rule here must be decidable from what is on the screen. Where a rule is a proposal that the owner has not yet
-confirmed, it says "(proposal)" and is listed in [open questions](#7-open-questions-for-the-owner).
+Every rule here must be decidable from what is on the screen.
 
 **What you see.** Video at 10 frames per second (one frame every 0.1 s) from several wide cameras on the ceiling and
 walls of a CrossFit gym. People are often partly hidden by racks, equipment and other people. A skeleton (lines
@@ -35,19 +36,34 @@ joining the joints) can be shown over the person. You label one person at a time
 
 You label one person, over a stretch of time. You can mark:
 
-- **A rep**: where it starts and ends, the exercise (from the list of ten), the side (both, left or right) and the
-  quality (complete, partial or failed). A failed or partial rep is still a rep and is labelled.
-- **The phases inside a rep**: the machine proposes them; you move a boundary when it is wrong.
+- **A rep**: where it starts and ends, the exercise, the side (left, right, both or not visible) and the quality
+  (complete, partial or failed). A failed or partial rep is still a rep and is labelled. The exercise is one of the
+  ten, one of the two groups in [section 5](#5-coarser-options), "Other exercise" or "Exercise, can't see which".
+- **The phases inside a rep**: the machine proposes them; you move a boundary when it is wrong. A rep of "Other
+  exercise" or "Exercise, can't see which" has no phases.
 - **A hold**: the person keeps a still position on purpose (a timed hold). No listed exercise is a hold yet; the tool
-  has the option for later. Today a hold is marked as "other exercise".
-- **Other exercise**: you can see the person is exercising, and it is NOT one of the ten. Mark the stretch. You do not
-  type a name; the owner groups these later.
+  has the option for later. Today a hold is marked as "other exercise" (open: the owner decides on an isometric class).
+- **Exercise without marked reps**: a stretch of time marked "Other exercise" or "Exercise, can't see which" without
+  marking its reps. The stretch then says "exercise happened here, reps not marked", never "no reps".
 - **Reviewed**: you assert that, for this person in this stretch, everything that is exercise has been labelled. The
   rest of the stretch then counts as "not exercising". Mark a stretch reviewed only when you have looked at all of it.
-- **Can't tell**: you cannot decide from what is visible. The stretch is left out of training and goes to the owner.
 
 **The ten exercises** (closed list): squat, deadlift, bench press, overhead press, push press, clean, hang clean, row,
 pull-up, curl.
+
+**When it is not one of the ten, or you cannot see which**, there are three different choices:
+
+| Choice | What it means | What happens to it |
+|---|---|---|
+| Other exercise | You can see it is exercise, and it is NOT one of the ten | Published. Counts as exercise. Tells the model "none of the ten". |
+| Exercise, can't see which | You can see the person is exercising, but not which exercise; it could be one of the ten | Published as exercise time. Says nothing about which exercise. |
+| Can't tell if exercising | You cannot see enough to say whether the person is exercising at all | Not published. Left out of the reviewed time; goes to the owner. |
+
+You do not type a name for other exercise; the owner groups these later. In the published taxonomy "Exercise, can't
+see which" is `any_exercise`. Both exercise choices can be given to a single rep, when you can see and mark the reps
+(the rep then gets a side and a quality, but no phases), or to a stretch of time without marking reps. Whether you are
+asked to mark the reps inside other-exercise time is open (the owner decides); until then, marking the stretch is
+enough.
 
 **The exercise is chosen for each rep**, not for the whole set. A person may do one clean and then hang cleans, or
 strict presses that turn into push presses when they get tired. Look at each rep.
@@ -59,14 +75,15 @@ strict presses that turn into push presses when they get tired. Look at each rep
 - setting up: gripping the bar, getting into position, chalking hands;
 - taking the bar off the rack and walking it out, and putting it back;
 - picking a bar up off the floor once in order to move it or carry it away;
-- stretching: holding a position to stretch (for example sitting in a deep squat, hanging on a bar to stretch);
+- stretching: holding a position to stretch (for example sitting in a deep squat, hanging on a bar to stretch)
+  (proposal);
 - warm-up drills that move a body part loosely without a rep pattern: arm circles, leg swings, swinging a PVC pipe
-  over the head and back, jogging around the room (proposal).
+  over the head and back, jogging around the room.
 
 **Warm-up reps of a listed exercise are exercise.** An empty bar, a PVC pipe or no weight at all does not change the
-exercise: ten squats with no weight are ten squat reps (proposal). Conditioning movements that are not on the list
-(jumping jacks, burpees, skipping rope) are "other exercise", even in a warm-up (proposal). The rule: a repeated
-movement with a clear start and end, done for reps, is exercise; holding a position or loosening up is not.
+exercise: ten squats with no weight are ten squat reps. Conditioning movements that are not on the list (jumping
+jacks, burpees, skipping rope) are "other exercise", even in a warm-up. The rule: a repeated movement with a clear
+start and end, done for reps, is exercise; holding a position or loosening up is not.
 
 ## 2. General rules
 
@@ -75,7 +92,7 @@ movement with a clear start and end, done for reps, is exercise; holding a posit
 - A rep **starts** at the first frame of movement of its first phase (the phases of each exercise are in
   [section 3](#3-phase-templates)).
 - A rep **ends** at the last frame before the next rep's first phase starts, or, for the last rep, at the last frame
-  before the person stops the exercise (racks the bar, lets go, puts the weight down, walks away).
+  before the person stops the exercise (racks the bar, lets go, puts the weight down, walks away) (proposal).
 - **A pause belongs to the rep it follows.** The still moment at the bottom of a deadlift is the end of the rep before
   it, not the start of the next one.
 - There is no gap between reps in a set: one rep ends on the frame before the next begins.
@@ -94,7 +111,8 @@ At 10 frames per second a movement moves a lot between frames. Step through fram
 - Use the camera where the moving body part (the bar, the hips, the hands) is clearly visible, ideally from the side.
 - When it becomes hidden (a rack post, another person), switch to another camera. A rep is one rep for the person,
   whichever camera you saw it in.
-- **Never label what you cannot see.** If the person is hidden in every camera during a stretch, mark it "can't tell".
+- **Never label what you cannot see.** If the person is hidden in every camera during a stretch, mark it "can't tell
+  if exercising".
   Do not fill in a rep because the reps before and after it were there.
 
 ### Quality
@@ -102,7 +120,7 @@ At 10 frames per second a movement moves a lot between frames. Step through fram
 | Quality | Meaning | Examples |
 |---|---|---|
 | Complete | The full movement, to the full range this person reaches on their other reps | A squat down to the same depth as the person's other squats and back up to standing |
-| Partial | The person did not reach the full range that they reach on their other reps, or only part of the movement was done (for example lowering only) | A squat that stops half way down; a pull-up where the chin does not reach the bar; lowering slowly from the top of a pull-up after jumping up |
+| Partial | The person did not reach the full range that they reach on their other reps (proposal), or only part of the movement was done (for example lowering only) | A squat that stops half way down; a pull-up where the chin does not reach the bar; lowering slowly from the top of a pull-up after jumping up |
 | Failed | The attempt was abandoned | The bar is dropped; a spotter takes it; the person could not stand up or could not straighten the arms |
 
 Judge depth against **this person's own reps**, not against a rule about how deep a squat should be. Labelers do not
@@ -110,23 +128,29 @@ judge technique.
 
 ### Side
 
+Every rep of every exercise gets a side, including reps of "other exercise" and "exercise, can't see which".
+
 | Side | When |
 |---|---|
 | Both | Both arms (or both legs) do the work together. Most reps. |
 | Left | Only the person's left arm (or leg) does the work, for example a one-arm dumbbell row with the left hand. |
 | Right | Only the person's right arm (or leg) does the work. |
+| Not visible | You cannot see which side does the work, or which way the person faces. |
+
+**One-arm or one-leg versions of any exercise take the working side**: a one-arm press, a one-arm dumbbell clean, a
+single-leg (pistol) squat. **Alternating work** (left arm, then right arm) is one rep per arm, each with its side.
 
 **Left means the person's own left**, not the left of the picture. When the person faces the camera, their left hand
 is on the right of the picture. When they face away (you see their back), their left is on the left of the picture.
 To tell which way they face, look at the face, the toes and the chest. If you cannot tell which way they face in any
-camera, use "can't tell" for the side (proposal: the tool offers "side: can't tell").
+camera, the side is "not visible".
 
 ### When to use a coarser option or "can't tell"
 
 - **Do not guess between look-alikes.** Each look-alike section below names the visible sign that decides. If that
   sign is hidden in every camera, choose the coarser option for the group ([section 5](#5-coarser-options)), for
   example "overhead press of some kind" when the knees are hidden.
-- If you can see it is exercise but not even which group, choose "exercise, can't tell which".
+- If you can see it is exercise but not which group, choose "exercise, can't see which".
 - If you cannot see whether the person is exercising at all, choose "can't tell if exercising".
 
 ## 3. Phase templates
@@ -144,17 +168,14 @@ boundaries; you correct them. Each boundary is a visible event.
 - **Eccentric** means the weight (or body) goes the way gravity pulls it: down. **Concentric** means the person
   lifts it against gravity.
 - **Pauses are optional.** A pause exists when the moving body part shows no visible movement for at least 3 frames
-  (0.3 s) (proposal). Shorter than that, the pause has zero length and the boundary is the turning frame.
+  (0.3 s). Shorter than that, the pause has zero length and the boundary is the turning frame.
 - **Partial reps keep only the phases that happened.** Lowering only (for example from the top of a pull-up) is an
   eccentric with no concentric, marked partial.
 - **Explosive phases**, in general: load = dipping or lowering to the start; drive = the fast push or pull; receive =
   the catch or the lockout; recover = standing up to the finished position; return = bringing the weight back down.
-  Each exercise below defines them concretely.
+  Each exercise below defines them concretely (proposal).
 
-### Explosive reps: which phases may be missing, and where recover ends (proposal)
-
-data_management's taxonomy leaves two things open for this guide to propose. Both are proposals until the owner
-agrees and the taxonomy records them.
+### Explosive reps: which phases may be missing, and where recover ends
 
 - **Drive and receive are required** for a complete rep. **Load, recover and return are optional**: each may have
   zero length or be absent.
@@ -173,7 +194,9 @@ agrees and the taxonomy records them.
 
 ## 4. The exercises
 
-Every exercise has the same sub-headings. Where a variant is a judgment call, the default is marked "(proposal)".
+Every exercise has the same sub-headings. A class is a movement pattern with its phases, not a load or a piece of
+equipment: an empty bar, no weight, dumbbells or kettlebells do not change the exercise. Where a variant is still
+open, it is marked "(open: the owner decides)" and the default written here applies until then.
 
 ### 4.1 Squat
 
@@ -181,19 +204,21 @@ Every exercise has the same sub-headings. Where a variant is a judgment call, th
 the floor or lower, and stands back up. The feet stay flat and in place. The back stays fairly upright. Where the
 weight is varies, and all of these count: a bar on the upper back behind the neck (back squat); a bar in the front
 rack position (front squat); a dumbbell or kettlebell held at the chest (goblet squat); a dumbbell in each hand; no
-weight (air squat, proposal). A bar held overhead with straight arms (overhead squat) counts as squat (proposal). Box
-squats, where the person touches a box briefly and stands up at once, count.
+weight (air squat). A bar held overhead with straight arms (overhead squat) counts as squat. A single-leg (pistol)
+squat, one leg held off the floor in front, counts as squat with a side. Box squats, where the person touches a box
+briefly and stands up at once, count.
 
 **Look-alikes and how to tell them apart.**
 
 | Look-alike | It is | Deciding sign |
 |---|---|---|
-| Thruster | other exercise | On the way up, the bar keeps going from the shoulders to overhead in one movement |
+| Thruster | other exercise (open: the owner decides) | On the way up, the bar keeps going from the shoulders to overhead in one movement |
 | Wall ball | other exercise | A large ball is held at the chest and thrown up at the wall on the way up |
 | Sitting down on a box or bench | not exercise | The person stays sitting, puts the weight down, or stands up slowly to do something else |
 | The catch of a clean | part of the clean | The bar was pulled up from below just before and lands on the shoulders as the person drops; label the whole thing as clean |
-| Lunge, split squat, single-leg (pistol) squat | other exercise | One foot is in front of the other, or one leg is off the floor (proposal for pistols) |
-| Kettlebell swing | other exercise | The hips go back but the knees bend only a little, and the weight swings forward between the legs |
+| Lunge, split squat | other exercise | One foot is in front of the other, both feet on the floor |
+| Single-leg (pistol) squat | squat, with the side of the standing leg | One leg is off the floor and the person squats on the other |
+| Kettlebell swing | other exercise (open: the owner decides) | The hips go back but the knees bend only a little, and the weight swings forward between the legs |
 
 **Phases** (cyclic, lowering first).
 
@@ -211,7 +236,7 @@ goes down again. Failed: cannot stand back up and sits down, drops the bar behin
 rack's safety arms.
 
 **Left / right.** Almost always both. One-arm loads (a single kettlebell at one shoulder) are still both: both legs do
-the work.
+the work. A single-leg (pistol) squat takes the side of the standing leg.
 
 ### 4.2 Deadlift
 
@@ -220,17 +245,18 @@ until hips and knees are straight and the bar hangs at the hips. Then they lower
 straight the whole time. Wide feet with hands inside the legs (sumo) and feet narrow with hands outside the legs
 (conventional) both count. Dumbbells, kettlebells and a hexagon-shaped bar (trap bar) count. A deadlift with the
 knees kept almost straight from the floor (stiff-legged) counts. A Romanian deadlift (the bar is lowered from the hips
-only to about the shins and does not return to the floor between reps) is other exercise (proposal).
+only to about the shins and does not return to the floor between reps) is other exercise (open: the owner decides;
+it needs its own class or a different first phase, because its reps start by lowering).
 
 **Look-alikes and how to tell them apart.**
 
 | Look-alike | It is | Deciding sign |
 |---|---|---|
 | Clean | clean | Deadlift: the bar ends at the hips with straight arms. Clean: the bar keeps going up and lands on the shoulders |
-| Romanian deadlift | other exercise (proposal) | The bar does not touch the floor between reps; the knees stay almost straight |
+| Romanian deadlift | other exercise (open: the owner decides) | The bar does not touch the floor between reps; the knees stay almost straight |
 | Bent-over row | row | The torso stays bent over the whole set and the elbows bend to pull the bar to the body |
 | Picking a bar up to move it | not exercise | One lift, then the person walks away with it or puts it on the rack |
-| Kettlebell swing | other exercise | The weight swings forward up to chest or head height |
+| Kettlebell swing | other exercise (open: the owner decides) | The weight swings forward up to chest or head height |
 
 **Phases** (cyclic, lifting first).
 
@@ -246,21 +272,21 @@ go of the bar or stands up without it.
 **Partial and failed.** Partial: the bar comes up only to the knees and goes back down on purpose. Failed: the bar
 does not leave the floor or stops below the knees and the person gives up; the bar is dropped from part way.
 
-**Left / right.** Both, except a one-arm dumbbell or kettlebell deadlift: the side of the hand that holds the weight
-(proposal).
+**Left / right.** Both, except a one-arm dumbbell or kettlebell deadlift: the side of the hand that holds the weight.
 
 ### 4.3 Bench press
 
 **How to recognise it.** The person lies on their back on a bench, feet on the floor. They lower the bar (or two
 dumbbells) to the chest and push it back up until the arms are straight. Only the arms move; the body stays on the
-bench. Dumbbells count. An inclined bench (back raised) counts as bench press (proposal); so does a declined bench.
+bench. Dumbbells count. An inclined bench (back raised) counts as bench press; so does a declined bench.
 
 **Look-alikes and how to tell them apart.**
 
 | Look-alike | It is | Deciding sign |
 |---|---|---|
 | Floor press | other exercise | The person lies on the floor, not on a bench |
-| Push-up | other exercise | The person faces the floor and pushes the body up, hands on the floor |
+| Barbell hip thrust | other exercise | Only the shoulders are on the bench, the bar lies across the hips; the hips move up and down and the arms do not push |
+| Push-up | other exercise (open: the owner decides) | The person faces the floor and pushes the body up, hands on the floor |
 | Dumbbell fly | other exercise | The arms open wide to the sides with the elbows almost straight |
 | Lying on the bench to rest | not exercise | The bar stays in the rack or the arms do not move |
 
@@ -278,7 +304,7 @@ lowered to the sides or the floor.
 **Partial and failed.** Partial: the bar is lowered only half way. Failed: the bar stops on the way up and a spotter
 takes it, or it is lowered back to the chest and rolled off.
 
-**Left / right.** Both, unless only one dumbbell is pressed: the side of the arm that presses (proposal).
+**Left / right.** Both, unless only one dumbbell is pressed: the side of the arm that presses.
 
 ### 4.4 Overhead press
 
@@ -292,8 +318,8 @@ count.
 | Look-alike | It is | Deciding sign |
 |---|---|---|
 | Push press | push press | Any bend of the knees (a dip) just before the bar leaves the shoulders |
-| Push jerk, split jerk | other exercise | The person drops under the bar a second time as it goes up: the knees bend again, or the feet jump apart or forward and back |
-| Thruster | other exercise | The rep starts from a full squat and the bar is pushed up as the person stands |
+| Push jerk, split jerk | other exercise (open: the owner decides) | The person drops under the bar a second time as it goes up: the knees bend again, or the feet jump apart or forward and back |
+| Thruster | other exercise (open: the owner decides) | The rep starts from a full squat and the bar is pushed up as the person stands |
 | Handstand push-up | other exercise | The person is upside down |
 
 **Phases** (cyclic, lifting first).
@@ -310,7 +336,7 @@ shoulders. The last rep ends when the person walks the bar to the rack or lowers
 stops below the head and comes back down, or is dropped.
 
 **Left / right.** Both, except a one-arm dumbbell or kettlebell press: the side of the arm that presses. With
-alternating arms, each arm's press is its own rep with its side (proposal).
+alternating arms, each arm's press is its own rep with its side.
 
 ### 4.5 Push press
 
@@ -323,9 +349,9 @@ and the knees bend only once per rep. Dumbbells and kettlebells count.
 | Look-alike | It is | Deciding sign |
 |---|---|---|
 | Overhead press | overhead press | The knees stay straight before the bar leaves the shoulders |
-| Push jerk | other exercise | After the bar leaves the shoulders, the knees bend a second time to drop under it |
-| Split jerk | other exercise | The feet jump into a split stance, one forward and one back |
-| Thruster | other exercise | The dip is a full squat (thighs about level with the floor or lower) |
+| Push jerk | other exercise (open: the owner decides) | After the bar leaves the shoulders, the knees bend a second time to drop under it |
+| Split jerk | other exercise (open: the owner decides) | The feet jump into a split stance, one forward and one back |
+| Thruster | other exercise (open: the owner decides) | The dip is a full squat (thighs about level with the floor or lower) |
 
 **Phases** (explosive) (proposal).
 
@@ -348,7 +374,7 @@ down, or is dropped.
 **How to recognise it.** The bar starts **on the floor**. The person pulls it up fast, jumps the hips forward, pulls
 themselves under the bar and catches it in the front rack position (on the shoulders, elbows forward), then stands up
 tall. Catching high with only a small knee bend (power clean) and catching in a full squat (squat clean) are both
-clean. Dumbbell and kettlebell cleans from the floor count (proposal).
+clean. Dumbbell and kettlebell cleans from the floor count.
 
 **Look-alikes and how to tell them apart.**
 
@@ -356,10 +382,10 @@ clean. Dumbbell and kettlebell cleans from the floor count (proposal).
 |---|---|---|
 | Hang clean | hang clean | Where the bar starts: clean from the floor; hang clean from a still hold above the floor, without touching it |
 | Deadlift | deadlift | The bar stops at the hips with straight arms |
-| Snatch | other exercise | The bar goes in one movement from the floor straight to overhead, with a very wide grip |
-| Clean and jerk | clean, then other exercise | Label the clean as clean; the jerk that follows (bar from shoulders to overhead with a second dip or split feet) is other exercise (proposal) |
+| Snatch | other exercise (open: the owner decides) | The bar goes in one movement from the floor straight to overhead, with a very wide grip |
+| Clean and jerk | clean, then other exercise | Label the clean as clean; the jerk that follows (bar from shoulders to overhead with a second dip or split feet) is other exercise (open: the owner decides) |
 | Squat (front squat) | squat | The rep starts with the bar already on the shoulders |
-| Clean pull | other exercise (proposal) | The bar is pulled fast to about the stomach but never lands on the shoulders |
+| Clean pull | partial clean | The bar is pulled up fast but never lands on the shoulders (a drive without a receive). You cannot see what the person meant to do, so it is a partial clean |
 
 **Phases** (explosive) (proposal).
 
@@ -378,8 +404,9 @@ clean. Dumbbell and kettlebell cleans from the floor count (proposal).
 rep's first movement, or when the person lets go of the bar, drops it, or starts something else (for example a jerk).
 
 **Partial and failed.** Partial: the bar does not reach the shoulders but the person keeps hold of it and lowers it,
-for example it stops at the chest. How deep the person catches does not decide quality, because power and squat
-cleans are the same class (proposal). Failed: the person misses the catch and the bar falls, or cannot stand up from
+for example it stops at the chest. A clean pull (the bar is pulled up fast but never lands on the shoulders) is a
+partial clean. How deep the person catches does not decide quality, because power and squat cleans are the same
+class. Failed: the person misses the catch and the bar falls, or cannot stand up from
 the squat and drops the bar.
 
 **Left / right.** Both, except a one-arm dumbbell or kettlebell clean: the side of the hand that holds the weight.
@@ -389,7 +416,7 @@ the squat and drops the bar.
 **How to recognise it.** Like a clean, but the bar starts **from a still hold above the floor** (at the hips, the
 thighs or just above or below the knees) and does not touch the floor before the pull. The person often stands up
 with the bar first, lowers it to the hang position by pushing the hips back, then pulls it up fast and catches it on
-the shoulders. Power and squat catches both count. Dumbbell and kettlebell hang cleans count (proposal).
+the shoulders. Power and squat catches both count. Dumbbell and kettlebell hang cleans count.
 
 **Look-alikes and how to tell them apart.**
 
@@ -397,8 +424,9 @@ the shoulders. Power and squat catches both count. Dumbbell and kettlebell hang 
 |---|---|---|
 | Clean | clean | The bar starts on the floor |
 | Curl | curl | In a curl the body stays still and only the forearms move; in a hang clean the hips drive forward, the elbows swing around and the bar lands on the shoulders |
-| Kettlebell swing | other exercise | The weight swings forward up to chest or head height instead of landing on the shoulders |
-| Romanian deadlift | other exercise (proposal) | The bar goes down and up again but never lands on the shoulders |
+| Kettlebell swing | other exercise (open: the owner decides) | The weight swings forward up to chest or head height instead of landing on the shoulders |
+| Clean pull from the hang | partial hang clean | The bar is pulled up fast from the hang but never lands on the shoulders (a drive without a receive) |
+| Romanian deadlift | other exercise (open: the owner decides) | The bar goes down to about the knees or shins and back up slowly, the arms stay straight, and there is no fast pull |
 
 **Phases** (explosive) (proposal).
 
@@ -409,29 +437,31 @@ the shoulders. Power and squat catches both count. Dumbbell and kettlebell hang 
   thighs, or when the next rep's load begins.
 
 **Start and end of the rep.** The rep starts at the first frame of the load (or of the drive, if there is no load).
-Picking the bar up off the floor to get to the first hang is setup, not a deadlift rep (proposal). The rep ends at the
+Picking the bar up off the floor to get to the first hang is setup, not a deadlift rep. The rep ends at the
 last frame before the next rep's load or drive, or when the person puts the bar down.
 
-**Partial and failed.** As for the clean.
+**Partial and failed.** As for the clean: a pull from the hang that never lands on the shoulders is a partial hang
+clean.
 
 **Left / right.** As for the clean.
 
 ### 4.8 Row
 
 **How to recognise it.** The person pulls a weight toward the body by bending the elbows, while the body stays still,
-then lets the arms straighten again. These count (proposal for the last two):
+then lets the arms straighten again. These count:
 
 - bent-over barbell row: standing, torso bent forward and kept still, bar pulled to the stomach;
 - one-arm dumbbell row: one knee and hand on a bench, the other hand pulls a dumbbell to the side;
-- seated cable row: sitting, pulling a handle toward the stomach;
-- ring row: hanging under rings or a low bar with the heels on the floor, pulling the chest to the hands.
+- cable row: pulling a cable handle toward the stomach, for example sitting;
+- ring row and inverted row: the body hangs under rings or a low bar with the heels on the floor, and the person pulls
+  the chest up to the hands.
 
 **Look-alikes and how to tell them apart.**
 
 | Look-alike | It is | Deciding sign |
 |---|---|---|
 | Deadlift | deadlift | The person stands up straight with the bar; the elbows stay straight |
-| Rowing machine | other exercise | The person sits on a sliding seat and the legs push as well |
+| Rowing machine | other exercise (open: the owner decides) | The person sits on a sliding seat and the legs push as well |
 | Upright row | other exercise | The person stands up straight and pulls the bar up the front of the body to the chin |
 | Pull-up | pull-up | The person hangs from the bar with the feet off the floor |
 
@@ -455,18 +485,17 @@ down.
 **How to recognise it.** The person hangs from a bar with straight arms and the feet off the floor, and pulls the body
 up until the chin is above the bar, then lowers back down. **The body stays still and fairly straight: the legs do
 not swing to help.** Palms facing away (pull-up) and palms facing the person (chin-up) are both pull-up. A strict pull
-to the chest (chest-to-bar) is pull-up (proposal). A pull-up with a rubber band under the feet to help is pull-up
-(proposal).
+to the chest (chest-to-bar) is pull-up. A pull-up with a rubber band under the feet to help is pull-up.
 
 **Look-alikes and how to tell them apart.**
 
 | Look-alike | It is | Deciding sign |
 |---|---|---|
-| Kipping or butterfly pull-up | other exercise | The legs and hips swing back and forth to throw the body up |
-| Jumping pull-up | other exercise (proposal) | The feet push off the floor or a box to get up |
+| Kipping or butterfly pull-up | other exercise (open: the owner decides) | The legs and hips swing back and forth to throw the body up |
+| Jumping pull-up | other exercise | The feet push off the floor or a box to get up |
 | Muscle-up | other exercise | The person goes on up over the bar (or rings) until the arms are straight and the hips are at the bar |
 | Toes-to-bar, hanging knee raise | other exercise | The arms stay straight; the legs are lifted toward the bar |
-| Hanging still (dead hang) | other exercise (proposal) | The person hangs without pulling, on purpose, for a while |
+| Hanging still (dead hang) | other exercise (open: the owner decides) | The person hangs without pulling, on purpose, for a while |
 | Hanging between pull-ups | part of the pull-up | A short still hang between pull-ups is the bottom pause of the rep before |
 
 **Phases** (cyclic, lifting first).
@@ -514,96 +543,85 @@ ends when the person puts the weights down or lets the arms hang and stops.
 reaching the top, when this is not the person's usual range.
 
 **Left / right.** Both arms together: both. One arm: its side. **Alternating curls** (left arm, then right arm): each
-arm's curl is its own rep with its side (proposal).
+arm's curl is its own rep with its side.
 
 ## 5. Coarser options
 
 When the deciding sign between two exercises is hidden in every camera, choose the coarser option instead of
-guessing. Closed list (proposal; data_management's taxonomy defines the final list):
+guessing. There are exactly two groups:
 
-| Option | Means one of | Typical reason |
-|---|---|---|
-| Overhead press of some kind | overhead press, push press | The knees are hidden behind a rack or a person |
-| Clean of some kind | clean, hang clean | The bottom of the bar's path (floor or hang) is hidden |
-| Pull from the floor of some kind | deadlift, clean | Only the bar leaving the floor is visible; the top is hidden |
-| Exercise, can't tell which | any of the ten, or other exercise | You can see the person is exercising, not what |
-| Can't tell if exercising | exercise or not exercise | You cannot see enough of the person |
+| Option | Taxonomy id | Means one of | Typical reason |
+|---|---|---|---|
+| Overhead press of some kind | `overhead_press_any` | overhead press, push press | The knees are hidden behind a rack or a person |
+| Clean of some kind | `clean_any` | clean, hang clean | The bottom of the bar's path (floor or hang) is hidden |
 
-**How this list relates to the published taxonomy.** data_management's `gym_v1` defines two groups today:
-`overhead_press_any` ("overhead press of some kind") and `clean_any` ("clean of some kind"). "Pull from the floor of
-some kind" is not in the taxonomy; until it is, use "exercise, can't tell which" for it. The two "can't tell" options
-are not published as labels: the stretch is left out of the reviewed time and goes to the owner.
+The members of a group share one phase template, so you still mark the phases of a rep under a group. A group counts
+the rep, and tells the model only "one of these".
 
-**Side in the published taxonomy.** `gym_v1` allows left or right only for row and curl. For every other exercise the
-tool offers "both" only, so a one-arm press, clean, bench press or deadlift is labelled "both" for now, and there is no
-"side: can't tell" (both are open questions below: the guide proposes sides for all one-arm work).
+When you cannot narrow it down to one of these groups, choose "Exercise, can't see which"
+([section 1](#1-what-you-label)). For example, only the bar leaving the floor is visible and the top is hidden (deadlift or clean), or you see a
+pull-up but cannot see whether the legs swing (kipping pull-ups are other exercise, open: the owner decides).
 
-A pull-up has no coarser option: it is the only pulling-on-a-bar class. A pull-up where you cannot see whether the
-legs swing is "exercise, can't tell which" (proposal).
-
-**Other exercise is not the same as can't tell.** Choose "other exercise" when you can see that the movement is NOT
-one of the ten. Choose "can't tell" (or a coarser option) when you cannot see enough to decide.
-
-**What each choice does downstream.** A coarser option counts the rep, and trains the model only on "one of these
-classes". "Can't tell" leaves the stretch out of training and evaluation (masked) and queues it for the owner.
-"Other exercise" trains the model that the person is exercising, and the owner later names groups of these.
+**Other exercise is not the same as can't see which.** Choose "other exercise" when you can see that the movement is
+NOT one of the ten. Choose "exercise, can't see which" (or a group) when it could be one of the ten but you cannot see
+enough to decide. Choose "can't tell if exercising" when you cannot see whether the person is exercising at all. What
+each choice does is in the table in [section 1](#1-what-you-label).
 
 ## 6. Other exercises seen often at a CrossFit gym
 
-These are "other exercise". Do not force them into the ten.
+These are "other exercise". Do not force them into the ten. The ones marked "(open: the owner decides)" may become
+classes of their own; until then they are other exercise. Inverted rows and ring rows are row
+([section 4.8](#48-row)), not other exercise.
 
 | Exercise | What it looks like | Most confused with |
 |---|---|---|
-| Thruster | Front squat that drives straight into pushing the bar overhead, in one movement | Squat, push press |
-| Snatch | Bar from the floor (or hang) to overhead in one movement, wide grip | Clean |
-| Jerk (push jerk, split jerk) | Bar from the shoulders to overhead, dropping under it with a second knee bend or a split of the feet | Push press |
+| Thruster (open: the owner decides) | Front squat that drives straight into pushing the bar overhead, in one movement | Squat, push press |
+| Snatch (open: the owner decides) | Bar from the floor (or hang) to overhead in one movement, wide grip | Clean |
+| Jerk (push jerk, split jerk) (open: the owner decides) | Bar from the shoulders to overhead, dropping under it with a second knee bend or a split of the feet | Push press |
 | Wall ball | Squat holding a big ball at the chest, then throwing it up at a target on the wall | Squat |
-| Kettlebell swing | Hips push forward, the kettlebell swings between the legs and up to chest or head height | Deadlift, hang clean |
+| Kettlebell swing (open: the owner decides) | Hips push forward, the kettlebell swings between the legs and up to chest or head height | Deadlift, hang clean |
 | Box jump | Jumping up onto a box with both feet and stepping or jumping down | Squat (the dip before the jump) |
+| Box step-up | Stepping up onto a box with one foot, bringing the other foot up, and stepping down | Squat, lunge |
+| Barbell hip thrust | Shoulders on a bench, bar across the hips; the hips move up and down, the arms do not push | Bench press |
 | Burpee | Dropping to the floor chest-down, getting up and jumping | Push-up, squat |
-| Kipping pull-up | Pull-up driven by swinging the legs and hips | Pull-up |
+| Kipping pull-up (open: the owner decides) | Pull-up driven by swinging the legs and hips | Pull-up |
 | Toes-to-bar | Hanging from the bar, swinging the feet up to touch it | Pull-up |
 | Muscle-up | Pulling up and over the bar or rings until the arms are straight above it | Pull-up |
-| Push-up | Face down, hands on the floor, pushing the straight body up and down | Bench press |
+| Push-up (open: the owner decides) | Face down, hands on the floor, pushing the straight body up and down | Bench press |
 | Lunge | Stepping forward or back into a deep split and standing up | Squat |
-| Rowing machine, bike, ski machine | Sitting on a machine and pulling a handle, pedalling, or pulling handles down from standing | Row (rowing machine) |
+| Cardio machines: rowing machine, air bike, bike, ski machine (open: the owner decides) | Sitting on a machine and pulling a handle, pedalling (on an air bike the arms push and pull handles too), or pulling handles down from standing | Row (rowing machine) |
+| Holds: dead hang, plank and other still positions held on purpose (open: the owner decides) | The person keeps one position still for a while, on purpose | Pull-up (dead hang) |
 | Double-unders (jump rope) | Jumping on the spot while turning a rope | None; may look like standing |
 | Sit-up | Lying on the back and sitting up, often feet held together | None |
 | Handstand push-up | Upside down against the wall, lowering the head and pushing back up | Overhead press |
 
 ## 7. Open questions for the owner
 
-Collected from the "(proposal)" marks above.
+Everything else in this guide is settled. Until the owner decides these, the default written in the guide applies:
+the movements in items 1 to 9 are "other exercise".
 
-1. **Warm-up and stretching.** Loose warm-up drills (arm circles, leg swings, PVC pass-throughs, jogging) are not
-   exercise; conditioning movements in a warm-up (jumping jacks, burpees, rope) are other exercise; listed exercises
-   done with no weight or an empty bar are that exercise.
-2. **Air squat** (no weight) and **overhead squat** count as squat.
-3. **Pistol (single-leg) squat** is other exercise.
-4. **Romanian deadlift** is other exercise (the bar does not return to the floor, so the lifting-first phases do not
-   fit). The alternative is to count it as deadlift with its reps starting with the eccentric.
-5. **Incline and decline bench** count as bench press.
-6. **Ring row and seated cable row** count as row.
-7. **Strict chest-to-bar and band-assisted pull-ups** count as pull-up; **jumping pull-ups** are other exercise.
-8. **Kipping pull-ups** are other exercise (from the agreed design's list of likely other exercises).
-9. **Dead hang** (and any timed hold) is marked other exercise until an isometric class exists.
-10. **Clean and jerk**: the clean is labelled clean and the jerk is other exercise. **Clean pull** is other exercise.
-11. **Dumbbell and kettlebell cleans and hang cleans** count as clean / hang clean.
-12. **Explosive family, optional phases and the recover/return boundary** (asked for by data_management's taxonomy):
-    drive and receive required; load, recover and return optional; return starts at the first frame the weight moves
-    down out of the finished position ([section 3](#explosive-reps-which-phases-may-be-missing-and-where-recover-ends-proposal)).
-    **Phase definitions per exercise**: load has zero length for a clean from the floor (getting set is
-    setup); drive ends when the elbows start to turn under; receive ends at the bottom of the catch; for the push
-    press, receive is the lockout and recover is the still moment overhead (often zero).
-13. **Picking the bar off the floor before the first hang clean** is setup, not a deadlift rep.
-14. **Quality of a clean**: catch depth does not make a clean partial (power and squat cleans are one class).
-15. **Side of one-arm work**: one-arm deadlift, bench press, press and clean take the side of the working arm;
-    alternating presses and curls are one rep per arm, each with its side. **Side "can't tell"** exists when the
-    person's facing direction cannot be seen. The taxonomy `gym_v1` currently allows a side only for row and curl and
-    has no "can't tell" side: extend it, or keep "both" for other one-arm work?
-16. **Pause threshold**: a pause exists when the moving body part is still for at least 3 frames (0.3 s).
-17. **Coarser options** (the taxonomy has `overhead_press_any` and `clean_any`; "pull from the floor of some kind"
-    would be a third group, deadlift or clean): overhead press of some kind, clean of some kind, pull from the floor of some kind, exercise
-    can't tell which, can't tell if exercising; a pull-up whose legs are hidden goes to "exercise, can't tell which".
-</content>
-</invoke>
+1. **Kipping pull-up**: other exercise today, or its own class?
+2. **Romanian deadlift**: other exercise today. As a class it needs its own class or a different first phase, because
+   its reps start by lowering and the bar does not return to the floor.
+3. **The jerk** (the jerk of a clean and jerk, push jerk, split jerk): other exercise today; the clean before it is
+   labelled clean.
+4. **Thruster**: other exercise today.
+5. **Snatch**: other exercise today.
+6. **Kettlebell swing**: other exercise today.
+7. **Push-up**: other exercise today.
+8. **Cardio machines** (rowing machine, air bike, bike, ski machine): other exercise today.
+9. **An isometric class** (dead hang and other holds): holds are marked other exercise until one exists.
+10. **Reps inside other-exercise time**: are labelers asked to mark the reps of other exercise? It costs labeler time;
+    without it, counting of exercises outside the ten is neither trained nor measured. Today marking the stretch is
+    enough.
+11. **Phase boundaries of each explosive exercise** (proposal): for the clean and hang clean, drive ends when the
+    elbows start to turn under and receive ends at the bottom of the catch; load has zero length for a clean from the
+    floor (getting set is setup); for the push press, receive is the lockout and recover is the still moment overhead
+    (often zero). Which phases are required, and where return starts, are settled
+    ([section 3](#explosive-reps-which-phases-may-be-missing-and-where-recover-ends)).
+12. **End of the last rep of a set** (proposal): the last frame before the person stops the exercise (racks the bar,
+    lets go, puts the weight down, walks away).
+13. **Stretching is not exercise** (proposal): holding a position to stretch, such as sitting in a deep squat or
+    hanging on a bar to stretch, is left unlabelled.
+14. **Partial means short of this person's own range** (proposal): a rep is partial when it does not reach the range
+    the same person reaches on their other reps, not a fixed standard of depth.
