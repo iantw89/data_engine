@@ -79,6 +79,9 @@ function noteOf(s) {
   }
   return { key: s.dataset.scroll, left: s.scrollLeft, top: s.scrollTop, anchors: [...whole, ...part] };
 }
+// a strip's place, to come back to later than PLACE_MS (session.js: zooming out) - and putting it back
+export function scrollNote(s) { return noteOf(s); }
+export function placeAt(s, note) { if (s && note) keepPlaceOf(s, note); }
 function notePlaceOf(s) {
   if (!s.isConnected || !s.dataset.scroll) return;
   if (!s.scrollLeft && !s.scrollTop) { places.delete(s.dataset.scroll); return; } // at its start: nothing to keep

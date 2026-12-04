@@ -18,7 +18,7 @@
 // * The strip has fixed slots (SLOTS images in one row that scrolls sideways): zooming in or out never changes its
 //   height, so the page does not jump; keys are keys.js's (document level), so a refill never loses them.
 // lookStrip(row) -> element: the same strip, read only ("Over time", T).
-import { clock, commit, count, ctx, fill, get, guardLeave, h, kbd, nameOf, preview, say, span, t, thumbImg } from './kit.js';
+import { clock, commit, count, ctx, fill, get, guardLeave, h, kbd, nameOf, placeAt, preview, say, scrollNote, span, t, thumbImg } from './kit.js';
 import { imageCell, verdictOf } from './detection.js';
 import { chooser, choiceName } from './chooser.js';
 import { againstView, previewButtons } from './preview.js';
@@ -53,7 +53,10 @@ function makeStrip(row, S, opts) {
     const got = await fetchRange(i, i, 1);
     return got.length ? got[0].det : null;
   };
-  async function draw() {
+  // zooming out goes back to where the person was in the wider strip (its place noted when they zoomed in), else to
+  // the stretch they were zoomed on (owner, 2026-12-03)
+  const around = (from) => ({ left: 0, top: 0, anchors: [{ key: `s:${row.id}:${from.lo}`, dx: (box.clientWidth || 600) / 3, dy: 0 }] });
+  async function draw(place = null) {
     const w = S.window;
     const len = w.hi - w.lo + 1;
     let list = await fetchRange(w.lo, w.hi, Math.min(SLOTS, len));
@@ -78,7 +81,7 @@ function makeStrip(row, S, opts) {
       } else foot.append(h('span', { class: 'muted small-text' }, clock(d.t)));
       if (next && next.i - d.i > 1) {
         foot.append(h('button', { type: 'button', class: 'button small zoom', title: t('tools.sp.zoom_title'),
-          onclick: () => { S.stack.push({ ...S.window }); S.window = { lo: d.i, hi: next.i }; draw(); } }, '🔍', h('span', { class: 'small-text' }, ` ${t('tools.sp.zoom', { count: next.i - d.i - 1 })}`)));
+          onclick: () => { const ol = box.querySelector('.ss-strip'); S.stack.push({ ...S.window, note: ol ? scrollNote(ol) : null }); S.window = { lo: d.i, hi: next.i }; draw(); } }, '🔍', h('span', { class: 'small-text' }, ` ${t('tools.sp.zoom', { count: next.i - d.i - 1 })}`)));
       }
       li.append(foot);
       slots.push(li);
@@ -90,9 +93,11 @@ function makeStrip(row, S, opts) {
     fill(box,
       h('div', { class: 'nav' },
         h('span', { class: 'muted' }, first && last ? t('tools.sp.spread', { count: list.length, from: clock(first.t), to: clock(last.t), all: row.n }) : ''),
-        h('button', { type: 'button', class: 'button small', disabled: !zoomed, onclick: () => { if (S.stack.length) { S.window = S.stack.pop(); draw(); } } }, t('tools.sp.zoom_out')),
-        h('button', { type: 'button', class: 'button small', disabled: !zoomed, onclick: () => { S.window = { lo: 0, hi: row.n - 1 }; S.stack = []; draw(); } }, t('tools.sp.whole'))),
-      h('ol', { class: 'ss-strip', 'data-scroll': `${opts.marks ? 'session' : 'look'}:${row.id}` }, slots));
+        h('button', { type: 'button', class: 'button small', disabled: !zoomed, onclick: () => { if (S.stack.length) { const from = S.window; const back = S.stack.pop(); S.window = { lo: back.lo, hi: back.hi }; draw(back.note || around(from)); } } }, t('tools.sp.zoom_out')),
+        h('button', { type: 'button', class: 'button small', disabled: !zoomed, onclick: () => { const from = S.window; S.window = { lo: 0, hi: row.n - 1 }; S.stack = []; draw(around(from)); } }, t('tools.sp.whole'))),
+      h('ol', { class: 'ss-strip', 'data-scroll': `${opts.marks ? 'session' : 'look'}:${row.id}:${w.lo}-${w.hi}` }, slots));
+    // (the key names the window: a redraw keeps the strip where it was, a zoom does not carry one window's place to another)
+    if (place) placeAt(box.querySelector('.ss-strip'), place);
   }
   return { box, draw };
 }

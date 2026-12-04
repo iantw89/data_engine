@@ -345,6 +345,9 @@ small.ch-why, .ch-who small.ch-why { color: var(--accent); }
 .label-chip { display: inline-flex; gap: .25rem; align-items: center; padding: .05rem .5rem .05rem .1rem; border-radius: 999px; border: 2px solid var(--lc); background: color-mix(in srgb, var(--lc) 12%, var(--panel)); font-size: .82rem; }
 .label-chip b { display: inline-flex; width: 1.3rem; height: 1.3rem; align-items: center; justify-content: center; border-radius: 999px; background: var(--lc); color: #fff; font-size: .75rem; }
 .label-chip.small { padding: 0; border: 0; background: none; }
+/* the person's card images next to a "stays" label: inline, the height of the pill */
+.label-chip .part-thumbs { margin-left: .15rem; }
+.label-chip .part-thumbs .thumb-img { height: 2.4rem; width: auto; border-radius: 3px; }
 .parts { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .35rem; }
 .part { display: flex; gap: .35rem; align-items: center; padding: .2rem .45rem .2rem .25rem; border: 2px solid var(--lc); border-radius: var(--radius); background: color-mix(in srgb, var(--lc) 8%, var(--panel)); color: inherit; font: inherit; font-size: .8rem; cursor: pointer; text-align: left; }
 .part:hover, .part:focus-visible { box-shadow: 0 0 0 2px var(--focus); }

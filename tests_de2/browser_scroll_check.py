@@ -113,6 +113,26 @@ with sync_playwright() as p:
         z.click()
         page.wait_for_timeout(1500)
         res["session zoom: page y kept"] = {"ok": page.evaluate("scrollY") == y0, "before": y0, "after": page.evaluate("scrollY")}
+        # zoom out comes back to where the wider strip was (owner, 2026-12-03: it went back to the tracklet's start)
+        page.locator(".strip-panel.session .nav button").first.click()
+        page.wait_for_timeout(3500)  # (the strip is put back for 3 s unless the person moves it: a script's scroll is not theirs)
+        page.evaluate("(sel) => { const s = document.querySelector(sel); s.scrollLeft = s.scrollWidth; }", sel)
+        page.wait_for_timeout(600)
+        before = page.evaluate(SEEN, [sel, "[data-slot]"])
+        vis = page.locator(f"{sel} .zoom").all()
+        zs = [b for b in vis if page.evaluate("([b, sel]) => { const r = document.querySelector(sel).getBoundingClientRect(); const x = b.getBoundingClientRect(); return x.left >= r.left && x.right <= r.right; }", [b.element_handle(), sel])]
+        if zs and before and before["left"] > 0:
+            zs[-1].click()
+            page.wait_for_timeout(1500)
+            page.evaluate("(sel) => { const s = document.querySelector(sel); s.scrollLeft = 0; }", sel)
+            page.wait_for_timeout(400)
+            page.locator(".strip-panel.session .nav button").first.click()
+            page.wait_for_timeout(2500)
+            got = page.evaluate(WHERE, [sel, "[data-slot]", before["seen"]])
+            res["session zoom out: back where it was"] = {"ok": bool(got) and abs(got[1] - got[2]) <= 2 and page.evaluate("(sel) => document.querySelector(sel).scrollLeft", sel) > 0,
+                                                        "before": before["left"], "found": got}
+        else:
+            res["session zoom out: back where it was"] = {"ok": False, "skipped": True, "zooms_in_view": len(zs), "strip": before and {k: before[k] for k in ("left", "max")}}
     page.keyboard.press("Escape")
     page.wait_for_timeout(500)
     page.keyboard.press("d")  # discard if asked
