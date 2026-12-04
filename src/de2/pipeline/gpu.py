@@ -21,6 +21,8 @@ import sys
 import time
 from pathlib import Path
 
+from data_engine.site_paths import canonical
+
 from .. import config
 from .core import SRC, Pipeline, now, read_json, write_json
 
@@ -44,16 +46,20 @@ def job(p: Pipeline, name: str, mem_gb: float, minutes: int, title: str, data: s
     """The queue lines for one job (written to ``pipeline/gpu/<name>.json``; nothing is submitted here)."""
     if name not in JOBS:
         raise ValueError(name)
-    py = sys.executable
-    root = f' --data-root "{p.data_root}"'
+    # The lines run on the GPU machine, natively: in a container (DE2_PATH_MAP) its interpreter and src folder are
+    # DE2_GPU_PYTHON / DE2_GPU_SRC, and every path is written as the workstation sees it (site_paths.canonical).
+    py = os.environ.get("DE2_GPU_PYTHON") or sys.executable
+    src = os.environ.get("DE2_GPU_SRC") or canonical(str(SRC))
+    root = f' --data-root "{canonical(str(p.data_root))}"'
     cmd = f'"{py}" -m de2 gpu-stage {p.dataset} {name}{root}'
-    gpuq = f'python "{GPUQ}"'
+    gpuq = f'python "{canonical(str(GPUQ))}"'
+    data = canonical(data)
     submit = (f'{gpuq} submit --title "{title}" --mem {mem_gb} --minutes {int(minutes)} --executors ian-4090 '
-              f'--priority normal --owner "claude-code / data_engine-next / de2 pipeline {name}" --repo "{SRC}" '
+              f'--priority normal --owner "claude-code / data_engine-next / de2 pipeline {name}" --repo "{src}" '
               f'--cmd "{cmd.replace(chr(34), chr(92) + chr(34))}" --data "{data}" --preemptible --resumable')
-    run = f'{gpuq} run <JOB_ID> --wait --detach --cwd "{SRC}" -- "{py}" -m de2 gpu-stage {p.dataset} {name}{root}'
+    run = f'{gpuq} run <JOB_ID> --wait --detach --cwd "{src}" -- "{py}" -m de2 gpu-stage {p.dataset} {name}{root}'
     value = {"name": name, "submit": submit, "run": run, "wait": f"{gpuq} wait <JOB_ID>", "mem_gb": mem_gb,
-             "minutes": int(minutes), "marker": str(marker(p, name)), "created": now(),
+             "minutes": int(minutes), "marker": canonical(str(marker(p, name))), "created": now(),
              "note": "submit prints the job id; put it in place of <JOB_ID>. The cwd is the worktree's src folder, so "
                      "'-m de2' and 'data_engine' import without PYTHONPATH. The job is resumable: rerun the same line."}
     held = read_json(job_path(p, name))

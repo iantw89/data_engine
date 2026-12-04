@@ -1,0 +1,44 @@
+# syntax=docker/dockerfile:1.7
+# de2: the Data Engine web application (python -m de2 serve) and the CPU side of its pipeline, as a Linux container.
+#
+# Lives in data_engine/docker/ (the image is this repository's); deployed by the services repository's
+# stacks/de2/compose.yml, which builds it. Build contexts:
+#   main context = this folder (data_engine/docker)
+#   de           = the data_engine checkout to package (the owner's server: data_engine-live)
+#
+# Base: data_management's fitcam-gpu image (built by the services repo's fitcam stack). de2 never imports
+# data_management: it runs it in data_management's own interpreter (de2/dm_adapter.py), and the pipeline runs Autofit
+# in Autofit's. That image already holds both, side by side under /app as on the workstation:
+#   /app/data_management  (interpreter /opt/venv/bin/python; linked as /app/data_management/.venv below)
+#   /app/Autofit          (interpreter /app/Autofit/.venv/bin/python)
+# so data_engine's site defaults (repos and interpreters as siblings of the checkout) resolve unchanged. The de2
+# server needs no GPU and the stack gives it none; GPU stages still run natively on the workstation through gpuq.
+ARG BASE=autofit/fitcam-gpu:latest
+FROM ${BASE}
+
+USER root
+# The workstation venv's versions (data_engine/.venv, 2026-12-04), headless OpenCV.
+RUN python3 -m venv /app/data_engine/.venv \
+    && /app/data_engine/.venv/bin/pip install \
+         numpy==2.5.5 scipy==1.18.1 opencv-python-headless==5.1.0.95 av==19.0.2 \
+         fastapi==0.165.0 starlette==1.10.0 pydantic==2.14.3 uvicorn==0.54.0 httpx==0.28.1 \
+         jinja2==3.1.6 jsonschema==4.26.0 networkx==3.7 pandas==3.1.1 pillow==13.0.0 lap==0.5.14 tqdm==4.70.1 \
+    && ln -sfn /opt/venv /app/data_management/.venv
+
+WORKDIR /app/data_engine
+COPY --from=de --chown=1000:1000 pyproject.toml README.md ./
+COPY --from=de --chown=1000:1000 src ./src
+COPY --chmod=0755 entrypoint.sh /usr/local/bin/de2-entrypoint
+
+# The code identity publication records (data_engine/provenance.py): an image has no .git.
+ARG DE2_GIT_COMMIT=""
+ARG DE2_GIT_DIRTY=""
+ARG DE2_GIT_REPOSITORY="data_engine"
+USER app
+ENV PATH=/app/data_engine/.venv/bin:$PATH PYTHONPATH=/app/data_engine/src PYTHONIOENCODING=utf-8 \
+    CUDA_VISIBLE_DEVICES="" \
+    DE2_DATA_ROOT=/data_engine_data/_next DE2_GIT_COMMIT=${DE2_GIT_COMMIT} DE2_GIT_DIRTY=${DE2_GIT_DIRTY} \
+    DE2_GIT_REPOSITORY=${DE2_GIT_REPOSITORY}
+EXPOSE 8610
+ENTRYPOINT ["tini", "--", "de2-entrypoint"]
+CMD ["serve"]

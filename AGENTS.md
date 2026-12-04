@@ -43,7 +43,7 @@ not. The build spec ([docs/REDESIGN.md](docs/REDESIGN.md)) holds the detail the 
 **Standing constraints from the owner.**
 
 - Never publish labels into the real `data_management` label store without human confirmation.
-- Never print or commit credentials. Do not stop processes that are not yours: the engine's web server (port 8610), the data management and Reolink-downloader containers, gymview and TensorBoard are the owner's. The containers are never started natively.
+- Never print or commit credentials. Do not stop processes that are not yours: the engine's web server (the container `de2-de2-1` on port 8610), the data management and Reolink-downloader containers, gymview and TensorBoard are the owner's. The containers are never started natively. While the de2 container runs, a de2 command that writes a recording runs inside it (`docker exec de2-de2-1 de2-entrypoint de2 ...`), never natively ([operations](docs/operations.md#the-server-container)).
 - Human evidence is append-only and keyed by detection keys; a human answer is only ever superseded by a later explicit human answer.
 - All GPU work goes through the owner's GPU allocation queue (`gpuq`), preemptible and resumable by default; cloud GPUs need the owner's approval per job.
 

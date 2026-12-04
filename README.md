@@ -129,10 +129,10 @@ docs/                 design, operations, publishing, the build spec
 $env:PYTHONPATH = "src"; $env:CUDA_VISIBLE_DEVICES = ""
 $py = "C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe"
 & $py -m de2 --help                    # every command
-& $py -m de2 serve --port PORT         # the web application (port 8610 is the owner's server, from the live checkout)
+& $py -m de2 serve --port PORT         # the web application (port 8610 is the owner's server: a container built from the live checkout, docs/operations.md)
 & $py -m de2 new DATASET               # the pipeline of a new recording (resumable)
 & $py -m de2 pipeline DATASET          # its state per stage
-& $py -m de2 backup DATASET            # back up a recording's state now
+& $py -m de2 backup DATASET            # back up a recording's state now (while the container serves: inside it, docs/operations.md)
 ```
 
 Which checkout to run from, the settings and the full command list: [docs/operations.md](docs/operations.md). Tests:

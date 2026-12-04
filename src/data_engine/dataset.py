@@ -77,10 +77,13 @@ class Dataset:
         return (self.scene, self.start, self.end)
 
     def to_json(self) -> dict:
-        return asdict(self)
+        from .site_paths import canonicalize
+        return canonicalize(asdict(self))
 
     @staticmethod
     def from_json(data: dict) -> "Dataset":
+        from .site_paths import localize
+        data = localize(data)
         cameras = {
             cid: Camera(**{**cam, "parts": [Part(**part) for part in cam["parts"]]})
             for cid, cam in data["cameras"].items()

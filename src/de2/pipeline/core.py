@@ -26,6 +26,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from data_engine.site_paths import canonicalize, localize
+
 from .. import config
 from ..workspace import DATA_ROOT, Workspace
 
@@ -79,13 +81,13 @@ def write_json(path: Path, value, indent: int | None = 1) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(value, indent=indent, default=_plain), encoding="utf-8")
+    tmp.write_text(json.dumps(canonicalize(value), indent=indent, default=_plain), encoding="utf-8")
     os.replace(tmp, path)
 
 
 def read_json(path: Path, default=None):
     try:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
+        return localize(json.loads(Path(path).read_text(encoding="utf-8")))
     except (OSError, ValueError):
         return default
 

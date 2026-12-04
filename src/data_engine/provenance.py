@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import subprocess
 from functools import lru_cache
 from pathlib import Path
@@ -22,6 +23,10 @@ def _git(*arguments: str, cwd: Path = REPO_ROOT) -> str | None:
 def code_identity(repo: Path = REPO_ROOT) -> dict:
     """Commit of the repository, plus a digest of uncommitted changes when the tree is dirty."""
     commit = _git("rev-parse", "HEAD", cwd=repo)
+    if commit is None and repo == REPO_ROOT and os.environ.get("DE2_GIT_COMMIT"):
+        # An image has no .git: the commit and checkout it was built from (docker/Dockerfile build arguments).
+        return {"repository": os.environ.get("DE2_GIT_REPOSITORY") or repo.name,
+                "git_commit": os.environ["DE2_GIT_COMMIT"], "git_dirty": os.environ.get("DE2_GIT_DIRTY") == "1"}
     status = _git("status", "--porcelain", cwd=repo)
     identity = {"repository": repo.name, "git_commit": commit.strip() if commit else None,
                 "git_dirty": bool(status and status.strip())}

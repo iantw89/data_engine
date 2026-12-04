@@ -258,6 +258,8 @@ from pathlib import Path
 
 import numpy as np
 
+from data_engine.site_paths import canonicalize
+
 from . import config
 from .graph import INF, UnionFind, min_cut
 from .workspace import Workspace
@@ -951,7 +953,7 @@ class State:
         os.replace(tmp, workspace.det_npz)
         _atomic_save(workspace.tracklet_of_npy, tl)
         _atomic_save(workspace.flags_npy, fl)
-        _atomic_text(workspace.source_json, json.dumps(source or {}, indent=2, sort_keys=True))
+        _atomic_text(workspace.source_json, json.dumps(canonicalize(source or {}), indent=2, sort_keys=True))
         _atomic_text(workspace.arrays / "arrays.gen", "0")
 
         # identities from scratch over eligible tracklets and valid machine edges
@@ -3348,7 +3350,7 @@ class State:
             if source_update:
                 src = self.ws.source()
                 src.update(source_update)
-                text = json.dumps(src, indent=2, sort_keys=True)
+                text = json.dumps(canonicalize(src), indent=2, sort_keys=True)
             payload = {"updated": int(len(uids)), "retired": int(len(rids)), "appended": int(m), "n_before": int(n0),
                        "new_tracklets": sorted(made), "source_keys": sorted(source_update or {}), "context": context}
             return self._run("detections", source, author, payload, ts,

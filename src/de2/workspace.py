@@ -51,7 +51,8 @@ class Workspace:
         return self.root / "cache"
 
     def source(self) -> dict:
-        return json.loads(self.source_json.read_text(encoding="utf-8"))
+        from data_engine.site_paths import localize
+        return localize(json.loads(self.source_json.read_text(encoding="utf-8")))
 
     def make(self) -> None:
         for d in (self.root, self.arrays, self.imported, self.cache):

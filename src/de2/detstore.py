@@ -58,6 +58,13 @@ def content_key(cols: dict, dets) -> np.ndarray:
             | (cols["idx"][d].astype(np.int64) & 0x1FFFF) << 29 | (cols["frame"][d].astype(np.int64) & 0x1FFFF) << 46)
 
 
+
+def _store_key(ws) -> dict:
+    """The stores a base copy was made from, in the workstation's form (site_paths.canonical), so the same copy serves
+    a native process and the container."""
+    from data_engine.site_paths import canonical
+    return {str(g): canonical(str(p)) for g, p in stores(ws).items()}
+
 class DetStore:
     _by_root: dict = {}
     _lock_of = threading.Lock()
@@ -218,7 +225,7 @@ class DetStore:
         for part in ("boxes", "keypoints"):
             os.replace(self.dir / f"{stem}.tmp.{part}.npy", self.dir / f"{stem}.{part}.npy")
         np.savez(self.dir / f"{stem}.cols.npz", **{k: np.asarray(cols[k]) for k in COLS})
-        meta = {"base": stem, "stores": {str(g): p for g, p in stores(self.ws).items()}}
+        meta = {"base": stem, "stores": _store_key(self.ws)}
         tmp = self.dir / "base.json.tmp"
         tmp.write_text(json.dumps(meta), encoding="utf-8")
         os.replace(tmp, self.dir / "base.json")
@@ -235,7 +242,7 @@ class DetStore:
         if not meta_path.is_file():
             return False
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        if meta.get("stores") != {str(g): p for g, p in stores(self.ws).items()}:
+        if meta.get("stores") != _store_key(self.ws):
             return False
         stem = meta["base"]
         try:

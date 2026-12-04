@@ -9,10 +9,37 @@ restored. Back to the [root README](../README.md). The rules about these (who ma
 | Checkout | Branch | What |
 |---|---|---|
 | `C:\Users\iantw\git\data_engine` | `main` | The main line, where changes are made and committed (no separate worktree per change). This checkout also holds the shared `.venv`. |
-| `C:\Users\iantw\git\data_engine-live` | `live` | The stable checkout the owner's server (port 8610) runs from. It moves only by fast-forward to a `main` commit that passed the full suite, when the owner is about to restart. |
+| `C:\Users\iantw\git\data_engine-live` | `live` | The stable checkout the owner's server (port 8610) is built from. It moves only by fast-forward to a `main` commit that passed the full suite, when the owner is about to release. |
 
-**The owner restarts his server himself**, when told a release is ready. Pages and server must come from the same
-commit.
+**The owner releases and restarts his server himself**, when told a release is ready. Pages and server must come from
+the same commit.
+
+## The server container
+
+The owner's server runs as the container `de2-de2-1` (stack `de2`, managed in Portainer) on the WSL Docker engine of
+the workstation, published on 127.0.0.1:8610 for the Cloudflare tunnel, `restart: unless-stopped`. It is never
+started natively while the container exists. The image is defined here (`docker/Dockerfile`, built FROM
+data_management's `fitcam-gpu` image, which holds data_management's and Autofit's interpreters); the stack and the
+host's values are in the services repository (`stacks/de2/compose.yml`, `hosts/ian-4090/de2.env`).
+
+- **Release:** fast-forward `live`, then from PowerShell
+  `wsl -d Ubuntu -- sh /mnt/c/Users/iantw/git/services/hosts/ian-4090/de2-release.sh` (builds the image from `live`,
+  records its commit for publication provenance, recreates the container). A restart alone (Portainer) keeps the old
+  code.
+- **Mounts:** `C:\data_engine_data` at `/data_engine_data` (the data root is `/data_engine_data/_next`; the retired
+  engine's workspaces are read beside it), Google Drive through the host's export directory at `/drive`
+  (`mydrive` read only, `data` = data_management's store, `gpuq`), `C:\cvat_labeling_data` read only, data_management's
+  cache `C:\srv\fitcam\cache`, and `C:\srv\de2\config` with the container's `engine.local.json` (a copy: edit both
+  when a site setting changes).
+- **Paths:** recordings store absolute workstation paths. The container reads them through `DE2_PATH_MAP` and writes
+  them back in the workstation's form (`src/data_engine/site_paths.py`, applied by `Workspace.source`, the pipeline's
+  `read_json` / `write_json`, the state's `source.json` writes and `Dataset`), so native processes keep working on the
+  same files. GPU queue lines name the workstation's interpreter and checkout (`DE2_GPU_PYTHON`, `DE2_GPU_SRC`).
+- **Commands while the container serves:** run every command that writes a recording inside it,
+  `docker exec de2-de2-1 de2-entrypoint de2 <command> ...` (for example `backup DATASET`). SQLite locks and process
+  ids are not shared between Windows and the container, so a native writer next to the container can corrupt a
+  state or start a second pipeline. GPU stages (`gpu-stage` under `gpuq run`) stay native: they only exchange files.
+  `de2-entrypoint check` prints the resolved paths and mounts.
 
 ## Running
 
@@ -71,7 +98,8 @@ get in. The behaviour and the roles are described in [web/](../src/de2/web/READM
   ```
   The Google client needs `<public address>/oauth2callback` among its authorized redirect URIs. Without the file
   nobody can sign in.
-- **The server** for the tunnel: `python -m de2 serve` (no `--dev`) on 127.0.0.1:8610. cloudflared connects on
+- **The server** for the tunnel: `python -m de2 serve` (no `--dev`) on 127.0.0.1:8610 ([the container](#the-server-container)
+  serves on 0.0.0.0 inside it, published on the host's 127.0.0.1:8610). cloudflared connects on
   loopback and sends `X-Forwarded-Proto: https`, so the session cookie is marked Secure. `--dev` turns sign-in off
   and makes everybody who reaches the port the admin: never run it while the tunnel routes to 8610.
 - Codes live in the server's memory, so a restart discards codes that were sent but not used. Sessions are kept in

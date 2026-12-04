@@ -16,6 +16,8 @@ Back to the [root README](../../README.md). What each file is used by: [REDESIGN
   every recording ([full list](../de2/pipeline/README.md#fingerprints)).
 - `config.py` holds the site settings (`SITE_DEFAULTS`, `load_site`, `engine.local.json`;
   [operations](../../docs/operations.md#settings)) and the inherited `RECIPE` sections de2 reads.
+- `site_paths.py` translates stored workstation paths for the container (`DE2_PATH_MAP`;
+  [operations](../../docs/operations.md#the-server-container)). It lives here because `dataset.py` uses it.
 - New code goes in `src/de2/`, not here. Remove what de2 stops using; do not add fallbacks.
 - No data path of data_management may appear here either: `tests_de2/test_dm_boundary.py` scans the files de2 runs.
 - Decisions inherited from the retired engine that still hold (detector and pose model, score thresholds, a workspace
