@@ -239,3 +239,15 @@ def test_a_set_aside_prompt_is_listed_and_leaves_when_settled(lonely):
     edits.commit(st, {"level": "tracklet", "action": "not_person", "targets": [t], "seen": {str(t): p["targets"]["seen"]},
                       "prompt": p["id"]}, BEN)                          # someone settled it
     assert not [x for x in aside.items(st, ANA)["items"] if x["key"] == questions._prompt_key(p["id"])]
+
+
+def test_on_a_persons_page_an_item_shows_the_other_persons_images(loose):
+    """From either person's page, a pair's images are the OTHER person's (owner, 2026-12-03: on the candidate's page
+    every item showed that page's own person)."""
+    st, truth = loose
+    p, ref, cand = set_one_aside(st, ANA)
+    for page, other in ((ref, cand), (cand, ref)):
+        [it] = [x for x in aside.items(st, ANA, page)["items"] if x["kind"] == "same" and set(x["identities"]) == {ref, cand}]
+        with st.lock:
+            assert it["seen"] and {st.identity_of(int(st.tracklet_of[d])) for d in it["seen"]} == {other}, (page, it)
+            assert {st.identity_of(int(st.tracklet_of[d])) for d in it["other_seen"]} == {page}

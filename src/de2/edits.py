@@ -1047,9 +1047,11 @@ def _in_node(st, d: int, node: dict) -> bool:
     return int(node["t0"]) <= t <= int(node["t1"])
 
 
-def _shown_dets(st, dets, ends, after=None) -> tuple[list, dict]:
+def _shown_dets(st, dets, ends, after=None, only_ends=False) -> tuple[list, dict]:
     """The detections of a side that can still be shown (those in the link's two tracklets first, at most
-    EDIT_CHAIN_SEEN), and the count of those that cannot, per cause (`after`: the statement's id, for 'replaced')."""
+    EDIT_CHAIN_SEEN), and the count of those that cannot, per cause (`after`: the statement's id, for 'replaced').
+    only_ends: ONLY those in the link's two tracklets as they are now; the others ('elsewhere': in another tracklet
+    of that side, or split off since) are not part of the link and are only counted (owner, 2026-12-03)."""
     from .state import RETIRED
     missing = {"gone": 0, "retired": 0, "replaced": 0}
     replaced = st.replaced_since(after) if after is not None else np.zeros(0, np.int64)
@@ -1065,6 +1067,9 @@ def _shown_dets(st, dets, ends, after=None) -> tuple[list, dict]:
             ok.append(d)
     here = [d for d in ok if any(_in_node(st, d, n) for n in ends)]
     rest = [d for d in ok if d not in set(here)]
+    if only_ends and rest:
+        missing["elsewhere"] = len(rest)
+        rest = []
     shown = (here + rest)[:config.EDIT_CHAIN_SEEN]
     info = dets_info(st, shown)
     hs = set(here)
@@ -1096,21 +1101,25 @@ def _human_basis(st, evidence_id: int, ends: list) -> dict:
     if row.get("answer") is not None:
         with st.lock:
             kinds = {r[0] for r in st._conn.execute("SELECT kind FROM evidence WHERE answer=?", (row["answer"],))}
-    sides, missing = [], {}
+    sides, missing, elsewhere = [], {}, 0
     raw = [p.get("a"), p.get("b")] if row["kind"] in ("member", "same", "different") else [{"seen": seen_of(row)}]
     for s in raw:
         dets = (s.get("seen") or []) if isinstance(s, dict) else list(s or [])
-        shown, miss = _shown_dets(st, dets, ends, after=row["id"])
+        # what the person decides about is THIS link: only the images it saw that are in its two tracklets now
+        shown, miss = _shown_dets(st, dets, ends, after=row["id"], only_ends=bool(ends))
+        away = miss.pop("elsewhere", 0)
+        elsewhere += away
         for k, v in miss.items():
             missing[k] = missing.get(k, 0) + v
         sides.append({"seen": shown, "identity": s.get("identity") if isinstance(s, dict) else None,
-                      "n": len(dets)})
+                      "n": len(dict.fromkeys(int(x) for x in dets)) - away - sum(miss.values())})
     available = any(s["seen"] for s in sides)
     return {"kind": "statement", "origin": _origin(row, kinds), "author": row["author"], "ts": row["ts"],
             "said": describe_statement(row), "relation": p.get("relation") or row["kind"],
             "task": ((p.get("context") or {}).get("task_type") if row.get("source") == "import:human" else None),
-            "sides": sides, "missing": missing, "available": available,
-            "reason": None if available else ("tools.chain.seen_missing" if missing else "tools.chain.seen_none")}
+            "sides": sides, "missing": missing, "elsewhere": elsewhere, "available": available,
+            "reason": None if available else ("tools.chain.seen_elsewhere" if elsewhere and not missing
+                                              else "tools.chain.seen_missing" if missing else "tools.chain.seen_none")}
 
 
 def _new_basis(reqs: list, st, ends: list) -> dict:
@@ -1201,14 +1210,22 @@ def _against(st, item, user, plan, reqs=()) -> dict | None:
         eq = _equivalent(st, item, user)
         # the images it saw that lie in what this edit is about first (they are what clashes), marked `here`
         touched = _touched_tracklets(st, reqs)
-        seen = seen_of(row)
+        seen = [d for d in dict.fromkeys(int(x) for x in seen_of(row)) if 0 <= d < st.n_det]
+        # only the images in tracklets the statement still joins: one split off since is not part of the clash
+        # (owner, 2026-12-03); counted, not shown
+        held = {int(st.tracklet_of[x]) for e in st.edges_of_evidence(int(item["evidence"])) if e["active"]
+                for x in (e["a"], e["b"])}
+        elsewhere = 0
+        if held:
+            kept = [d for d in seen if int(st.tracklet_of[d]) in held]
+            elsewhere, seen = len(seen) - len(kept), kept
         here = [d for d in seen if 0 <= d < st.n_det and int(st.tracklet_of[d]) in touched]
         shown = dets_info(st, (here + [d for d in seen if d not in set(here)])[:config.EDIT_SEEN_SHOWN])
         for x in shown:
             x["here"] = x["det"] in set(here)
         out = {"kind": "statement", "evidence": int(item["evidence"]), "author": item.get("author"),
                "ts": item.get("ts"), "statement": item.get("statement"), "said": describe_statement(row),
-               "answer": row.get("answer"), "seen": shown, "equivalent": eq,
+               "answer": row.get("answer"), "seen": shown, "elsewhere": elsewhere, "equivalent": eq,
                "other_author": any(x["other_author"] for x in eq) if eq else item.get("author") != user,
                "differing_views": bool(item.get("differing_views")),
                "offer_split": None, "gives_way": bool(item.get("gives_way"))}

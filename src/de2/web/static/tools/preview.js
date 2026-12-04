@@ -65,6 +65,7 @@ export function againstView(pv, memo, { onChange, onSplitFirst, onNode, onTick }
           return cell;
         })),
       (item.seen || []).some((d) => d.here) ? h('p', { class: 'muted small-text' }, t('tools.pv.also_here')) : null,
+      item.elsewhere ? h('p', { class: 'muted small-text' }, t('tools.pv.elsewhere', { count: item.elsewhere })) : null,
       item.other_author ? h('p', { class: 'muted small-text' }, t('tools.pv.other_author', { who: othersOf(item) })) : null,
       h('p', { class: 'muted small-text' }, t('tools.pv.comes_back'))));
   } else if (statements.length > 1) {

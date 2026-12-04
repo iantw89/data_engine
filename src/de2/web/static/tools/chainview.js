@@ -215,6 +215,9 @@ export function chainView(item, memo, { onChange, onNode, place = null } = {}) {
     const count = kinds.reduce((a, k) => a + missing[k], 0);
     return h('p', { class: 'warn small-text' }, t('tools.chain.missing', { count, why: kinds.map((k) => t(`tools.chain.why.${k}`)).join(', ') }));
   }
+  function elsewhereLine(n) { // the images it saw that are not in this link's two tracklets now: left out, said
+    return n ? h('p', { class: 'muted small-text' }, t('tools.chain.elsewhere', { count: n })) : null;
+  }
   function ends(l) {
     return h('div', { class: 'cl-nodes' }, [l.from, l.to].map((k) => {
       const tl = nodes[k];
@@ -243,6 +246,7 @@ export function chainView(item, memo, { onChange, onNode, place = null } = {}) {
       if (mine) out.append(mine);
       const miss = missingLine(b.missing);
       if (miss) out.append(miss);
+      if (b.available) { const away = elsewhereLine(b.elsewhere); if (away) out.append(away); }
       for (const o of b.others || []) { // each equivalent statement: who, when, where; its images when they differ
         const oo = o.origin === 'import' && o.task ? t('tools.chain.origin.import_task', { task: o.task }) : t(`tools.chain.origin.${o.origin}`);
         out.append(h('p', { class: 'cl-also-said' }, '+ ', h('strong', {}, o.author || ''), ` · ${when(o.ts)} · ${oo}`, o.said ? ` · ${say(o.said)}` : ''));
@@ -252,6 +256,8 @@ export function chainView(item, memo, { onChange, onNode, place = null } = {}) {
           if (theirs) out.append(theirs);
           const om = missingLine(o.missing);
           if (om) out.append(om);
+          const oa = o.available ? elsewhereLine(o.elsewhere) : null;
+          if (oa) out.append(oa);
         }
       }
     } else if (b.kind === 'new') {
@@ -335,7 +341,8 @@ export function chainView(item, memo, { onChange, onNode, place = null } = {}) {
         if (d.here) { cell.classList.add('here'); cell.title = t('tools.pv.also_here'); }
         return cell;
       })),
-      (x.seen || []).some((d) => d.here) ? h('p', { class: 'muted small-text' }, t('tools.pv.also_here')) : null)),
+      (x.seen || []).some((d) => d.here) ? h('p', { class: 'muted small-text' }, t('tools.pv.also_here')) : null,
+      x.elsewhere ? h('p', { class: 'muted small-text' }, t('tools.pv.elsewhere', { count: x.elsewhere })) : null)),
     h('p', { class: 'muted small-text' }, t('tools.pv.also_gives_way')));
   }
   const title = () => {

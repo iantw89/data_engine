@@ -325,6 +325,15 @@ def _row_view(m: dict) -> dict:
     return {"by": r["by"], "state": r["state"], "ts": r["ts"]}
 
 
+def _shown(eng, identity, ref, cand) -> tuple[list, list]:
+    """(seen, other_seen) of a pair: seen is the OTHER person's images (on a person's page, the one that is not that
+    person: the pair's candidate may be the page's own person - owner, 2026-12-03, every item showed the same images)."""
+    mine = lambda dets: any(eng._ident(int(d)) == identity for d in dets)  # noqa: E731
+    if identity is not None and mine(cand) and not mine(ref):
+        ref, cand = cand, ref
+    return cand[:STAKE_SEEN], ref[:STAKE_SEEN]
+
+
 def items(state, user, identity: int | None = None) -> dict:
     """The set-aside items still open, for the Person page and Work's review run: {items: [...], cant_tell: [...],
     mine: n}. An item: {key (a pair: ``people:<a>,<b>``, the two people as they are now - the same whatever images a
@@ -344,9 +353,10 @@ def items(state, user, identity: int | None = None) -> dict:
             if c is not None and c["state"] == "cant_tell":
                 if "cand" in s and not _pair_settled(st, s) and (identity is None or identity in (s["x"], s["y"])):
                     pid, ref, cand = _pair_prompt(eng, s, c)
+                    seen, other_seen = _shown(eng, identity, ref, cand)
                     cant.append({"key": f"people:{s['x']},{s['y']}", "identities": [s["ref"], s["cand"]],
                                  "by": c["by"], "ts": c["ts"], "a": ref, "b": cand,
-                                 "seen": cand[:STAKE_SEEN], "other_seen": ref[:STAKE_SEEN]})
+                                 "seen": seen, "other_seen": other_seen})
                 continue
             if not s["by"] or _pair_settled(st, s):
                 continue
@@ -357,11 +367,12 @@ def items(state, user, identity: int | None = None) -> dict:
             pid, ref, cand = _pair_prompt(eng, s, latest["row"])
             unsure = {u for u, m in s["by"].items() if m["row"]["state"] == "unsure"}
             n = [st.identity_summary(i)["n_clear"] for i in (s["x"], s["y"])]
+            seen, other_seen = _shown(eng, identity, ref, cand)
             out.append({"key": f"people:{s['x']},{s['y']}", "kind": "same",
                         "identities": [s["ref"], s["cand"]], "mine": _row_view(mine) if mine else None,
                         "others": [_row_view(m) for u, m in sorted(s["by"].items(), key=lambda x: str(x[0])) if u != user],
                         "returned": _info(mine) if mine and mine["returned"] else None, "hard": len(unsure) >= 2,
-                        "open": pid, "a": ref, "b": cand, "seen": cand[:STAKE_SEEN], "other_seen": ref[:STAKE_SEEN],
+                        "open": pid, "a": ref, "b": cand, "seen": seen, "other_seen": other_seen,
                         "stake": int(min(n)), "ts": latest["row"]["ts"]})
     for key, s in snap.prompts.items():
         if not s["by"] or not s["pid"]:
