@@ -19,7 +19,8 @@ tracklet    not_this 1                           not_belong(targets | the rest o
             split 3 (one target)                 cut; with ``parts`` (a painted split, below): cut + per part
                                                  verdict | belong | not_belong | one_object, as one answer
             split_track (via split)              a cut in every tracklet of a track at one instant + not_belong(later |
-                                                 earlier) [+ belong among the later pieces] [+ belong(later | other)]
+                                                 earlier, person_seen=rest) [+ belong among the later pieces]
+                                                 [+ belong(later | other)]
             one_person 5 (via split)             one_object per target
             not_sure 4                           none (asked)
 identity    same_as J                            belong(identity | other)
@@ -40,11 +41,14 @@ at_t: instant (split_track), parts: [{seen: [det], paint: label}] with paints: {
 unknown | not_object | mixed | unusable, identity?, seen?}} (a painted split)}``.
 
 A painted split (``split`` with ``parts``: one per part the cuts ``at`` make, in time order, each with the detections
-of it that were on screen): adjacent parts with the same paint are not cut apart; the parts painted ``stays`` are this
-person (belong with the rest of the person seen, or with each other); a part painted another ``person`` leaves for them
-(not_belong with the rest and the stays parts, belong with that person as seen); ``new`` / ``unknown`` parts leave
-(not_belong), the parts of one label being one object (belong among them) and two such labels that are not adjacent
-kept apart; ``not_object`` / ``mixed`` / ``unusable`` = that verdict on every detection of the part. Nothing is assumed
+of it that were on screen): adjacent parts with the same paint are not cut apart. A split states things about THIS
+tracklet only: the parts painted ``stays`` are this person as the session showed them (belong with the label's
+``seen``, the person's card images; without them, belong with each other), never with the rest of the person; a part painted another ``person`` leaves for them (not_belong
+with the stays parts, belong with that person as seen); ``new`` / ``unknown`` parts leave (not_belong with the stays
+parts), the parts of one label being one object (belong among them) and two such labels that are not adjacent kept
+apart. The request's ``rest`` (the person's other images on the screen) is sent with each not_belong as
+``person_seen``: where the person is, deciding which side of the partition stays the person, never a side of a
+statement (State._do_member); ``not_object`` / ``mixed`` / ``unusable`` = that verdict on every detection of the part. Nothing is assumed
 about which part keeps the person: only the paints say it. A whole tracklet painted ``stays`` = one_object.
 A track split (``split_track``): targets = the tracklets of one track (each with what was seen of it), ``at_t`` = the
 instant; every tracklet that spans it is cut at its first detection at or after it (``looks.track_cuts``; ``at``, when
@@ -584,15 +588,24 @@ def _split_painted(st, r) -> list:
                          "verdict": paints[label]["kind"]})
     stays = [m for m in merged if kind(m) == "stays"]
     stays_seen = [d for m in stays for d in m["seen"]]
+    # A split states things about THIS tracklet only (owner, 2026-12-03): the cut, who each of its parts is, and the
+    # person a part goes to as shown. The rest of the person on the screen (`rest`) is never a side of a statement: it
+    # stood for the person as it was, mistakes included, and a later fix of the person then met the split as an
+    # earlier answer. It only says where the person is, so the partition knows which side stays (`person_seen`)
     rest = list(r["rest"])
-    # each action is validated after the earlier ones of the same edit (State): the parts the cut makes can be named
-    ref = rest + stays_seen  # what leaving parts are NOT: the whole rest (a `different` crosses no measurement)
-    if stays and rest:  # "this person" parts join only the rest images not measured apart from them (R4)
-        rest = _rest_apart(st, r, stays_seen, rest)
     if me is None and any(kind(m) in ("stays", "person", "new", "unknown") for m in merged):
         raise EditError("edit.needs_identity")
-    if stays and rest:
-        acts.append({"action": "belong", "a": _side_seen(me, stays_seen), "b": _side_seen(me, rest)})
+    # the stays parts are this person AS SHOWN with the label (their card images: paints[stays].seen, never an image of
+    # this tracklet), as a part going to another person is that person as shown; without images, they are one object
+    # and keep the person by the partition only
+    shown_me = []
+    for label in {m["paint"] for m in stays}:
+        shown_me += [int(d) for d in paints[label].get("seen") or ()]
+    with st.lock:
+        own = set(int(x) for m in merged for x in m["dets"])
+        shown_me = [d for d in dict.fromkeys(shown_me) if 0 <= d < st.n_det and d not in own]
+    if stays and shown_me:
+        acts.append({"action": "belong", "a": _side_seen(me, stays_seen), "b": _side_seen(me, shown_me)})
     elif len(stays) >= 2:
         acts.append({"action": "belong", "a": _side_seen(me, stays[0]["seen"]),
                      "b": _side_seen(me, [d for m in stays[1:] for d in m["seen"]])})
@@ -605,8 +618,11 @@ def _split_painted(st, r) -> list:
         if len(ms) >= 2:
             acts.append({"action": "belong", "a": _side_seen(me, ms[0]["seen"]),
                          "b": _side_seen(me, [d for m in ms[1:] for d in m["seen"]])})
-        if ref:
-            acts.append({"action": "not_belong", "a": _side_seen(me, seen), "b": _side_seen(me, ref)})
+        if stays_seen or rest:  # not the parts of this tracklet that stay; leaving where the person is
+            act = {"action": "not_belong", "a": _side_seen(me, seen), "b": _side_seen(me, stays_seen)}
+            if rest:
+                act["person_seen"] = rest
+            acts.append(act)
         if p["kind"] == "person":
             if p["identity"] == me:
                 raise EditError("edit.same_person", identity=me)
@@ -649,7 +665,7 @@ def _split_track(st, r) -> list:
     if r["at"] and set(r["at"]) != set(cuts.values()):
         raise Stale(det=r["at"][0])
     tt = st.det["t"]
-    acts, pieces, early_pieces, earlier = [], [], [], []
+    acts, pieces, early_pieces = [], [], []
     for t in r["targets"]:
         seen_t = list(by.get(t) or [])
         if t in cuts:
@@ -663,8 +679,6 @@ def _split_track(st, r) -> list:
             pieces.append(seen_t)
         else:
             early_pieces.append(seen_t)
-            earlier += seen_t
-    earlier += list(r["rest"])
     later = [d for p in pieces for d in p]
     if not later or not early_pieces:
         raise EditError("edit.split_track_sides")
@@ -673,8 +687,12 @@ def _split_track(st, r) -> list:
         if len(side) >= 2:
             acts.append({"action": "belong", "a": _side_seen(me, side[0]),
                          "b": _side_seen(me, [d for p in side[1:] for d in p])})
-    early_all = [d for p in early_pieces for d in p] + list(r["rest"])
-    acts.append({"action": "not_belong", "a": _side_seen(me, later), "b": _side_seen(me, list(dict.fromkeys(early_all)))})
+    # statements about the track only; the rest of the person on the screen says where the person is (_split_painted)
+    early_all = list(dict.fromkeys(d for p in early_pieces for d in p))
+    act = {"action": "not_belong", "a": _side_seen(me, later), "b": _side_seen(me, early_all)}
+    if r["rest"]:
+        act["person_seen"] = list(r["rest"])
+    acts.append(act)
     o = r["other"]
     if o and not o["new"]:
         if o["identity"] is None or not o["seen"]:
@@ -1160,6 +1178,20 @@ def _equivalent(st, item, user) -> list:
     return out
 
 
+def _touched_tracklets(st, reqs) -> set:
+    """The tracklets an edit is about: its tracklet targets and the tracklets of what it saw (never the rest of the
+    person or the other side's sample)."""
+    out: set = set()
+    with st.lock:
+        for r in reqs or ():
+            if r.get("level") == "tracklet":
+                out |= {int(t) for t in r.get("targets") or ()}
+            seen = r.get("seen") or []
+            dets = [d for v in seen.values() for d in v] if isinstance(seen, dict) else list(seen)
+            out |= {int(st.tracklet_of[d]) for d in dets if 0 <= int(d) < st.n_det}
+    return out - {-1}
+
+
 def _against(st, item, user, plan, reqs=()) -> dict | None:
     kind = item["kind"]
     if kind == "statement":
@@ -1167,9 +1199,16 @@ def _against(st, item, user, plan, reqs=()) -> dict | None:
                                               "author": item.get("author"), "ts": item.get("ts"), "status": None,
                                               "source": None}
         eq = _equivalent(st, item, user)
+        # the images it saw that lie in what this edit is about first (they are what clashes), marked `here`
+        touched = _touched_tracklets(st, reqs)
+        seen = seen_of(row)
+        here = [d for d in seen if 0 <= d < st.n_det and int(st.tracklet_of[d]) in touched]
+        shown = dets_info(st, (here + [d for d in seen if d not in set(here)])[:config.EDIT_SEEN_SHOWN])
+        for x in shown:
+            x["here"] = x["det"] in set(here)
         out = {"kind": "statement", "evidence": int(item["evidence"]), "author": item.get("author"),
                "ts": item.get("ts"), "statement": item.get("statement"), "said": describe_statement(row),
-               "seen": dets_info(st, seen_of(row)[:config.EDIT_SEEN_SHOWN]), "equivalent": eq,
+               "answer": row.get("answer"), "seen": shown, "equivalent": eq,
                "other_author": any(x["other_author"] for x in eq) if eq else item.get("author") != user,
                "differing_views": bool(item.get("differing_views")),
                "offer_split": None, "gives_way": bool(item.get("gives_way"))}
@@ -1199,6 +1238,7 @@ def _against(st, item, user, plan, reqs=()) -> dict | None:
             if len(eq) > 1:  # the equivalent statements' own evidence: who, when, where, and what each saw
                 basis["others"] = [_human_basis(st, x["evidence"], ends) for x in eq[1:]]
             links.append({"from": i, "to": (i + 1) % n, "evidence": link.get("evidence"), "equivalent": eq,
+                          "answer": row.get("answer") if row else None,
                           "relation": link.get("relation"), "author": link.get("author"), "ts": link.get("ts"),
                           "said": describe_statement(row) if row else None, "new": bool(link.get("new")),
                           "machine": machine, "cut": bool(link.get("cut")) if machine else False,

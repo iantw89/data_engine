@@ -154,6 +154,10 @@ A chain asks which earlier answer is wrong, so every link must be judgeable and 
     The import rules of the two imported recordings are named "earlier engine".
 - **Each tracklet** opens as a strip inside the chain. "Find it in the list" jumps to it, with a button back to the
   unsaved answer.
+- **One box per earlier answer.** When an edit meets a statement of an earlier answer directly and that same answer is
+  also a link of a chain, the statement is drawn inside the chain's box ("In the same answer, … said …", it gives way
+  with the edit), never as a second box; the box is titled by that answer (who, when). Every statement item lists
+  first the images it saw that lie in what the edit changes, outlined (`here`, `edits._touched_tracklets`).
 
 ### Recent answers
 

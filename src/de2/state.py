@@ -339,6 +339,14 @@ class NeedsAccept(NeedsChoice):
     """commit() refused: an earlier statement or the geometry stands against it and `accept` does not cover it."""
 
 
+class _DryRun(Exception):
+    """Stops an operation after its plan (State.narrow_split_statements(dry_run=True)): nothing is written."""
+
+    def __init__(self, report: dict):
+        super().__init__("dry run")
+        self.report = report
+
+
 class _Journal:
     """Original values of everything an attempt changes in memory, to put back on abort (preview, failure)."""
 
@@ -1756,6 +1764,21 @@ class State:
                            (e.id, e.kind, e.a, e.b, e.ta, e.tb, e.source, e.score, e.evidence, 1, None))
         return e
 
+    def _drop_edge(self, e: _Edge) -> None:
+        """Remove an edge an attempt made (a scaffold link, _do_member): gone from memory and the table."""
+        if self._j is not None:
+            for d, k in ((self._edges, e.id), (self._adj, e.ta), (self._adj, e.tb), (self._by_ev, e.evidence),
+                         (self._by_cut, e.cut_by)):
+                self._j.key(d, k)
+        self._edges.pop(e.id, None)
+        for t in (e.ta, e.tb):
+            self._adj.get(t, set()).discard(e.id)
+        if e.id in self._by_ev.get(e.evidence, []):
+            self._by_ev[e.evidence].remove(e.id)
+        if e.cut_by is not None:
+            self._by_cut[e.cut_by].discard(e.id)
+        self._conn.execute("DELETE FROM edges WHERE id=?", (e.id,))
+
     def _set_active(self, e: _Edge, active: bool, by: int | None) -> None:
         if self._j is not None:
             self._j.obj(e)
@@ -3068,6 +3091,119 @@ class State:
                        "context": context}
             return self._run("unlink", source, author, payload, ts, lambda eid: self._plan_unlink(eid, ids))
 
+    def narrow_split_statements(self, author, context=None, ts=None, dry_run=False):
+        """Owner's decision 2026-12-03: a split states things about the tracklet it splits only. Splits made before
+        it also compared their parts with the rest of the person on the screen (up to 80 images of other tracklets).
+        This narrows those statements as the rule would have made them, as ONE logged machine statement (kind
+        ``narrow``, source ``machine:narrow_split``; not retractable): in each human split answer, a membership
+        statement whose two sides were one person loses the images outside the split tracklet (its parts as they are
+        now); its links to other tracklets are removed; one left with nothing on a side is retracted. The rows keep
+        what they said before in ``payload.narrowed.b_before``. Statements to another person (the destination as
+        shown) are untouched. Idempotent: a second run finds nothing. ``dry_run``: nothing is written; returns the
+        report (each statement, and where each split tracklet's parts would end: same person or apart)."""
+        with self._lock:
+            if not dry_run:
+                return self._run("narrow", "machine:narrow_split", author, {"context": context}, ts,
+                                 self._plan_narrow)
+            try:
+                self._run("narrow", "machine:narrow_split", author, {"context": context}, ts,
+                          lambda eid: self._plan_narrow(eid, dry=True))
+            except _DryRun as x:
+                return x.report
+            raise RuntimeError("dry run did not stop")
+
+    def _split_families(self) -> dict:
+        """answer id -> the tracklets the answer's cuts made of its split tracklets (as they are now)."""
+        origin = {int(t): o for t, o in self._conn.execute("SELECT id, origin FROM tracklets")}
+        kids = defaultdict(set)
+        for t, o in origin.items():
+            if isinstance(o, str) and o.startswith("cut:"):
+                kids[int(o[4:])].add(t)
+        out: dict = {}
+        for ans, payload in self._conn.execute(
+                "SELECT answer, payload FROM evidence WHERE kind='tracklet_cut' AND source='human' "
+                "AND status IN ('applied','noop') AND answer IS NOT NULL"):
+            fam, todo = set(), [int(json.loads(payload)["tracklet"])]
+            while todo:
+                t = todo.pop()
+                if t not in fam:
+                    fam.add(t)
+                    todo += sorted(kids.get(t, ()))
+            out.setdefault(int(ans), set()).update(fam)
+        return out
+
+    def _plan_narrow(self, eid, dry=False):
+        fams = self._split_families()
+        seeds, narrowed = set(), []
+        def where() -> dict:
+            out = {}
+            for an, f in fams.items():
+                out[an] = {}
+                for t in sorted(f):
+                    if t in self._tracklets:
+                        i = self._ident.get(t)
+                        out[an][t] = (i, len(self._members.get(i, ())) if i is not None else 0)
+            return out
+
+        before = where() if dry else None
+        for ans, fam in sorted(fams.items()):
+            rows = self._conn.execute(
+                "SELECT id, status, payload FROM evidence WHERE kind='member' AND answer=? "
+                "AND status IN ('applied','noop','superseded') ORDER BY id", (ans,)).fetchall()
+            for sid, status, raw in rows:
+                p = json.loads(raw)
+                a, b = p.get("a") or {}, p.get("b") or {}
+                if a.get("identity") is None or a.get("identity") != b.get("identity") or p.get("narrowed"):
+                    continue  # to another person (the destination as shown), or narrowed already
+                inside = lambda d: int(self._tl_of[d]) in fam  # noqa: E731
+                if not all(inside(d) for d in a.get("seen") or ()):
+                    continue
+                b_new = [int(d) for d in b.get("seen") or () if inside(d)]
+                if len(b_new) == len(b.get("seen") or ()):
+                    continue
+                for i in list(self._by_ev.get(sid, ())):
+                    e = self._edges[i]
+                    if not (inside(e.a) and inside(e.b)):
+                        seeds |= {e.ta, e.tb}
+                        self._drop_edge(e)
+                b_before = dict(b)
+                tls = sorted({int(self._tl_of[d]) for d in b_new})
+                nb = dict(b, seen=b_new, tracklets=tls)
+                act = dict(p.get("action") or {})
+                if isinstance(act.get("b"), dict):
+                    act["b"] = dict(act["b"], seen=b_new, tracklets=tls)
+                p.update(b=nb, action=act, narrowed={"by": eid, "b_before": b_before})
+                gone = not b_new
+                if gone:
+                    self._conn.execute("UPDATE evidence SET payload=?, status='retracted', superseded_by=NULL "
+                                       "WHERE id=?", (json.dumps(p), sid))
+                else:
+                    self._conn.execute("UPDATE evidence SET payload=? WHERE id=?", (json.dumps(p), sid))
+                if sid in self._member_st:
+                    self._jk(self._member_st, sid)
+                    if gone:
+                        self._member_st.pop(sid)
+                    else:
+                        rel, sa, _sb = self._member_st[sid]
+                        self._member_st[sid] = (rel, sa, np.asarray(b_new, np.int64))
+                narrowed.append({"statement": sid, "answer": ans, "relation": p.get("relation"), "was": status,
+                                 "retracted": gone, "images_before": len(b_before.get("seen") or ()),
+                                 "images_after": len(b_new)})
+        if not narrowed:
+            if dry:
+                raise _DryRun({"narrowed": [], "tracklets": {}})
+            return "noop", _empty_changes(), None, {"narrowed": []}
+        delta = self._recompute(seeds)
+        if dry:
+            after, out = where(), {}
+            for an in sorted({n["answer"] for n in narrowed}):
+                out[an] = {}
+                for t, (i0, _n0) in before.get(an, {}).items():
+                    i1, n1 = after.get(an, {}).get(t, (None, 0))
+                    out[an][t] = {"identity_before": i0, "identity_after": i1, "tracklets_with_it_after": n1}
+            raise _DryRun({"narrowed": narrowed, "tracklets": out})
+        return "applied", self._changes(delta), None, {"narrowed": narrowed}
+
     def _plan_unlink(self, eid, ids):
         es = [self._edges[i] for i in ids if i in self._edges and self._edges[i].active]
         if not es:
@@ -3432,6 +3568,8 @@ class State:
                 raise EditError("recalibration.use_panel", evidence=int(evidence_id))
             if row["kind"] == "publish":  # a publication has no undo: publish a newer version (docs/REDESIGN.md 17)
                 raise EditError("publish.no_undo", evidence=int(evidence_id))
+            if row["kind"] == "narrow":  # the owner's one-off narrowing of old splits (narrow_split_statements)
+                raise ValueError("narrow.not_retractable: the narrowing applies an owner's decision; restore a backup")
             if row["kind"] == "detections" and row["status"] == "applied":
                 blockers = self._detections_blockers(row)
                 if blockers:
@@ -3673,10 +3811,10 @@ class State:
         s = self._start_tracklet(ctx, t)
         return self._trk["tl"][s] if s in self._trk["tl"] else self._ident.get(s)
 
-    def _check_side(self, side, name, stale=True, ctx=None) -> dict:
+    def _check_side(self, side, name, stale=True, ctx=None, allow_empty=False) -> dict:
         if not isinstance(side, dict):
             raise EditError("edit.bad_side", side=name)
-        seen = self._edit_seen(side.get("seen"), name)
+        seen = [] if allow_empty and not side.get("seen") else self._edit_seen(side.get("seen"), name)
         given = side.get("tracklets")
         named = None if given is None else {int(t) for t in given}
         identity = side.get("identity")
@@ -3733,11 +3871,20 @@ class State:
                 out["_dets_z"] = a["_dets_z"]
             return out
         if kind in ("belong", "not_belong"):
-            sa, sb = self._check_side(a.get("a"), "a", stale, ctx), self._check_side(a.get("b"), "b", stale, ctx)
+            where = kind == "not_belong" and bool(a.get("person_seen"))
+            sa = self._check_side(a.get("a"), "a", stale, ctx)
+            sb = self._check_side(a.get("b"), "b", stale, ctx, allow_empty=where)
             both = sorted(set(sa["tracklets"]) & set(sb["tracklets"]))
             if kind == "not_belong" and both:
                 raise EditError("edit.same_tracklet", tracklet=both[0])
             out = {"action": kind, "a": sa, "b": sb}
+            if where:  # where the person is (a split's moving part): see _do_member; never part of the statement
+                ps = self._edit_seen(a.get("person_seen"), "person_seen")
+                mine = set(sa["tracklets"]) | set(sb["tracklets"])
+                out["person_seen"] = [d for d in ps if self._tl_of[d] >= 0 and int(self._tl_of[d]) not in mine
+                                      and not self._flags[d] & OUT]
+                if not sb["seen"] and not out["person_seen"]:
+                    raise EditError("edit.nothing_seen", what="b")
             if kind == "belong" and isinstance(a.get("still"), str):  # "Still <name>" made inside a move (15.2)
                 out["still"] = a["still"]
             if kind == "not_belong":  # what happens to the others (docs/REDESIGN.md 15): the person's choices per
@@ -4076,6 +4223,21 @@ class State:
                     q.append(v)
         return None
 
+    @staticmethod
+    def _human_reach(edges, S) -> set:
+        """The tracklets people's `same` statements join to S inside the identity graph (S included)."""
+        adj = defaultdict(set)
+        for u, v, e in edges:
+            if e.source == "human":
+                adj[u].add(v)
+                adj[v].add(u)
+        seen, todo = set(S), list(S)
+        while todo:
+            for v in adj[todo.pop()] - seen:
+                seen.add(v)
+                todo.append(v)
+        return seen
+
     def _machine_chain(self, ctx, edges, S, T, cut_ids, closing: _Edge):
         """The shortest path of links (machine edges one by one, human statements as one hop each) joining S to T
         inside the identity graph, closed by the `different` that lies inside: (chain item, the earlier human
@@ -4217,7 +4379,20 @@ class State:
                 i, grp = self._ident[e0.ta], [e0]
             S, T = sorted({e.ta for e in grp}), sorted({e.tb for e in grp})
             nodes, edges = self._identity_graph(i)
-            path = self._statement_path(edges, S, T)
+            # what the statement is about (scaffold links - where the person is - only place the partition): only
+            # people's answers joining what moved to THOSE tracklets stand against it
+            sc = ctx.get("scaffold") or set()
+            T_said = sorted({e.tb for e in grp if e.id not in sc})
+            if sc and any(e.id in sc for e in grp):
+                # a scaffold end that people's answers join to what moved goes with it (it is not where the person is)
+                reach = self._human_reach(edges, S)
+                T = sorted(set(T_said) | {t for t in T if t not in reach})
+                if not T:
+                    for e in [e for e in grp if e.id in sc]:
+                        self._drop_edge(e)
+                        sc.discard(e.id)
+                    continue
+            path = self._statement_path(edges, S, T_said) if T_said else None
             moving = path is None and e0.source == "human" and e0.evidence in ctx["own"] \
                 and ctx.get("cur_action") == "not_belong" and ctx["mode"] != "undo"
             if moving:
@@ -4261,10 +4436,11 @@ class State:
                 if not cut:
                     raise RuntimeError(f"no link to cut inside identity {i}")
                 if e0.source == "human" and ctx.get("cur_action") in ("belong", "not_belong") \
-                        and ctx["mode"] != "undo" and (e0.evidence not in ctx["own"] or any(
+                        and ctx["mode"] != "undo" and T_said and (e0.evidence not in ctx["own"] or any(
                             e.source == "human" and e.evidence not in ctx["own"] for _, _, e in edges)):
-                    # a chain with machine links and an earlier statement: report it, let the person choose
-                    item, humans = self._machine_chain(ctx, edges, S, T, {e.id for e in cut}, e0)
+                    # a chain with machine links and an earlier statement: report it, let the person choose (only
+                    # towards what the statement is about: never towards a scaffold end)
+                    item, humans = self._machine_chain(ctx, edges, S, T_said, {e.id for e in cut}, e0)
                     grp = item["_groups"]
                     picked = [r for r in humans if set(grp[r]) & ctx["give_way"]]
                     chosen = [s for r in picked for s in grp[r]]  # a link gives way with all its equivalents
@@ -4483,17 +4659,33 @@ class State:
                     self._add_edge("different", dx, dy, ctx["source"], None, eid)
             self._jk(self._member_st, eid)
             self._member_st[eid] = (rel, np.asarray(sa["seen"], np.int64), np.asarray(sb["seen"], np.int64))
+            # where the person is (a split's moving part, `person_seen`: the person's other images on the screen): it
+            # decides which side of the partition stays the person, exactly as a side b would, but it is NOT a
+            # statement - no human link is kept to those images, so a later fix of the person never meets it. During
+            # the settle they are scaffold links (ctx['scaffold']: never a chain end, see _settle); then dropped. What
+            # holds the move afterwards is the partition's machine:direction links (docs/REDESIGN.md 15.1)
+            ph: dict = {}
+            for d in act.get("person_seen") or ():
+                t = int(self._tl_of[d])
+                if t >= 0 and t not in fa and t not in fb:
+                    ph.setdefault(t, d)
+            scaffold = [self._add_edge("different", dx, dy, ctx["source"], None, eid)
+                        for dx in fa.values() for dy in ph.values()]
+            ctx.setdefault("scaffold", set()).update(e.id for e in scaffold)
             ctx["cur_others"] = {"choices": act.get("others") or {},
                                  "exact": bool(act.get("others_exact")) and ctx.get("stale", True), "z": oz}
-            ctx["cur_rest_seen"] = list(sb["seen"])
+            ctx["cur_rest_seen"] = list(sb["seen"]) + list(act.get("person_seen") or ())
             ctx["cur_compare"] = bool(act.get("compare"))
             try:
-                self._settle(ctx, eid, set(fa) | set(fb), odd="a", group_own=True, isolate=set(fa))
+                self._settle(ctx, eid, set(fa) | set(fb) | set(ph), odd="a", group_own=True, isolate=set(fa))
                 if not ctx["blocked"] and not any(o["statement"] == eid for o in ctx.get("others") or []):
-                    self._apart_already(ctx, eid, fa, fb)
+                    self._apart_already(ctx, eid, fa, {**ph, **fb})
             finally:
                 ctx["cur_others"] = None
                 ctx["cur_rest_seen"] = None
+                for e in scaffold:
+                    self._drop_edge(e)
+                ctx["scaffold"] -= {e.id for e in scaffold}
             for still in [s for s in ctx.get("still") or [] if s["statement"] == eid and not ctx["blocked"]]:
                 # "Still <name>" for a part of the rest that fell apart: the person's own statement over the images of
                 # both parts they saw as the person (docs/REDESIGN.md 15.2), in the same answer, its own row

@@ -35,7 +35,18 @@ export function againstView(pv, memo, { onChange, onSplitFirst, onNode, onTick }
   const othersOf = (item) => [...new Set((item.equivalent || []).filter((x) => x.other_author).map((x) => x.author))].join(', ') || item.author;
   if (pv.machine && pv.machine.sentence) box.append(h('p', { class: 'pv-machine' }, '⛓ ', say(pv.machine.sentence)));
   const items = pv.against || [];
-  const statements = items.filter((x) => x.kind === 'statement' && !x.group);
+  // ONE box per earlier answer: a statement of an answer that is also a link of a chain is drawn inside that chain's
+  // box ("the same answer also said"), never as a second box about the same cause
+  const answersOf = (c) => new Set((c.links || []).filter((l) => !l.new && !l.machine && l.answer !== null && l.answer !== undefined).map((l) => l.answer));
+  const chainList = items.filter((x) => x.kind === 'chain' && !x.group);
+  const absorbed = new Map();
+  for (const x of items) {
+    if (x.kind !== 'statement' || x.group || x.answer === null || x.answer === undefined) continue;
+    const c = chainList.find((y) => answersOf(y).has(x.answer));
+    if (c) absorbed.set(x, c);
+  }
+  const alsoOf = (c) => [...absorbed].filter(([, y]) => y === c).map(([x]) => x);
+  const statements = items.filter((x) => x.kind === 'statement' && !x.group && !absorbed.has(x));
   if (statements.length === 1) {
     const item = statements[0];
     const split = item.differing_views && item.offer_split ? item.offer_split : null;
@@ -48,7 +59,12 @@ export function againstView(pv, memo, { onChange, onSplitFirst, onNode, onTick }
       split ? h('div', { class: 'seen-pair' },
         h('figure', {}, h('div', { class: 'crops' }, (item.seen || []).slice(0, 3).map((d) => imageCell(d.det, 'small'))), h('figcaption', {}, t('tools.pv.it_saw'))),
         h('figure', {}, h('div', { class: 'crops' }, (split.between || []).slice(0, 1).map((d) => imageCell(d, 'small'))), h('figcaption', {}, t('tools.pv.you_see', { time: clock(split.t ? split.t[0] : -1) }))))
-        : h('div', { class: 'crops' }, (item.seen || []).slice(0, 6).map((d) => imageCell(d.det, 'small'))),
+        : h('div', { class: 'crops' }, (item.seen || []).slice(0, 6).map((d) => {
+          const cell = imageCell(d.det, 'small');  // outlined: what clashes (in what this edit changes)
+          if (d.here) { cell.classList.add('here'); cell.title = t('tools.pv.also_here'); }
+          return cell;
+        })),
+      (item.seen || []).some((d) => d.here) ? h('p', { class: 'muted small-text' }, t('tools.pv.also_here')) : null,
       item.other_author ? h('p', { class: 'muted small-text' }, t('tools.pv.other_author', { who: othersOf(item) })) : null,
       h('p', { class: 'muted small-text' }, t('tools.pv.comes_back'))));
   } else if (statements.length > 1) {
@@ -86,7 +102,8 @@ export function againstView(pv, memo, { onChange, onSplitFirst, onNode, onTick }
     if (item.group) continue; // drawn under its group
     if (item.kind === 'chain') {
       const cm = memo.chains[chainNo] || (memo.chains[chainNo] = {}); // each chain its own view state, the picks shared
-      const place = { k: chainNo + 1, n: chains.length, earlier: chains.slice(0, chainNo), later: chainNo < chains.length - 1 };
+      const place = { k: chainNo + 1, n: chains.length, earlier: chains.slice(0, chainNo), later: chainNo < chains.length - 1,
+        also: alsoOf(item) };
       chainNo += 1;
       cm.picks = memo.picks;
       const v = chainView(item, cm, { onChange, onNode, place });

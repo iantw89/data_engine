@@ -325,8 +325,22 @@ export function chainView(item, memo, { onChange, onNode, place = null } = {}) {
       lks.length ? t('tools.pv.conflict_new_links', { list: lks.join(', ') }) : null].filter(Boolean).join(' ');
     return h('p', { class: 'chain-differs-line' }, t('tools.pv.conflict_after', { k: place.k - 1 }), ' ', what || t('tools.pv.conflict_same_parts'));
   }
+  const also = (place && place.also) || []; // statements of an answer in this chain that clash too (preview.js)
+  function alsoSaid() {
+    if (!also.length) return null;
+    return h('div', { class: 'chain-also' }, also.map((x) => h('div', {},
+      h('p', {}, t('tools.pv.also_said', { who: x.author, said: say(x.said) })),
+      h('div', { class: 'crops' }, (x.seen || []).slice(0, 6).map((d) => {
+        const cell = imageCell(d.det, 'small');
+        if (d.here) { cell.classList.add('here'); cell.title = t('tools.pv.also_here'); }
+        return cell;
+      })),
+      (x.seen || []).some((d) => d.here) ? h('p', { class: 'muted small-text' }, t('tools.pv.also_here')) : null)),
+    h('p', { class: 'muted small-text' }, t('tools.pv.also_gives_way')));
+  }
   const title = () => {
-    const base = machine ? t('tools.pv.chain_title_machine') : t('tools.pv.chain_title');
+    const base = also.length ? t('tools.pv.answer_title', { who: also[0].author, when: when(also[0].ts) })
+      : machine ? t('tools.pv.chain_title_machine') : t('tools.pv.chain_title');
     return place && place.n > 1 ? `${t('tools.pv.conflict_n', { k: place.k, n: place.n })}: ${base}` : base;
   };
   function drawFolded() { // a chain settled by a pick while a later one waits: one line, opened again to change it
@@ -345,6 +359,7 @@ export function chainView(item, memo, { onChange, onNode, place = null } = {}) {
       h('p', {}, how()),
       diagram(),
       linkList(),
+      alsoSaid(),
       memo.strips.map((key) => stripPanel(key)),
       h('p', { class: 'muted small-text chain-hint' }, t('tools.chain.keys'), ' · ', t('tools.chain.look_only')));
   }

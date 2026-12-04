@@ -246,6 +246,8 @@ main:has(> .tools) { max-width: 92rem; }
 .chain-box { margin: .3rem 0; padding: .35rem .6rem; border: 2px solid var(--error); border-radius: var(--radius); background: var(--error-bg); }
 .chain-box.open { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--panel)); }
 .chain-box h4 { margin: 0; font-size: .95rem; color: var(--error); }
+.chain-also { margin: .4rem 0; padding-top: .4rem; border-top: 1px solid var(--line); }
+.chain-also p { margin: .2rem 0; }
 .chain-box.open h4 { color: var(--accent); }
 .chain-box > p { margin: .1rem 0 .3rem; font-size: .85rem; }
 /* one row that never wraps: a wrapped row put a link at the right end of a line and the tracklet it joins at the start

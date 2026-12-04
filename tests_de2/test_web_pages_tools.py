@@ -317,6 +317,73 @@ def test_painted_split_is_one_answer_and_undo_restores_everything(rec):
     st.verify()
 
 
+def test_a_split_states_things_about_its_tracklet_only(rec):
+    """Owner, 2026-12-03: a split records statements about the tracklet being split (its parts, the person a part stays
+    with and the person a part goes to, each as shown in the session) - never about the rest of the person on the screen, which stands for the person as it was,
+    mistakes included. The case: tracklet 3 (person X) really turns into Y at t 45 but is not split yet; a split of
+    tracklet 0 sends part of it to Y with an image of 3's later part among the rest; splitting 3 afterwards, its later
+    part to Y as well, meets no earlier answer."""
+    data, st, d = rec
+    c = client(data)
+    x, y = st.identity_of(0), st.identity_of(6)
+    first = {"level": "tracklet", "action": "split", "targets": [0], "seen": {"0": [d[0][0], d[0][15]]},
+             "identity": x, "rest": [d[1][0], d[2][0], d[3][2], d[3][7]], "at": [d[0][10]],
+             "parts": [{"paint": "A", "seen": [d[0][0]]}, {"paint": "B", "seen": [d[0][15]]}],
+             "paints": {"A": {"kind": "stays", "seen": [d[1][0]]}, "B": {"kind": "person", "identity": y, "seen": [d[6][0]]}}}
+    out = call(c, "edit/commit", first)
+    assert st.identity_of(st.tracklet_of[d[0][15]]) == y and st.identity_of(st.tracklet_of[d[0][5]]) == x
+    assert st.identity_of(1) == x and st.identity_of(3) == x  # the rest stays the person (the partition)
+    allowed = set(d[0]) | {d[6][0], d[1][0]}  # the split tracklet, and each person (stays / goes to) as shown
+    for row in st.log(limit=50):
+        if row["answer"] == out["answer"] and row["kind"] in ("member", "tracklet_cut", "one_object"):
+            assert set(edits.seen_of(row)) <= allowed, row["kind"]
+    st.verify()
+    second = {"level": "tracklet", "action": "split", "targets": [3], "seen": {"3": [d[3][2], d[3][7]]},
+              "identity": x, "rest": [d[1][0], d[2][0]], "at": [d[3][5]],
+              "parts": [{"paint": "A", "seen": [d[3][2]]}, {"paint": "B", "seen": [d[3][7]]}],
+              "paints": {"A": {"kind": "stays"}, "B": {"kind": "person", "identity": y, "seen": [d[6][0]]}}}
+    p = call(c, "edit/preview", second)
+    assert not p["against"] and not p["needs_choice"] and not p["blocked"]
+    call(c, "edit/commit", second)
+    assert st.identity_of(st.tracklet_of[d[3][7]]) == y and st.identity_of(st.tracklet_of[d[3][2]]) == x
+    st.verify()
+
+
+def test_old_splits_are_narrowed_to_their_tracklet(rec):
+    """A split recorded before 2026-12-03 compared its parts with the rest of the person; the one-off narrowing
+    (State.narrow_split_statements) leaves only what is about the split tracklet, keeps the old sides in the row,
+    changes nothing else, and finds nothing on a second run."""
+    data, st, d = rec
+    x, y = st.identity_of(0), st.identity_of(6)
+    rest = [d[1][0], d[2][0], d[3][2]]
+    side = lambda i, seen: {"tracklets": None, "identity": i, "seen": seen}  # noqa: E731
+    old = [{"action": "cut", "tracklet": 0, "at": [d[0][10]], "seen": [d[0][0], d[0][10], d[0][15]],
+            "then_moves": True},
+           {"action": "not_belong", "a": side(x, [d[0][15]]), "b": side(x, rest + [d[0][0]])},
+           {"action": "belong", "a": side(x, [d[0][0]]), "b": side(x, rest)},
+           {"action": "belong", "a": side(x, [d[0][15]]), "b": side(y, [d[6][0]])}]
+    ans = st.commit(old, "ana", accept=True)
+    rows = {r["id"]: r for r in st.log(limit=20) if r["answer"] == ans.answer and r["kind"] == "member"}
+    dry = st.narrow_split_statements("test", dry_run=True)
+    assert len(dry["narrowed"]) == 2 and st.log(limit=1)[0]["kind"] != "narrow"  # a dry run writes nothing
+    st.narrow_split_statements("test")
+    st.verify()
+    fam = {int(st.tracklet_of[d[0][0]]), int(st.tracklet_of[d[0][15]])}
+    after = {r["id"]: r for r in st.log(limit=30) if r["id"] in rows}
+    for sid, r in after.items():
+        p = r["payload"]
+        if p["b"]["identity"] == y:  # the destination as shown: untouched
+            assert r["status"] == rows[sid]["status"] and "narrowed" not in p
+            continue
+        assert p["narrowed"]["b_before"]["seen"] == rows[sid]["payload"]["b"]["seen"]
+        assert all(int(st.tracklet_of[q]) in fam for q in p["b"]["seen"])
+        assert (r["status"] == "retracted") == (not p["b"]["seen"])
+        for e in st.edges_of_evidence(sid):
+            assert {e["ta"], e["tb"]} <= fam
+    assert st.identity_of(st.tracklet_of[d[0][15]]) == y and st.identity_of(1) == x
+    assert not st.narrow_split_statements("test", dry_run=True)["narrowed"]
+
+
 def test_track_split_at_a_moment_is_one_answer_and_undo_restores_it(rec):
     data, st, d = rec
     c = client(data)

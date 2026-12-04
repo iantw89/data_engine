@@ -286,6 +286,13 @@ def _reconcile_parsers(commands, common) -> None:
                                        "(dry run; --apply writes; never writes data_management)")
     command.add_argument("--apply", action="store_true")
     command.add_argument("--recording", action="append", default=None, help="only this recording (repeat)")
+    # narrow-splits DATASET [--apply]   (State.narrow_split_statements: owner's decision 2026-12-03, one-off)
+    command = commands.add_parser("narrow-splits", parents=[common],
+                                  help="narrow old split answers to the tracklet they split (dry run; --apply writes; "
+                                       "with the web server stopped)")
+    command.add_argument("dataset")
+    command.add_argument("--apply", action="store_true")
+    command.add_argument("--author", default="cli")
 
 
 def _reconcile(args) -> int:
@@ -368,8 +375,34 @@ def _dm_migrate(args) -> int:
     return 0
 
 
+def _narrow_splits(args) -> int:
+    import json
+
+    from .state import State
+    st = State.open(Workspace.of(args.dataset, args.data_root))
+    try:
+        report = st.narrow_split_statements(args.author, dry_run=True)
+        for n in report["narrowed"]:
+            print(json.dumps(n))
+        for answer, tls in report["tracklets"].items():
+            for t, v in tls.items():
+                s = st.tracklet_summary(t)
+                alone = " (ALONE after: unassigned)" if v["identity_after"] != v["identity_before"]                     and v["tracklets_with_it_after"] == 1 else ""
+                print(f"answer {answer}: tracklet {t} {s['camera']} {s['t0']}-{s['t1']}: person "
+                      f"{v['identity_before']} -> {v['identity_after']}{alone}")
+        if not args.apply:
+            print("dry run: nothing written (--apply writes)")
+            return 0
+        out = st.narrow_split_statements(args.author, context={"decided": "owner 2026-12-03"})
+        st.verify()
+        print(f"applied: evidence {out.evidence_id} ({out.status}); verify ok")
+        return 0
+    finally:
+        st.close()
+
+
 RECONCILE = {"reconcile": _reconcile, "replace-detections": _replace_detections, "recalibrate": _recalibrate,
-             "dm-migrate": _dm_migrate}
+             "dm-migrate": _dm_migrate, "narrow-splits": _narrow_splits}
 
 
 # --------------------------------------------------------------------------- embed / fit-links (appended)

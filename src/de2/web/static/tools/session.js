@@ -113,7 +113,8 @@ export function openSession(o) {
   const me = o.identity || null;
   const S = { tracklet: row.id, row, marks: [], paint: [0], brush: 0, window: { lo: 0, hi: n - 1 }, stack: [], loaded: new Map(),
     dets: new Map(), byDet: new Map(), offer: null, memo: {}, choosing: null, problem: null, closed: false, pvTimer: null,
-    labels: [{ choice: me ? { kind: 'stays', person: me } : { kind: 'unknown' }, suggested: true }], touched: false };
+    labels: [{ choice: me ? { kind: 'stays', person: me } : { kind: 'unknown' }, suggested: true }], touched: false,
+    meThumbs: [] };
   const root = h('div', { class: 'strip-panel session', 'data-tracklet': String(row.id) });
   S.root = root;
   const strip = makeStrip(row, S, { marks: true });
@@ -287,7 +288,11 @@ export function openSession(o) {
     el.style.setProperty('--lc', S.colorOf(p));
     if (!small) {
       if (isVerdict(p)) el.append(` ${t(`edit.detection.${VERDICT_OF[p]}`)}`);
-      else el.append(...[` ${choiceName(S.labels[p].choice)}`, S.labels[p].suggested ? h('small', {}, ` · ${t('tools.suggested')}`) : null].filter(Boolean));
+      else {
+        const c = S.labels[p].choice;
+        el.append(...[` ${choiceName(c)}`, S.labels[p].suggested ? h('small', {}, ` · ${t('tools.suggested')}`) : null,
+          c.kind === 'stays' && S.meThumbs.length ? h('span', { class: 'part-thumbs', title: t('tools.sp.stays_as_shown') }, S.meThumbs.map((d) => thumbImg(d))) : null].filter(Boolean));
+      }
     }
     return el;
   }
@@ -383,7 +388,9 @@ export function openSession(o) {
     && (!skipVerdicts || !isVerdict(S.paint[S.partOf(d.i)]))).map((d) => d.det);
   function paintsOf(label) {
     const c = S.labels[label].choice;
-    if (c.kind === 'stays') return { kind: 'stays' };
+    // "stays": this person as the session showed them (their card images next to the label): the one thing the part is
+    // compared with, as a part going to another person is compared with that person as shown (owner, 2026-12-03)
+    if (c.kind === 'stays') return S.meThumbs.length ? { kind: 'stays', seen: S.meThumbs } : { kind: 'stays' };
     if (c.kind === 'person') return { kind: 'person', identity: c.identity, seen: (c.thumbs || []).slice(0, 3) };
     return { kind: c.kind === 'new' ? 'new' : 'unknown' };
   }
@@ -499,6 +506,13 @@ export function openSession(o) {
     schedulePreview();
   }
   S.redraw = redraw;
+  if (me) {  // the person's card images: shown with the "stays" label and sent as what it was compared with
+    get(`/edit/thumbs?identities=${me.id}&k=4`, { quiet: true }).then((r) => {
+      const b = r && r.people && r.people[String(me.id)];
+      S.meThumbs = ((b && b.thumbs) || []).filter((d) => !S.byDet.has(d)).slice(0, 3);
+      if (S.meThumbs.length) redraw();
+    }).catch(() => {});
+  }
   function close() {
     S.closed = true;
     sessions.delete(row.id);

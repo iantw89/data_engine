@@ -109,7 +109,11 @@ There are three things a person can change, so there are three tools and one ser
 | (not a statement) | Not sure · skip | About the decision, not the object. Nothing is recorded as evidence; it is remembered per user and set aside for them ([set-aside questions](#set-aside-questions)). |
 
 **What the person saw.** Every membership statement stores, per side, the detection ids that were on the screen, the
-tracklets and identity they stood for, and the state version. It takes effect on whole tracklets. After a later cut it
+tracklets and identity they stood for, and the state version. A split (painted or at an instant) states things about
+the tracklets it splits only (owner, 2026-12-03): the cut, who each part is, and the person a part stays with or goes
+to, each as the session showed them (their card images). The rest of the person on the page is never a side of its
+statements: it only tells the partition which side stays the person (`person_seen`), so a later fix of the person never
+meets the split as an earlier answer. Splits made before that rule were narrowed once (`python -m de2 narrow-splits`). It takes effect on whole tracklets. After a later cut it
 stays only with the parts that contain seen detections. An edit whose seen detections no longer lie in the objects
 named is refused as stale: reload.
 
