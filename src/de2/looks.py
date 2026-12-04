@@ -53,13 +53,23 @@ def identity_key(st: State, identity: int) -> tuple:
     and their flags, the detection table's epoch and the vector set loaded (suspects.token) - never counts or sums.
     Under the State's lock."""
     from . import suspects
-    h = hashlib.blake2b(digest_size=16)
-    for t in sorted(st.tracklets_of(int(identity))):
-        d = np.asarray(st.dets_of(t), np.int64)
-        h.update(np.int64(t).tobytes())
-        h.update(d.tobytes())
-        h.update(np.asarray(st.flags[d], np.uint8).tobytes())
-    return (st.det_epoch(), suspects.token(st), h.digest())
+    # the digest is kept per identity until a commit changes that identity (State.changed_any, the record every
+    # identity cache uses): hashing a large person's every detection on each call was most of the Unassigned page's
+    # time, again after every commit (2026-12-03). Inside an edit attempt the cache is not used.
+    c = st.derived.identity_cache("looks.identity_key", config.LOOK_IDENTITY_KEYS_KEPT)
+    e = c.entry(int(identity))
+    if e is not None:
+        digest = e.value
+    else:
+        h = hashlib.blake2b(digest_size=16)
+        for t in sorted(st.tracklets_of(int(identity))):
+            d = np.asarray(st.dets_of(t), np.int64)
+            h.update(np.int64(t).tobytes())
+            h.update(d.tobytes())
+            h.update(np.asarray(st.flags[d], np.uint8).tobytes())
+        digest = h.digest()
+        c.put(int(identity), digest, st.epoch())
+    return (st.det_epoch(), suspects.token(st), digest)
 
 
 def _cached(st: State, name: str, identity: int, compute):

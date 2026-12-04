@@ -415,6 +415,8 @@ LOOK_THUMBS_KEPT = 6
 LOOK_THUMB_KEEP = 0.5
 LOOK_THUMB_MIN_VECTORS = 3
 LOOK_CACHE_KEPT = 4000
+# identities whose content digest (looks.identity_key) is kept until a commit changes them
+LOOK_IDENTITY_KEYS_KEPT = 50000
 # A person's looks (appearance.split_looks; clothing changes): the tracklet means (>= LOOK_MIN_VECTORS vectors) split in
 # two by appearance count as two looks only when the split is a change in time - before and after, at most
 # LOOKS_MAX_MISPLACED of the tracklets on the wrong side, every middle instant of the earlier side before every one
