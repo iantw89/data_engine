@@ -22,10 +22,14 @@ started natively while the container exists. The image is defined here (`docker/
 data_management's `fitcam-gpu` image, which holds data_management's and Autofit's interpreters); the stack and the
 host's values are in the services repository (`stacks/de2/compose.yml`, `hosts/ian-4090/de2.env`).
 
-- **Release:** fast-forward `live`, then from PowerShell
-  `wsl -d Ubuntu -- sh /mnt/c/Users/iantw/git/services/hosts/ian-4090/de2-release.sh` (builds the image from `live`,
-  records its commit for publication provenance, recreates the container). A restart alone (Portainer) keeps the old
-  code.
+- **Release = fast-forwarding `live`.** A watcher on the workstation (systemd timer `autofit-de2-watch` in WSL,
+  services `hosts/wsl/de2-watch.sh`) compares `live`'s commit with the running container's every minute and, when
+  they differ, runs `de2-release.sh`: it builds the image from `live` (a few minutes), records the commit for
+  publication provenance, and recreates the container (sessions survive; e-mailed codes not yet used do not). A
+  failed build leaves the old container serving and is not retried for that commit (`journalctl -u
+  autofit-de2-watch`). A container stopped on purpose (Portainer) is left stopped. By hand:
+  `wsl -d Ubuntu -- sh /mnt/c/Users/iantw/git/services/hosts/ian-4090/de2-release.sh`. A restart alone (Portainer)
+  keeps the old code.
 - **Mounts:** `C:\data_engine_data` at `/data_engine_data` (the data root is `/data_engine_data/_next`; the retired
   engine's workspaces are read beside it), Google Drive through the host's export directory at `/drive`
   (`mydrive` read only, `data` = data_management's store, `gpuq`), `C:\cvat_labeling_data` read only, data_management's
