@@ -33,7 +33,7 @@ def scene(tmp_path, edges=EDGES):
     return make_tiny(tmp_path, SPANS, edges=edges)
 
 
-def move(st, d, t=1, rest=(0, 2), others=None, exact=False, other=None):
+def move(st, d, t=1, rest=(0, 2), others=None, exact=False, other=None, person=None):
     body = {"level": "tracklet", "action": "belongs" if other is not None else "not_this", "targets": [t],
             "seen": {str(t): [d[t][1]]}, "identity": st.identity_of(t), "rest": [d[r][1] for r in rest]}
     if other is not None:
@@ -41,6 +41,8 @@ def move(st, d, t=1, rest=(0, 2), others=None, exact=False, other=None):
     if others is not None:
         body["others"] = others
         body["others_exact"] = exact
+    if person is not None:
+        body["others_seen"] = list(person)
     return body
 
 
@@ -73,7 +75,9 @@ def test_groups_formed_by_evidence_with_defaults_and_options(tmp_path):
     assert set(g) == {"only_through", "mostly_through"}
     only, mostly = g["only_through"], g["mostly_through"]
     assert (only["tracklets"], only["default"], only["choice"]) == (2, "unassoc", "unassoc")
-    assert only["options"] == ["follow", "unassoc"]  # no link holds 3-4 to X except through 1
+    # no link holds 3-4 to X except through 1: "stay" is the person's own statement against X's summary images, so
+    # it waits for those on the screen
+    assert only["options"] == ["follow", "unassoc"] and only["stay_person"] and not mostly.get("stay_person")
     assert (mostly["tracklets"], mostly["default"]) == (1, "unassoc")
     assert mostly["options"] == ["follow", "stay", "unassoc"]  # 5 has its own (weak) link to 0
     assert all(known(x["sentence"]["code"]) for x in g.values())
@@ -159,7 +163,7 @@ def test_a_commit_on_groups_the_page_never_showed_is_stale(tmp_path):
         edits.commit(st, move(st, d, others={**{k: "unassoc" for k in keys}, "deadbeef0000": "follow"}, exact=True),
                      "u")
     with pytest.raises(EditError):
-        edits.commit(st, move(st, d, others={k: "stay" for k in keys}, exact=True), "u")  # stay impossible for 3-4
+        edits.commit(st, move(st, d, others={k: "elsewhere" for k in keys}, exact=True), "u")  # no such choice
     assert state_hash(st) == h
 
 
@@ -284,6 +288,36 @@ def test_still_the_person_is_the_persons_own_statement_over_the_images_seen(tmp_
     assert len(still) == 1 and still[0]["source"] == "human"
     seen = set(still[0]["payload"]["a"]["seen"]) | set(still[0]["payload"]["b"]["seen"])
     assert seen <= {d[0][1], d[2][1]}  # only images that were on the screen as the person
+    h1 = state_hash(st)
+    edits.undo(st, out["answer"], "u")
+    assert state_hash(st) == h0
+    st.undo(st.log(limit=1)[0]["id"], "u")
+    assert state_hash(st) == h1
+    st.verify()
+
+
+def test_stay_for_what_only_the_moved_held_is_the_persons_own_statement(tmp_path):
+    """A group nothing holds to the person but what moved: "Stay" is offered all the same (owner, 2026-12-03: "I'm
+    visually inspecting them and I do want to stay"), as the person's own statement made of the group's images shown
+    in its box and the rest of the person on the screen; undo and redo are exact."""
+    st, d = scene(tmp_path)
+    h0 = state_hash(st)
+    # the person's summary images are not on the screen yet: not offered, and why
+    only = groups(edits.preview(st, move(st, d, others={}), "u"))["only_through"]
+    assert "stay" not in only["options"] and only["still_why"] == "card" and only["stay_person"]
+    card = [d[0][4], d[2][4], d[1][4], d[3][4]]  # as the page shows them: one in what moves, one in the group itself
+    pv = edits.preview(st, move(st, d, others={}, person=card), "u")
+    only = groups(pv)["only_through"]
+    assert only["options"] == ["follow", "stay", "unassoc"] and only["stay_said"]
+    shown = {x["det"] for x in only["samples"]}
+    choice = {g["key"]: g["choice"] for g in pv["others"]["groups"]} | {only["key"]: "stay"}
+    out = edits.commit(st, move(st, d, others=choice, exact=True, person=card), "u")
+    assert st.identity_of(3) == st.identity_of(4) == st.identity_of(0) != st.identity_of(1)
+    rows = [r for r in st.log(limit=10) if r.get("answer") == out["answer"]]
+    [still] = [r for r in rows if (r["payload"].get("action") or {}).get("still")]
+    assert still["source"] == "human" and set(still["payload"]["a"]["seen"]) == shown
+    # only the summary images in what stays the person - never the rest sample (d[0][1], d[2][1])
+    assert set(still["payload"]["b"]["seen"]) == {d[0][4], d[2][4]}
     h1 = state_hash(st)
     edits.undo(st, out["answer"], "u")
     assert state_hash(st) == h0

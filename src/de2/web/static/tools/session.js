@@ -460,7 +460,7 @@ export function openSession(o) {
     const head = h('p', { class: 'pv-will' }, personCuts().length ? t('tools.sp.preview', { camera: row.camera, marks: count('places', personCuts().length), parts: personCuts().length + 1 })
       : t('tools.sp.preview_flag', { camera: row.camera }));
     fill(pvBox, h('div', { class: 'pv' }, problem, head, h('ul', { class: 'goes' }, lines.map((x) => h('li', {}, x))), h('p', { class: 'muted' }, t('tools.thinking'))));
-    const got = await preview({ ...body, accept: false, others: (S.memo && S.memo.others) || {} });
+    const got = await preview({ ...body, accept: false, others: (S.memo && S.memo.others) || {}, others_seen: (S.memo && S.memo.othersSeen) || [] });
     if (call !== pvCall || S.closed) return;
     const box = h('div', { class: 'pv', 'aria-live': 'polite' }, problem, head, h('ul', { class: 'goes' }, lines.map((x) => h('li', {}, x))));
     if (got.error) {
@@ -483,7 +483,7 @@ export function openSession(o) {
     if (S.busy) return;
     S.busy = true;
     const reply = await commit({ ...body, accept: pv.accept.length ? pv.accept : false, give_way: v.giveWay,
-      ...(v.others ? { others: v.others, others_exact: true } : {}) });
+      ...(v.others ? { others: v.others, others_exact: true, others_seen: v.othersSeen || [] } : {}) });
     S.busy = false;
     if (reply && reply.refused) { drawPreview(); return; }
     if (reply && reply.error) { S.problem = reply.error; drawPreview(); return; }

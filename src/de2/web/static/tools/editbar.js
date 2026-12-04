@@ -295,7 +295,7 @@ export function createEditBar(V, o = {}) {
       const rest = p.rest;
       const c = p.choice;
       if (!c) return null;
-      const side = { ...base, identity: identity().id, rest, others: p.memo.others || {} };
+      const side = { ...base, identity: identity().id, rest, others: p.memo.others || {}, others_seen: p.memo.othersSeen || [] };
       if (c.kind === 'unknown') return { ...side, action: 'not_this' };
       if (c.kind === 'new') return { ...side, action: 'belongs', other: { identity: null, tracklets: null, seen: [], new: true } };
       return { ...side, action: 'belongs', other: { identity: c.identity, tracklets: null, seen: (c.thumbs || []).slice(0, 3) } };
@@ -372,7 +372,7 @@ export function createEditBar(V, o = {}) {
     if (p.busy) return;
     p.busy = true;
     const reply = await commit({ ...body, accept: pv.accept.length ? pv.accept : false, give_way: v.giveWay,
-      ...(v.others ? { others: v.others, others_exact: true } : {}) });
+      ...(v.others ? { others: v.others, others_exact: true, others_seen: v.othersSeen || [] } : {}) });
     p.busy = false;
     if (reply.refused) { p.server = { preview: reply.refused }; render(); return; }
     if (reply.error) { p.server = { error: reply.error }; render(); return; }

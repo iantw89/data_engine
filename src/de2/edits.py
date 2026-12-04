@@ -364,6 +364,8 @@ def parse(body) -> tuple[list[dict], dict]:
            "cause": _opt_int(body.get("cause"), "cause"), "prompt": prompt,
            "version": _opt_int(body.get("version"), "version"),
            "others": others, "others_exact": bool(body.get("others_exact")) and others is not None,
+           # the person's summary images shown next to "Stay" (what a "Stay" said by the person is compared with)
+           "others_seen": _ints(body.get("others_seen"), "others_seen", 6),
            # a comparison of two shown things (a same-time prompt's X): neither was shown as "the person", so the
            # larger part keeps the number and name (docs/REDESIGN.md 15.1, decision 4's scope)
            "compare": bool(body.get("compare"))}
@@ -1424,6 +1426,8 @@ def _with_others(acts, top) -> list:
     extra = {"compare": True} if top.get("compare") else {}
     if top.get("others") is not None:
         extra.update(others=top["others"], others_exact=top["others_exact"])
+        if top.get("others_seen"):
+            extra["others_seen"] = list(top["others_seen"])
     if not extra:
         return acts
     return [dict(a, **extra) if a.get("action") == "not_belong" else a for a in acts]
@@ -1460,7 +1464,9 @@ def _others_view(st, plan, fell, before, out, lang, done: bool = False) -> dict 
                 "rows": [dict(r, image=(dets_info(st, [r["det"]]) or [None])[0]) for r in g.get("rows") or []],
                 "more_rows": max(0, len(g["tracklets"]) - len(g.get("rows") or [])),
                 "outcome": g.get("outcome") or {}, "held_by": _said_by(st, g.get("held_by") or []),
-                "measured": g.get("measured_n"), "large": bool(large), "still_why": g.get("still_why"), "measured_apart": g.get("measured_apart") or [],
+                "measured": g.get("measured_n"), "large": bool(large), "still_why": g.get("still_why"),
+                "stay_said": bool(g.get("stay_said")), "stay_person": bool(g.get("stay_person")),
+                "measured_apart": g.get("measured_apart") or [],
                 "conflict": bool(held_items.get(g["key"])) or (g["reason"] == "held" and g["choice"] != "stay"),
                 "sentence": {"code": f"edit.others.why.{g['reason']}" + ("_linked" if g["reason"] == "measured" and not g.get("measured_n") else ""),
                              "values": {"identity": ident, "n": len(g["tracklets"]),

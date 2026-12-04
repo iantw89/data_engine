@@ -17,7 +17,7 @@
 // * several chains: numbered in the order to answer them (chainview.js `place`); the button names the one to answer.
 // `memo` keeps the person's picks (and each chain view's open links, strips, focus) across re-renders of the same
 // pending edit.
-import { clock, h, kbd, say, t, when } from './kit.js';
+import { clock, get, h, kbd, say, t, when } from './kit.js';
 import { imageCell } from './detection.js';
 import { chainView } from './chainview.js';
 
@@ -98,6 +98,7 @@ export function againstView(pv, memo, { onChange, onSplitFirst, onNode, onTick }
     return v.el;
   } });
   out.others = others.choices;
+  out.othersSeen = others.choices ? (memo.othersSeen || []) : null;
   if (others.commitText) out.commitText = others.commitText;
   for (const item of items) {
     if (item.group) continue; // drawn under its group
@@ -187,6 +188,17 @@ function othersView(oth, items, memo, { onChange, onTick, chainOf }) {
     calmBox = h('div', { class: 'oth-calm' }, h('button', { type: 'button', class: 'linkish', onclick: () => { memo.othersCalm = !memo.othersCalm; onChange && onChange({ local: true }); } },
       t(memo.othersCalm ? 'edit.others.calm_open' : 'edit.others.calm', { tracklets: n, groups: calm.length, name })));
   }
+  // "Stay" for a group nothing holds to the person but what moved is the person's own statement against the person's
+  // summary images, shown next to it (fetched once; sent with every preview and the commit as others_seen)
+  const needs = oth.groups.find((g) => g.stay_person);
+  if (needs && memo.othersSeenFor !== needs.identity) {
+    memo.othersSeenFor = needs.identity;
+    get(`/edit/thumbs?identities=${needs.identity}&k=4`, { quiet: true }).then((r) => {
+      const b = r && r.people && r.people[String(needs.identity)];
+      memo.othersSeen = ((b && b.thumbs) || []).slice(0, 4);
+      if (memo.othersSeen.length && onChange) onChange();
+    }).catch(() => {});
+  }
   for (const g of [...loud, ...(memo.othersCalm ? calm : [])]) {
     choices[g.key] = g.choice;
     const box = h('div', { class: `oth-group${g.large ? ' large' : ''}${g.choice !== g.default ? ' changed' : ''}`, 'data-group': g.key });
@@ -201,13 +213,18 @@ function othersView(oth, items, memo, { onChange, onTick, chainOf }) {
       const label = c === 'stay' ? t(split ? 'edit.others.choice.still' : 'edit.others.choice.stay', { name })
         : c === 'unassoc' && split ? t('edit.others.choice.apart') : t(`edit.others.choice.${c}`);
       const why = (g.measured_apart || []).includes(c) ? t('edit.others.cant.measured')
-        : split && c === 'stay' && g.still_why ? t(`edit.others.still_why.${g.still_why}`, { name }) : t(`edit.others.cant.${c}`);
+        : c === 'stay' && g.still_why ? t(`edit.others.still_why.${g.still_why}`, { name }) : t(`edit.others.cant.${c}`);
       bar.append(h('button', { type: 'button', role: 'radio', 'aria-checked': String(g.choice === c), disabled: !ok,
         class: `button small${g.choice === c ? ' primary' : ''}`, title: ok ? '' : why,
         onclick: () => { if (g.choice === c) return; memo.others[g.key] = c; onChange && onChange(); } },
       label, c === g.default ? h('span', { class: 'muted small-text' }, ` (${t('edit.others.default')})`) : null));
     }
+    if (g.stay_said) { // what "Stay" compares the group's images with: the person as shown
+      bar.append(h('span', { class: 'oth-person', title: t('edit.others.stay_as_shown', { name }) },
+        (memo.othersSeen || []).slice(0, 3).map((d) => imageCell(d, 'small'))));
+    }
     box.append(bar);
+    if (g.stay_said && g.choice === 'stay') box.append(h('p', { class: 'muted small-text' }, t('edit.others.stay_said', { name })));
     if (g.reason === 'rest_split') { // why "Still" is (not) possible, said in place (12.7 rule 4: an unavailable action explains itself)
       box.append(h('p', { class: 'muted small-text' }, g.still_why ? t(`edit.others.still_why.${g.still_why}`, { name }) : t('edit.others.still_hint', { name })));
     }

@@ -2357,10 +2357,23 @@ class State:
                     continue
                 g["measured_apart"] = [o for o, side in (("follow", a0 | (fol - mem)), ("stay", cls_rest))
                                        if apart(mem, side)]
+                held_on = any((u in mem and v in cls_rest) or (v in mem and u in cls_rest) for u, v, _e in mach)
+                said = False
+                if not held_on and g["default"] != "stay" and "stay" not in g["measured_apart"]:
+                    # nothing holds them to the person but what moved: "Stay" is then the person's OWN statement that
+                    # they are the person, made of the group's images shown in its box and the person's summary images
+                    # shown next to the choice (at most 3, in what stays the person) - never the rest sample, which
+                    # would tie the group to every tracklet it touches (owner, 2026-12-03)
+                    main_seen = [int(d) for d in co.get("person") or () if 0 <= int(d) < len(self._tl_of)
+                                 and int(self._tl_of[d]) in cls_rest][:3]
+                    part_seen = [int(d) for d in g["samples"]]
+                    said = bool(part_seen and main_seen)
+                    g["still_seen"] = {"a": part_seen, "b": main_seen}
+                    g["stay_said"], g["stay_person"] = said, True
+                    g["still_why"] = None if said else ("part" if not part_seen else "card")
                 g["options"] = [o for o, ok in (
                     ("follow", can_follow and "follow" not in g["measured_apart"]),
-                    ("stay", "stay" not in g["measured_apart"] and any(
-                        (u in mem and v in cls_rest) or (v in mem and u in cls_rest) for u, v, _e in mach)),
+                    ("stay", "stay" not in g["measured_apart"] and (held_on or said)),
                     ("unassoc", True)) if ok or o == g["default"]]
             choices = co.get("choices") or {}
             if co.get("exact") and not {g["key"] for g in groups} <= set(choices):  # a group the page never showed
@@ -2372,7 +2385,7 @@ class State:
                 g["choice"] = c
                 if g["reason"] == "held" and c != "stay":
                     pending.append((g["key"], list(g["tracklets"]), c))
-                if g["reason"] == "rest_split" and c == "stay":  # applied as its own statement after the settle
+                if c == "stay" and (g["reason"] == "rest_split" or g.get("stay_said")):  # its own statement, after the settle
                     ctx.setdefault("still", []).append({"statement": eid, "group": g["key"], **g["still_seen"]})
                 for t in g["tracklets"]:
                     if c == "stay":
@@ -3893,6 +3906,8 @@ class State:
                     out["others"] = {str(k): str(v) for k, v in a["others"].items()}
                 if a.get("others_exact"):  # checked only for a fresh request (a redo replays the decided sets)
                     out["others_exact"] = True
+                if a.get("others_seen"):  # the person's summary images shown next to "Stay"
+                    out["others_seen"] = self._edit_seen(a["others_seen"], "others_seen")
                 if a.get("compare"):  # two shown things compared: the larger part keeps the number and name
                     out["compare"] = True
                 if not stale and isinstance(a.get("_others_z"), dict):  # a redo: the recorded direction
@@ -4672,7 +4687,7 @@ class State:
             scaffold = [self._add_edge("different", dx, dy, ctx["source"], None, eid)
                         for dx in fa.values() for dy in ph.values()]
             ctx.setdefault("scaffold", set()).update(e.id for e in scaffold)
-            ctx["cur_others"] = {"choices": act.get("others") or {},
+            ctx["cur_others"] = {"choices": act.get("others") or {}, "person": list(act.get("others_seen") or ()),
                                  "exact": bool(act.get("others_exact")) and ctx.get("stale", True), "z": oz}
             ctx["cur_rest_seen"] = list(sb["seen"]) + list(act.get("person_seen") or ())
             ctx["cur_compare"] = bool(act.get("compare"))

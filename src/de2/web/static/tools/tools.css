@@ -588,6 +588,8 @@ body.has-recent.recent-folded { padding-right: 2.6rem; }
 .oth-rows li { display: flex; align-items: center; gap: .4rem; padding: .1rem 0; }
 .oth-summary { font-weight: 600; margin: .4rem 0 .2rem; }
 .oth-choice .primary .muted { color: inherit; opacity: .85; }
+.oth-person { display: inline-flex; gap: .15rem; align-items: center; margin-left: .2rem; }
+.oth-person .thumb-img, .oth-person img { height: 2.6rem; width: auto; }
 
 /* Set-aside questions (tools/aside.js, de2/aside.py): the Person page's items, Work's "asked again" line and head link */
 .aside-head { margin-top: .3rem; }
