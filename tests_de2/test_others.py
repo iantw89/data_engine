@@ -230,10 +230,11 @@ def test_random_worlds_defaults_equal_released(tmp_path):
 def test_the_rest_falling_apart_is_its_own_group_shown_never_hidden(tmp_path):
     """1 was the only link between {0} and {2, 5}: both hold images the person saw as the person. The part with less
     of the rest becomes its own person (the released outcome): one group, said, with no 'follow' (it holds what the
-    person said is not what moved); "Still" (stay) is offered: both parts have images on the screen as the person."""
+    person said is not what moved); "Still" (stay) is offered: the part's images and the person's summary images are
+    shown."""
     spans = [(0, 0, 9), (1, 0, 9), (2, 0, 9), (3, 0, 9)]
     st, d = make_tiny(tmp_path, spans, edges=[(0, 1, 0.9), (1, 2, 0.9), (2, 3, 0.9)])
-    pv = edits.preview(st, move(st, d, rest=(0, 2), others={}), "u")
+    pv = edits.preview(st, move(st, d, rest=(0, 2), others={}, person=[d[2][4]]), "u")  # 2-3 keep the person
     g = groups(pv)
     assert set(g) == {"rest_split"}
     rs = g["rest_split"]
@@ -278,16 +279,21 @@ def test_still_the_person_is_the_persons_own_statement_over_the_images_seen(tmp_
     spans = [(0, 0, 9), (1, 0, 9), (2, 0, 9), (3, 0, 9)]
     st, d = make_tiny(tmp_path, spans, edges=[(0, 1, 0.9), (1, 2, 0.9), (2, 3, 0.9)])
     h0 = state_hash(st)
-    pv = edits.preview(st, move(st, d, rest=(0, 2), others={}), "u")
+    rs = groups(edits.preview(st, move(st, d, rest=(0, 2), others={}), "u"))["rest_split"]
+    assert rs["options"] == ["unassoc"] and rs["still_why"] == "card"  # the person's summary images not shown yet
+    card = [d[0][4], d[2][4], d[1][4]]
+    pv = edits.preview(st, move(st, d, rest=(0, 2), others={}, person=card), "u")
     rs = groups(pv)["rest_split"]
     assert rs["options"] == ["stay", "unassoc"] and rs["still_why"] is None
-    out = edits.commit(st, move(st, d, rest=(0, 2), others={rs["key"]: "stay"}, exact=True), "u")
+    out = edits.commit(st, move(st, d, rest=(0, 2), others={rs["key"]: "stay"}, exact=True, person=card), "u")
     assert st.identity_of(0) == st.identity_of(2) == st.identity_of(3) != st.identity_of(1)
     rows = [r for r in st.log(limit=10) if r.get("answer") == out["answer"]]
     still = [r for r in rows if (r["payload"].get("action") or {}).get("still")]
     assert len(still) == 1 and still[0]["source"] == "human"
-    seen = set(still[0]["payload"]["a"]["seen"]) | set(still[0]["payload"]["b"]["seen"])
-    assert seen <= {d[0][1], d[2][1]}  # only images that were on the screen as the person
+    # the part's images shown in its box and the person's summary images in the main part - not the rest sample
+    assert set(still[0]["payload"]["a"]["seen"]) == {x["det"] for x in rs["samples"]}
+    main = set(card) & {d[k][4] for k in (0, 2)}
+    assert set(still[0]["payload"]["b"]["seen"]) and set(still[0]["payload"]["b"]["seen"]) <= main
     h1 = state_hash(st)
     edits.undo(st, out["answer"], "u")
     assert state_hash(st) == h0

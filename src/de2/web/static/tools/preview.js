@@ -219,7 +219,7 @@ function othersView(oth, items, memo, { onChange, onTick, chainOf }) {
         onclick: () => { if (g.choice === c) return; memo.others[g.key] = c; onChange && onChange(); } },
       label, c === g.default ? h('span', { class: 'muted small-text' }, ` (${t('edit.others.default')})`) : null));
     }
-    if (g.stay_said) { // what "Stay" compares the group's images with: the person as shown
+    if (g.stay_said || (g.reason === 'rest_split' && !g.still_why)) { // what Stay / Still compares the images with: the person as shown
       bar.append(h('span', { class: 'oth-person', title: t('edit.others.stay_as_shown', { name }) },
         (memo.othersSeen || []).slice(0, 3).map((d) => imageCell(d, 'small'))));
     }

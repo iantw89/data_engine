@@ -1686,9 +1686,10 @@ is per GROUP formed by evidence, with a default and images; (3) "unassociated" l
   2026-11-29 rule) although injected mixtures favour follow (15.3: 99.9 %); to be revisited when real "Not this person"
   answers can be replayed: `python -m de2.others_measure DATASET --data-root <scratch root>` reruns the replay.
 * **Decision 3. "Still <name>"** for a `rest_split` part: the person's OWN statement (a human `belong` row in the same
-  answer, `action.still` = the group key) between the rest images of that part and of the main part that were on the
-  screen (the seen rule: the request's `rest`); offered only when both have some, else the button says what to open.
-  The same holds for "Stay" on a group nothing holds to the person but what moved (only through / mostly through
+  answer, `action.still` = the group key) between the part's images shown in its box (`samples`) and the person's
+  summary images shown next to the choice (`others_seen`, at most 3 in the main part); offered only when both have
+  some, else the button says why. Until 2026-12-03 it used the rest sample on the screen (up to 80 images), which tied
+  the part to every tracklet those touched (owner: narrowed, as for splits). The same holds for "Stay" on a group nothing holds to the person but what moved (only through / mostly through
   with no machine link to the rest; owner, 2026-12-03): the statement is made of the group's images shown in its box
   (`samples`) and the person's summary images shown next to the choice (`others_seen`, at most 3 in what stays the
   person) - never the rest sample, which would tie the group to every tracklet it touches. `stay_person` marks such a

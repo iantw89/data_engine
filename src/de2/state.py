@@ -2344,13 +2344,16 @@ class State:
                 can_follow = any((u in mem and (v in a0 or v in fol - mem)) or (v in mem and (u in a0 or u in fol - mem))
                                  for u, v, _e in mach)
                 if g["reason"] == "rest_split":  # it holds what the person saw as the person: it never follows
-                    # "Still <name>": the person's OWN statement that this part and the person are one, made only of
-                    # the rest images of both that were on the screen (the seen rule); offered when both have some
-                    rs = [int(d) for d in ctx.get("cur_rest_seen") or ()]
-                    part_seen = [d for d in rs if int(self._tl_of[d]) in mem]
-                    main_seen = [d for d in rs if int(self._tl_of[d]) in main]
+                    # "Still <name>": the person's OWN statement that this part and the person are one, made of the
+                    # part's images shown in its box and the person's summary images shown next to the choice (at most
+                    # 3, in the main part) - never the rest sample, which would tie the part to every tracklet it
+                    # touches (owner, 2026-12-03); offered when both have some
+                    part_seen = [int(d) for d in g["samples"]]
+                    main_seen = [int(d) for d in co.get("person") or () if 0 <= int(d) < len(self._tl_of)
+                                 and int(self._tl_of[d]) in main][:3]
                     g["still_seen"] = {"a": part_seen, "b": main_seen}
-                    g["still_why"] = None if part_seen and main_seen else ("part" if not part_seen else "main")
+                    g["stay_person"] = True
+                    g["still_why"] = None if part_seen and main_seen else ("part" if not part_seen else "card")
                     g["options"] = (["follow"] if can_follow and not mem & tset and not apart(mem, a0 | fol)
                                     else []) + \
                         (["stay"] if part_seen and main_seen else []) + ["unassoc"]
