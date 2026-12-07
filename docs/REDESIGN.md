@@ -2222,7 +2222,8 @@ engine's experiments).
 
 * **Detector and pose model** (owner, 2026-11-24: "Let's officially switch detections over to rf-detr 2xl w/ native
   resolution and vitpose-h"; "everything is rf-detr"): RF-DETR 2XLarge fine-tuned on curated v8 at native 2040x1520
-  (no resize), then ViTPose+-H (body, curated v8, the face-fixed release of 2026-11-25) inside its boxes; one TensorRT
+  (no resize), then ViTPose+-H inside its boxes (since 2026-12-07 the curated v10 + COCO release, owner approved; before
+  it the curated v8 face-fixed release of 2026-11-25; recipe and results in cvat_labeling `finetuning/vitpose_h`); one TensorRT
   pass when `models.rfdetr.onnx` is set (both workers' shard format is the same, so either path resumes the other).
   Measured then: RF-DETR found +9.9 points of the gaps of tracked people on felix and +5.3 on golden against YOLO
   retrained on the same images; ViTPose+-H had 2.9% of joints off by >10% of the box against 5.4% for the old B.
