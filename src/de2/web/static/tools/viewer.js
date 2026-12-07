@@ -586,13 +586,16 @@ export function createViewer(data, opts = {}) {
     node.scrollIntoView({ block: 'nearest' });
   }
   V.focusRow = focusRow;
-  // where the edit bar goes: right under the last selected thing on screen (a row, a folded lane or track)
-  V.dockAnchor = () => {
+  // where the edit bar goes: right under the last selected thing on screen (a row, a folded lane or track). `mine`: the
+  // rows the person selected themself (editbar: the selection the pending edit started from) - the bar stays under the
+  // last of those, so rows a suggestion ticks elsewhere in the list (look-alikes, 13.2) never carry it out of view
+  V.dockAnchor = (mine = null) => {
+    const own = mine && [...mine].some((x) => V.sel.has(x)) ? new Set([...mine].filter((x) => V.sel.has(x))) : V.sel;
     const nodes = [...V.el.querySelectorAll('.trk-row, .lane-row, .track-head, .tl-short')].filter((n) => {
-      if (n.classList.contains('trk-row')) return V.sel.has(Number(n.dataset.row));
+      if (n.classList.contains('trk-row')) return own.has(Number(n.dataset.row));
       if (n.classList.contains('lane-row') && n.classList.contains('open')) return false;
       if (n.classList.contains('track-head') && n.closest('.track-sec').classList.contains('open')) return false;
-      return n.dataset.ids.split(',').some((x) => V.sel.has(Number(x)));
+      return n.dataset.ids.split(',').some((x) => own.has(Number(x)));
     });
     let a = nodes[nodes.length - 1] || null;
     while (a && a.nextElementSibling && a.nextElementSibling.classList.contains('strip-panel')) a = a.nextElementSibling;

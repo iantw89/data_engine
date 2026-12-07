@@ -81,7 +81,7 @@ def apart(st, d, x, y, kx=0, ky=0, **top):
 def not_this(st, d, t, other, kt=0, ko=0, **top):
     """Tracklet t is not the person it is in (with tracklet `other`, seen at its ko-th detection)."""
     return {"level": "tracklet", "action": "not_this", "targets": [t], "seen": {str(t): [d[t][kt]]},
-            "identity": st.identity_of(t), "rest": [d[other][ko]], **top}
+            "identity": st.identity_of(t), "rest": [d[other][ko]], "card": [d[other][ko]], **top}
 
 
 def no_internals(payload) -> None:
@@ -307,7 +307,7 @@ def test_multi_select_not_this_is_one_answer_with_one_undo(rec):
     x = st.identity_of(0)
     h = state_hash(st)
     body = {"level": "tracklet", "action": "not_this", "targets": [0, 2], "seen": {"0": [d[0][2]], "2": [d[2][2]]},
-            "identity": x, "rest": [d[1][2], d[3][2]]}
+            "identity": x, "rest": [d[1][2], d[3][2]], "card": [d[1][2], d[3][2]]}
     p = call(c, "edit/preview", body)
     assert p["needs_accept"] and {i["kind"] for i in p["against"]} == {"statement"}  # the two earlier answers
     out = call(c, "edit/commit", {**body, "accept": p["accept"]})
@@ -325,7 +325,7 @@ def test_a_stale_page_is_refused(rec):
     c = client(data)
     x = st.identity_of(1)
     page = {"level": "tracklet", "action": "not_this", "targets": [2], "seen": {"2": [d[2][8]]}, "identity": x,
-            "rest": [d[1][0]]}
+            "rest": [d[1][0]], "card": [d[1][0]]}
     call(c, "edit/commit", {"level": "tracklet", "action": "split", "targets": [2], "at": [d[2][5]]})
     r = call(c, "edit/preview", page, 409)
     assert r["code"] == "edit.stale"

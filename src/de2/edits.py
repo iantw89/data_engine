@@ -12,8 +12,8 @@ detections: ``GET edit/someone-else?det=``). ``needs``: what the request must ca
 detection   fine F, not_object P, mixed M,      verdict (applied at once: commit with accept=True)
             bad_pose B, unusable U
             someone_else O                       none (route: tracklet / not_this)
-tracklet    not_this 1                           not_belong(targets | the rest of their identity seen on screen)
-            belongs (via not_this)               [not_belong(targets | rest)] + belong(targets | other)
+tracklet    not_this 1                           not_belong(targets | the person's card images, person_seen=rest)
+            belongs (via not_this)               [not_belong(targets | card, person_seen=rest)] + belong(targets | other)
                                                  (other.new: [not_belong(...)] + belong among the targets)
             not_person 2                         tracklet_not_object
             split 3 (one target)                 cut; with ``parts`` (a painted split, below): cut + per part
@@ -32,6 +32,8 @@ Request (what the PAGE knows; one request, or ``{requests: [...], ...}`` = sever
 ``{level, action, targets: [tracklet ids | detection ids | [identity id]], seen: {"<target>": [det, ...]} | [det, ...]
 (the detections that were on screen per target; taken exactly as sent), identity: id | null (the identity the
 targets were shown in), rest: [det] (detections of that identity outside the targets that were on screen),
+card: [det] (a move's: the person's card images the edit bar showed with it - what "not this person" is said
+against; the rest only says where the person is, ``_person_side``),
 other: {identity: id | null, tracklets: [id] | null, seen: [det], new: bool} (the object the statement is about),
 at: [det] (split), label: str | null (rename), cause: evidence id | null (the answer a follow-up confirms),
 prompt: prompt id | null (the prompt open on the page: stored as the answer's ``context.prompt`` for the log and undo,
@@ -302,6 +304,7 @@ def _parse_one(body: dict) -> dict:
     return {"level": level, "action": action, "entry": entry, "targets": targets, "per": per, "seen": flat,
             "identity": _opt_int(body.get("identity"), "identity"),
             "rest": _ints(body.get("rest"), "rest", config.EDIT_MAX_DETS), "other": other,
+            "card": _ints(body.get("card"), "card", config.EDIT_CARD_MAX),
             "left_open": _ints(body.get("left_open"), "left_open", config.EDIT_MAX_TARGETS),
             "at": _ints(body.get("at"), "at", config.EDIT_MAX_DETS), "label": label,
             "at_t": _opt_int(body.get("at_t"), "at_t"), "parts": parts, "paints": paints, "range": rng}
@@ -371,6 +374,7 @@ def parse(body) -> tuple[list[dict], dict]:
            "compare": bool(body.get("compare"))}
     for r in reqs:
         r["prompt"] = prompt  # the rest filter needs what the prompt itself measured (_rest_apart)
+        r["compare"] = top["compare"]  # a move's statement side (_person_side)
     return reqs, top
 
 
@@ -439,12 +443,35 @@ def _route(st, r) -> list:
     raise EditError("edit.use_tracklet_tool", det=r["targets"][0])
 
 
-def _not_this(st, r) -> list:
+def _person_side(st, r) -> dict:
+    """The person a MOVE (Not this person, Belongs to) says the targets are not: side ``b`` and ``person_seen`` of its
+    not_belong. The statement is about the person AS SHOWN WITH THE CHOICE: their card images (``card``: the edit bar
+    shows them in the pending edit, at most EDIT_CARD_MAX, never an image of a target) - exactly as a split's staying
+    part is "this person as shown" (owner, 2026-12-03). The rest of the person on the screen (``rest``) is never a side:
+    it stood for the person as it was, mistakes included (felix 12-22, 2026-12-07: a tracklet of the moved body shown
+    inside the person became "a person said these two are different", the opposite of what was meant, and then kept
+    it in the person as an earlier answer). It says only where the person is (``person_seen``: the partition's side
+    that stays, scaffold links dropped after the settle; State._do_member). A COMPARISON (``compare``: a same-time
+    prompt's X) states about the two shown bodies, so its ``rest`` image is side b, as before."""
     if r["identity"] is None:
         raise EditError("edit.needs_identity")
-    if not r["rest"]:
+    if r.get("compare"):
+        if not r["rest"]:
+            raise EditError("edit.nothing_left", identity=r["identity"])
+        return {"b": _rest(r)}
+    with st.lock:
+        mine = {int(st.tracklet_of[d]) for d in _need_seen(r) if 0 <= d < st.n_det} | set(r["targets"])
+        card = [d for d in r["card"] if 0 <= d < st.n_det and int(st.tracklet_of[d]) not in mine]
+    if not card and not r["rest"]:
         raise EditError("edit.nothing_left", identity=r["identity"])
-    return [{"action": "not_belong", "a": _side(r), "b": _rest(r)}]
+    out = {"b": {"tracklets": None, "identity": r["identity"], "seen": card}}
+    if r["rest"]:
+        out["person_seen"] = list(r["rest"])
+    return out
+
+
+def _not_this(st, r) -> list:
+    return [{"action": "not_belong", "a": _side(r), **_person_side(st, r)}]
 
 
 def _belongs(st, r) -> list:
@@ -455,7 +482,7 @@ def _belongs(st, r) -> list:
     leave = r["identity"] is not None and bool(r["rest"])
     if o["new"]:
         if leave:
-            acts.append({"action": "not_belong", "a": _side(r), "b": _rest(r)})
+            acts.append({"action": "not_belong", "a": _side(r), **_person_side(st, r)})
         if len(r["targets"]) > 1:  # the targets are one object together
             by = _seen_by_tracklet(st, r)
             first, others = r["targets"][0], r["targets"][1:]
@@ -471,7 +498,7 @@ def _belongs(st, r) -> list:
     if r["identity"] is not None and o["identity"] == r["identity"]:
         raise EditError("edit.same_person", identity=r["identity"])
     if leave:
-        acts.append({"action": "not_belong", "a": _side(r), "b": _rest(r)})
+        acts.append({"action": "not_belong", "a": _side(r), **_person_side(st, r)})
     acts.append({"action": "belong", "a": _side(r), "b": side_b})
     return acts
 

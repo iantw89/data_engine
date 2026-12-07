@@ -138,7 +138,7 @@ def test_an_answer_that_holds_a_conflict_is_put_to_the_person_as_a_purity_prompt
     # "Not this person" against the other tracklet: the earlier answer stands against it (accept), then they part
     sus, other = p["targets"]["tracklets"][0], p["targets"]["rest"]["tracklets"][0]
     req = {"level": "tracklet", "action": "not_this", "targets": [sus], "seen": [p["targets"]["seen"][0]],
-           "identity": i, "rest": p["targets"]["rest"]["seen"], "prompt": p["id"]}
+           "identity": i, "rest": p["targets"]["rest"]["seen"], "card": p["targets"]["rest"]["seen"], "prompt": p["id"]}
     pv = edits.preview(st, req, "ana")
     assert [x["evidence"] for x in pv["against"] if x["kind"] == "statement"] == [sid]
     out = edits.commit(st, dict(req, accept=pv["accept"]), "ana")
@@ -157,7 +157,7 @@ def test_they_are_all_on_the_prompt_is_the_join_against_geometry(sc):
     p = [p for p in questions.prompt_options(st, "ana") if p.get("reason") == "same_time"][0]
     sus = p["targets"]["tracklets"][0]
     req = {"level": "tracklet", "action": "all_this", "targets": [sus], "seen": [p["targets"]["seen"][0]],
-           "identity": i, "rest": p["targets"]["rest"]["seen"], "prompt": p["id"]}
+           "identity": i, "rest": p["targets"]["rest"]["seen"], "card": p["targets"]["rest"]["seen"], "prompt": p["id"]}
     with pytest.raises(NeedsAccept):  # the measured pair is not a sample of the rest: it meets the accept (R4)
         edits.commit(st, req, "ana")
     out = edits.commit(st, dict(req, accept=["geometry"]), "ana")
@@ -187,7 +187,7 @@ def test_an_undo_that_brings_a_machine_link_back_across_the_conflict_is_followed
     _join_dup(sc)
     i = ident(sc, "p1c0")
     req = {"level": "tracklet", "action": "not_this", "targets": [sc.tracklets["dup"]], "seen": _seen(sc, "dup"),
-           "identity": i, "rest": _seen(sc, "p1c0")}
+           "identity": i, "rest": _seen(sc, "p1c0"), "card": _seen(sc, "p1c0")}
     out = edits.commit(st, req, "ana")  # the person's not_belong cuts the machine link
     assert ident(sc, "dup") != ident(sc, "p1c0")
     back = edits.undo(st, out["answer"], "ana")  # it comes back... and the standing rule withdraws it again
@@ -222,7 +222,7 @@ def test_not_the_same_on_a_held_person_is_the_rules_one_cut_and_one_undo(sc):
     sus, other = p["targets"]["tracklets"][0], p["targets"]["rest"]["tracklets"][0]
     da, db = p["targets"]["measure"]["dets"]
     req = {"level": "tracklet", "action": "not_this", "targets": [sus], "seen": [da], "identity": i, "rest": [db],
-           "prompt": p["id"]}
+           "card": [db], "prompt": p["id"]}
     pv = edits.preview(st, req, "ana")
     assert [x["evidence"] for x in pv["against"] if x["kind"] == "statement"] == [sid]
     assert pv["sentence"]["code"].startswith("edit.effect.same_time_apart") and not pv["falloff"]
@@ -384,7 +384,7 @@ def test_who_keeps_the_number_a_comparison_versus_a_move(sc, compare):
     da, db = p["targets"]["measure"]["dets"]
     big, small = (da, db) if st.tracklet_of_det(db) == sc.tracklets["dup"] else (db, da)
     req = {"level": "tracklet", "action": "not_this", "targets": [st.tracklet_of_det(big)], "seen": [big],
-           "identity": i, "rest": [small], "prompt": p["id"], "give_way": [sid], "others": {}}
+           "identity": i, "rest": [small], "card": [small], "prompt": p["id"], "give_way": [sid], "others": {}}
     if compare:
         req["compare"] = True
     pv = edits.preview(st, req, "ana")

@@ -111,9 +111,12 @@ There are three things a person can change, so there are three tools and one ser
 **What the person saw.** Every membership statement stores, per side, the detection ids that were on the screen, the
 tracklets and identity they stood for, and the state version. A split (painted or at an instant) states things about
 the tracklets it splits only (owner, 2026-12-03): the cut, who each part is, and the person a part stays with or goes
-to, each as the session showed them (their card images). The rest of the person on the page is never a side of its
-statements: it only tells the partition which side stays the person (`person_seen`), so a later fix of the person never
-meets the split as an earlier answer. Splits made before that rule were narrowed once (`python -m de2 narrow-splits`). It takes effect on whole tracklets. After a later cut it
+to, each as the session showed them (their card images). A move ("Not this person", "Belongs to") is said against the
+person as the edit bar shows them with it, their card images (`card`), never an image of what moves. The rest of the
+person on the page is never a side of a split's or a move's statements: it only tells the partition which side stays the
+person (`person_seen`), so a later fix of the person never meets the answer as an earlier answer. A comparison of two
+shown things (a same-time prompt's "Not the same") states about those two bodies. Splits made before that rule were
+narrowed once (`python -m de2 narrow-splits`); moves made before 2026-12-07 still hold human links to the rest they showed. It takes effect on whole tracklets. After a later cut it
 stays only with the parts that contain seen detections. An edit whose seen detections no longer lie in the objects
 named is refused as stale: reload.
 

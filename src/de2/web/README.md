@@ -149,6 +149,10 @@ else selected is dropped.
 - A selection docks an **edit bar** with the actions for it: not this person, not a person, split, not sure. Choosing
   one makes it the pending edit and shows its preview line; Enter commits. "Not sure" with no prompt open records a
   note in the user's set-aside list for that person.
+- "Not this person" shows, above the chooser, the person's card images it is said against ("Not Person 51 as shown
+  here:"; [a move's statement](../README.md#what-a-person-can-say-and-the-one-edit-path)); the preview waits for them.
+  The edit bar stays under the last row the person selected themself: rows a suggestion ticks elsewhere in the list
+  (look-alikes) never carry it out of view.
 - "Not this person" asks **where they go** with the one **person chooser**: suggested people first with thumbnails, a
   new person, or "I don't know yet".
 - **One-line folds.** While a pre-selection is shown, every other track, lane and tracklet row is one 28 px line (time

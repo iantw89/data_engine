@@ -3939,10 +3939,12 @@ class State:
             if where:  # where the person is (a split's moving part): see _do_member; never part of the statement
                 ps = self._edit_seen(a.get("person_seen"), "person_seen")
                 mine = set(sa["tracklets"]) | set(sb["tracklets"])
-                out["person_seen"] = [d for d in ps if self._tl_of[d] >= 0 and int(self._tl_of[d]) not in mine
-                                      and not self._flags[d] & OUT]
-                if not sb["seen"] and not out["person_seen"]:
+                ps = [d for d in ps if self._tl_of[d] >= 0 and int(self._tl_of[d]) not in mine
+                      and not self._flags[d] & OUT]
+                if not sb["seen"] and not ps:
                     raise EditError("edit.nothing_seen", what="b")
+                if ps:  # (stored only when some are left: a redo reads an empty list as none, so the action is the same)
+                    out["person_seen"] = ps
             if kind == "belong" and isinstance(a.get("still"), str):  # "Still <name>" made inside a move (15.2)
                 out["still"] = a["still"]
             if kind == "not_belong":  # what happens to the others (docs/REDESIGN.md 15): the person's choices per

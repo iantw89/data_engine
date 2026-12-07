@@ -1325,6 +1325,8 @@
   "tools.bar.what_not_sure.other": {"en": "“not sure” about {count} tracklets", "es": "“no lo sé” sobre {count} tracklets"},
   "tools.bar.question": {"en": "Keep or discard the unsaved edit", "es": "Conservar o descartar el cambio sin guardar"},
   "tools.bar.unsaved": {"en": "You have {what}.", "es": "Tienes {what}."},
+  "tools.bar.card": {"en": "Not {name} as shown here:", "es": "No es {name} como se ve aquí:"},
+  "tools.bar.card_hint": {"en": "Your answer is recorded against these images of the person; the other images on the page only show where the person is", "es": "Tu respuesta se registra frente a estas imágenes de la persona; las demás imágenes de la página solo indican dónde está la persona"},
   "tools.bar.instead": {"en": "Discarding it starts: {what}.", "es": "Descartarlo empieza: {what}."},
   "tools.bar.nothing": {"en": "nothing (it is just closed)", "es": "nada (solo se cierra)"},
   "tools.bar.other_selection": {"en": "the other selection", "es": "la otra selección"},

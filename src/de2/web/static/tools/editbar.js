@@ -9,7 +9,8 @@
 // createEditBar(V, {prompt, onCommitted, resultNote, note}) -> bar (note() -> an element shown at the bar's top or null): bar.render(), bar.choose(action), bar.cancel(),
 // bar.openSession(tracklet, opts), bar.someoneElse(info, det), bar.pending, bar.selectionChanged(previous),
 // bar.unsaved(), bar.discard().
-import { action, afterChanged, commit, count, fill, get, guardLeave, h, kbd, preview, say, stateVersion, sum, t, timings, toast } from './kit.js';
+import { action, afterChanged, commit, count, fill, get, guardLeave, h, kbd, nameOf, preview, say, stateVersion, sum, t, thumbImg, timings, toast } from './kit.js';
+import { trackletOf } from './detection.js';
 import { suggestRows } from './suggest.js';
 import { chooser, choiceName } from './chooser.js';
 import { againstView, previewButtons } from './preview.js';
@@ -42,6 +43,7 @@ export function createEditBar(V, o = {}) {
     if (p && p !== next) drop(p);
     bar.question = null;
     if (next.select) { V.sel = new Set(next.select); bar.sel = new Set(V.sel); V.paintSelection(); }
+    next.mine = new Set(V.sel); // what the person selected themself: the bar stays under it (V.dockAnchor)
     bar.pending = next.action === 'none' || next.action === 'select' ? null : next;
     if (next.action === 'select') bar.pending = null;
     render();
@@ -86,7 +88,7 @@ export function createEditBar(V, o = {}) {
     if (note) bar.el.prepend(note);
     if (p && p.suggest) { const line = p.suggest.line(); if (line) bar.el.append(line); }
     if (p) bar.el.append(body(p, rows));
-    const anchor = V.dockAnchor();
+    const anchor = V.dockAnchor(p && p.mine);
     if (anchor) anchor.after(bar.el); else V.el.append(bar.el);
     bar.el.classList.toggle('tall', Boolean(p && ['split', 'split_track', 'not_this'].includes(p.action)));
   }
@@ -119,6 +121,11 @@ export function createEditBar(V, o = {}) {
     else if (p) { // (the same selection told again - a reveal from the chain view - keeps the preview as it is)
       if (!now.size) drop(p);
       else if (!sameTargets(p, { targets: [...now] })) { p.targets = [...now]; p.server = undefined; }
+      if (p && now.size) { // what the person selected themself: what they kept of it and what this click added
+        const mine = new Set([...(p.mine || [])].filter((x) => now.has(x)));
+        for (const x of now) if (!bar.sel.has(x)) mine.add(x);
+        p.mine = mine.size ? mine : now;
+      }
     }
     bar.sel = now;
     render();
@@ -202,20 +209,44 @@ export function createEditBar(V, o = {}) {
       timings.push({ what: 'lookalikes', ms: Math.round(performance.now() - started) });
     }
     if (bar.pending !== p || !V.sel.has(tracklet)) return;
-    p.suggest = suggestRows(V, data, { onChange: () => { if (bar.pending === p) { p.targets = V.selected().map((r) => r.id); p.server = undefined; render(); } } });
+    // (the rows the suggestion ticks join the selection, not what the person selected themself: bar.sel follows, p.mine not)
+    p.suggest = suggestRows(V, data, { onChange: () => { if (bar.pending === p) { bar.sel = new Set(V.sel); p.targets = V.selected().map((r) => r.id); p.server = undefined; render(); } } });
     p.suggest.apply();
+    bar.sel = new Set(V.sel);
     p.targets = V.selected().map((r) => r.id);
     p.server = undefined;
     render();
   }
   bar.lookFor = lookFor;
 
+  // "Not this person" is said against the person AS SHOWN HERE: their card images, in the pending edit (fetched once
+  // per person; never an image of a selected tracklet) - the rest of the person on the screen only says where the
+  // person is (edits._person_side, docs/REDESIGN.md 15.1). The preview waits for them (p.card undefined: loading).
+  const cardOf = (p) => (p.card || []).filter((d) => !p.targets.includes(trackletOf(d)));
+  function loadCard(p) {
+    const me = identity();
+    if (!me || p.cardFor === me.id) return;
+    p.cardFor = me.id;
+    p.card = undefined;
+    get(`/edit/thumbs?identities=${me.id}&k=6`, { quiet: true }).then((r) => {
+      const b = r && r.people && r.people[String(me.id)];
+      p.card = ((b && b.thumbs) || []).slice(0, 6);
+    }).catch(() => { p.card = []; }).finally(() => { if (bar.pending === p) { p.server = undefined; render(); } });
+  }
+  function cardLine(p) {
+    loadCard(p);
+    const card = cardOf(p).slice(0, 4);
+    if (!card.length) return null;
+    return h('p', { class: 'card-line', title: t('tools.bar.card_hint') }, h('span', { class: 'muted small-text' }, t('tools.bar.card', { name: nameOf(identity()) })), ' ',
+      h('span', { class: 'part-thumbs' }, card.map((d) => thumbImg(d))));
+  }
   function body(p, rows) {
     const wrap = h('div', { class: 'pending' });
     if (p.action === 'split') { wrap.append(sessionOf(p)); return wrap; }
     if (p.action === 'split_track') { wrap.append(trackOf(p)); return wrap; }
     const pv = h('div', { class: 'pv-slot' });
     if (p.action === 'not_this') {
+      wrap.append(cardLine(p));
       if (!p.choice || p.open) {
         const t0 = Math.min(...rows.map((r) => r.t0).filter((x) => x >= 0));
         const t1 = Math.max(...rows.map((r) => r.t1));
@@ -297,7 +328,7 @@ export function createEditBar(V, o = {}) {
       const rest = p.rest;
       const c = p.choice;
       if (!c) return null;
-      const side = { ...base, identity: identity().id, rest, others: p.memo.others || {}, others_seen: p.memo.othersSeen || [] };
+      const side = { ...base, identity: identity().id, rest, card: cardOf(p).slice(0, 4), others: p.memo.others || {}, others_seen: p.memo.othersSeen || [] };
       if (c.kind === 'unknown') return { ...side, action: 'not_this' };
       if (c.kind === 'new') return { ...side, action: 'belongs', other: { identity: null, tracklets: null, seen: [], new: true } };
       return { ...side, action: 'belongs', other: { identity: c.identity, tracklets: null, seen: (c.thumbs || []).slice(0, 3) } };
@@ -323,6 +354,11 @@ export function createEditBar(V, o = {}) {
       return;
     }
     if (p.server && !current(p.serverKey)) { p.server = undefined; p.restKey = null; } // the State moved: the rest the person sees, read again
+    if (p.action === 'not_this' && p.card === undefined) { // the person's card images are still coming (loadCard)
+      p.why = t('keys.why.loading');
+      fill(slot, h('div', { class: 'pv' }, h('p', { class: 'muted' }, t('tools.thinking'))));
+      return;
+    }
     const body = request(p, rows);
     p.commitNow = null; // (set again once THIS request's preview is shown)
     if (!body) {

@@ -35,7 +35,8 @@ def scene(tmp_path, edges=EDGES):
 
 def move(st, d, t=1, rest=(0, 2), others=None, exact=False, other=None, person=None):
     body = {"level": "tracklet", "action": "belongs" if other is not None else "not_this", "targets": [t],
-            "seen": {str(t): [d[t][1]]}, "identity": st.identity_of(t), "rest": [d[r][1] for r in rest]}
+            "seen": {str(t): [d[t][1]]}, "identity": st.identity_of(t), "rest": [d[r][1] for r in rest],
+            "card": [d[r][1] for r in rest]}  # the page shows the person's card with the move (edits._person_side)
     if other is not None:
         body["other"] = {"identity": st.identity_of(other), "seen": [d[other][1]]}
     if others is not None:
@@ -208,7 +209,8 @@ def test_random_worlds_defaults_equal_released(tmp_path):
             t = int(tls[int(rng.integers(len(tls)))])
             rest = [x for x in tls if x != t][:3]
             body = {"level": "tracklet", "action": "not_this", "targets": [t], "seen": {str(t): [int(st.dets_of(t)[0])]},
-                    "identity": i, "rest": [int(st.dets_of(x)[0]) for x in rest]}
+                    "identity": i, "rest": [int(st.dets_of(x)[0]) for x in rest],
+                    "card": [int(st.dets_of(x)[0]) for x in rest]}
             h = state_hash(st)
             try:
                 pv = edits.preview(st, {**body, "others": {}}, "u")
@@ -401,4 +403,49 @@ def test_the_direction_is_machine_evidence_a_person_overrides_it_and_undo_remove
     edits.undo(st, j["answer"], "v")
     edits.undo(st, out["answer"], "u")
     assert not [e for e in st._edges.values() if e.source == State.DIRECTION and e.active]
+    st.verify()
+
+
+def test_a_move_states_only_about_the_persons_card_the_rest_on_screen_says_where_the_person_is(tmp_path):
+    """"Not this person" is said against the person AS SHOWN WITH IT - their card images (edits._person_side) - never
+    against the rest of the person on the screen, which stood for the person as it was, mistakes included (felix
+    12-22, 2026-12-07: a tracklet of the moved body shown inside the person became a human `different` from it). The
+    rest still says where the person is: the partition is the same as when the rest was a side (scaffold links during
+    the settle, dropped after). A later answer about a rest tracklet then meets no earlier answer."""
+    st, d = scene(tmp_path)
+    x = st.identity_of(1)
+    h0 = state_hash(st)
+    wide = edits.preview(st, move(st, d, rest=(0, 2), others={}), "u")  # card = the whole rest (the old meaning)
+    narrow = dict(move(st, d, rest=(0, 2), others={}), card=[d[0][1]])  # card: 0 only; 2 is just on the screen
+    pv = edits.preview(st, narrow, "u")
+    assert [g["tracklets"] for g in pv["others"]["groups"]] == [g["tracklets"] for g in wide["others"]["groups"]]
+    out = edits.commit(st, narrow, "u")
+    rows = [e for e in st._edges.values() if e.source == "human" and e.evidence is not None
+            and st.evidence(e.evidence)["answer"] == out["answer"]]
+    assert {(min(e.ta, e.tb), max(e.ta, e.tb)) for e in rows} == {(0, 1)}  # nothing human about 2
+    assert st.identity_of(1) != x and st.identity_of(0) == st.identity_of(2) == x
+    payload = st.evidence(out["answer"])["payload"]
+    assert payload["b"]["seen"] == [d[0][1]] and d[2][1] in payload["action"]["person_seen"]
+    # moving 2 to where 1 went now meets no earlier answer of a person (it was only on the screen)
+    later = {"level": "tracklet", "action": "belongs", "targets": [2], "seen": {"2": [d[2][1]]}, "identity": x,
+             "rest": [d[0][1]], "card": [d[0][1]], "other": {"identity": st.identity_of(1), "seen": [d[1][1]]},
+             "others": {}}
+    assert not [i for i in edits.preview(st, later, "u")["against"] if i["kind"] == "statement"]
+    edits.undo(st, out["answer"], "u")
+    assert state_hash(st) == h0
+    st.verify()
+
+
+def test_a_move_without_a_card_still_needs_the_person_somewhere(tmp_path):
+    st, d = scene(tmp_path)
+    body = dict(move(st, d, rest=(0, 2)), card=[], rest=[])
+    with pytest.raises(EditError) as e:
+        edits.preview(st, body, "u")
+    assert e.value.code == "edit.nothing_left"
+    # rest alone (the card not shown, e.g. no summary image left outside the selection): only where the person is,
+    # no human link to it; the move is held by the partition's machine:direction links
+    out = edits.commit(st, dict(move(st, d, rest=(0, 2), others={}), card=[]), "u")
+    assert not [e for e in st._edges.values() if e.source == "human" and e.evidence is not None
+                and st.evidence(e.evidence)["answer"] == out["answer"]]
+    assert st.identity_of(1) != st.identity_of(0)
     st.verify()

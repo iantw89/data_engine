@@ -392,6 +392,9 @@ OTHERS_ROWS = 30
 # The most targets / detections one request may name.
 EDIT_MAX_TARGETS = 500
 EDIT_MAX_DETS = 5000
+# A move's statement side (edits._person_side): the person's card images the edit bar shows with "Not this person" /
+# "Belongs to" - the same few summary images the split session shows with "stays" (k=4 there, minus the target's).
+EDIT_CARD_MAX = 6
 # Prompts (12.4) "a tracklet that may change person": tracklets with >= PROMPT_CHANGE_MIN_DETS detections of the
 # PROMPT_CHANGE_IDENTITIES largest identities are ranked by de2.suspects.switch_rank, at most PROMPT_CHANGE_SCAN new
 # tracklets per prompt/next call (the ranks are cached per tracklet, so the list fills over a few calls and a call
