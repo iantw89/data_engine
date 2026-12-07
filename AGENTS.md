@@ -97,12 +97,26 @@ The owner's standing instruction: "Don't allow many small bugfixes to accumulate
 
 - **Cause before fix.** First trace a report to its cause in the code and the data, with a reproduction where
   possible. Never patch a symptom where it shows.
-- **Think in states and transitions.** For any interaction, write down the states a person can be in and every event
-  that can arrive in each (select, image verdict, someone else, paint, confirm, cancel, undo, skip, not sure, navigate
-  away, another prompt arriving, the server saying the page is stale). Every cell must have a defined outcome a person
-  can interpret. The edit-flow state table in [REDESIGN 12.7](docs/REDESIGN.md) is the model.
-- **Every way in and every way out.** A tool reachable by six paths must behave the same from all six. When one behaves
-  differently, the design is wrong, not that path.
+- **Think in states and transitions: the person's and the system's.** The owner's instruction above covers both. Do
+  it on paper for every change, before building it.
+  - *The person.* Write down the states a person can be in and every event that can arrive in each (select, image
+    verdict, someone else, paint, confirm, cancel, undo, skip, not sure, navigate away, another prompt arriving, the
+    server saying the page is stale). Every cell must have a defined outcome a person can interpret. The edit-flow
+    state table in [REDESIGN 12.7](docs/REDESIGN.md) is the model.
+  - *The system.* List every copy of the truth the change makes or reads: the stored state, a value kept in memory or
+    on disk, a background job's snapshot, a page's view. For each copy, list every event that can reach it: a commit,
+    an undo, an attempt that is rolled back, a detection change, a calibration or settings change, a restart or crash,
+    another thread or process, and every other code path that reads or writes it. Every cell must say how the copy
+    stays exact (keyed by everything it is computed from, or checked or dropped when that event arrives), or why the
+    event cannot reach it. A new kind of copy, event or path extends the one discipline
+    ([derived state](src/de2/README.md#derived-state-and-caches), [REDESIGN 5a](docs/REDESIGN.md)) and its tests;
+    it never sits beside them.
+  - *Waiting.* Say who holds what while the work runs (the recording's lock above all) and what everyone waiting
+    sees. Work that holds the lock is short and never waits on anything. Long work runs without it and says what it is
+    doing. A person sees progress or a truthful reason, never an unexplained "Loading…".
+- **Every way in and every way out.** A tool reachable by six paths must behave the same from all six. A value that
+  several code paths read is checked the same way on all of them, through one entry point rather than a check repeated
+  at each. When one path behaves differently, the design is wrong, not that path.
 - **Ask what the human will understand.** After every commit: is it clear what was saved, what is still being asked,
   and what the buttons now refer to?
 - **Look for the duplicate.** When the same intention is represented in two places, or one task type has two
