@@ -74,7 +74,11 @@ SITE_DEFAULTS: dict[str, Any] = {
         # boxes it put a confident face at the crop edge (often another person's head); v2 supervises every face
         # channel at the teacher's confidence (empty outside the crop) and does not distill teacher faces far from the
         # labelled head (the release's manifest, face_metrics_note).
-        "vitpose_onnx": r"C:\data_engine_data\_models\vitpose\vitpose-plus-huge-curated-v8-face2-f62d7c94f813\model.onnx",
+        # Since 2026-12-06 the curated v10 + COCO release (owner: "If it's better, we'll promote it"; "Yes, release."):
+        # the same recipe and face2 adaptation (CVAT people only) on curated_v10_al, with COCO train2017 as 60% of
+        # each epoch's people. Ties v8-face2 on our splits (PCK@.10 within 0.1 point, 0.06 px better on test) and
+        # keeps COCO val2017 OKS accuracy at 0.831 where v8-face2 had fallen to 0.803 (pretrained 0.840).
+        "vitpose_onnx": r"C:\data_engine_data\_models\vitpose\vitpose-plus-huge-curated-v10-coco40-5bc6a74f6739\model.onnx",
         "vitpose_onnx_legacy": str(GIT_ROOT / "data_management" / "models" / "vitpose-curated-v6.onnx"),
         # The person detector (detector.py, stages/detect.py) of every workspace since 2026-11-24 (owner: "Let's
         # officially switch detections over to rf-detr 2xl w/ native resolution and vitpose-h"; "everything is
