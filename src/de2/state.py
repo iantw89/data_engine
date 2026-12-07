@@ -2148,7 +2148,7 @@ class State:
     # released rules - measured sides follow (14.4), what the minimum cut would carry along becomes unassigned
     # (2026-11-29) - so an answer without choices is exactly the released one. Groups are formed by evidence, are unions
     # of human-link components (a choice never splits what a person's answer joins), and are disjoint by construction.
-    OTHERS_REASONS = ("measured", "only_through", "mostly_through", "held", "linked")
+    OTHERS_REASONS = ("measured", "only_through", "mostly_through", "held", "linked")  # "rest_split": old rows only
 
     def _others(self, ctx, eid, e0, i, nodes, edges, S, T, odd, isolate) -> dict:
         co = ctx.get("cur_others") or {}
@@ -2194,8 +2194,11 @@ class State:
         rec["selected"] = fixed["selected"]
         rec["compare"] = bool(ctx.get("cur_compare"))
         ctx["others"] = [o for o in ctx.get("others") or [] if (o["statement"], o["identity"]) != (eid, i)] + [rec]
-        # the number and name stay with the part holding the rest the person SAW as the person (15.1)
-        keep = [] if ctx.get("cur_compare") else [t for t in fixed["rest_all"] if t in nodes and cls(t) == "S"]
+        # the number and name stay with the largest part left when the page showed the partition, else with the part
+        # holding the rest the person saw as the person (15.1)
+        keep = [] if ctx.get("cur_compare") else (
+            [t for t in fixed.get("main") or () if t in nodes and cls(t) == "S"]
+            or [t for t in fixed["rest_all"] if t in nodes and cls(t) == "S"])
         return {"kind": fixed["kind"], "withdraw": withdraw, "keep": keep}
 
     def _others_fix(self, ctx, eid, e0, i, nodes, edges, mach, closure, S, T, odd, isolate, co) -> dict:
@@ -2244,17 +2247,31 @@ class State:
         tc = closure(tset)
         groups, pending = [], []
         if show:
-            # the rest may fall apart without what moved: the parts of the staying side that keep none of the person's
-            # rest (the part holding most of what the person saw as the person stays the person). Each such part ends on
-            # its own as the released rule leaves it (its own class: its links to the moved side are withdrawn)
+            # without what moved the person may fall into parts: the parts of the staying side, and the pieces that
+            # hung on what moved alone (no link of their own to the staying side). The LARGEST of them all (most
+            # detections) stays the person and keeps the number and name: sizes are what the person can see, which
+            # images they were shown is not (owner, 2026-12-07). Every other one ends on its own by default - a part
+            # of the staying side in a class of its own (its links to the moved side are withdrawn), a piece in U
             stay_nodes = nodes - a0 - set(dest)
+            una0 = {t for t, d in dest.items() if d == "unassoc"}
+            comp0 = {}
+            for t in sorted(una0):
+                if t not in comp0:
+                    for x in closure({t}):
+                        comp0[x] = t
+            weak0 = set()  # linked to the staying side too (the cut took those links): never a piece of its own
+            for u, v, e in mach:
+                for x, y in ((u, v), (v, u)):
+                    if x in una0 and y in stay_nodes:
+                        weak0 |= {t for t in una0 if comp0.get(t) == comp0.get(x)}
+            pool = stay_nodes | (una0 - weak0)
             sadj = defaultdict(list)
             for u, v, e in edges:
-                if u in stay_nodes and v in stay_nodes:
+                if u in pool and v in pool:
                     sadj[u].append(v)
                     sadj[v].append(u)
             parts, seen_p = [], set()
-            for t in sorted(stay_nodes):
+            for t in sorted(pool):
                 if t in seen_p:
                     continue
                 part, todo = {t}, [t]
@@ -2265,13 +2282,13 @@ class State:
                             todo.append(v)
                 seen_p |= part
                 parts.append(part)
-            main = parts[0] if parts else set()
-            if len(parts) > 1:
-                tw = lambda p: sum(self._tracklets[t].n for t in p if t in tset)  # noqa: E731
-                main = max(parts, key=lambda p: (tw(p), sum(self._tracklets[t].n for t in p), -min(p)))
-                for k, part in enumerate(x for x in parts if x is not main):
-                    for t in part:
-                        dest[t] = f"apart:{k}"
+            tw = lambda p: sum(self._tracklets[t].n for t in p if t in tset)  # noqa: E731
+            main = max(parts, key=lambda p: (sum(self._tracklets[t].n for t in p), tw(p), -min(p))) if parts else set()
+            for t in main:  # a piece that hung on what moved can be the largest: it stays the person
+                dest.pop(t, None)
+            for k, part in enumerate(x for x in parts if x is not main and x <= stay_nodes):
+                for t in part:
+                    dest[t] = f"apart:{k}"
             moved_side = a0 | {t for t, d in dest.items() if not d.startswith("apart")}
             nbr = set()
             for u, v, e in mach:
@@ -2302,19 +2319,41 @@ class State:
                 for x, y in ((u, v), (v, u)):
                     if x in una and y in stay_cls:
                         weak |= {t for t in una if comp.get(t) == comp.get(x)}
-            for reason, mem, dflt in (("measured", fol, "follow"), ("only_through", una - weak, "unassoc"),
-                                      ("mostly_through", weak, "unassoc"),
+            for reason, mem, dflt in (("measured", fol, "follow"), ("mostly_through", weak, "unassoc"),
                                       ("held", held, "stay"), ("linked", linked, "stay")):
                 if mem:
                     groups.append({"key": self._others_key(mem), "reason": reason, "default": dflt,
                                    "tracklets": sorted(mem)})
+            # what nothing but what moved held to the person, one group per piece, largest first: a piece hanging on
+            # what moved and a part of the rest cut off by it are the same thing to the person (owner, 2026-12-07) -
+            # the person decides each from what it shows, never from which images they were shown before
+            only = una - weak
+            oadj = defaultdict(list)
+            for u, v, e in edges:
+                if u in only and v in only:
+                    oadj[u].append(v)
+                    oadj[v].append(u)
+            pieces, seen_o = [], set()
+            for t in sorted(only):
+                if t in seen_o:
+                    continue
+                piece, todo = {t}, [t]
+                while todo:
+                    for v in oadj[todo.pop()]:
+                        if v not in piece:
+                            piece.add(v)
+                            todo.append(v)
+                seen_o |= piece
+                pieces.append((piece, None))
             apart = defaultdict(set)
             for t, d in dest.items():
                 if d.startswith("apart"):
                     apart[d].add(t)
-            for d, mem in sorted(apart.items()):
-                groups.append({"key": self._others_key(mem), "reason": "rest_split", "default": "unassoc",
-                               "apart": d, "tracklets": sorted(mem), "seen_rest": len(mem & tset)})
+            pieces += [(mem, d) for d, mem in sorted(apart.items())]
+            pieces.sort(key=lambda x: (-sum(self._tracklets[t].n for t in x[0]), min(x[0])))
+            for mem, d in pieces:
+                groups.append({"key": self._others_key(mem), "reason": "only_through", "default": "unassoc",
+                               "tracklets": sorted(mem)} | ({"apart": d} if d else {}))
             # the measured pairs of this identity (14.1): a choice that would put two bodies one camera shows at once
             # into one class by machine links alone is not offered (the standing rule would take them apart again)
             pairs = []
@@ -2345,7 +2384,7 @@ class State:
                 cls_rest = nodes - a0 - fol - una - mem
                 can_follow = any((u in mem and (v in a0 or v in fol - mem)) or (v in mem and (u in a0 or u in fol - mem))
                                  for u, v, _e in mach)
-                if g["reason"] == "rest_split":  # it holds what the person saw as the person: it never follows
+                if g.get("apart"):  # a part of the rest cut off by what moved
                     # "Still <name>": the person's OWN statement that this part and the person are one, made of the
                     # part's images shown in its box and the person's summary images shown next to the choice (at most
                     # 3, in the main part) - never the rest sample, which would tie the part to every tracklet it
@@ -2356,8 +2395,8 @@ class State:
                     g["still_seen"] = {"a": part_seen, "b": main_seen}
                     g["stay_person"] = True
                     g["still_why"] = None if part_seen and main_seen else ("part" if not part_seen else "card")
-                    g["options"] = (["follow"] if can_follow and not mem & tset and not apart(mem, a0 | fol)
-                                    else []) + \
+                    g["measured_apart"] = ["follow"] if apart(mem, a0 | fol) else []
+                    g["options"] = (["follow"] if can_follow and not g["measured_apart"] else []) + \
                         (["stay"] if part_seen and main_seen else []) + ["unassoc"]
                     continue
                 g["measured_apart"] = [o for o, side in (("follow", a0 | (fol - mem)), ("stay", cls_rest))
@@ -2390,7 +2429,7 @@ class State:
                 g["choice"] = c
                 if g["reason"] == "held" and c != "stay":
                     pending.append((g["key"], list(g["tracklets"]), c))
-                if c == "stay" and (g["reason"] == "rest_split" or g.get("stay_said")):  # its own statement, after the settle
+                if c == "stay" and (g.get("apart") or g.get("stay_said")):  # its own statement, after the settle
                     ctx.setdefault("still", []).append({"statement": eid, "group": g["key"], **g["still_seen"]})
                 for t in g["tracklets"]:
                     if c == "stay":
@@ -2400,7 +2439,8 @@ class State:
                     else:
                         dest[t] = c
         return {"kind": kind, "a0": a0, "dest": dest, "groups": groups, "show": show, "pending": pending,
-                "rest_all": sorted(tset), "label": self._identities[i].label, "selected": sorted(selected)}
+                "rest_all": sorted(tset), "label": self._identities[i].label, "selected": sorted(selected),
+                "main": sorted(main) if show else None}
     def _apart_already(self, ctx, eid, fa, fb) -> None:
         """A moving statement whose two sides were ONE person when the answer began but are apart already when it
         settles (a split's leaving part whose links all hang on the part itself: the cut separated them): what hangs on

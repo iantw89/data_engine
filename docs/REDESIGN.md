@@ -1731,19 +1731,30 @@ is per GROUP formed by evidence, with a default and images; (3) "unassociated" l
   the separate same-time branch of `_settle` are gone: `State._others` / `_others_fix` is the one mechanism. The
   unattended same-time pass is the same partition with only the measured default and nobody to ask (`sametime.enforce`).
 * **Groups** (disjoint, unions of people's-link components - a choice never splits what a person's answer joins):
-  `measured` (default follow), `only_through` (U with no other link; unassigned), `mostly_through` (U whose own links to
-  the rest the cut took; unassigned, may stay), `rest_split` (a part of the staying side holding none of the part with
-  most of the rest seen; it holds images the person saw as the person, so it never follows; default a separate person),
-  `held` (joined by people's answers to the rest seen in the person's MAIN part; default stay; sending it away puts the
+  `measured` (default follow), `only_through` (one group per PIECE that nothing but what moved held to the person:
+  default on its own), `mostly_through` (U whose own links to the rest the cut took; unassigned, may stay), `held`
+  (joined by people's answers to the rest seen in the person's MAIN part; default stay; sending it away puts the
   resolver under the group), `linked` (other machine links hold them to the person; default stay). Precedence by the
-  model: a tracklet joined by a person's answer to the main part's rest is connected to it, so it is never in a
-  `rest_split` part; one joined to a rest image in a part that fell apart is in that part (`rest_split`, never `held`).
+  model: a tracklet joined by a person's answer to the main part's rest is connected to it, so it is never a piece of
+  its own; one joined to a rest image in a part that fell apart is in that part (`only_through`, never `held`).
+* **Pieces and the main part (owner, 2026-12-07).** Without what moved, the person may fall into parts: the parts of the
+  staying side and the pieces that hung on what moved alone (no link of their own to the staying side). They are ONE
+  kind to the person - "Held to X only by what you moved" - one group each, largest first, every option the links allow
+  (follow with a link to what moved and no measured pair against it; "Still X" as the person's own statement, Decision
+  3; on its own). The LARGEST of them (most detections) is the main part: it stays the person and keeps the number and
+  name. Why: until 2026-12-07 a piece hanging on what moved (`only_through`, unassigned) and a part of the rest cut off
+  by it (`rest_split`, a separate person, never follow) were told apart by whether they held an image the person had
+  been shown as the person, and the main part was the one holding most of those images; with hundreds of tracklets
+  on the screen nobody remembers which images those were, so the headings drove defaults the person could neither
+  predict nor check. Unassigned and a separate person end the same way in the State (a component of its own: under
+  People, or Unassigned below `PEOPLE_MIN_CLEAR`), so "on its own" is one choice. Old rows keep `rest_split` as their
+  recorded reason (its words are those of `only_through`).
   Options from the links that exist (follow needs a link to A, stay a link to S). Look-alikes (13.2) are not a group:
   the pre-ticked rows are the person's selection (seen, their statement), shown once, in the viewer.
 * **Decision 1 (owner, 2026-12-01).** "Joined only / mostly through what you moved" stays UNASSIGNED by default (the
   2026-11-29 rule) although injected mixtures favour follow (15.3: 99.9 %); to be revisited when real "Not this person"
   answers can be replayed: `python -m de2.others_measure DATASET --data-root <scratch root>` reruns the replay.
-* **Decision 3. "Still <name>"** for a `rest_split` part: the person's OWN statement (a human `belong` row in the same
+* **Decision 3. "Still <name>"** for a piece (`only_through`; until 2026-12-07 a `rest_split` part): the person's OWN statement (a human `belong` row in the same
   answer, `action.still` = the group key) between the part's images shown in its box (`samples`) and the person's
   summary images shown next to the choice (`others_seen`, at most 3 in the main part); offered only when both have
   some, else the button says why. Until 2026-12-03 it used the rest sample on the screen (up to 80 images), which tied
@@ -1753,8 +1764,9 @@ is per GROUP formed by evidence, with a default and images; (3) "unassociated" l
   person) - never the rest sample, which would tie the group to every tracklet it touches. `stay_person` marks such a
   group (the page fetches the summary images), `stay_said` that "Stay" is offered as that statement.
 * **Decision 4 and its scope.** For a MOVE (a request with a rest shown as the person: Not this person, Belongs to, a split's leaving part) the number and name follow the part holding that rest; for a COMPARISON of two shown things (the request says `compare`: a same-time prompt's X "Not the same", whose two images are the two bodies at the measured instant, neither shown as "the person") the larger part keeps them, as every machine path does; its summary reads "Person X divides as you said: N tracklets keep the number and name, n become a new person" (`edit.others.summary_compare`). Mechanism, for moves:
-  The number and name follow the part holding the rest the person SAW as the person (`_assign_ids`
-  `keep`: the person's move only), not the larger part; the summary says so when the moved part is larger
+  The number and name stay with what is left of the person - the main part (the largest piece, see "Pieces and the
+  main part"; before 2026-12-07 the part holding the rest the person SAW as the person) (`_assign_ids` `keep`: the
+  person's move only), not with what moved even when it is larger; the summary says so when the moved part is larger
   (`edit.others.name_stays`). Every machine path (the same-time pass, the grouping, reconcile, attaches) keeps the
   larger-overlap rule (nobody saw anything). Undo gives the number back to the part that held it (`keep_back`).
   Consequence to note: in a same-time prompt the "rest" is the measured other tracklet, so its side keeps the name
@@ -1785,7 +1797,7 @@ is per GROUP formed by evidence, with a default and images; (3) "unassociated" l
 ### 15.2 The page (preview.js `othersView`: the edit bar, the split session, the track split, Work's same-time X)
 One section under the preview, only when there are others: per group the reason in words, tracklets / detections /
 cameras / time, four images for looking, the three-way choice with the default marked (an impossible option disabled,
-saying why), "Look inside (n)" (rows with images; ticking one selects that tracklet in the viewer: the person's own
+saying why - in its tooltip, and a measured pair also as a line in the group), "Look inside (n)" (rows with images; ticking one selects that tracklet in the viewer: the person's own
 statement, as the pre-ticks; if its image is no longer on the screen the bar says so and offers "Show them" instead of
 Do it). A LARGE group (it moves more detections than were selected, or >= 1,000) is drawn first with a warning; groups
 that change nothing are ONE folded line (decision 6) - never a `linked` group carrying detections (decision 2: it is the

@@ -228,20 +228,42 @@ def test_random_worlds_defaults_equal_released(tmp_path):
 
 
 def test_the_rest_falling_apart_is_its_own_group_shown_never_hidden(tmp_path):
-    """1 was the only link between {0} and {2, 5}: both hold images the person saw as the person. The part with less
-    of the rest becomes its own person (the released outcome): one group, said, with no 'follow' (it holds what the
-    person said is not what moved); "Still" (stay) is offered: the part's images and the person's summary images are
-    shown."""
+    """1 was the only link between {0} and {2, 3}. The smaller part becomes its own person (the released outcome): one
+    group, said as what only the moved held (the same kind as a piece hanging on it: the person decides from what it
+    shows, not from which images they were shown - owner, 2026-12-07); every option the links allow is offered:
+    'follow' (a machine link to 1), "Still" (the part's images and the person's summary images are shown)."""
     spans = [(0, 0, 9), (1, 0, 9), (2, 0, 9), (3, 0, 9)]
     st, d = make_tiny(tmp_path, spans, edges=[(0, 1, 0.9), (1, 2, 0.9), (2, 3, 0.9)])
     pv = edits.preview(st, move(st, d, rest=(0, 2), others={}, person=[d[2][4]]), "u")  # 2-3 keep the person
     g = groups(pv)
-    assert set(g) == {"rest_split"}
-    rs = g["rest_split"]
-    assert rs["options"] == ["stay", "unassoc"] and rs["tracklets"] == 1 and known(rs["sentence"]["code"])
+    assert set(g) == {"only_through"}
+    rs = g["only_through"]
+    assert rs["options"] == ["follow", "stay", "unassoc"] and rs["tracklets"] == 1 and known(rs["sentence"]["code"])
     out = edits.commit(st, move(st, d, rest=(0, 2), others={rs["key"]: "unassoc"}, exact=True), "u")
     assert len({st.identity_of(t) for t in (0, 1, 2)}) == 3 and st.identity_of(2) == st.identity_of(3)
     assert out["raised"] == []
+    st.verify()
+
+
+def test_what_only_the_moved_held_is_one_group_per_piece_largest_first_and_the_largest_part_keeps_the_name(tmp_path):
+    """1 joins three things and nothing else does: {0} (the rest the person saw), {2, 3} and {4} (the person saw none
+    of them). Each is its own group of one kind, largest first; the largest part ({2, 3}) stays the person - sizes are
+    what the person can see, which images they were shown is not (owner, 2026-12-07) - and keeps the number."""
+    spans = [(0, 0, 9), (1, 0, 9), (2, 0, 9), (3, 0, 9), (4, 0, 4)]
+    st, d = make_tiny(tmp_path, spans, edges=[(0, 1, 0.9), (1, 2, 0.9), (2, 3, 0.9), (1, 4, 0.9)])
+    x = st.identity_of(0)
+    pv = edits.preview(st, move(st, d, rest=(0,), others={}), "u")
+    gs = pv["others"]["groups"]
+    pieces = [g for g in gs if g["reason"] == "only_through"]
+    assert [g["tracklets"] for g in pieces] == [1, 1] and [g["dets"] for g in pieces] == [10, 5]  # {0}, {4}
+    assert all(g["default"] == "unassoc" and "follow" in g["options"] for g in pieces)
+    assert {g["reason"] for g in gs} - {"only_through"} <= {"linked"}  # {2, 3}: the person, linked to 1 as well
+    out = edits.commit(st, move(st, d, rest=(0,), others={g["key"]: g["choice"] for g in gs}, exact=True), "u")
+    assert len({st.identity_of(t) for t in (0, 1, 2, 4)}) == 4 and st.identity_of(2) == st.identity_of(3) == x
+    st.verify()
+    h = state_hash(st)
+    edits.undo(st, out["answer"], "u")
+    assert len({st.identity_of(t) for t in range(5)}) == 1 and state_hash(st) != h
     st.verify()
 
 
@@ -260,9 +282,9 @@ def test_a_recorded_direction_holds_against_machine_rules(tmp_path):
 
 
 def test_the_number_and_name_follow_the_rest_the_person_saw(tmp_path):
-    """What moves (1 + the two that follow it) is larger than the rest seen (0): the person keeps its id and label."""
-    spans = [(0, 0, 4), (1, 0, 9), (2, 0, 9), (3, 0, 9)]
-    st, d = make_tiny(tmp_path, spans, edges=[(0, 1, 0.9), (1, 2, 0.9), (2, 3, 0.9)])
+    """What moves (1 + the one that follows it) is larger than what stays (0): the person keeps its id and label."""
+    spans = [(0, 0, 4), (1, 0, 29), (2, 0, 2)]
+    st, d = make_tiny(tmp_path, spans, edges=[(0, 1, 0.9), (1, 2, 0.9)])
     x = st.identity_of(0)
     edits.commit(st, {"level": "identity", "action": "rename", "targets": [x], "label": "Ana"}, "u")
     pv = edits.preview(st, move(st, d, rest=(0,), others={}), "u")
@@ -271,7 +293,7 @@ def test_the_number_and_name_follow_the_rest_the_person_saw(tmp_path):
     assert "edit.others.name_stays" in [n["code"] for n in pv["others"]["summary"]]
     edits.commit(st, move(st, d, rest=(0,), others={key: "follow"}, exact=True), "u")
     assert st.identity_of(0) == x and st.identity_summary(x)["label"] == "Ana"
-    assert st.identity_of(1) == st.identity_of(3) != x
+    assert st.identity_of(1) == st.identity_of(2) != x
     st.verify()
 
 
@@ -279,12 +301,12 @@ def test_still_the_person_is_the_persons_own_statement_over_the_images_seen(tmp_
     spans = [(0, 0, 9), (1, 0, 9), (2, 0, 9), (3, 0, 9)]
     st, d = make_tiny(tmp_path, spans, edges=[(0, 1, 0.9), (1, 2, 0.9), (2, 3, 0.9)])
     h0 = state_hash(st)
-    rs = groups(edits.preview(st, move(st, d, rest=(0, 2), others={}), "u"))["rest_split"]
-    assert rs["options"] == ["unassoc"] and rs["still_why"] == "card"  # the person's summary images not shown yet
+    rs = groups(edits.preview(st, move(st, d, rest=(0, 2), others={}), "u"))["only_through"]
+    assert rs["options"] == ["follow", "unassoc"] and rs["still_why"] == "card"  # the summary images not shown yet
     card = [d[0][4], d[2][4], d[1][4]]
     pv = edits.preview(st, move(st, d, rest=(0, 2), others={}, person=card), "u")
-    rs = groups(pv)["rest_split"]
-    assert rs["options"] == ["stay", "unassoc"] and rs["still_why"] is None
+    rs = groups(pv)["only_through"]
+    assert rs["options"] == ["follow", "stay", "unassoc"] and rs["still_why"] is None
     out = edits.commit(st, move(st, d, rest=(0, 2), others={rs["key"]: "stay"}, exact=True, person=card), "u")
     assert st.identity_of(0) == st.identity_of(2) == st.identity_of(3) != st.identity_of(1)
     rows = [r for r in st.log(limit=10) if r.get("answer") == out["answer"]]

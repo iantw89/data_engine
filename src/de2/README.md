@@ -151,7 +151,9 @@ a third person. Re-attachment never merges two existing identities as a side eff
 
 **What happens to the others.** When a move or split takes something out of a person, the preview lists the
 machine-linked tracklets that hang on it. They are grouped by why they are attached, and each group has a default
-(follow, stay, or become unassigned) the person can change before approving the whole operation. Withdrawn machine
+(follow, stay, or become unassigned) the person can change before approving the whole operation. What nothing but the
+moved tracklet held to the person is one group per piece, largest first, decided from what each piece shows; the
+largest piece left keeps the person's number and name. Withdrawn machine
 links are recorded as machine consequences of the answer, never as human statements, and no fall-off prompts follow
 ([REDESIGN 15](../../docs/REDESIGN.md)).
 

@@ -207,11 +207,13 @@ function othersView(oth, items, memo, { onChange, onTick, chainOf }) {
     if (g.large) box.append(h('p', { class: 'warn' }, '⚠ ', t('edit.others.large', { dets: g.dets })));
     box.append(h('div', { class: 'crops oth-samples' }, (g.samples || []).map((d) => imageCell(d.det, 'small', { look: 'edit.others.title' }))));
     const bar = h('div', { class: 'oth-choice', role: 'radiogroup' });
+    // a piece nothing but what moved held to the person (hanging on it, or a part of the rest it cut off: one kind to
+    // the person, owner 2026-12-07): "Still <name>" is the person's own statement, "On its own" its own person
+    const piece = g.reason === 'only_through';
     for (const c of CHOICES) {
       const ok = (g.options || []).includes(c);
-      const split = g.reason === 'rest_split';
-      const label = c === 'stay' ? t(split ? 'edit.others.choice.still' : 'edit.others.choice.stay', { name })
-        : c === 'unassoc' && split ? t('edit.others.choice.apart') : t(`edit.others.choice.${c}`);
+      const label = c === 'stay' ? t(piece ? 'edit.others.choice.still' : 'edit.others.choice.stay', { name })
+        : c === 'unassoc' && piece ? t('edit.others.choice.alone') : t(`edit.others.choice.${c}`);
       const why = (g.measured_apart || []).includes(c) ? t('edit.others.cant.measured')
         : c === 'stay' && g.still_why ? t(`edit.others.still_why.${g.still_why}`, { name }) : t(`edit.others.cant.${c}`);
       bar.append(h('button', { type: 'button', role: 'radio', 'aria-checked': String(g.choice === c), disabled: !ok,
@@ -219,15 +221,17 @@ function othersView(oth, items, memo, { onChange, onTick, chainOf }) {
         onclick: () => { if (g.choice === c) return; memo.others[g.key] = c; onChange && onChange(); } },
       label, c === g.default ? h('span', { class: 'muted small-text' }, ` (${t('edit.others.default')})`) : null));
     }
-    if (g.stay_said || (g.reason === 'rest_split' && !g.still_why)) { // what Stay / Still compares the images with: the person as shown
+    if (g.stay_said || (piece && !g.still_why)) { // what Stay / Still compares the images with: the person as shown
       bar.append(h('span', { class: 'oth-person', title: t('edit.others.stay_as_shown', { name }) },
         (memo.othersSeen || []).slice(0, 3).map((d) => imageCell(d, 'small'))));
     }
     box.append(bar);
-    if (g.stay_said && g.choice === 'stay') box.append(h('p', { class: 'muted small-text' }, t('edit.others.stay_said', { name })));
-    if (g.reason === 'rest_split') { // why "Still" is (not) possible, said in place (12.7 rule 4: an unavailable action explains itself)
-      box.append(h('p', { class: 'muted small-text' }, g.still_why ? t(`edit.others.still_why.${g.still_why}`, { name }) : t('edit.others.still_hint', { name })));
-    }
+    // an option a measurement rules out says so in place, not only in the disabled button's tooltip (12.7 rule 4)
+    if ((g.measured_apart || []).length) box.append(h('p', { class: 'muted small-text' }, t('edit.others.cant.measured')));
+    if (piece) { // why "Still" is (not) possible, and what "On its own" makes of it, said in place (12.7 rule 4)
+      box.append(h('p', { class: 'muted small-text' }, g.still_why ? t(`edit.others.still_why.${g.still_why}`, { name })
+        : t(g.choice === 'stay' ? 'edit.others.stay_said' : 'edit.others.still_hint', { name }), ' ', t('edit.others.alone_hint')));
+    } else if (g.stay_said && g.choice === 'stay') box.append(h('p', { class: 'muted small-text' }, t('edit.others.stay_said', { name })));
     const alone = (g.outcome || {}).alone;
     if (g.choice === 'follow' && alone && alone.tracklets) box.append(h('p', { class: 'muted small-text' }, t('edit.others.alone', { tracklets: alone.tracklets })));
     if ((g.held_by || []).length) {
