@@ -511,6 +511,9 @@ export function openSession(o) {
     schedulePreview();
   }
   S.redraw = redraw;
+  // the State moved and this tracklet is no longer what the session was opened on (editbar.js, afterChanged): said, with
+  // Reload (onStale keeps the marks when the tracklet is unchanged) - never a commit on images that may have moved
+  S.stale = () => { if (S.closed || (S.problem && S.problem.code === 'edit.stale')) return; S.problem = { code: 'edit.stale', values: {} }; drawPreview(); };
   if (me) {  // the person's card images: shown with the "stays" label and sent as what it was compared with
     get(`/edit/thumbs?identities=${me.id}&k=4`, { quiet: true }).then((r) => {
       const b = r && r.people && r.people[String(me.id)];

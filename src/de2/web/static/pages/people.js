@@ -17,7 +17,7 @@
 // The edit bar of both lists is one bar at the bottom; after a commit both lists are read again (kit.onChanged).
 import { api, recordingPath } from '../api.js';
 import {
-  clock, commit, count, ctx, fill, get, guardLeave, h, kbd, loadCatalogue, looksRows, nameOf, onChanged, preview, say, setContext, sum, t, timings,
+  afterChanged, clock, commit, count, ctx, fill, get, guardLeave, h, kbd, loadCatalogue, looksRows, nameOf, onChanged, preview, say, setContext, sum, t, timings,
 } from '../tools/kit.js';
 import { layer } from '../tools/keys.js';
 import { showRecent } from '../tools/answers.js';
@@ -60,6 +60,9 @@ export async function render(main, context) {
   let open = null; // {by_identity: {id: count}} from GET prompt/open
   const bar = h('div', { class: 'dock people-dock', hidden: true });
   const listBox = h('div', {});
+  // the lanes unfolded into the person's viewer ("Closer"), by identity: kept when the lanes are drawn again (a change
+  // anywhere, a sort) and read again in place, so that what the person is doing in one is never thrown away
+  const closers = new Map();
 
   // ---------------------------------------------------------------- the people (lanes)
   // while the recording's questions are still being prepared, ask again a little later (markers fill in then)
@@ -147,13 +150,13 @@ export async function render(main, context) {
       bars.append(b);
     }
     const check = h('input', { type: 'checkbox', checked: view.selected.has(p.id), 'aria-label': t('people.select', { name: nameOf(p) }),
-      onchange: (e) => { if (e.target.checked) view.selected.set(p.id, p); else view.selected.delete(p.id); view.pending = null; drawBar(); } });
+      onchange: (e) => { if (e.target.checked) view.selected.set(p.id, p); else view.selected.delete(p.id); view.pending = null; view.left = 0; drawBar(); } });
     // the lane unfolds in place into the person's viewer (its edit bar too): by its button, or by "Someone else" on
     // one of its thumbnails (someone.js)
     let V = null;
     const slot = () => li.querySelector(':scope > .lane-open');
     const toggle = h('button', { type: 'button', class: 'linkish', 'aria-expanded': 'false', onclick: async () => {
-      if (slot()) { slot().remove(); V = null; toggle.textContent = t('tools.work.closer'); toggle.setAttribute('aria-expanded', 'false'); return; }
+      if (slot()) { slot().remove(); V = null; closers.delete(p.id); toggle.textContent = t('tools.work.closer'); toggle.setAttribute('aria-expanded', 'false'); return; }
       await unfold();
     } }, t('tools.work.closer'));
     let rest = null; // the pointer resting on "Closer" prepares the person it opens (tools/linkhints.js)
@@ -168,6 +171,7 @@ export async function render(main, context) {
       try { got = await (recall(personUrl(context.recording, p.id)) || get(`/edit/person/${p.id}?per=6`, { quiet: true })); } catch (_) { fill(box, h('p', { class: 'error' }, t('person.gone'))); return null; }
       V = viewerWithBar(got);
       fill(box, V.el);
+      closers.set(p.id, { V, box });
       return V;
     }
     const li = h('li', { class: `lane${view.selected.has(p.id) ? ' on' : ''}` }, check,
@@ -175,6 +179,8 @@ export async function render(main, context) {
       h('div', { class: 'lane-name' }, h('a', { href: `/r/${encodeURIComponent(context.recording)}/people/${p.id}` }, nameOf(p)),
         h('span', { class: 'muted small-text' }, t('people.lane_facts', { count: p.n, cameras: count('cameras', p.cameras.length) })), statusOf(p), openMark(p), toggle),
       bars);
+    const kept = closers.get(p.id);
+    if (kept) { V = kept.V; li.append(kept.box); toggle.textContent = t('tools.work.closer_hide'); toggle.setAttribute('aria-expanded', 'true'); }
     host(li, { identity: p.id, viewer: () => (slot() ? V : null), unfold });
     return li;
   }
@@ -186,6 +192,7 @@ export async function render(main, context) {
     return h('div', { class: 'tl-row' }, h('span', { class: 'tl-label' }), row);
   }
   function drawPeople() {
+    for (const id of [...closers.keys()]) if (!data.people.some((x) => x.id === id)) closers.delete(id); // gone, or no longer listed
     const spanAll = Math.max(1, data.timeline.instants);
     const sort = h('select', { 'aria-label': t('people.sort') }, ['size', 'time', 'id', 'open'].map((s) => h('option', { value: s, selected: s === view.sort }, t(`people.sort.${s}`))));
     sort.addEventListener('change', async () => { view.sort = sort.value; await loadPeople(); drawPeople(); });
@@ -299,6 +306,7 @@ export async function render(main, context) {
   // a tick on a box (in a group's strip, its expanded boxes, or alone): the selection changes; a pending edit FOLLOWS the
   // selection (12.7: its preview is asked again), it is not dropped
   function tick(f, on) {
+    view.left = 0;
     if (on) view.fragSel.set(f.identity, f); else view.fragSel.delete(f.identity);
     selectionChanged([view.entryOf.get(f.identity)]);
   }
@@ -529,12 +537,13 @@ export async function render(main, context) {
       h('button', { type: 'button', class: 'linkish clear-sel', 'aria-label': t('tools.sel.clear'), onclick: clearSel }, '✕', kbd('Esc')),
       h('div', { class: 'acts' }, acts)),
     ask,
+    view.left ? h('p', { class: 'warn small-text', role: 'status' }, t('tools.sel.left', { count: view.left })) : null,
     !people && p && p.replaced ? h('p', { class: 'muted small-text' }, t('groups.replaced', { count: p.replaced })) : null,
     p ? pendingBody(p, sel, people) : null);
   }
   function clearSel() {
     const keys = [...view.fragSel.keys()].map((id) => view.entryOf.get(id));
-    view.selected.clear(); view.fragSel.clear(); view.pending = null; view.ask = null;
+    view.selected.clear(); view.fragSel.clear(); view.pending = null; view.ask = null; view.left = 0;
     for (const c of root.querySelectorAll('.frag-card.on, .lane.on')) c.classList.remove('on');
     for (const c of root.querySelectorAll('.frag-card input[type=checkbox], .lane > input[type=checkbox]')) c.checked = false;
     redrawEntries(keys.filter(Boolean).filter((k) => view.entries.get(k)?.e.kind === 'group'));
@@ -643,7 +652,9 @@ export async function render(main, context) {
       const v = againstView(got.preview, p.memo, { onChange: () => { p.server = undefined; drawBar(); } });
       box.append(h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText,
         onCommit: async () => {
+          p.saving = true; // (the change bus runs before the reply comes back: this bar's own answer is not re-asked)
           const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay });
+          p.saving = false;
           if (reply.refused) { p.server = { preview: reply.refused }; drawBar(); return; }
           if (reply.error) { p.server = { error: reply.error }; drawBar(); return; }
           clearSel();
@@ -682,11 +693,43 @@ export async function render(main, context) {
   markOpen();
   const off = onChanged(async () => {
     await loadPeople();
-    if (view.tab === 'people') drawPeople();
+    if (view.tab === 'people') { drawPeople(); await Promise.all([...closers.values()].map((c) => c.V.reread())); } // (kept ones, read again)
     else await reloadFrag();
     loadDone();
     open = null;
     markOpen();
+  });
+  // then the bar follows the State (kit.js afterChanged: an answer anywhere on the page, an undo, another person, a
+  // machine job): the chosen people and boxes are looked up again in the fresh read - an identity keeps its id when
+  // the larger part of it stays (state.py) - those no longer there leave the selection, said in the bar; a pending
+  // edit's preview is asked again, its destination and picks kept. Its own answer being saved: left alone.
+  const offAfter = afterChanged(async () => {
+    if (!root.isConnected || (view.pending && view.pending.saving)) return;
+    if (!view.selected.size && !view.fragSel.size) return;
+    let left = 0;
+    if (view.selected.size) {
+      const fresh = new Map(data.people.map((x) => [x.id, x]));
+      const missing = [...view.selected.keys()].filter((id) => !fresh.has(id)); // (also those beyond the lanes shown)
+      if (missing.length) {
+        let got = null;
+        try { got = await api(recordingPath(context.recording, `/people?${new URLSearchParams({ ids: missing.join(','), limit: '200' })}`)); } catch (_) { got = null; }
+        for (const x of (got && got.people) || []) fresh.set(x.id, x);
+      }
+      for (const id of [...view.selected.keys()]) { if (fresh.has(id)) view.selected.set(id, fresh.get(id)); else { view.selected.delete(id); left += 1; } }
+    }
+    for (const id of [...view.fragSel.keys()]) {
+      const held = view.entries.get(view.entryOf.get(id));
+      const f = held && held.page.frags.get(id);
+      if (f) view.fragSel.set(id, f); else { view.fragSel.delete(id); left += 1; }
+    }
+    view.left = (view.left || 0) + left;
+    const p = view.pending;
+    if (p) {
+      p.server = undefined;
+      const people = view.tab === 'people';
+      if (people ? view.selected.size < 2 : !view.fragSel.size) view.pending = null;
+    }
+    drawBar();
   });
   // the lists' bar keys (keys.js, scope bar: one key map for every page)
   layer({ scope: 'bar', el: root, when: () => Boolean(view.pending || view.selected.size || view.fragSel.size), keys: [
@@ -721,5 +764,5 @@ export async function render(main, context) {
     ? t('tools.frag.unsaved', { count: view.fragSel.size, name: choiceName(view.pending.choice) }) : null));
   window.addEventListener('scroll', onScroll, { passive: true });
   showRecent();
-  detach = () => { window.removeEventListener('scroll', onScroll); off(); unguard(); detach = null; };
+  detach = () => { window.removeEventListener('scroll', onScroll); off(); offAfter(); unguard(); detach = null; };
 }

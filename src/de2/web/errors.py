@@ -80,6 +80,9 @@ class AppError(Exception):
 
 
 def response(status: int, code: str, headers: dict | None = None, **values) -> JSONResponse:
+    # An error is never kept: a frame that failed to decode (or anything else that failed) is asked again next time,
+    # not answered from the browser's or a proxy's cache.
+    headers = {"Cache-Control": "no-store", **(headers or {})}
     return JSONResponse({"code": code, "values": values}, status_code=status, headers=headers)
 
 

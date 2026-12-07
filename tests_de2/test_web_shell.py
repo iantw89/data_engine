@@ -542,9 +542,62 @@ def test_crop_and_frame_404s(root):
     r = c.get("/api/r/rec_a/crop?det=1")                                         # the video file does not exist
     is_error(r, 404, "image.frame_missing")
     assert r.headers["content-type"].startswith("application/json")
+    assert r.headers["cache-control"] == "no-store"                               # asked again next time, never kept
     is_error(c.get("/api/r/rec_a/frame?cam=cam0&frame=99"), 404, "image.frame_missing")
     is_error(c.get("/api/r/rec_a/frame?cam=nope&frame=0"), 404, "image.camera_unknown")
     is_error(c.get("/api/r/rec_b/frame?cam=cam0&frame=0"), 404, "image.unavailable")
+
+
+class _Capture:
+    """A stand-in for cv2.VideoCapture over frames at 10 Hz; ``broken`` makes every read fail, as a capture does
+    after some decode errors."""
+
+    def __init__(self, n, broken):
+        self.n, self.broken, self.at, self.released = n, broken, 0, False
+
+    def set(self, prop, value):
+        self.at = int(value)
+
+    def read(self):
+        if self.broken or self.at >= self.n:
+            return False, None
+        self.at += 1
+        return True, np.full((2, 2, 3), self.at - 1, np.uint8)
+
+    def get(self, prop):
+        return (self.at - 1) * 100.0
+
+    def release(self):
+        self.released = True
+
+
+def test_a_failed_decode_never_leaves_a_reader_broken():
+    """A failure drops the capture: the read is tried once more on a freshly opened file, and when that fails too,
+    the next read still starts afresh - one bad moment never makes a frame unreadable for good."""
+    from data_engine.video import ExactReader
+
+    class Reader(ExactReader):
+        def __init__(self, broken):
+            super().__init__("x.mp4", np.arange(300) / 10)
+            self.broken, self.opened = list(broken), []
+
+        def _open(self):
+            if self._capture is None:
+                self._capture, self._position = _Capture(300, self.broken.pop(0) if self.broken else False), -1
+                self.opened.append(self._capture)
+            return self._capture
+
+    r = Reader([False, False])
+    assert r.read(250)[0, 0, 0] == 250
+    r._capture.broken = True                      # the capture goes bad after a good read
+    assert r.read(100)[0, 0, 0] == 100            # a seek back on it fails: dropped, reopened, read
+    assert len(r.opened) == 2 and r.opened[0].released
+
+    r = Reader([True, True, False])
+    with pytest.raises(OSError):
+        r.read(10)                                # both tries fail: the error is raised ...
+    assert r._capture is None                     # ... with nothing broken kept
+    assert r.read(10)[0, 0, 0] == 10              # and the next request reads it
 
 
 def test_crop_without_source_json(tmp_path, root):

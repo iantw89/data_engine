@@ -73,6 +73,10 @@ and time, and a badge for any verdict in force.
 - **Verdict keys act on the image under the pointer**, wherever it is. If a split session is open on that image's
   tracklet, the verdict goes into the session.
 - An image shown only for looking (inside a chain) has the viewing keys but no verdict keys, and says why.
+- An image whose frame cannot be decoded says "image not available". The video reader that failed is dropped and
+  the frame tried once more from the file opened afresh (a failed decode can leave a reader unusable: it once made
+  every later image of that part of the video unavailable until a restart). Errors are never cached
+  (`Cache-Control: no-store`), so the image is asked again when it is drawn again.
 
 ### Prepared before it is opened
 
@@ -110,6 +114,30 @@ Measured on felix (scratch copy, 2026-12-07): the lane of a "Look at these first
 Person page loaded 20 images in 1–25 ms each, against 0.3–1.4 s before. The page's own first images took as long as
 before (0.5–2.5 s, cold). A Person page opened from a link the pointer rested on for 3 s used the data read ahead, and
 its first images came in at 2–3 ms.
+
+### When the recording changes
+
+What a page shows is a copy of the State, read when it was drawn. One event says the State moved, the change bus
+(`kit.changed`): after this page's own answer or undo, and when the page sees a change made elsewhere (another person,
+another tab, a machine job). While a recording's page is in view it asks `GET epoch` every 5 seconds and when the tab
+comes back into view; a version this page did not make re-reads the page exactly as an answer here does.
+
+- **Two phases.** First every part of the page re-reads what it shows (`kit.onChanged`, side by side). Then what floats
+  over the page and is about it (`kit.afterChanged`): a viewer's edit bar, the People page's bar, the identity tool's
+  "same person as", a split session, a whole-track split.
+- **A pending edit follows the State.** Its targets are looked up in the fresh read: those no longer there leave the
+  selection, and the People page's bar says so. Its preview is asked again for what is selected now; the person's
+  choices (where they go, the picks under what stands against it, ticked groups) are kept. A split session whose
+  tracklet changed says "This changed meanwhile" with Reload (the marks are kept when the tracklet is unchanged); one
+  whose tracklet is unchanged previews again. A whole-track split on a changed track closes. An edit being saved is
+  left alone: its own answer clears it.
+- **A preview is valid for one request at one State version** (`kit.stateVersion`). A newer version asks again, and
+  the server checks a commit's accept list against the State as it is anyway (409 `edit.needs_accept` with the fresh
+  preview).
+- **Nothing open is thrown away.** The People page keeps a lane's open "Closer" viewer across a redraw and reads it
+  again in place; the "Someone else" dialog reads its person again.
+- A new floating element that holds a preview or a selection subscribes with `afterChanged`. It never keeps a copy the
+  bus does not reach.
 
 ### The viewer and the edit bar
 
@@ -276,7 +304,7 @@ chain view, split session, edit bar, prompt, viewer, page.
 |---|---|
 | `app.py`, `auth.py`, `errors.py`, `images.py` | The application and routes; sign-in, accounts, roles, assignment; the error format; crops and frames from the shared video |
 | `prefetch.py`, `static/prefetch.js`, `static/tools/linkhints.js` | Images (and a person's data) prepared before they are opened |
-| `api_state.py`, `api_edit.py`, `api_admin.py`, `api_publish.py` | Reads (People, Log); the edit path and prompts; reconcile, recalibration, same-time; done and publishing |
+| `api_state.py`, `api_edit.py`, `api_admin.py`, `api_publish.py` | Reads (People, Log); the edit path| Reads (People, Log, the State's version); the edit path and prompts; reconcile, recalibration, same-time; done and publishing |
 | `static/pages/*.js` | One module per page (`publish.js` is the Admin → Publish section) |
 | `static/tools/*.js` | The shared tools, key map and preview |
 | `static/tools/sight.js` | The Person page's camera rows, time slider and floor plan |

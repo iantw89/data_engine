@@ -303,6 +303,9 @@ All derived state lives in one registry (`derived.py`, [REDESIGN 5a](../../docs/
   of "people affected".
 - **Advisory values are re-checked under the lock** before a machine commit trusts them.
 - **Background readers read committed copies**, swapped in at commit, so they never see a trial run in progress.
+- **A page's view is a copy too.** It is read again after every answer or undo on the page and after a change made
+  elsewhere (the page watches the State's version, `GET epoch`); a pending edit's preview is valid for one version
+  ([when the recording changes](web/README.md#when-the-recording-changes)).
 - **An incrementally maintained structure must provably equal a rebuild.**
 - **Enforced by tests** (`test_cache_discipline.py`, `test_cache_fuzz_real.py`). After random previews, commits and
   undos with reader threads running, every cached read equals a fresh computation. Any change to the state's content

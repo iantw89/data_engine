@@ -12,7 +12,7 @@
 // An image in no tracklet (untracked) has no person to leave: that is said plainly, with the detection verdicts.
 // Pages only declare their hosts (host(el, {identity, viewer, unfold})); they keep no handler of their own.
 // viewerWithBar(data, opts) is the viewer + edit bar every host shows (the Person page's tool, compact or not).
-import { ctx, fill, get, h, keepPlace, t, toast } from './kit.js';
+import { ctx, fill, get, h, keepPlace, onChanged, t, toast } from './kit.js';
 import { createViewer } from './viewer.js';
 import { createEditBar } from './editbar.js';
 import { lookStrip } from './session.js';
@@ -109,7 +109,10 @@ async function inDialog(info) {
   const unsaved = () => Boolean(V.bar.unsaved());
   fill(box, h('div', { class: 'panel-dialog-bar' }, h('h2', {}, t('tools.se.title_of', { name: data.person.label || t('identity.person', { n: String(info.identity) }) })),
     h('button', { type: 'button', class: 'button', onclick: () => { if (!unsaved() || window.confirm(t('popup.discard'))) box.close(); } }, t('crop.close'))), V.el);
-  box.addEventListener('close', () => V.bar.discard(), { once: true });
+  // the State moved while it is open (an answer elsewhere on the page, another person): the person read again - the
+  // dialog's page does not host it, so nothing else would
+  const off = onChanged(() => (box.open ? V.reread() : null));
+  box.addEventListener('close', () => { off(); V.bar.discard(); }, { once: true });
   modal(box, { dirty: unsaved });
   return V;
 }

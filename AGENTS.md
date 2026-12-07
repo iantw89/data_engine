@@ -110,7 +110,9 @@ The owner's standing instruction: "Don't allow many small bugfixes to accumulate
     stays exact (keyed by everything it is computed from, or checked or dropped when that event arrives), or why the
     event cannot reach it. A new kind of copy, event or path extends the one discipline
     ([derived state](src/de2/README.md#derived-state-and-caches), [REDESIGN 5a](docs/REDESIGN.md)) and its tests;
-    it never sits beside them.
+    it never sits beside them. A page's copies, and everything floating on it that is about them (a pending edit, its
+    preview, a selection), are reached by one event, the change bus, which also carries changes made elsewhere
+    ([when the recording changes](src/de2/web/README.md#when-the-recording-changes)).
   - *Waiting.* Say who holds what while the work runs (the recording's lock above all) and what everyone waiting
     sees. Work that holds the lock is short and never waits on anything. Long work runs without it and says what it is
     doing. A person sees progress or a truthful reason, never an unexplained "Loading…". Better still, they do not

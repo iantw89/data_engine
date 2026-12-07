@@ -9,7 +9,7 @@
 // createEditBar(V, {prompt, onCommitted, resultNote, note}) -> bar (note() -> an element shown at the bar's top or null): bar.render(), bar.choose(action), bar.cancel(),
 // bar.openSession(tracklet, opts), bar.someoneElse(info, det), bar.pending, bar.selectionChanged(previous),
 // bar.unsaved(), bar.discard().
-import { action, commit, count, fill, get, guardLeave, h, kbd, preview, say, sum, t, timings, toast } from './kit.js';
+import { action, afterChanged, commit, count, fill, get, guardLeave, h, kbd, preview, say, stateVersion, sum, t, timings, toast } from './kit.js';
 import { suggestRows } from './suggest.js';
 import { chooser, choiceName } from './chooser.js';
 import { againstView, previewButtons } from './preview.js';
@@ -255,7 +255,9 @@ export function createEditBar(V, o = {}) {
     if (p.open && p.open.restore && V.byId(p.targets[0]).n === r.n) Object.assign(p.session, p.open.restore) && p.session.redraw();
     return p.session.root;
   }
+  const trackKey = (tr) => (tr ? tr.rows.map((r) => `${r.id}:${r.n}:${r.t0}:${r.t1}`).join(',') : null);
   function trackOf(p) {
+    if (!p.view) p.trackKey = trackKey(V.wholeTrack());
     if (!p.view) p.view = trackSplitView({ track: V.wholeTrack(), identity: identity(), rest: (ids) => V.restDets(ids), onDone: (reply) => done(p, reply), onCancel: () => cancel() });
     setTimeout(() => p.view.focusFirst && p.view.focusFirst(), 0);
     return p.view;
@@ -302,6 +304,10 @@ export function createEditBar(V, o = {}) {
     }
     return null;
   }
+  // a preview is a copy of what the State would become: valid for ONE request at ONE State version (kit.stateVersion);
+  // a newer State or another request asks again (the person's choices - destination, picks, ticks - are in p, kept)
+  const keyOf = (body) => `${JSON.stringify(body)}@${stateVersion()}`;
+  const current = (key) => typeof key === 'string' && key.endsWith(`@${stateVersion()}`);
   async function fillPreview(slot, p, rows) {
     // a row ticked inside a group of the others is the person's own statement about the image they saw: while no
     // image of it is on the screen any more (folded, scrolled out of the list), it is not stated - said, as the group
@@ -316,6 +322,7 @@ export function createEditBar(V, o = {}) {
         previewButtons({ ready: false, chooseFirst: p.why, onCommit: () => {}, onCancel: cancel })));
       return;
     }
+    if (p.server && !current(p.serverKey)) { p.server = undefined; p.restKey = null; } // the State moved: the rest the person sees, read again
     const body = request(p, rows);
     p.commitNow = null; // (set again once THIS request's preview is shown)
     if (!body) {
@@ -327,11 +334,11 @@ export function createEditBar(V, o = {}) {
     if (p.server === undefined || p.server === null) {
       p.why = t('keys.why.loading');
       fill(slot, h('div', { class: 'pv' }, h('p', { class: 'muted' }, t('tools.thinking'))));
-      const key = JSON.stringify(body);
+      const key = keyOf(body);
       if (p.server === undefined || p.fetchKey !== key) {
         p.server = null;
         p.fetchKey = key;
-        p.fetching = preview({ ...body, accept: false }).then((got) => { if (p.fetchKey === key) p.server = got; return got; });
+        p.fetching = preview({ ...body, accept: false }).then((got) => { if (p.fetchKey === key) { p.server = got; p.serverKey = key; } return got; });
       }
       await p.fetching;
       if (bar.pending !== p || !slot.isConnected || p.fetchKey !== key) return;
@@ -365,7 +372,11 @@ export function createEditBar(V, o = {}) {
   async function refresh(p, rows, slot) {
     const body = request(p, rows);
     if (!body) return;
-    p.server = await preview({ ...body, accept: false, give_way: [...(p.memo.picks || [])] });
+    const key = keyOf(body);
+    const got = await preview({ ...body, accept: false, give_way: [...(p.memo.picks || [])] });
+    if (key !== keyOf(body)) return; // the State moved meanwhile: the bar asks again (afterChanged)
+    p.server = got;
+    p.serverKey = key;
     if (bar.pending === p) fillPreview(slot, p, rows);
   }
   async function doCommit(p, body, pv, v) {
@@ -374,8 +385,8 @@ export function createEditBar(V, o = {}) {
     const reply = await commit({ ...body, accept: pv.accept.length ? pv.accept : false, give_way: v.giveWay,
       ...(v.others ? { others: v.others, others_exact: true, others_seen: v.othersSeen || [] } : {}) });
     p.busy = false;
-    if (reply.refused) { p.server = { preview: reply.refused }; render(); return; }
-    if (reply.error) { p.server = { error: reply.error }; render(); return; }
+    if (reply.refused) { p.server = { preview: reply.refused }; p.serverKey = keyOf(body); render(); return; }
+    if (reply.error) { p.server = { error: reply.error }; p.serverKey = keyOf(body); render(); return; }
     const left = p.suggest ? p.suggest.remaining(new Set(body.targets || [])) : [];
     const leftData = p.suggest ? p.suggest.data : null;
     done(p, reply);
@@ -416,6 +427,32 @@ export function createEditBar(V, o = {}) {
     const box = h('p', { class: 'rb-name-box' }, input, h('button', { type: 'button', class: 'button small', onclick: save }, t('tools.name_save')));
     return box;
   }
+
+  // ---------------------------------------------------------------- the State moved (kit.afterChanged)
+  // after the page has re-read (its own answer elsewhere on the page, an undo, another person, a machine job): the
+  // pending edit follows the State. Its targets that are gone leave the selection (the viewer's re-read dropped them);
+  // its preview is asked again for what is selected now; a split session whose tracklet changed says so (its marks
+  // were made on images that may no longer be its own) and offers to reload. Being saved: left alone (the bar's own
+  // commit clears it).
+  const off = afterChanged(() => {
+    if (!V.el.isConnected) { off(); return; }
+    const p = bar.pending;
+    if (!p || p.busy || (p.session && p.session.busy) || (p.view && p.view.busy)) return;
+    if (p.action === 'split') {
+      const r = V.byId(p.targets[0]);
+      if (p.session && !p.session.closed && (!r || r.n !== p.session.row.n || r.t0 !== p.session.row.t0 || r.t1 !== p.session.row.t1)) p.session.stale();
+      else if (p.session && !p.session.closed) p.session.redraw(); // the same tracklet: its preview asked again
+      return;
+    }
+    if (p.action === 'split_track') { // the track the view was built on, changed: the view goes (only an instant was chosen)
+      if (trackKey(V.wholeTrack()) !== p.trackKey) { drop(p); render(); } else if (p.view && p.view.refresh) p.view.refresh();
+      return;
+    }
+    const now = V.selected().map((r) => r.id);
+    if (!now.length) { drop(p); render(); return; }
+    if (!sameTargets(p, { targets: now })) p.targets = now;
+    if (!current(p.serverKey) && !current(p.fetchKey)) render();
+  });
 
   // ---------------------------------------------------------------- keys (keys.js): question > bar
   layer({ scope: 'question', el: V.el, when: () => Boolean(bar.question), keys: [

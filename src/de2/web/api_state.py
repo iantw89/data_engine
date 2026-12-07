@@ -8,6 +8,9 @@ All routes are under ``/api/r/{dataset}/`` behind the sign-in; a labeler reaches
   and ``progress``; each lane's thumbnails are the detections nearest the person's mean appearance (``looks.thumbs``).
 * ``GET log?limit=&offset=&author=&kind=`` -> the evidence log, newest first; a row an answer made carries
   ``undo_answer`` (undone with ``POST edit/undo``).
+* ``GET epoch`` -> ``{version}``: the State's version, a token that changes whenever committed memory changes (the
+  epoch, docs/REDESIGN.md 5a) or the State is opened again. Pages ask it every few seconds to notice changes made
+  elsewhere (another person, another tab, a machine job) and re-read what they show (``kit.js``, the change bus).
 
 A summary is an i18n key plus values describing what a row said or changed (``describe``).
 """
@@ -217,6 +220,12 @@ def people(request: Request, dataset: str, min_clear: int | None = Query(None, g
                                  for tr in st.tracks_of(i)]})
     return {"timeline": _timeline(st), "detections": st.n_det, "progress": progress(st), "min_clear": min_clear,
             "sort": sort, "total": len(shown), "hidden": hidden, "offset": offset, "limit": limit, "people": lanes}
+
+
+@router.get("/epoch")
+def epoch(request: Request, dataset: str) -> dict:
+    st = _state(request, dataset)
+    return {"version": f"{id(st):x}.{st.epoch()}"}
 
 
 @router.get("/log")

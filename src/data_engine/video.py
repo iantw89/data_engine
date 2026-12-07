@@ -84,35 +84,55 @@ class ExactReader:
         self._position = index
         return frame
 
+    def _drop(self) -> None:
+        if self._capture is not None:
+            self._capture.release()
+        self._capture, self._position = None, -1
+
     def read(self, index: int) -> np.ndarray:
+        """Frame ``index``. A failed decode can leave the capture unusable: every later read on it fails, forward
+        ones too (seen on the shared drive's files, a reader stuck "after frame 13744" for every request). So a
+        failure drops the capture and tries once more from a freshly opened file; if that fails too, the capture is
+        dropped again and the error raised, and the next read starts afresh."""
         if not 0 <= index < len(self.times):
             raise IndexError(f"Frame {index} outside 0..{len(self.times) - 1}")
         with self._lock:
-            capture = self._open()
-            if not (self._position < index <= self._position + 120):
-                back = 40
-                while True:
-                    start = max(0, index - back)
-                    if start == 0:
-                        capture.release()
-                        self._capture = None
-                        capture = self._open()
-                    else:
-                        capture.set(cv2.CAP_PROP_POS_FRAMES, start)
-                    frame = self._next(capture)
-                    if self._position <= index:
-                        break
-                    if start == 0:
-                        raise RuntimeError(f"Cannot reach frame {index} in {self.path}")
-                    back *= 4
-                if self._position == index:
-                    return frame
+            try:
+                return self._read(index)
+            except (OSError, RuntimeError):
+                self._drop()
+            try:
+                return self._read(index)
+            except (OSError, RuntimeError):
+                self._drop()
+                raise
+
+    def _read(self, index: int) -> np.ndarray:
+        capture = self._open()
+        if not (self._position < index <= self._position + 120):
+            back = 40
             while True:
+                start = max(0, index - back)
+                if start == 0:
+                    capture.release()
+                    self._capture = None
+                    capture = self._open()
+                else:
+                    capture.set(cv2.CAP_PROP_POS_FRAMES, start)
                 frame = self._next(capture)
-                if self._position == index:
-                    return frame
-                if self._position > index:
-                    raise RuntimeError(f"Frame {index} was skipped while decoding {self.path}")
+                if self._position <= index:
+                    break
+                if start == 0:
+                    raise RuntimeError(f"Cannot reach frame {index} in {self.path}")
+                back *= 4
+            if self._position == index:
+                return frame
+        while True:
+            frame = self._next(capture)
+            if self._position == index:
+                return frame
+            if self._position > index:
+                raise RuntimeError(f"Frame {index} was skipped while decoding {self.path}")
 
 
 class FrameSource:

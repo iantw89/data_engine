@@ -7,7 +7,7 @@
 // same_as, with preview), "Not the same" records it (apart).
 // identityTool(V, {onMerged}) -> {el, startSame, startRename, openGap, refresh()}; fragmentCard(f, opts) is shared
 // with the People page's Unassigned list (its "More images" expansion; its name opens the Person page in a new tab).
-import { clock, commit, count, ctx, fill, get, h, kbd, looksRows, nameOf, preview, say, span, t, thumbImg } from './kit.js';
+import { afterChanged, clock, commit, count, ctx, fill, get, h, kbd, looksRows, nameOf, preview, say, span, t, thumbImg } from './kit.js';
 import { imageCell } from './detection.js';
 import { chooser } from './chooser.js';
 import { againstView, previewButtons } from './preview.js';
@@ -55,6 +55,15 @@ export function identityTool(V, o = {}) {
   }
   // after a commit or an undo: everything read again (the timeline follows the viewer's new data)
   T.refresh = () => { loadReps(); S.refresh(); if (T.gap) loadGap(T.gap); };
+  // the State moved (kit.afterChanged: an answer anywhere on the page, an undo, another person, a machine job): a
+  // pending "same person as" is previewed again, the person chosen and the picks kept; being saved, it is left alone
+  const offAfter = afterChanged(() => {
+    if (!T.el.isConnected) { offAfter(); return; }
+    const p = T.pending;
+    if (!p || !p.target || p.saving || p.server === undefined) return;
+    p.server = undefined;
+    paint();
+  });
 
   // ---------------------------------------------------------------- the timeline: tracks and gaps
   function gaps() {
@@ -153,7 +162,9 @@ export function identityTool(V, o = {}) {
       const v = againstView(got.preview, p.memo, { onChange: () => { p.server = undefined; paint(); } });
       out.append(h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText,
         onCommit: async () => {
+          p.saving = true; // (the change bus runs before the reply comes back: this answer is not previewed again)
           const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay });
+          p.saving = false;
           if (reply.refused) { p.server = { preview: reply.refused }; paint(); return; }
           if (reply.error) { p.server = { error: reply.error }; paint(); return; }
           T.pending = null;

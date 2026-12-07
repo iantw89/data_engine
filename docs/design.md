@@ -40,7 +40,7 @@ them.
 12. **Interpretable for a first-time labeler in their language.** Every string is English and Spanish (natural, neutral
     Latin American, gender-neutral). Errors say truthfully what failed and whether the answer was saved.
 13. **Derived state is never trusted over the state.** Anything derived, in memory or on disk, in this process or
-    another, is either keyed by everything it is computed from (the state's content and every input outside it: the
+    another or on a page (what it shows and what floats over it: a pending edit's preview, a selection), is either keyed by everything it is computed from (the state's content and every input outside it: the
     cameras, the settings, the version of the computation), or registered in one place and invalidated by one counter.
     It is checked on every path that reads it. A check or a machine commit computes from the state as it is.
 14. **Minimal and complete.** No feature flags, no legacy paths, no backward compatibility for superseded formats, no

@@ -114,6 +114,24 @@ def test_nothing_against_applies_and_preview_changes_nothing(rec):
     assert out["answer"] and out["result"]["code"] == "edit.result.same_as" and st.identity_of(0) == st.identity_of(1)
 
 
+def test_the_state_version_moves_with_every_commit_and_undo_and_never_with_a_preview(rec):
+    """GET epoch: what a page watches to notice a change made elsewhere (kit.js, the change bus). A labeler of the
+    recording reads it; it moves with every commit and undo and never with a preview - a page that re-read after its
+    own preview would ask again for ever."""
+    data, st, d = rec
+    ana, ben = client(data, "ana"), client(data, "ben")
+    version = lambda: ana.get("/api/r/tiny/epoch").json()["version"]  # noqa: E731
+    v0 = version()
+    call(ana, "edit/preview", same_as(st, d, 0, 1))
+    assert version() == v0
+    out = call(ana, "edit/commit", same_as(st, d, 0, 1))
+    v1 = version()
+    assert v1 != v0
+    call(ana, "edit/undo", {"answer": out["answer"]})
+    assert version() not in (v0, v1)
+    assert ben.get("/api/r/tiny/epoch").status_code == 404  # not assigned to ben: as every route of the recording
+
+
 def test_direct_override_needs_accept_then_supersedes_and_undo_restores(rec):
     data, st, d = rec
     c = client(data)

@@ -676,6 +676,7 @@
   "tools.sel.summary.one": {"en": "{tracklets} selected · {dets}", "es": "{tracklets} seleccionado · {dets}"},
   "tools.sel.summary.other": {"en": "{tracklets} selected · {dets}", "es": "{tracklets} seleccionados · {dets}"},
   "tools.sel.clear": {"en": "Clear the selection", "es": "Quitar la selección"},
+  "tools.sel.left": {"en": "The recording changed: {count} of what you had chosen is no longer there as it was (joined, split or moved) and left the selection.", "es": "La grabación cambió: {count} de lo que habías elegido ya no está como estaba (se unió, se separó o se movió) y salió de la selección."},
   "tools.act.split_one": {"en": "Split works on one tracklet or one camera lane (or one whole track: split it at a moment).", "es": "Separar funciona con un tracklet o un carril de cámara (o un track entero: separarlo en un momento)."},
   "tools.act.split_track": {"en": "Split the track at a moment…", "es": "Separar el track en un momento…"},
   "tools.ch.search": {"en": "Name or #number", "es": "Nombre o #número"},

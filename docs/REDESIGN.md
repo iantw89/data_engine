@@ -714,6 +714,18 @@ opens in a dialog asks before closing over an unsaved edit (`modal`'s `dirty`, a
 that edit on close (`bar.discard`). Before 2026-12-03 a session removed without `close()` - a dialog closed, a host
 redrawn - kept asking "leave and lose it?" on every navigation until a reload.
 
+**A pending edit follows the State (2026-12-07).** The owner's report: on People, a "same person" preview showed a
+conflict; the person split the offending tracklet in that person's Closer viewer, and the bar still showed the conflict
+that was gone. Every holder of a pending edit (the edit bar, the People page's bar, the identity tool, the split
+session, the track split) kept its preview until its own selection changed, and the page noticed no change made by
+another person or a machine job. Now one event reaches every copy on a page, the change bus, after an answer or undo
+here and after a change seen elsewhere (`GET epoch`, every 5 s while the page is in view), in two phases: the page's
+parts re-read, then the floating holders follow (`kit.afterChanged`). A holder's targets are looked up in the fresh
+read (those gone leave the selection, said), its preview is asked again (a preview is valid for one request at one
+State version, `kit.stateVersion`), the person's choices are kept; a split session on a changed tracklet offers Reload,
+a track split on a changed track closes, an edit being saved is left alone. The People page keeps open Closer viewers
+across its redraw. ([web README](../src/de2/web/README.md#when-the-recording-changes).)
+
 **Rule 3 - one split session per tracklet, one implementation** (`session.js`, opened by `editbar.openSession` from
 every entry path: Split… (3), a change prompt (a normal viewer + bar, nothing moved out of it), "split it first", the
 done box, "someone else" on a long tracklet, an image verdict whose neighbours look the same). Never a dialog over a

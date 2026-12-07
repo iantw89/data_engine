@@ -82,7 +82,7 @@ LABELER_API = [(methods.split(), re.compile(f"^{path}$")) for methods, path in (
     ("POST", r"/api/client-error"),  # a browser-side error report (errors.py)
     ("GET", _R + r"/(summary|crop|room|dets|frame)"),
     ("POST", _R + r"/(crops|prefetch)"),  # prefetch: a hint of images to make ahead of time (GET: the admin's)
-    ("GET", _R + r"/(people|log)"),
+    ("GET", _R + r"/(people|log|epoch)"),
     ("GET", _R + r"/done"),
     # the edit tools (api_edit.py): edit/overrides is the admin's
     ("GET", _R + r"/edit/(catalogue|person/\d+|sight|about|reasons|someone-else|split-suggest)"),

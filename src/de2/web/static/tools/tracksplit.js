@@ -111,8 +111,10 @@ export function trackSplitView(o) {
     const v = againstView(got.preview, st.memo, { onChange: drawPreview });
     box.append(v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText, onCancel: o.onCancel,
       onCommit: async () => {
+        root.busy = true; // (being saved: the edit bar leaves it alone while the change bus runs)
         const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay,
           ...(v.others ? { others: v.others, others_exact: true, others_seen: v.othersSeen || [] } : {}) });
+        root.busy = false;
         if (reply && reply.refused) { drawPreview(); return; }
         if (reply && reply.error) { fill(pvBox, h('div', { class: 'pv' }, h('p', { class: 'error' }, t(reply.error.code, reply.error.values)))); return; }
         if (reply) o.onDone && o.onDone(reply);
@@ -134,5 +136,6 @@ export function trackSplitView(o) {
   drawWho();
   loadNow();
   root.focusFirst = () => slider.focus({ preventScroll: true });
+  root.refresh = () => drawPreview(); // the State moved, the track unchanged (editbar.js): its preview asked again
   return root;
 }

@@ -327,15 +327,66 @@ export function keepView(fn) {
 
 // ------------------------------------------------------------------ the change bus
 const listeners = new Set();
+const afters = new Set();
 export function onChanged(fn) { listeners.add(fn); return () => listeners.delete(fn); }
-// after any commit or undo: every component re-reads from the server (awaited), the reader's place kept
-// A listener that fails is the PAGE's failure, after the answer or undo itself succeeded: reported, and said at the top of
-// the page (saved, the page could not show what changed: reload) - never silently.
+// the State moved: every copy a component keeps of something computed from it is checked again. Two phases:
+// onChanged(fn) - the page's parts re-read what they show (side by side); afterChanged(fn) - then what floats over
+// them and is about them (an edit bar's pending edit, a list's selection): its targets checked against the fresh read,
+// its preview asked again, the person's choices kept (docs/REDESIGN.md 12.7, "the State moved under a pending edit").
+// The info: {reply} after this page's answer, {undo} after its undo, {elsewhere: true} after a change made elsewhere.
+export function afterChanged(fn) { afters.add(fn); return () => afters.delete(fn); }
+// stateVersion(): moves with every change this page learns of. A copy of something computed from the State (above
+// all a preview) is valid for the version it was read at, and asked again at a newer one.
+let version = 0;
+export function stateVersion() { return version; }
+// after any commit or undo here, or a change seen elsewhere: every component re-reads from the server (awaited), the
+// reader's place kept. A listener that fails is the PAGE's failure, after the answer or undo itself succeeded:
+// reported, and said at the top of the page (saved, the page could not show what changed: reload) - never silently.
 export async function changed(info = {}) {
+  version += 1;
   forgetReads(); // a read made ahead of time is older than this answer (prefetch.js)
-  await keepPlace(() => Promise.all([...listeners].map(async (fn) => { // independent re-reads: side by side
+  const run = (fns) => Promise.all([...fns].map(async (fn) => { // independent re-reads: side by side
     try { await fn(info); } catch (err) { console.error(err); pageFailed(err, { saved: info.reply ? true : null }); }
-  })));
+  }));
+  await keepPlace(async () => { await run(listeners); await run(afters); });
+}
+
+// ------------------------------------------------------------------ changes made elsewhere
+// The State also moves without this page: another person's answer, another tab, a machine job. While a recording's
+// page is in view, the State's version (GET epoch) is asked every WATCH_MS and when the page comes back into view;
+// when it moved and this page did not move it, changed({elsewhere: true}): every part re-reads, as after an answer
+// here. While this page's own answer or undo is on its way the watcher waits; after it, the version is read again.
+const WATCH_MS = 5000;
+const watch = { recording: '', seen: null, own: 0, asking: false };
+async function readVersion() {
+  const recording = ctx.recording;
+  if (!recording || !location.pathname.startsWith('/r/')) return null;
+  let got = null;
+  try { got = await api(path('/epoch'), { quiet: true }); } catch (_) { return null; }
+  return got && ctx.recording === recording ? { recording, version: got.version } : null;
+}
+async function lookElsewhere() {
+  if (document.hidden || watch.own || watch.asking) return;
+  watch.asking = true;
+  let got = null;
+  try { got = await readVersion(); } finally { watch.asking = false; }
+  if (!got || watch.own) return;
+  const before = watch.recording === got.recording ? watch.seen : null;
+  watch.recording = got.recording;
+  watch.seen = got.version;
+  if (before !== null && before !== got.version) await changed({ elsewhere: true });
+}
+async function ownChange(fn) {
+  watch.own += 1;
+  try { return await fn(); } finally {
+    const got = await readVersion();
+    if (got) { watch.recording = got.recording; watch.seen = got.version; }
+    watch.own -= 1;
+  }
+}
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  setInterval(lookElsewhere, WATCH_MS);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) lookElsewhere(); });
 }
 // a browser-side failure after a request went through: reported, and one line at the top of the page with Reload
 export function pageFailed(err, { saved = null } = {}) {
@@ -393,7 +444,8 @@ export async function preview(body) {
 // POST edit/commit. Returns the reply, or {refused: preview} when the server wants an accept or a choice first
 // (409 edit.needs_accept / needs_choice with the fresh preview), or {error: {code, values}} (stale page and every other
 // refusal: the tool says it in place; `toastErrors` also toasts it).
-export async function commit(body, { toastErrors = false } = {}) {
+export function commit(body, opts = {}) { return ownChange(() => commitNow(body, opts)); }
+async function commitNow(body, { toastErrors = false } = {}) {
   const started = performance.now();
   let reply;
   try {
@@ -416,7 +468,8 @@ export async function commit(body, { toastErrors = false } = {}) {
 export function failed(reply) { return !reply || Boolean(reply.refused || reply.error); }
 
 // POST edit/undo of one answer (the panel's rows and Z): the reply, or {error}
-export async function undo(answerId) {
+export function undo(answerId) { return ownChange(() => undoNow(answerId)); }
+async function undoNow(answerId) {
   const started = performance.now();
   let reply;
   try {
