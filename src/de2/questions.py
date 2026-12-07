@@ -288,16 +288,16 @@ class Engine:
                     touched = self.st.changed_since(self._settled) if self._settled >= 0 else None
                     for r in self.st.identities(config.QUESTION_MIN_CLEAR) if touched else ():
                         if r["id"] in touched:
-                            pause_for_answers()
+                            pause_for_answers(self.st)
                             self._links_of(r["id"], stale_ok=False)
                     for tl, _i, _n in self._lone():
-                        pause_for_answers()
+                        pause_for_answers(self.st)
                         self._attach_of(tl, stale_ok=False)
                     with self._lock:
                         if self.st.epoch() == e0:
                             self._settled = e0
                     for r in self.st.identities(config.QUESTION_MIN_CLEAR):
-                        pause_for_answers()
+                        pause_for_answers(self.st)
                         self._links_of(r["id"], stale_ok=False)
                     if self.st.epoch() == e0:
                         return

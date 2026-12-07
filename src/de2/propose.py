@@ -171,7 +171,7 @@ def _attach(state: State, tracklet: int, limit: int = 5, candidates=None, exclud
             results[i] = kept.get(i)
             continue
         if PAUSE is not None:
-            PAUSE()
+            PAUSE(state)
         results[i] = _measure(state, g, tracklet, own, c, d, t, t0, t1, i)
     out = sorted((r for r in results.values() if r is not None),
                  key=lambda x: (-x["n_match"], -x["score"], x["identity"]))

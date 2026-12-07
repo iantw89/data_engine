@@ -655,3 +655,22 @@ def test_a_preview_says_when_the_position_check_cannot_be_made(tmp_path):
     assert known("edit.note.no_geometry")
     p = edits.preview(st, requests(st, d)[("identity", "apart")], "u")  # not a belong: no check needed
     assert all(n["code"] != "edit.note.no_geometry" for n in p["notes"])
+
+
+def test_background_work_holding_the_state_lock_does_not_pause_for_an_answer():
+    # an answer waiting for the lock cannot proceed while this thread holds it: pausing would stall both
+    import threading
+    import time
+
+    class _St:
+        lock = threading.RLock()
+
+    st = _St()
+    with edits._Answering():
+        with st.lock:
+            t0 = time.perf_counter()
+            edits.pause_for_answers(st, limit=2.0)
+            assert time.perf_counter() - t0 < 0.5
+        t0 = time.perf_counter()
+        edits.pause_for_answers(st, limit=0.3)
+        assert time.perf_counter() - t0 >= 0.25

@@ -1634,10 +1634,13 @@ class _Answering:
                 _idle.set()
 
 
-def pause_for_answers(limit: float = 1.0) -> None:
-    """Background work: wait (at most `limit` s) while an answer is being previewed, committed or undone."""
-    if not _idle.is_set():
-        _idle.wait(limit)
+def pause_for_answers(st=None, limit: float = 1.0) -> None:
+    """Background work: wait (at most `limit` s) while an answer is being previewed, committed or undone. Never while
+    this thread holds `st`'s lock: the answer waits for that lock, so the wait would only stall both (2026-12-06: a
+    People page ranking candidates under the lock paused 1 s per candidate behind an Undo preview - tens of minutes)."""
+    if _idle.is_set() or (st is not None and st.lock._is_owned()):
+        return
+    _idle.wait(limit)
 
 
 def _context(st, top) -> dict:
@@ -2086,7 +2089,7 @@ def group_candidates(st, group: dict) -> list[dict]:
     ranked = sorted(group["tracklets"], key=lambda t: (-st.tracklet_summary(t)["n_clear"], t))
     agg: dict = {}
     for tl in ranked[:config.EDIT_GROUP_ATTACH_TRACKLETS]:
-        pause_for_answers()
+        pause_for_answers(st)
         for c in _attach(st, tl, {me} | apart):
             z = int(c["identity"])
             if z == me or z in apart:
