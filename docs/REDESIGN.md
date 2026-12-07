@@ -583,6 +583,47 @@ queue reads it through `questions.Engine._set_aside_keys` / `_excluded_pairs`, t
   `keyroute.js`: 12.7, rule 4). A key whose action is unavailable says why in place, never nothing.
 * A first-time labeler (possibly Spanish only) must be able to work from the prompt sentence and the buttons.
 
+#### 12.5.1 The Person page's camera rows and floor view (2026-12-07; `de2/sight.py`, `static/tools/sight.js`)
+
+Owner's request (2026-12-07): under the Tracks row of the person's timeline, one row per camera saying, at each instant
+of the person's span, whether that camera saw the person, could not have (outside its view, a wall included; never a
+passing occlusion by another person or a movable object), or could have and did not; a slider over the rows, and below
+them a small floor plan of the site with the cameras, the person's place at the slider's time and a line from each
+camera that sees them. Built:
+
+* **The four states, per camera and instant** (`sight.codes`; the person's instants are the State's 10 Hz instants from
+  its first to its last detection). *Seen*: one of the person's detections at that instant is in this camera. Else, from
+  the person's 3D position (the identity's `Positions`: measured at an instant two or more cameras saw them; between
+  measurements the nearest measured position within `SIGHT_NEAREST_S`): *outside its view* when the body (hips, the
+  floor under them, or `SIGHT_HEAD_M` above the hips) projects outside the camera's frame, or the place lies beyond the
+  camera's far range at that bearing; otherwise *in view, not seen*. *Unknown* when there is no position (a
+  single-camera stretch, or no calibration) - never guessed. People and equipment that pass in front of the camera are
+  not walls: the far range is where the camera's view of the floor stops for good, not where it is blocked now.
+* **The wall model is measured, not drawn** (`sight.build`, `far_range`; thresholds in `config.py` with their
+  measurement). For each camera, the floor point under the ankles of its kept detections (both ankle peaks >=
+  `JOINT_PEAK`, the mean ankle ray down to the floor, inside the room's footprint, which drops mirror images); per
+  `SIGHT_BIN_DEG` bearing bin the `SIGHT_RANGE_QUANTILE` distance is how far the camera sees the floor, plus
+  `SIGHT_RANGE_MARGIN_M`; a bin with fewer than `SIGHT_BIN_MIN_POINTS` points sees nothing. Measured on felix 12-22 (the
+  40 largest people, 354k triangulated instants): the camera's own sightings of them fall beyond its far range 0.1-0.6%
+  of the time per camera at q = 0.995 (felix-4: 1.0%; q = 0.98: up to 4%; using only clear detections was worse). It needs no
+  site map: the site's walls show up as where every camera's people stop. The floor plan's shading is the same points,
+  counted per `SIGHT_FLOOR_CELL_M` cell (where people stand in this recording).
+* **One model per recording's content** (5a): content-keyed by the cameras' `cal_key`, the digest of the detection
+  columns it reads (cam, kept, gen, store, frame, idx; memoized per `det_epoch`), the dataset's frame sizes, the
+  thresholds and `sight.VERSION`; registry content cache `sight.model` (bound 2), computed under its own lock, never the
+  State's (~1.7 s on felix 12-22). Memory only - nothing on disk, so nothing to outlive its inputs. A person's reply is
+  computed per request from the model and the identity's positions (themselves content-keyed); its `key` digests the
+  model key and the person's instants, detections per camera and positions, and a page that already holds that key gets
+  `{same: true}` (`GET edit/sight?identity=&have=`).
+* **The page** (`tools/sight.js`, composed by `identity.js`): the rows are drawn on a canvas under the Tracks row on the
+  same time axis; a range slider (one instant per arrow key, Shift 1 s, Page 10 s) and a pointer press or drag on any row
+  move one cursor across all rows; the floor plan (north up) moves its dot and lines with it in the next animation
+  frame, without asking the server. Hovering a row or a camera shows that camera's view region. A hollow dot means the
+  nearest measured position, no dot means no position. The page asks again after every commit or undo (the identity
+  tool's refresh) and keeps the slider's time; an answer to an older request is dropped. The labeler reaches the route.
+* Known limits: the floor plan is this recording's floor (no site registry: another recording of the same site draws
+  its own), and a camera row is unknown wherever the person was seen by one camera only.
+
 ### 12.6 What the two imported recordings hold
 
 golden @refix and felix 12-23 were imported from the retired engine (19.3); nothing is imported any more. Their
@@ -700,6 +741,11 @@ button had the focus - after a mouse click the clicked button keeps the focus, s
   the focus back (`kit.keyboardFocused` is false; keepPlace carries keyboard focus over a redraw), does NOT capture
   Enter / Space: the scopes get the key as if nothing had the focus, and the control is not pressed again even when no
   scope takes the key. No binding tests the focus itself.
+* **A focused slider steps itself** (2026-12-07, the Person page's camera rows): the arrow, Home / End and Page keys on
+  a focused `input[type=range]` or `[role=slider]` are native, whatever put the focus there - no scope sees them (the
+  viewer's ArrowLeft / ArrowRight layer took them before). Other keys route as usual. Like a menu or a text field, the
+  slider may listen for keydown on itself (never the document), only for keys the key map leaves to it: the Person
+  page's slider steps 1 s with Shift and 10 s with Page keys (`test_one_key_map_and_one_split_session`).
 * **A layer's keys are what works now.** A binding may have `on()` (whether it applies here at all) and a layer's keys
   may be a function (Work: ONE prompt layer - settled: Enter = Next question; otherwise the open view's own keys, Enter
   = its primary answer, then Not sure and Skip; a compare's digits are the cards there are). The "?" sheet lists the

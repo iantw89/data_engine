@@ -11,6 +11,9 @@
 //   key. A control that has the focus only because it was clicked (or because a redraw put the focus back) does NOT
 //   capture Enter / Space: the scopes get the key as if nothing had the focus, and the browser does not press the
 //   control again, even when no scope takes the key. So after a mouse click Enter is always "the scope's Enter".
+// * The keys a focused slider steps with (the arrows, Home, End, Page Up / Down, with or without Shift) are the
+//   slider's, however it got the focus: no scope sees them (a slider's arrows are what the person is using it for; a
+//   click on a slider's thumb is how most people start).
 // * A binding whose action is unavailable right now says why instead of doing nothing: why(e) -> a sentence (or
 //   {text, at}) ends the key with that explanation, shown in place by keys.js. Bindings without why() that return
 //   false leave the key to the next binding / scope.
@@ -42,6 +45,12 @@ export function control(target) {
   if (!target || !target.closest) return null;
   return target.closest(CONTROL);
 }
+const STEPPING = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'];
+export const stepping = (e) => STEPPING.includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey;
+export function slider(target) {
+  if (!target || !target.closest) return null;
+  return target.closest('input[type="range"], [role="slider"]');
+}
 
 function rank(L, pointer, target) {
   const el = L.el;
@@ -58,6 +67,7 @@ function rank(L, pointer, target) {
 export function route(e, env) {
   const ctl = activating(e) ? control(env.target) : null;
   if (ctl && env.keyboardFocus) return { kind: 'native' };
+  if (stepping(e) && slider(env.target)) return { kind: 'native' };
   const live = env.live || (() => true);
   const tryBinding = (b, L, scope) => {
     if (!matches(b, e) || !applies(b)) return null;

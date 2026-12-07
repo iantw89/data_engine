@@ -15,7 +15,7 @@ Do not add files to `static/` that are not part of the application. `static/*` i
 | Recordings | Choosing a recording | Ready recordings; for admins also recordings in preparation with stage and progress ("Not ready yet"); for admins and managers, who labels each one, with a choice to change it | A labeler sees only their recording |
 | Work | The guided queue | One prompt at a time, the answer buttons at the bottom, Recent answers at the side | Stays on a prompt until it is settled; "Next question" waits for an open follow-up; never an endless "getting ready". A **person run** (`/work?person=N`, from "N open questions" on People or a question on a Person page) serves only that person's open questions, says so at the top ("Open questions about Person N: k left · Back to Person N"), and returns to the person's page when none are left; when it set something aside it first offers "Look again at the k set aside". Any other way into Work is the usual queue; the run ends, said, when the person's number no longer exists. A **review run** (`/work?aside=1`, `&person=N` for one person; from Look again, the head's "Set aside by you: N", or the end of a person run) goes through what this user set aside, what came back first; "Still not sure" and Skip move on, and it ends back where it started. A prompt says when this user set it aside before, and why it is asked again when it came back ([set-aside questions](../README.md#set-aside-questions)) |
 | People | The whole recording at a glance | One lane per identity over time, largest first, thumbnails chosen for clarity and consistency, a marker for open questions; the Unassigned list with suggested groups | Join two people; order by open questions; bigger thumbnails at the person's image size |
-| Person | One identity in depth | Its tracks, each expandable into tracklets per camera, with images; "What is left for this person"; rename; same person as… | The full tracklet tool; "What is left" appears when ready and never blocks the page. It lists what was set aside under the check each item keeps open (pairs under Complete, purity and change prompts under Pure, is-this-a-person prompts and notes on their own lines), with Look again; a note has Show and Remove note; a manager sees others' items and may mark a pair two or more people were not sure about "Nobody can tell" (and Ask again) |
+| Person | One identity in depth | Its tracks, each expandable into tracklets per camera, with images; the timeline with one row per camera under the Tracks row, a time slider and a floor plan ([camera rows and floor plan](#camera-rows-and-floor-plan)); "What is left for this person"; rename; same person as… | The full tracklet tool; "What is left" appears when ready and never blocks the page. It lists what was set aside under the check each item keeps open (pairs under Complete, purity and change prompts under Pure, is-this-a-person prompts and notes on their own lines), with Look again; a note has Show and Remove note; a manager sees others' items and may mark a pair two or more people were not sure about "Nobody can tell" (and Ask again) |
 | Log | The record | Every statement with who, when, what it changed, and undo | Opening a person from here uses a dialog, the one place a dialog hosts a viewer |
 | Help | The key sheet and how to work | — | — |
 | Users (admin only; the **Users** button beside the name in the header, on every page) | The accounts | Every account with its role and recording; add a manager or labeler by e-mail, switch between the two, remove | Admins are listed but cannot be changed here; removing signs the person out at once |
@@ -202,6 +202,28 @@ A column at the side, never over the work: the last 8 answers of this person on 
 Undo beside each. An answer that cannot be undone now says why. The follow-up "Where do these go?" sits in the flow of
 the page, under the edit it belongs to.
 
+### Camera rows and floor plan
+
+On the Person page, under the Tracks row of the timeline, each camera has a row over the same time axis
+(`tools/sight.js`, server `de2/sight.py`, `GET edit/sight?identity=&have=`; [the design](../../../docs/REDESIGN.md)
+12.5.1):
+
+| Colour | Means |
+|---|---|
+| Seen | One of the person's detections at that instant is in this camera |
+| Outside its view | Not seen, and the person's place is outside the camera's frame or beyond where it sees the floor at that bearing (a wall). Someone or something passing in front is not "outside" |
+| In view, not seen | Not seen, and the place is inside the camera's view |
+| Unknown (thin) | No 3D position at that instant (seen by one camera only, or no calibration) |
+
+- A slider over the rows and the cursor line move together; a press or drag on any row moves them too. Arrow keys step
+  one instant (Shift: 1 s, Page Up / Down: 10 s) while the slider has the focus.
+- Below the rows: a floor plan of the recording, north up, shaded where people stood, with each camera's mark. At the
+  slider's time a dot shows where the person is (hollow: the nearest measured place within 1 s) and a line runs from
+  each camera that sees them. The dot and lines follow the slider in the next frame without asking the server.
+- Hovering a row or a camera mark shows the area that camera sees.
+- The rows are asked for again after every save or undo, keeping the slider's time; a reply with the same content is a
+  short "same". A labeler sees the same rows.
+
 ### Keys
 
 One key map with one listener (`tools/keys.js`, `tools/keyroute.js`). Keys are routed by the image under the pointer and
@@ -231,6 +253,7 @@ chain view, split session, edit bar, prompt, viewer, page.
 - An unavailable action says why in place when its key is pressed; it never does nothing.
 - The "?" sheet lists only keys that work where the person is now.
 - The same key does the same thing on Work and Person.
+- A focused slider (the Person page's time slider) steps with its own arrow, Home / End and Page keys.
 
 ### Errors and language
 
@@ -256,6 +279,7 @@ chain view, split session, edit bar, prompt, viewer, page.
 | `api_state.py`, `api_edit.py`, `api_admin.py`, `api_publish.py` | Reads (People, Log); the edit path and prompts; reconcile, recalibration, same-time; done and publishing |
 | `static/pages/*.js` | One module per page (`publish.js` is the Admin → Publish section) |
 | `static/tools/*.js` | The shared tools, key map and preview |
+| `static/tools/sight.js` | The Person page's camera rows, time slider and floor plan |
 | `static/i18n.json` | Every string, English and Spanish |
 
 ## Known issues

@@ -18,6 +18,11 @@ Edits
 Reads the tools fold away or open on demand
 * ``GET edit/person/{identity}?per=`` -> ``edits.person_tracks``: tracks -> cameras -> tracklets, each with ``per``
   evenly spread usable detections ({det, camera, t}).
+* ``GET edit/sight?identity=&have=`` -> ``sight.person``: the Person page's camera rows (per camera, runs ``[t0, t1,
+  code]``: 1 seen, 2 outside its view, 3 in view and not seen, 0 no 3D position) and its floor view (``floor``: the
+  map; ``cameras``: position, axis, view polygon; ``instants``: spans of instants, base64 camera masks and int16
+  centimetres). ``key`` names what it was computed from; ``have=<key>`` -> ``{same: true}`` when nothing changed.
+  ``available: false`` with ``reason`` when the recording has no geometry.
 * ``GET edit/about?tracklets=1,2|identity=|det=`` -> ``{statements: [{evidence, answer, kind, author, ts, status,
   imported, mine, said, seen}]}``: earlier statements by people about this object.
 * ``GET edit/reasons?tracklet=`` -> ``edits.machine_reasons``: why the machine put it there, in words.
@@ -97,7 +102,7 @@ import logging
 import numpy as np
 from fastapi import APIRouter, Body, Query, Request
 
-from .. import aside, config, edits, groups, looks, questions
+from .. import aside, config, edits, groups, looks, questions, sight
 from ..questions import BadAnswer, Engine
 from ..questions import Stale as QuestionStale
 from ..state import BAD_POSE, MIXED, NOT_OBJECT, UNUSABLE, EditError, NeedsAccept, NeedsChoice, Stale
@@ -245,6 +250,16 @@ def edit_person(request: Request, dataset: str, identity: int, per: int = Query(
         raise AppError(404, "person.unknown") from None
     looks.warm_person(st, identity)  # the look-alikes of a "Not this person" are then ready (docs/REDESIGN.md 13)
     return out
+
+
+@router.get("/edit/sight")
+def edit_sight(request: Request, dataset: str, identity: int = Query(..., ge=0),
+               have: str | None = Query(None, max_length=64)) -> dict:
+    st = api_state._state(request, dataset)
+    try:
+        return sight.person(st, identity, have=have)
+    except KeyError:
+        raise AppError(404, "person.unknown") from None
 
 
 @router.get("/edit/about")

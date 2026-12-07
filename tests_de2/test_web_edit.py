@@ -594,13 +594,13 @@ def test_leave_guards_hold_nothing_off_the_page():
 
 def test_one_key_map_and_one_split_session():
     """Rule 4: one module owns keydown (keys.js); the tools register layers, no page or tool listens for keys itself
-    (an open image menu excepted). Rule 3: one split session implementation (session.js), opened through the edit
+    (an element's own menu, text field or slider excepted - the keys the key map leaves to it, keyroute's 'native'). Rule 3: one split session implementation (session.js), opened through the edit
     bar from every entry path; no split view in a dialog."""
     js = {p.name: p.read_text(encoding="utf-8") for p in list((STATIC / "pages").glob("*.js")) + list((STATIC / "tools").glob("*.js"))}
     listeners = {n for n, s in js.items() if re.search(r"addEventListener\('keydown'", s)}
-    assert listeners <= {"keys.js", "detection.js", "identity.js", "editbar.js", "people.js"}, listeners  # menu / text fields
+    assert listeners <= {"keys.js", "detection.js", "identity.js", "editbar.js", "people.js", "sight.js"}, listeners  # menu / text field / slider
     for name in listeners - {"keys.js"}:
-        assert "document.addEventListener('keydown'" not in js[name], name  # only on their own menu or text field
+        assert "document.addEventListener('keydown'" not in js[name], name  # only on their own menu, text field or slider
     assert "document.addEventListener('keydown'" in js["keys.js"]
     assert "keydown" not in js["work.js"] + js["person.js"]
     assert "keydown" not in (STATIC / "crop.js").read_text(encoding="utf-8")

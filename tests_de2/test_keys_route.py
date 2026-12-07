@@ -27,7 +27,7 @@ const cases = JSON.parse(readFileSync(0, 'utf8'));
 const out = cases.map((c) => {
   const inside = c.inside || {};
   const el = (name) => (name ? { name, contains: (x) => Boolean(x) && (x.name === name || (inside[name] || []).includes(x.name)),
-    closest: (sel) => ((c.controls || []).includes(name) ? el(name) : null) } : null);
+    closest: (sel) => (((sel.includes('range') ? c.sliders : c.controls) || []).includes(name) ? el(name) : null) } : null);
   const ran = [];
   const binding = (L) => (b) => ({ keys: b.keys, label: b.label || null, inInput: b.inInput,
     on: b.on === undefined ? undefined : () => b.on,
@@ -140,6 +140,22 @@ def test_every_declared_key_reaches_its_handler_in_its_scope():
         want.append(f"global:{g['keys'][0]}")
     got = run(cases)
     assert [r["ran"][0] if r["ran"] else r["kind"] for r in got] == want
+
+
+def test_a_focused_slider_steps_with_its_own_keys_however_it_got_the_focus():
+    # the Person page: the viewer's arrows (rows, folds) and a time slider (tools/sight.js) in the identity tool
+    page = {"inside": {"page": ["viewer", "slider", "button"]}, "controls": ["button"], "sliders": ["slider"],
+            "layers": [{"name": "viewer", "scope": "viewer", "el": "page", "keys": [
+                {"keys": ["ArrowRight"], "label": "fold"}, {"keys": ["ArrowDown"], "label": "move"},
+                {"keys": ["Enter"], "label": "enter"}]}]}
+    out = run([{**page, "key": "ArrowRight", "target": "slider", "keyboardFocus": False},
+               {**page, "key": "ArrowDown", "target": "slider", "keyboardFocus": True, "shift": True},
+               {**page, "key": "PageUp", "target": "slider"},
+               {**page, "key": "ArrowRight", "target": "button"},
+               {**page, "key": "Enter", "target": "slider"}])
+    assert [o["kind"] for o in out[:3]] == ["native"] * 3 and not any(o["ran"] for o in out[:3])
+    assert out[3]["ran"] == ["viewer:ArrowRight"]  # anywhere else the arrows are the scopes'
+    assert out[4]["ran"] == ["viewer:Enter"]  # a slider takes its stepping keys only
 
 
 def test_typing_in_a_field_keeps_the_letters_but_the_chooser_reads_its_digits():

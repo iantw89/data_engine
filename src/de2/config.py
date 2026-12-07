@@ -853,3 +853,26 @@ ACTIVITY_KIN_SUPINE_DEG = 60.0
 ACTIVITY_KIN_SUPINE_HIP_M = 0.8
 ACTIVITY_KIN_INCLINED_DEG = 30.0
 ACTIVITY_KIN_OVERHEAD_M = 0.15
+# What each camera can see (de2.sight; the Person page's camera rows and floor view, docs/REDESIGN.md 12.5.2). A
+# camera's floor view is measured from its own detections: the floor point under each detection's ankles (both ankle
+# peaks >= JOINT_PEAK; inside the cameras' footprint plus TWO_VIEW_ROOM_MARGIN_IN, so mirror images are left out), at
+# most SIGHT_SAMPLE_PER_CAMERA detections of each camera, evenly strided. Per SIGHT_BIN_DEG of bearing from the camera
+# its far range is the SIGHT_RANGE_QUANTILE quantile of those points' distances (a bin with fewer than
+# SIGHT_BIN_MIN_POINTS points sees nothing); beyond far range + SIGHT_RANGE_MARGIN_M a wall hides the floor. Measured
+# on felix 12-22 (40 largest people, 354k triangulated instants): at 0.995 / 0.5 m / 10 points, 0.1-0.6% of the
+# instants a camera DID see a person fall beyond its range (felix-4: 1.0%) (0.98 put up to 4%: occluded feet stretch the floor
+# points outwards, so the high quantile is needed; clear views only were worse, too few points); a person whose hip
+# centre projects outside the frame is half in view - the image test also tries the floor under them and a point
+# SIGHT_HEAD_M above the hips.
+SIGHT_SAMPLE_PER_CAMERA = 200_000
+SIGHT_BIN_DEG = 2.0
+SIGHT_BIN_MIN_POINTS = 10
+SIGHT_RANGE_QUANTILE = 0.995
+SIGHT_RANGE_MARGIN_M = 0.5
+SIGHT_HEAD_M = 0.7
+# The floor view's map: cells of SIGHT_FLOOR_CELL_M; a cell is floor where at least SIGHT_FLOOR_MIN_POINTS floor points
+# of any camera fell. A position is drawn for an instant without one when a measured one is within SIGHT_NEAREST_S
+# (shown as the nearest, never as measured there).
+SIGHT_FLOOR_CELL_M = 0.2
+SIGHT_FLOOR_MIN_POINTS = 3
+SIGHT_NEAREST_S = 1.0

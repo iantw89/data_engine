@@ -296,6 +296,8 @@ All derived state lives in one registry (`derived.py`, [REDESIGN 5a](../../docs/
   is keyed by the exact detections at an instant, which cannot alias.
 - **Content keys for appearance.** A tracklet's cached appearance is keyed by the exact set of usable detections, never
   by counts or sums.
+- **Content keys for the cameras' view model** behind the Person page's camera rows (`sight.py`): the cameras' digest,
+  a digest of the detection columns it reads, the frame sizes, its thresholds and its version. It is kept in memory only.
 - **One registry, one counter, for advisory caches** (candidate lists, the proposers' index, "what is left", look-alike
   pages). The counter moves whenever committed memory changes, including failure paths. There are no hand-written lists
   of "people affected".
@@ -321,6 +323,7 @@ including open questions about them. A recording's progress is the share of clea
 | `state.py`, `graph.py`, `workspace.py`, `detstore.py`, `clear_view.py` | The stored state and its checks; union-find and minimum cut; workspace paths; reading boxes and keypoints by detection id; the clear-view rule |
 | `derived.py` | The one registry of derived state |
 | `geometry3d.py` | Positions and the "two people" measurement |
+| `sight.py` | What each camera can see (its far range per bearing, from where its people stand) and, per person and instant, seen / outside its view / in view but not seen ([web](web/README.md#camera-rows-and-floor-plan)) |
 | `grouping/` | The first grouping: inputs, partition into tracklets, rules, the join decision, committing |
 | `propose.py`, `reconcile.py`, `sametime.py`, `suspects.py` | Proposals and re-attachment, reconcile, the same-time rule, which tracklet to look at first |
 | `edits.py`, `questions.py`, `looks.py`, `groups.py`, `others_measure.py` | The edit path, prompts, the reads behind the tools and suggestions, suggested groups, a measurement script for "what happens to the others" |
@@ -351,5 +354,8 @@ including open questions about them. A recording's progress is the share of clea
   questions and the same-time rule.
 - Recovery of missed detections as first-class detections (`recover-plan` / `recover-run` / `recover-apply`) is built
   but has not been run on a real recording.
+- The Person page's floor plan and camera views come from this recording's own detections; there is no site registry,
+  so two recordings of one site each draw their own, and a corner nobody walked in reads as outside every view. A
+  camera row is unknown wherever the person was seen by one camera only (no 3D position).
 - 3D pose quality has no per-joint "solved" status, and no floor area of interest is defined (roadmap).
 </content>

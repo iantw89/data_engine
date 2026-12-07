@@ -1,6 +1,7 @@
 // The identity tool (docs/REDESIGN.md 12.5): the person's header - name, facts, "Same person as…" (J), "Rename" (R),
 // a few views that look most like the person (GET edit/thumbs) and the TRACKS on the recording's timeline (a click
-// opens that track and folds the others, Shift adds). The GAPS between tracks are clickable too: "What might be
+// opens that track and folds the others, Shift adds), with a row per camera under them, a time slider and the floor
+// view (tools/sight.js, GET edit/sight). The GAPS between tracks are clickable too: "What might be
 // missing here?" lists the fragments seen then, ranked by how well they fit (GET edit/gap), as cards (fragmentCard:
 // "More images" to look closer, the name opens that person's page in a new tab); "This is <person>" joins (identity
 // same_as, with preview), "Not the same" records it (apart).
@@ -12,10 +13,14 @@ import { chooser } from './chooser.js';
 import { againstView, previewButtons } from './preview.js';
 import { trackClass } from './viewer.js';
 import { layer } from './keys.js';
+import { sightTool } from './sight.js';
 
 export function identityTool(V, o = {}) {
   const T = { reps: [], looks: [], pending: null, renaming: false, gap: null, el: h('section', { class: 'id-tool', 'aria-label': nameOf(V.person) }) };
   const person = () => V.person;
+  // the camera rows, slider and floor view: kept across repaints (their canvases, slider and drawing stay)
+  const S = sightTool({ person: () => person().id });
+  T.sight = S;
 
   async function loadReps() {
     try {
@@ -41,13 +46,15 @@ export function identityTool(V, o = {}) {
       h('div', { class: 'id-top' },
         h('div', { class: 'id-name' },
           h('h1', {}, nameOf(p), p.label ? h('span', { class: 'muted id-number' }, ` (${t('identity.person', { n: String(p.id) })})`) : null),
-          facts(), actions, timeline()),
+          facts(), actions),
         looksRows(T.looks, (d) => imageCell(d, 'small')) || h('div', { class: 'id-reps' }, T.reps.slice(0, 5).map((d) => imageCell(d, 'small')))),
+      // the timeline across the whole width (the track row, the camera rows, the slider), the floor view under it
+      timeline(), S.floor,
       h('div', { class: 'id-panel' }, panel()),
       T.gap ? T.gap.el : null);
   }
   // after a commit or an undo: everything read again (the timeline follows the viewer's new data)
-  T.refresh = () => { loadReps(); if (T.gap) loadGap(T.gap); };
+  T.refresh = () => { loadReps(); S.refresh(); if (T.gap) loadGap(T.gap); };
 
   // ---------------------------------------------------------------- the timeline: tracks and gaps
   function gaps() {
@@ -90,8 +97,10 @@ export function identityTool(V, o = {}) {
       bar.style.width = `${(100 * Math.max(1, tr.t1 - tr.t0 + 1)) / total}%`;
       bars.append(bar);
     }
-    return h('div', { class: 'tl-time' }, h('div', { class: 'tlane' }, h('span', { class: 'tlane-label' }), axis),
-      h('div', { class: 'tlane' }, h('span', { class: 'tlane-label' }, t('tools.id.tracks_hint')), bars));
+    // the track row, then the camera rows and the slider, in one stack the slider's line spans
+    const stack = h('div', { class: 'tl-stack' }, h('div', { class: 'tlane' }, h('span', { class: 'tlane-label' }, t('tools.id.tracks_hint')), bars));
+    S.place(stack);
+    return h('div', { class: 'tl-time' }, h('div', { class: 'tlane' }, h('span', { class: 'tlane-label' }), axis), stack, S.legend);
   }
 
   // ---------------------------------------------------------------- Same person as… / Rename
@@ -228,6 +237,7 @@ export function identityTool(V, o = {}) {
   ] });
   paint();
   loadReps();
+  S.refresh();
   return T;
 }
 

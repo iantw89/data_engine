@@ -51,6 +51,9 @@ Tests enforce the principle, not the instance. Examples:
 - no data path of data_management in de2 or the old-engine code it runs (`test_dm_boundary.py`);
 - the real label store is never opened, and a confirmed publication cannot be undone (`test_publish.py`,
   `test_export*.py`);
+- the Person page's camera rows follow their definitions, a camera's far range stops where its own floor points stop,
+  and a person's rows are exact after an answer, an undo, a detection change and a calibration change
+  (`test_sight.py`);
 - a backup restores to the same evidence and identities (`test_backup.py`);
 - the state at the scale of a real recording: 2 million detections, 26 thousand tracklets (`test_state_scale.py`).
 

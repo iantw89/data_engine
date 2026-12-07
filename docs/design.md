@@ -83,6 +83,7 @@ them.
 | Does one blended appearance vector per person fail people who change clothes? | Felix 12-23, 59 reviewed people: 6 change look (before/after, 2+ cameras each); right person first for their tracklets 70% by the blend, 91% by the best look; 88.2% -> 88.0% for everyone else; golden: nobody changes | A person has up to three looks, scored by the best ([REDESIGN 13.4](REDESIGN.md)) |
 | Does the corrected "two people" measurement keep correct links? | Golden: refuses 1 of the 10 owner-confirmed links of a reconcile replay (the old measurement refused all 10); no human-same tracklet pair flagged (old: 2) | One measurement for admission, re-runs and the join warning ([REDESIGN 6.1](REDESIGN.md)) |
 
+| Where does a camera stop seeing the floor (a wall), without a site map? | Felix 12-22, 40 largest people, 354k triangulated instants: with the far range per 2° bearing at the 0.995 quantile of the camera's own ankle floor points (+0.5 m), 0.1–0.6% of a camera's sightings fall outside it (felix-4: 1.0%) (0.98: up to 4%; clear detections only: worse) | The Person page's "outside its view" uses that far range ([REDESIGN 12.5.1](REDESIGN.md)) |
 Per-feature measurements are in the REDESIGN sections they belong to (14.7, 15.3, 16.7, 17.9, 17.10).
 
 ## Lessons and dead ends
