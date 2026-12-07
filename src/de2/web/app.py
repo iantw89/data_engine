@@ -10,7 +10,9 @@
 * ``GET /api/r/{dataset}/crop?det=&h=`` (``h``: pixel height, rounded up to ``images.SIZES``), ``/room?det=&w=``
   (whole frame, box highlighted) and ``/frame``: JPEGs without skeletons (``images.py``);
   ``GET /api/r/{dataset}/dets?ids=``: captions (camera, sync instant) and ``pose`` (crop window, frame size, joints)
-  of detections, from which the browser draws the skeleton over any image (``static/crop.js``)
+  of detections, from which the browser draws the skeleton over any image (``static/crop.js``);
+  ``POST /api/r/{dataset}/prefetch``: a page's hint of the images it will probably show next, made in the background
+  (``prefetch.py``, ``static/prefetch.js``)
 * ``/static/...``: ``Cache-Control: no-cache`` (revalidated by ETag on every load), so that a changed file, ES-module
   imports included, reaches the browser the first time the page is loaded after it changed
 * People, Person and Log (``people``, ``person/{id}``, ``log``, the direct edits): ``api_state.py``
@@ -49,6 +51,7 @@ from . import api_admin, api_state, errors
 from .auth import Auth, sees_all
 from .errors import AppError
 from .images import MAX_W, MIN_W, PAD, Images
+from .prefetch import parse_items as parse_prefetch
 
 STATIC = Path(__file__).parent / "static"
 # Windows may map .js to text/plain from the registry; module scripts need a JavaScript type.
@@ -136,6 +139,7 @@ def release_recording(data_root: Path, dataset: str, images: Images) -> bool:
     if ds is not None:
         ds.close()
         held = True
+    images.prefetch.forget(dataset)  # queued warm-ups must not reopen it (they never open a closed source)
     with images._lock:
         images._tables.pop(dataset, None)
         source = images._sources.pop(dataset, None)
@@ -308,6 +312,26 @@ def create_app(data_root: Path | str | None = None, dev: bool = False, warm: boo
         if not dets or any(d < 0 or d >= len(table) for d in dets) or not MIN_W <= height <= MAX_W or not 0 <= pad <= 1:
             raise AppError(422, "error.invalid", field="dets")
         return images.crops(dataset, dets, height, pad)
+
+    @app.post("/api/r/{dataset}/prefetch")
+    def prefetch(request: Request, dataset: str, body: dict = Body(...)) -> dict:
+        """A hint: images this page will probably show next, most likely first (de2.web.prefetch). Body:
+        ``{scope, items: [{det, kind: crop|room, size, pad?}]}`` (size: the crop's height or the room view's width
+        the page will ask for); it replaces the scope's earlier hint, ``items: []`` cancels it. Answers at once."""
+        recording(request, dataset)
+        table = images.table(dataset)
+        try:
+            items = parse_prefetch(body, len(table), PAD)
+            scope = str(body.get("scope") or "page")
+        except (KeyError, TypeError, ValueError):
+            raise AppError(422, "error.invalid", field="items") from None
+        return images.prefetch.hint(dataset, request.state.user["id"], scope, items)
+
+    @app.get("/api/r/{dataset}/prefetch")
+    def prefetch_status(request: Request, dataset: str) -> dict:
+        """How the hints of this recording fared since the start: queued, hinted, made, cached (already there)."""
+        recording(request, dataset)
+        return images.prefetch.status(dataset)
 
     @app.get("/api/r/{dataset}/room")
     def room(request: Request, dataset: str, det: int = Query(..., ge=0),

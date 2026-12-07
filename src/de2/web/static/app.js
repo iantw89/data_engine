@@ -5,6 +5,7 @@ import { api, h } from './api.js';
 import { IMAGE_SIZES, imageSize, setImageSize } from './crop.js';
 import { closeAll } from './popup.js';
 import './report.js'; // browser-side errors: reported to the server and said truthfully (never "the server")
+import './tools/linkhints.js'; // a person's page prepared while the pointer rests on a link to it (prefetch.js)
 
 const context = { user: null, dev: false };
 

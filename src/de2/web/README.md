@@ -74,6 +74,43 @@ and time, and a badge for any verdict in force.
   tracklet, the verdict goes into the session.
 - An image shown only for looking (inside a chain) has the viewing keys but no verdict keys, and says why.
 
+### Prepared before it is opened
+
+An image the server has not made yet costs a video seek and decode (about 1–2 s on felix); a made one is a cache hit
+(milliseconds). So wherever a page can tell what the person will most likely open next, it says so in a hint
+(`static/prefetch.js` → `POST /api/r/{dataset}/prefetch`) and the server makes those images in the background
+(`prefetch.py` → `images.Images.warm`) while the person is still reading. The page names the images at the sizes it
+will show them, because only it knows the person's image size, screen density and whether the room view is on.
+
+| When | What is prepared | Where |
+|---|---|---|
+| A person's tracklets are drawn (Person page, a prompt's viewer, People's "Closer") | "Look at these first" tracklets with the lane rows that open with them, then the filmstrips of folded tracks, then the first rows of folded lanes | `viewer.js` `V.likely` |
+| "Look at these first" arrives | the strips the split tool and "Over time" open with, for the first three | `viewer.js` `V.hintStrips` |
+| "What is left" lists "may change person" questions | the split session strip of each | `person.js` |
+| A prompt is shown (Work) | the next prompt (`upcoming`): its images at the sizes it shows them, its person's first view and "Look at these first" list, a compare's card images | `work.js` `preload` |
+| The pointer rests on a link to a person, or on "Closer" | the person's data (handed to the page, once, within 15 s, never across an answer) and the images of its first view | `tools/linkhints.js` |
+| The pointer rests on an image | its enlarged image (and the magnifier's, when on) | `crop.js` |
+| The room view is turned on (C) | the room view of every image on the page, in page order | `crop.js` |
+| An image is stepped along its tracklet (, .) | the next three images that way | `detection.js` |
+| A chain is shown | every link's images | `chainview.js` |
+
+How the server keeps this from costing anyone (`prefetch.py` says it in full):
+
+- A hint replaces the earlier hint of its scope (one area of one page, per signed-in person), the newest scope is
+  served first, and leaving a page cancels its hints, so what is no longer likely is never made at the expense of
+  what is.
+- Three workers make the images, each taking a run of one camera close in time in frame order, on video readers of
+  their own, and they stand back while four or more image requests are being answered.
+- Nothing new is stored: the images land in the same memory and `cache/crops/` caches the pages read, under the same
+  keys (detection, size, generation). A warm-up never opens a recording a page has not opened, and releasing a
+  recording (the pipeline rebuilding it) drops its hints.
+- `GET /api/r/{dataset}/prefetch` (admin) counts what was hinted, made and already there.
+
+Measured on felix (scratch copy, 2026-12-07): the lane of a "Look at these first" tracklet opened 10 s after its
+Person page loaded 20 images in 1–25 ms each, against 0.3–1.4 s before. The page's own first images took as long as
+before (0.5–2.5 s, cold). A Person page opened from a link the pointer rested on for 3 s used the data read ahead, and
+its first images came in at 2–3 ms.
+
 ### The viewer and the edit bar
 
 An identity is shown as its few tracks; a track unfolds into lanes per camera; a lane into tracklet rows with images.
@@ -215,6 +252,7 @@ chain view, split session, edit bar, prompt, viewer, page.
 | File | Purpose |
 |---|---|
 | `app.py`, `auth.py`, `errors.py`, `images.py` | The application and routes; sign-in, accounts, roles, assignment; the error format; crops and frames from the shared video |
+| `prefetch.py`, `static/prefetch.js`, `static/tools/linkhints.js` | Images (and a person's data) prepared before they are opened |
 | `api_state.py`, `api_edit.py`, `api_admin.py`, `api_publish.py` | Reads (People, Log); the edit path and prompts; reconcile, recalibration, same-time; done and publishing |
 | `static/pages/*.js` | One module per page (`publish.js` is the Admin → Publish section) |
 | `static/tools/*.js` | The shared tools, key map and preview |

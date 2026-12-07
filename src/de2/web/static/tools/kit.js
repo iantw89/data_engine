@@ -9,6 +9,7 @@
 import { api, h, recordingPath, toast } from '../api.js';
 import { language, t } from '../i18n.js';
 import { cropSource, loadNear, poseOver, requestHeight } from '../crop.js';
+import { forgetReads } from '../prefetch.js';
 import { describe, failureBox, noteSaved, report, reportContext } from '../report.js';
 
 export { h, t, toast, describe, failureBox, report };
@@ -331,6 +332,7 @@ export function onChanged(fn) { listeners.add(fn); return () => listeners.delete
 // A listener that fails is the PAGE's failure, after the answer or undo itself succeeded: reported, and said at the top of
 // the page (saved, the page could not show what changed: reload) - never silently.
 export async function changed(info = {}) {
+  forgetReads(); // a read made ahead of time is older than this answer (prefetch.js)
   await keepPlace(() => Promise.all([...listeners].map(async (fn) => { // independent re-reads: side by side
     try { await fn(info); } catch (err) { console.error(err); pageFailed(err, { saved: info.reply ? true : null }); }
   })));

@@ -6,18 +6,24 @@
 // * what is unfolded on first paint keeps to about 60 images; an unfolded lane shows its tracklets in chunks that load
 //   as they scroll into view; very short tracklets (under one second) are coalesced in one row;
 // * "Look at these first": the tracklets that agree least with the rest of the person (GET edit/agreement);
-// * per tracklet: "Over time" (T) and "More" (I: earlier answers, the machine's reasons, ids for an admin).
+// * per tracklet: "Over time" (T) and "More" (I: earlier answers, the machine's reasons, ids for an admin);
+// * what the person will probably open next is hinted to the server after every draw (V.likely, prefetch.js): the
+//   "Look at these first" tracklets' rows and their strips (the split tool's and "Over time"'s first view), then the
+//   filmstrips of the folded tracks, then the first rows of the folded lanes - so they show at once when opened.
 // createViewer(data, opts) -> V; data = GET edit/person/{id}; V.setData(data) re-renders after a re-read, keeping what
 // is open and selected where those tracklets still exist. No page knowledge: opts.onSelection(V) is told.
 import { clock, count, ctx, fill, get, h, kbd, nameOf, notePlace, restorePlace, say, span, sum, t, thumbImg, when } from './kit.js';
 import { imageCell, trackletOf } from './detection.js';
 import { layer } from './keys.js';
+import { hint } from '../prefetch.js';
 
 const LANE_K = 6;   // images in a folded lane's filmstrip
 const BUDGET = 60;  // images on first paint
 const CHUNK = 8;    // tracklet rows added at a time in an unfolded lane
 const SHORT = 10;   // detections: under one second at 10 Hz
 const WINDOW = 2;   // screens above and below the window whose rows keep their images
+const STRIP_SLOTS = 12; // session.js SLOTS: the images of a tracklet's strip on first view
+const STRIPS_AHEAD = 3; // "Look at these first" tracklets whose strips are made ahead of time
 
 export function trackClass(k) { return `sw-${((k ?? 0) % 6 + 6) % 6}`; }
 
@@ -38,6 +44,54 @@ export function rowsOf(data) {
   return rows;
 }
 
+// an identity's rows as TRACKS (time-contiguous stretches) -> camera lanes, in time order
+export function tracksOf(rows) {
+  const m = new Map();
+  for (const r of rows) {
+    const k = r.track ?? 0;
+    if (!m.has(k)) m.set(k, { k, t0: r.t0, t1: r.t1, rows: [], cams: new Map() });
+    const tr = m.get(k);
+    if (r.t0 >= 0) { tr.t0 = tr.t0 < 0 ? r.t0 : Math.min(tr.t0, r.t0); tr.t1 = Math.max(tr.t1, r.t1); }
+    tr.rows.push(r);
+    if (!tr.cams.has(r.camera)) tr.cams.set(r.camera, []);
+    tr.cams.get(r.camera).push(r);
+  }
+  for (const tr of m.values()) for (const list of tr.cams.values()) list.sort((a, b) => a.t0 - b.t0 || a.id - b.id);
+  return [...m.values()].sort((a, b) => (a.k || 1e9) - (b.k || 1e9));
+}
+
+// k detections spread over the rows' samples in time order
+function pick(rows, k) {
+  const pool = [];
+  for (const r of rows) r.samples.forEach((d, j) => pool.push({ det: d, row: r.id, t: r.sampleT[j] }));
+  pool.sort((a, b) => a.t - b.t);
+  if (pool.length <= k) return pool;
+  return Array.from({ length: k }, (_, i) => pool[Math.floor(((i + 0.5) * pool.length) / k)]);
+}
+
+// the tracks open on first paint: in time order while about BUDGET images allow (a folded track costs 2)
+function firstOpen(list, reserved = 12) {
+  const open = new Set();
+  let used = 2 * list.length + reserved;
+  for (const tr of list) {
+    const cost = tr.cams.size * (LANE_K + 1) - 2;
+    if (used + cost > BUDGET && open.size) break;
+    open.add(tr.k);
+    used += cost;
+  }
+  return open;
+}
+
+// the images a viewer of `data` shows on first paint (its open tracks' lane filmstrips), for hinting them before it
+// is drawn (Work's next question: prefetch.js)
+export function firstImages(data, reserved = 12) {
+  const list = tracksOf(rowsOf(data));
+  const open = firstOpen(list, reserved);
+  const out = [];
+  for (const tr of list) if (open.has(tr.k)) for (const lane of tr.cams.values()) out.push(...pick(lane, LANE_K).map((p) => ({ det: p.det, role: 'small' })));
+  return out;
+}
+
 export function createViewer(data, opts = {}) {
   const V = {
     data, person: data.person, rows: rowsOf(data), sel: new Set(), anchor: null, focus: null,
@@ -53,33 +107,13 @@ export function createViewer(data, opts = {}) {
   const byId = (id) => V.rows.find((r) => r.id === id);
   V.byId = byId;
 
-  function tracks() {
-    const m = new Map();
-    for (const r of V.rows) {
-      const k = r.track ?? 0;
-      if (!m.has(k)) m.set(k, { k, t0: r.t0, t1: r.t1, rows: [], cams: new Map() });
-      const tr = m.get(k);
-      if (r.t0 >= 0) { tr.t0 = tr.t0 < 0 ? r.t0 : Math.min(tr.t0, r.t0); tr.t1 = Math.max(tr.t1, r.t1); }
-      tr.rows.push(r);
-      if (!tr.cams.has(r.camera)) tr.cams.set(r.camera, []);
-      tr.cams.get(r.camera).push(r);
-    }
-    for (const tr of m.values()) for (const list of tr.cams.values()) list.sort((a, b) => a.t0 - b.t0 || a.id - b.id);
-    return [...m.values()].sort((a, b) => (a.k || 1e9) - (b.k || 1e9));
-  }
+  function tracks() { return tracksOf(V.rows); }
   V.tracks = tracks;
 
-  // what is open on first paint: tracks in time order while about BUDGET images allow (a folded track costs 2)
+  // what is open on first paint: tracks in time order while about BUDGET images allow (firstOpen)
   function initialFolding() {
-    const list = tracks();
-    let used = 2 * list.length + (opts.reserved ?? 12);
     V.open.clear();
-    for (const tr of list) {
-      const cost = tr.cams.size * (LANE_K + 1) - 2;
-      if (used + cost > BUDGET && V.open.size) break;
-      V.open.add(tr.k);
-      used += cost;
-    }
+    for (const k of firstOpen(tracks(), opts.reserved ?? 12)) V.open.add(k);
   }
   if (opts.openTracks) for (const k of opts.openTracks) V.open.add(k); else initialFolding();
 
@@ -112,7 +146,52 @@ export function createViewer(data, opts = {}) {
     const ids = new Set(V.rows.map((r) => r.id));
     V.flagged = got.look_first.filter((f) => ids.has(f.tracklet));
     render();
+    V.hintStrips(V.flagged.slice(0, STRIPS_AHEAD).map((f) => f.tracklet), 'flagged');
   }
+  // the strips the split tool and "Over time" open with, for tracklets likely to be opened next (the first "Look at
+  // these first" ones; the Person page's "may change person" questions): their ids come from GET edit/strip, as
+  // session.js asks for them, one at a time, after the page has drawn
+  V.hintStrips = async (ids, scope) => {
+    const id = V.person.id;
+    const out = [];
+    for (const tl of ids) {
+      const r = byId(tl);
+      if (!r || V.person.id !== id) continue;
+      try {
+        const got = await get(`/edit/strip?tracklet=${r.id}&lo=0&hi=${r.n - 1}&n=${Math.max(1, Math.min(STRIP_SLOTS, r.n))}`, { quiet: true });
+        out.push(...got.dets.map((d) => ({ det: d.det, role: 'thumb' })));
+      } catch (_) { /* a hint only */ }
+    }
+    if (V.person.id === id && V.el.isConnected) hint(ctx.recording, `strips:${id}:${scope}`, out);
+  };
+  // what the person will probably open next, most likely first (hinted after every draw: prefetch.js)
+  V.likely = () => {
+    const out = [];
+    const all = tracks();
+    const rowImages = (r) => r.samples.slice(0, r.n < SHORT ? 3 : 6).map((det) => ({ det, role: r.n < SHORT ? 'small' : 'thumb' }));
+    // a "Look at these first" tracklet opens its lane (reveal): the tracklet's row first, then the lane's rows shown
+    // with it (the first CHUNK, or up to the tracklet)
+    for (const f of V.flagged) {
+      const r = byId(f.tracklet);
+      if (!r) continue;
+      out.push(...rowImages(r));
+      if (V.openCam.has(`${r.track}/${r.camera}`)) continue;
+      const lane = V.rows.filter((x) => x.track === r.track && x.camera === r.camera && x.n >= SHORT).sort((a, b) => a.t0 - b.t0);
+      for (const x of lane.slice(0, Math.max(CHUNK, lane.indexOf(r) + 1))) if (x !== r) out.push(...rowImages(x));
+    }
+    for (const tr of all) {
+      if (V.open.has(tr.k)) continue;
+      for (const list of tr.cams.values()) out.push(...pick(list, LANE_K).map((p) => ({ det: p.det, role: 'small' })));
+    }
+    for (const tr of all) {
+      if (!V.open.has(tr.k)) continue;
+      for (const [camera, list] of tr.cams) {
+        if (V.openCam.has(`${tr.k}/${camera}`)) continue;
+        for (const r of list.filter((x) => x.n >= SHORT).slice(0, CHUNK)) out.push(...r.samples.slice(0, 6).map((det) => ({ det, role: 'thumb' })));
+      }
+    }
+    return out;
+  };
   V.loadAgreement = loadAgreement;
   const flaggedSet = () => new Set(V.flagged.map((f) => f.tracklet));
 
@@ -135,6 +214,7 @@ export function createViewer(data, opts = {}) {
     paintSelection();
     opts.onRender && opts.onRender(V);
     if (place) restorePlace(place);
+    hint(ctx.recording, `viewer:${V.person.id}`, V.likely());
     requestAnimationFrame(() => V.windowRows && V.windowRows());
   }
   V.render = render;
@@ -235,14 +315,6 @@ export function createViewer(data, opts = {}) {
     sec.append(head);
     if (open) for (const [camera, list] of [...tr.cams.entries()].sort()) sec.append(...laneBlock(tr, camera, list, fl));
     return sec;
-  }
-  // k detections spread over the rows' samples in time order
-  function pick(rows, k) {
-    const pool = [];
-    for (const r of rows) r.samples.forEach((d, j) => pool.push({ det: d, row: r.id, t: r.sampleT[j] }));
-    pool.sort((a, b) => a.t - b.t);
-    if (pool.length <= k) return pool;
-    return Array.from({ length: k }, (_, i) => pool[Math.floor(((i + 0.5) * pool.length) / k)]);
   }
   function laneBlock(tr, camera, list, fl) {
     const key = `${tr.k}/${camera}`;

@@ -15,12 +15,14 @@
 // user set aside, as GET prompt/aside lists it (back first, then the most at stake): each is shown with review=1 and
 // its status asked with `since` = the server's time it was shown, so only what is set aside DURING the review closes
 // it ("Still not sure" / Skip move on); it ends, said in a line, when nothing of it is left.
-import { warmCrops } from '../crop.js';
+// The NEXT prompt (`upcoming`, sent with every prompt) is prepared while the person answers this one: its images, at
+// the sizes it will show them, and its person's first view are hinted to the server (prefetch.js), so it appears at once.
+import { hint } from '../prefetch.js';
 import {
   clock, commit, count, ctx, describe, failureBox, fill, get, h, kbd, keepPlace, loadCatalogue, looksRows, nameOf, onChanged, post, preview, report, say, setContext, span, t, timings, toast, when,
 } from '../tools/kit.js';
 import { actOnImage, imageCell } from '../tools/detection.js';
-import { trackClass } from '../tools/viewer.js';
+import { firstImages, trackClass } from '../tools/viewer.js';
 import { host, viewerWithBar } from '../tools/someone.js';
 import { againstView, previewButtons } from '../tools/preview.js';
 import { helpSheet, layer } from '../tools/keys.js';
@@ -222,11 +224,36 @@ export async function render(main, context) {
     timings.push({ what: `prompt ${p ? p.kind : 'none'}`, ms: Math.round(performance.now() - started) });
     preload(W.upcoming);
   }
-  // the next prompt's images, so that it appears at once
-  function preload(p) {
-    if (!p || !p.targets) return;
-    const dets = [...(p.targets.seen || []).map((d) => d.det), ...(p.targets.candidates || []).flatMap((c) => c.seen.map((d) => d.det))];
-    warmCrops(ctx.recording, dets.slice(0, 60), 'small');
+  // the next prompt's images, made on the server while this one is answered, at the sizes that prompt shows them: a
+  // detection's big image and its neighbours (detectionPrompt), the seen images (a change prompt's strip: thumb; a
+  // compare card's: small), and the first view of the person it is about (the viewer's filmstrips)
+  async function preload(p) {
+    if (!p) return;
+    const out = [];
+    try {
+      if (p.kind === 'detection') {
+        out.push({ det: p.det, role: 'main' });
+        const step = await get(`/edit/step?det=${p.det}&by=0`, { quiet: true });
+        const strip = await get(`/edit/strip?tracklet=${step.tracklet}&lo=${Math.max(0, step.i - 4)}&hi=${Math.min(step.n - 1, step.i + 4)}&n=9`, { quiet: true });
+        out.push(...strip.dets.map((d) => ({ det: d.det, role: 'small' })));
+      } else if (p.targets) {
+        out.push(...(p.targets.seen || []).map((d) => ({ det: d.det, role: p.kind === 'change' ? 'thumb' : 'small' })));
+        out.push(...(p.targets.candidates || []).flatMap((c) => c.seen.slice(0, 4).map((d) => ({ det: d.det, role: 'small' }))));
+        hint(ctx.recording, 'next', out); // what is known now, before the person is read
+        const id = subjectOf(p).identity;
+        if (p.kind === 'compare') { // the cards' summary images (comparePrompt: GET edit/thumbs, the server's cache)
+          const ids = [p.targets.identity, ...p.targets.candidates.map((c) => c.identity)];
+          const briefs = await get(`/edit/thumbs?identities=${ids.join(',')}&k=5`, { quiet: true });
+          for (const b of Object.values(briefs.people || {})) {
+            out.push(...(b.looks && b.looks.length > 1 ? b.looks.flatMap((lk) => (lk.thumbs || []).slice(0, 2)) : (b.thumbs || []).slice(0, 5)).map((det) => ({ det, role: 'small' })));
+          }
+        } else if (id !== null && id !== undefined) {
+          out.push(...firstImages(await personData(id)));
+          get(`/edit/agreement?identity=${id}`, { quiet: true }).catch(() => {}); // its "Look at these first" (server cache)
+        }
+      }
+    } catch (_) { /* a hint only: what was gathered is still sent */ }
+    if (W.upcoming === p) hint(ctx.recording, 'next', out);
   }
   function drawHead() {
     const pr = W.progress;

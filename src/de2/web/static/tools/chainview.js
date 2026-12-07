@@ -35,6 +35,7 @@ import { layer } from './keys.js';
 import { viewerHolding } from './registry.js';
 import { lookStrip } from './session.js';
 import { warmCrops } from '../crop.js';
+import { hint } from '../prefetch.js';
 
 const WARM_WAIT_MS = 1500; // a link's images are drawn when the batch render answered, or after this at the latest
 let seq = 0;
@@ -49,6 +50,8 @@ export function chainView(item, memo, { onChange, onNode, place = null } = {}) {
   if (memo.focus === undefined) memo.focus = null;
   const links = item.links || [];
   const nodes = item.tracklets || [];
+  // every link's images, made on the server ahead of the person opening them (S / Shift+S step through them)
+  hint(ctx.recording, `chain:${memo.id}`, links.flatMap((l) => basisDets(l).map((det) => ({ det, role: 'small' }))));
   const n = links.length;
   const picks = memo.picks;
   const machine = Boolean(item.machine);

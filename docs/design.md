@@ -49,6 +49,12 @@ them.
 15. **The recording stays answerable.** Work that holds a recording's lock is short and never waits for anything.
     Longer work runs without the lock and says what it is doing and how far it has got, so a person always sees
     progress or a truthful reason. A wait inside the lock once stalled every page for tens of minutes.
+16. **The next step is ready before it is taken.** A page knows from what it shows what the person will most likely
+    open next: the suspect tracklets, the next question, the images beyond the one being stepped, the person behind the
+    link under the pointer. It has those prepared in the background. Preparing never costs what someone is waiting for,
+    never opens anything no page opened, and stores nothing of its own: it fills the caches every request reads, so
+    principle 13 covers it. An image costs 1–2 s to make from the video and milliseconds once made
+    ([web README](../src/de2/web/README.md#prepared-before-it-is-opened)).
 
 ## Acceptance
 
@@ -60,7 +66,8 @@ them.
 - **Performance.** Selecting shows in about 10 ms; a suggestion should arrive within 300 ms; a commit on the large
   recording takes about a quarter of a second. "What is left" answers in milliseconds once warm, and shows "pending"
   while the server warms. Design for about 2 million detections, 26 thousand tracklets and 14 thousand identities:
-  any single operation under 100 ms, opening a recording under 5 s.
+  any single operation under 100 ms, opening a recording under 5 s. An image the page could foresee shows in under
+  50 ms.
 
 ## Measurements that set current behaviour
 
@@ -72,6 +79,7 @@ them.
 | Do look-alike pre-ticks hold up? | 99.9% right when ticked, finds 65% | Pre-tick the strict set, list the looser band |
 | Does the neighbours stretch match hand marks? | The owner's 16 and 6 marks fell inside the 45- and 14-image suggestions | Box height and overlap are the signals |
 | Do per-person geometry caches pay? | No measurable saving for checks | Deleted in the cache redesign |
+| Does making the next images ahead of time pay? | Felix: a suspect tracklet's lane opened 10 s after its page: 1–25 ms per image, against 0.3–1.4 s cold; the page's own first images unchanged | Pages hint what is likely next; the server makes it in the background ([principle 16](#design-principles)) |
 | Does one blended appearance vector per person fail people who change clothes? | Felix 12-23, 59 reviewed people: 6 change look (before/after, 2+ cameras each); right person first for their tracklets 70% by the blend, 91% by the best look; 88.2% -> 88.0% for everyone else; golden: nobody changes | A person has up to three looks, scored by the best ([REDESIGN 13.4](REDESIGN.md)) |
 | Does the corrected "two people" measurement keep correct links? | Golden: refuses 1 of the 10 owner-confirmed links of a reconcile replay (the old measurement refused all 10); no human-same tracklet pair flagged (old: 2) | One measurement for admission, re-runs and the join warning ([REDESIGN 6.1](REDESIGN.md)) |
 

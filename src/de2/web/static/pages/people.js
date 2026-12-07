@@ -23,6 +23,8 @@ import { layer } from '../tools/keys.js';
 import { showRecent } from '../tools/answers.js';
 import { followUp } from '../tools/followup.js';
 import { imageCell } from '../tools/detection.js';
+import { recall } from '../prefetch.js';
+import { personUrl, prepare } from '../tools/linkhints.js';
 import { chooser, choiceName } from '../tools/chooser.js';
 import { againstView, previewButtons } from '../tools/preview.js';
 import { cardImages, fragmentCard } from '../tools/identity.js';
@@ -154,13 +156,16 @@ export async function render(main, context) {
       if (slot()) { slot().remove(); V = null; toggle.textContent = t('tools.work.closer'); toggle.setAttribute('aria-expanded', 'false'); return; }
       await unfold();
     } }, t('tools.work.closer'));
+    let rest = null; // the pointer resting on "Closer" prepares the person it opens (tools/linkhints.js)
+    toggle.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse' && !slot()) rest = setTimeout(() => prepare(context.recording, p.id), 300); });
+    toggle.addEventListener('pointerleave', () => clearTimeout(rest));
     async function unfold() {
       if (slot() && V) return V;
       toggle.textContent = t('tools.work.closer_hide');
       toggle.setAttribute('aria-expanded', 'true');
       const box = slot() || li.appendChild(h('div', { class: 'lane-open frag-open' }, h('p', { class: 'muted' }, t('app.loading'))));
       let got;
-      try { got = await get(`/edit/person/${p.id}?per=6`, { quiet: true }); } catch (_) { fill(box, h('p', { class: 'error' }, t('person.gone'))); return null; }
+      try { got = await (recall(personUrl(context.recording, p.id)) || get(`/edit/person/${p.id}?per=6`, { quiet: true })); } catch (_) { fill(box, h('p', { class: 'error' }, t('person.gone'))); return null; }
       V = viewerWithBar(got);
       fill(box, V.el);
       return V;

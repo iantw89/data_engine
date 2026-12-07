@@ -17,8 +17,10 @@
 import { commit, ctx, get, h, onChanged, t, timings } from './kit.js';
 import { sessionFor } from './registry.js';
 import { hideMenu, menu } from '../popup.js';
+import { hint } from '../prefetch.js';
 
 const ORDER = ['fine', 'not_object', 'mixed', 'bad_pose', 'unusable'];
+const STEP_AHEAD = 3; // images further along a tracklet hinted after each step (stepImage)
 const verdicts = new Map(); // det -> verdict in force (null = none), as the server said
 const tracklets = new Map(); // det -> its tracklet now (null = none), from the same reads
 const waiting = new Map(); // det -> [resolve]
@@ -241,4 +243,13 @@ export async function stepImage(cell, by) {
     cell.append(h('span', { class: 'step-chip', title: t('tools.stepped', { n: text }) }, text));
   }
   if (verdicts.has(info.det)) paint(cell); else ask([info.det]);
+  // the person usually keeps stepping the same way: the next STEP_AHEAD images that way, made ahead of time
+  const clamp = (i) => Math.min(info.n - 1, Math.max(0, i));
+  const a = clamp(info.i + Math.sign(by));
+  const b = clamp(info.i + by * STEP_AHEAD);
+  if (by && a !== info.i) {
+    get(`/edit/strip?tracklet=${info.tracklet}&lo=${Math.min(a, b)}&hi=${Math.max(a, b)}&n=${STEP_AHEAD}`, { quiet: true })
+      .then((s) => hint(ctx.recording, 'step', (by > 0 ? s.dets : [...s.dets].reverse()).map((d) => ({ det: d.det, role: cell.querySelector('de-crop').role }))))
+      .catch(() => {});
+  }
 }

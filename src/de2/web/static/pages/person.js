@@ -10,6 +10,8 @@ import { host, viewerWithBar } from '../tools/someone.js';
 import { identityTool } from '../tools/identity.js';
 import { showRecent } from '../tools/answers.js';
 import { asideEntries } from '../tools/aside.js';
+import { recall } from '../prefetch.js';
+import { personUrl } from '../tools/linkhints.js';
 
 let detach = null; // the previous Person page's listeners
 
@@ -24,7 +26,8 @@ export async function render(main, context) {
   let people;
   try {
     [data, people] = await Promise.all([
-      api(recordingPath(context.recording, `/edit/person/${id}?per=6`), { quiet: true }),
+      // read ahead of time while the pointer rested on the link that led here (tools/linkhints.js), else now
+      recall(personUrl(context.recording, id)) || api(recordingPath(context.recording, `/edit/person/${id}?per=6`), { quiet: true }),
       get('/people?limit=1&min_clear=1000000000', { quiet: true }).catch(() => null),
       loadCatalogue(),
     ]);
@@ -88,6 +91,8 @@ export async function render(main, context) {
     const manager = Boolean(context.dev || (context.user && ['admin', 'manager'].includes(context.user.role)));
     const aside = asideEntries(asideReply, { person, recording: context.recording, manager, onChanged: () => loadLeft() });
     const asideHead = (list) => (list.length ? [h('li', { class: 'aside-head muted small-text' }, t('aside.title'))] : []);
+    // the split sessions those questions open: their strips made ahead of time (prefetch.js)
+    V.hintStrips([...c.complete.questions, ...c.pure.questions].map((q) => q.tracklet).slice(0, 4), 'left');
     fill(leftBox,
       h('h2', {}, t('done.left.title'), ' ', h('span', { class: `badge status-${left.status}` }, t(`done.status.${left.status}`))),
       later ? h('p', { class: 'muted small-text left-pending' }, t('done.pending')) : null,

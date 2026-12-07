@@ -12,11 +12,14 @@
 // * room view: ▣ on the image (or key C for every image on the page) switches between the crop and the whole camera
 //   frame with this detection's box highlighted and the frame's other detections drawn faintly (GET .../room);
 // * magnifier: key L turns on a lens that follows the pointer at the video's own resolution, without the skeleton;
-// * click (or Enter / Space) enlarges it in a dialog with the same switches.
+// * click (or Enter / Space) enlarges it in a dialog with the same switches;
+// * resting the pointer on an image (HOVER_MS) hints its enlarged image (and the magnifier's, when on) to the server,
+//   and turning the room view on hints every image's room view (prefetch.js): they are made before they are asked for.
 // An image that cannot be had shows a short text instead (the server answers 404, never a fake image).
 import { t } from './i18n.js';
 import { recordingPath } from './api.js';
 import { modal } from './popup.js';
+import { hint } from './prefetch.js';
 
 const LENS_SIZE = 240;
 const LENS_CROP_H = 1024; // the magnifier's crop (its zoom is this over the shown height)
@@ -31,6 +34,7 @@ const SIZE_KEY = 'de2.image.size';
 const POSE_KEY = 'de2.poses';
 const OVER_MARGIN = 14; // px around the joints' box that count as "over the person" (old runner.js)
 const HOLD_MS = 450; // a touch held this long hides the skeleton and does not enlarge
+const HOVER_MS = 250; // the pointer resting this long on an image hints its enlarged image (prefetch.js)
 const COLOR = '#5ae65a'; // data_engine.render COLORS_BGR green
 const HALO = '#141414';
 const BONES = [[0, 1], [0, 2], [1, 3], [2, 4], [5, 6], [5, 7], [7, 9], [6, 8], [8, 10], [5, 11], [6, 12],
@@ -76,6 +80,20 @@ export function roleHeight(role) { return IMAGE_SIZES[state.size][ROLES[role] ??
 // The height a crop of this role is requested at: shown height x devicePixelRatio, on the server's sizes.
 export function requestHeight(role) { return snap(Math.ceil(roleHeight(role) * (window.devicePixelRatio || 1))); }
 
+// The width the room view of an image of this role is requested at (as <de-crop> asks for it).
+export function roomWidth(role) { return snap(Math.ceil(roleHeight(role) * (4 / 3) * (window.devicePixelRatio || 1))); }
+
+// The images enlarging this one would show (enlarge() below), and the magnifier's while it is on: hinted when the
+// pointer rests on it.
+function hoverHint(crop) {
+  const det = crop.det;
+  const room = crop.inRoom;
+  const dpr = window.devicePixelRatio || 1;
+  const items = room ? [{ det, kind: 'room', size: ROOM_W }]
+    : [{ det, kind: 'crop', size: snap(Math.min(2048, innerHeight * 0.82 * dpr)) }, ...(state.lens ? [{ det, kind: 'crop', size: LENS_CROP_H }] : [])];
+  hint(crop.recording, 'pointer', items);
+}
+
 // also: in the room view, a second detection of the same camera and moment highlighted too (GET .../room?also=: two
 // people one camera shows at once, docs/REDESIGN.md 14); ignored for a crop
 export function cropSource(recording, det, size, room = false, also = null) {
@@ -113,7 +131,13 @@ function changed(repaint = true) {
   if (!state.lens) hideLens();
 }
 
-export function setRoomAll(value) { state.room = Boolean(value); changed(); }
+export function setRoomAll(value) {
+  state.room = Boolean(value);
+  changed();
+  // every image of the page now asks for its room view as it comes near the window: those further down, in page order
+  const crops = [...document.querySelectorAll('de-crop')].filter((c) => c.recording && !c.mode);
+  if (crops.length) hint(crops[0].recording, 'room', state.room ? crops.map((c) => ({ det: c.det, role: c.role })) : []);
+}
 export function setLens(value) { state.lens = Boolean(value); changed(false); }
 // the skeleton is an overlay: switching it needs no new image
 export function setSkeleton(value) {
@@ -474,6 +498,13 @@ class Crop extends HTMLElement {
     attachLens(image, () => (room ? cropSource(this.recording, det, ROOM_W, true, this.also) : cropSource(this.recording, det, LENS_CROP_H)));
     button.append(image);
     button.addEventListener('click', () => enlarge(this));
+    let rest = null;
+    button.addEventListener('pointerenter', (event) => {
+      if (event.pointerType !== 'mouse') return;
+      clearTimeout(rest);
+      rest = setTimeout(() => { if (this.det === det) hoverHint(this); }, HOVER_MS);
+    });
+    button.addEventListener('pointerleave', () => clearTimeout(rest));
     const toggle = document.createElement('button');
     toggle.type = 'button';
     toggle.className = 'crop-room';

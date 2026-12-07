@@ -113,7 +113,10 @@ The owner's standing instruction: "Don't allow many small bugfixes to accumulate
     it never sits beside them.
   - *Waiting.* Say who holds what while the work runs (the recording's lock above all) and what everyone waiting
     sees. Work that holds the lock is short and never waits on anything. Long work runs without it and says what it is
-    doing. A person sees progress or a truthful reason, never an unexplained "Loading…".
+    doing. A person sees progress or a truthful reason, never an unexplained "Loading…". Better still, they do not
+    wait: the person's table says what they will most likely do next in each state, and that is prepared in the
+    background before they do it (design principle 16). A new view, panel or step of a flow names what it makes
+    likely next, and its hint goes through the one mechanism ([prepared before it is opened](src/de2/web/README.md#prepared-before-it-is-opened)).
 - **Every way in and every way out.** A tool reachable by six paths must behave the same from all six. A value that
   several code paths read is checked the same way on all of them, through one entry point rather than a check repeated
   at each. When one path behaves differently, the design is wrong, not that path.
