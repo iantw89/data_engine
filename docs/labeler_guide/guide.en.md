@@ -1,6 +1,6 @@
 # Guide: one person for every real person
 
-Version 4 · for the practice recording · English copy for Ian. The Spanish `guia.md` is the master; screen text
+Version 5 · for the practice recording · English copy for Ian. The Spanish `guia.md` is the master; screen text
 is quoted in Spanish (as the labelers see it), with the English meaning after it.
 
 What to do in a recording, in what order, and how to know you are finished. Read it through once before starting
@@ -11,19 +11,25 @@ What to do in a recording, in what order, and how to know you are finished. Read
 ## 1. The goal
 
 A recording is the same stretch of time in a gym filmed by several cameras at once (in the practice: 5 minutes,
-7 cameras). When you finish, the tool must have **one row for every real person** who was in the room. Each must
-hold **all** the images of that real person, from every camera and for all the time they were there, and **no
-image of anyone else**.
+7 cameras). Your work is used to compute **where each person is in the room and who they are**, moment by moment.
+What matters is that those positions and identities are right, not that every detection has an owner.
 
-The two possible mistakes do not weigh the same:
+When you finish, **Personas** must have:
+
+- **one row for every real person** who was in the room;
+- **nobody else inside that row**: no image of another person;
+- **a good position line**: the person is seen in enough cameras for the time they were there.
+
+A row need not hold every image of its person: enough cameras at each moment is enough.
+
+The two identity mistakes do not weigh the same:
 
 - **Two real people under one name is serious.** A person mixed with another spoils everything learned from them.
   Avoiding it is the most important part of your work.
 - **One real person split in two is only incomplete.** It is a minor defect.
 
-So join only when the rule in section 5a holds; if it does not, do not join: two separate parts are better than
-two different people joined. At the end
-you get feedback on which person, at what moment, and what was wrong.
+So join only when the «La misma» rule (step 1) holds; if it does not, do not join: two separate parts are better
+than two different people joined. At the end you get feedback on which person, at what moment, and what was wrong.
 
 ---
 
@@ -38,38 +44,46 @@ The tool uses four words. They appear all over the screen:
 | **Track** | Tracklets from several cameras over the same stretch. You do not work with tracks. |
 | **Persona** (or **Identidad**; person, identity) | The real person over the whole recording, with all their tracklets. Shown as «Persona 12». The cameras are called «golden-0» to «golden-6». |
 
-Mistakes always take one of three forms:
+**The mistakes you will find, and what to do with each:**
 
-- **one person split over several rows** (they must be **joined**). By far the most common;
-- **a tracklet in the wrong person** (it must be **taken out**);
-- **a tracklet that changes person** half way, because the camera jumped from one person to another passing close
-  by (it must be **split** at the moment of the change).
+| The mistake | What to do |
+|---|---|
+| **One person split over several rows.** By far the most common. | **Join them**: **Son la misma persona** (they are the same person, 1) in **Personas** (step 1). |
+| **Two people in one row**: a whole tracklet of someone else. | **Take it out**: select the tracklet and press **No es esta persona** (not this person, 1). |
+| **A tracklet that changes person** half way (the camera jumped to another person passing close by). | **Split it** at the moment of the change: **Separar…** (split, 3), section 5b. |
+| **A tracklet that is not a person** (a reflection, a poster, a machine). | Select the tracklet and press **No es una persona** (not a person, 2). |
+| **A tracklet with mixed detections**: some images of this person and some of someone else. | A continuous stretch of someone else: **Separar…** (3). A single image of someone else: verdict **O**. A box that covers two people at once: verdict **M**. |
+| **A bad pose**: the right person, but the skeleton is wrong. | Verdict **B** on that image. The image stays with its person and is not used for the position. |
+
+Image verdicts (letters **F P M B U O**) are given with the pointer on the image and the letter; the table is in
+section 8. **No es una persona** on a selected tracklet answers for the whole tracklet.
 
 **The machine has already made a first attempt, and it is quite good.** The large people are already nearly right.
-Your work is to **review and correct**, starting with what the tool flags as doubtful.
+Your work is to **review and correct**.
 
 **Your answers take effect at once and can be undone** (section 7). Nothing needs saving at the end.
 
 **Before you confirm, the tool shows what will change** (a one-line preview). Always read it.
 
-**The numbers do not add up** between **Personas**, each person's page and **Trabajo**: do not try to reconcile
-them.
+**The numbers do not add up** between **Personas**, each person's page and **Sugerencias** (suggested): do not try
+to reconcile them.
 
 ---
 
 ## 3. What you will find
 
-1. **Grabaciones** (recordings) holds only your recording. Click its name.
-2. **Trabajo** (work) opens. The first time it says «Preparando la grabación…» (preparing the recording) for a few
-   seconds, then the **Cómo funciona Trabajo** (how Work works) box appears. Read it and press **Empezar** (start).
-
-![The «Cómo funciona Trabajo» box the first time](images/trabajo_primera_vez.png)
-
-3. Go to **Personas** (people). You will see about **40 rows** (tab **Personas (40)**) and a **Sin asignar**
-   (unassigned) tab with hundreds of small pieces. There are far fewer real people than rows:
-   - **the first 13 rows** are large people (thousands of detections, 5–7 cameras). They are already nearly right;
-   - **the other rows** are pieces (one camera, a short time). Many are **a piece of another person** that must be
-     joined. **Most of the mistakes are here.**
+1. **Grabaciones** (recordings) holds only your recording. Click its name. The first time it says «Preparando la
+   grabación…» (preparing the recording) for a few seconds.
+2. **Personas** (people) opens. At the top are the recording's tabs: **Personas · Sugerencias · Historial · Guía ·
+   Ayuda** (people, suggested, log, guide, help). Nearly all your work happens in **Personas** and on each person's
+   page.
+3. Above the list, a sentence says how many people there are, for example «99.1% de las detecciones nítidas están
+   en 40 personas con al menos 50 detecciones nítidas cada una» (99.1% of the clear detections are in 40 people
+   with at least 50 clear detections each). There are two tabs:
+   - **Personas (40)**: the rows with at least 50 clear detections. There are far fewer real people than rows: the
+     first ones (thousands of detections, 5–7 cameras) are large people and already nearly right; many of the
+     others are **a piece of another person** that must be joined. **Most of the mistakes are here.**
+   - **Sin asignar** (unassigned): hundreds of small pieces, below that line of 50. They are optional (step 5).
 
 ![The Personas page](images/personas.png)
 
@@ -88,143 +102,205 @@ untick it the same way). **Cerrar** (close) goes back. On an image, **C** shows 
 
 ## 4. The steps, in order
 
-### Step 1. The small rows: join each to its person (the most important)
+Steps 1 to 3 happen in **Personas** and on each person's page.
 
-**Most of the value of your work is in this step.** Keep going until every real person is a single row.
+### Step 1. Join, in Personas, the rows that are clearly the same person
 
-In **Personas**, choose the order **Con preguntas abiertas primero** (with open questions first). Each row with
-questions shows a **N preguntas abiertas** (N open questions) button. Start with the first small row (few cameras,
-a short time):
+**Most of the value of your work is in this step.**
 
-1. Click its name. On its page, the **Qué falta para esta persona** (what this person still needs) box lists its
-   questions («N preguntas abiertas sobre esta persona») and some facts: **Posibles coincidencias** (possible
-   matches), **Posibles cambios dentro** (possible changes inside), **Sin verse más de 30 s** (unseen for more than
-   30 s) and **Se ve m:ss–m:ss de 5:00** (seen from … to … of 5:00). They are aids: the tool does not decide when a
-   person is finished; section 6 does.
+1. In **Personas**, keep the order **Las que más aparecen primero** (most seen first). Go down the list and look at
+   each row's images until you recognise the large people: clothes, hair, shoes, build.
+2. When you see two or more rows that are clearly the same person, **tick the box** at the left of each (the screen
+   reminds you: «Marca dos o más personas que son la misma persona.», tick two or more people who are the same
+   person). A bar appears with «2 personas elegidas» (2 people chosen) and the button **Son la misma persona** (1).
+   **✕** (Esc) clears the selection.
+3. Press **Son la misma persona** (1). The **preview** appears below: a line saying what will change. Read it. If
+   it is what you expect, press **Hacerlo** (do it, Enter). The joined rows become one.
+4. If the preview brings a yellow **warning**, see «Warnings when joining» below.
 
-![The «Qué falta para esta persona» box](images/que_falta.png)
+Say they are the same person only by this rule.
 
-2. Click the question **«¿Cuáles de estas N son la misma persona que Persona M?»** (which of these N are the same
-   person as Persona M?) and answer it with the rule in section 5a. If there are several, start with the first:
-   the order does not matter, and answering one often makes the others disappear by themselves. Work asks only
-   this person's questions («Preguntas abiertas sobre Persona N: quedan k», k left) and at the end returns you to
-   their page (**Volver a Persona N**).
-3. If under **Posibles coincidencias** it says **Podría ser Persona M** (could be Persona M), press **Abrir** (open) to see
-   them. If they meet the rule in section 5a, come back, press **Es la misma persona que…** (same person as…, key
-   J), choose Persona M, read the preview and confirm.
-4. Go back with **← Todas las personas** (all people) and move to the next small row.
-
-A row that is joined disappears from the list. A real person who was there only briefly stays as their own row.
-
-### Step 2. The large people: one pass, time-boxed
-
-The 13 large people are already nearly right. Give each **about 5 minutes at most**:
-
-1. Open their page and look at their images at the top until you recognise them: clothes, hair, shoes, build.
-2. In **Mira estos primero** (look at these first, above the tracklet list), click the first one. The bar
-   **Sospechoso 1 de N** (suspect 1 of N) opens. Go through them **once**:
-   - if it is this person: **✓ Está bien: es Persona N** (it's fine: it is Persona N);
-   - if it is another person the whole time: **No es esta persona** (not this person, 1) and choose where it goes
-     (see «Where do they go?» in section 5);
-   - if it starts as this person and then is someone else: **Separar…** (split, 3), and follow section 5b;
-   - if you are not sure: do nothing and move to the next with **▶**.
-3. Move to the next large person. If one has no **Mira estos primero**, there is nothing to check in it.
-
-![«Mira estos primero» and the «Sospechoso 1 de N» bar](images/mira_estos_primero.png)
-
-**Do not chase questions that come back.** After your answers the tool checks again and may ask new questions
-about people you already reviewed. That is normal: they go to Trabajo (step 3).
-
-### Step 3. Trabajo and Sin asignar
-
-**Trabajo: about 30 minutes.** Answer the questions one by one. Trabajo almost never empties: each answer makes the
-tool check again and ask something new. Use the whole time even if several in a row are hard (that is what
-**Mostrar la pose** is for), and after 30 minutes stop, even if questions remain.
-
-**Sin asignar** (a tab of **Personas**): each box is a piece that belongs to nobody. Under some the tool shows
-**Sugerida: Persona N** (suggested), with **sugerencia fuerte**, **media** or **débil** (strong, medium, weak).
-Answer only the **strong** ones: **Es Persona N** (Y) or **No es Persona N** (X). If you are not sure, leave it
-unanswered: **No estoy seguro: luego** (not sure: later, Q) brings it back later as many small questions, one per
-tiny piece.
-
-![An unassigned piece with its suggestion](images/sin_asignar.png)
-
-### Step 4. What you set aside
-
-What you answered «No lo sé» (I don't know) or skipped is **set aside**: **Trabajo** shows **Apartadas por ti: N**;
-each person's page lists it under **Apartadas (no lo sé o saltadas)** with **Volver a mirar** (look again). Now
-that you know the people, answer what you can, in a single pass. Then you are finished.
-
----
-
-## 5. How to answer each question
-
-Each question brings the images it is about and the buttons below. Besides answering, there are always two ways
-out: **No lo sé** (4) and **Saltar** (skip, N).
-
-### a) «¿Cuáles de estas N son la misma persona que Persona M?»
-
-Persona M is at the top; numbered cards below. On each card: **La misma** (the same, Y), **No es la misma** (not the
-same, X) or **No lo sé** (Q). **Ver más de cerca ▸** (look closer) opens a card with many more images. **Ninguno
-de los demás es Persona M** (none of the others is Persona M, Shift+X) marks all unmarked cards at once. When every
-card has an answer, read the preview and press **Listo** (done, Enter). Use each card's own **No lo sé** (Q), not
-the one at the bottom: the bottom one sets the whole question aside.
-
-![Question «¿Cuáles de estas 5 son la misma persona…?»](images/pregunta_compara.png)
-
-**The rule for saying «La misma».** The face is almost never visible. Say **La misma** only when **all three**
-hold:
+**The rule for saying «La misma»** (the same). The face is almost never visible. Say **La misma** only when **all
+three** hold:
 
 1. **The look matches.** Body and head always: build, height, hair, skin, tattoos, man or woman. Clothing (shirt,
    trousers, shoes, cap) only between images **close in time**: the end of one part and the start of the other,
-   or two parts less than a minute apart. With a long time between them, the person may have taken off a sweatshirt,
-   changed their shirt or put on a cap: there, different clothing does not contradict it, and the same clothing
-   proves little.
+   or two parts less than a minute apart. With a long time between them, the person may have taken off a
+   sweatshirt, changed their shirt or put on a cap: there, different clothing does not contradict it, and the same
+   clothing proves little.
 2. **Place and time fit**: one part ends where and when the other starts, or both show the same spot or the same
    machine.
 3. **Nothing contradicts it**: they are not seen **apart at the same moment**, as two people.
 
-If any one is missing, answer **No lo sé**. Clothing alone is never enough.
+If any one is missing, do not join them. Clothing alone is never enough.
 
-**The rule for saying «No es la misma».** **One** of these is enough: they are seen **apart at the same moment**;
-it is visibly **someone else** by body or head (a man and a woman, other hair, other build, other skin colour,
-tattoos the other does not have), at any time; or, at two moments **close in time**, the clothing is clearly
-different.
+**«No es la misma»** (not the same): **one** of these is enough: they are seen **apart at the same moment**; it is
+visibly **someone else** by body or head (a man and a woman, other hair, other build, other skin colour, tattoos
+the other does not have), at any time; or, at two moments **close in time**, the clothing is clearly different.
 
 Examples:
 
 - **La misma:** a woman with glasses and a grey shirt leaves one camera's view on a bench, and a second later
   another camera shows her on that same bench.
 - **La misma:** a tall bald man with a tattoo on his arm, in a red sweatshirt until 0:40 and in a T-shirt from
-  4:10, in the same area. With more than three minutes in between the clothes may have changed; body, head and tattoo match.
-- **No lo sé:** two pieces in a black shirt, one at the machines at the back and one at the door, a minute later.
+  4:10, in the same area. With more than three minutes in between the clothes may have changed; body, head and
+  tattoo match.
+- **No lo sé** (I don't know): two pieces in a black shirt, one at the machines at the back and one at the door, a
+  minute later.
 - **No es la misma:** a man at the start of the recording and a woman with a ponytail at the end.
 
-**Questions that also arrive this way:**
+**Conflicts the machine flags.** Some rows show a **N preguntas abiertas** (N open questions) button. Settle them
+when you reach that row: press the button and the tool asks only that person's questions («Preguntas abiertas
+sobre Persona N: quedan k», k left); at the end it returns you to their page (**Volver a Persona N**). How to answer
+each question is in section 5. On a person's page, the **Qué falta para esta persona** (what this person still
+needs) box also gives facts: **Posibles coincidencias** (possible matches; if it says **Podría ser Persona M**,
+could be Persona M, **Abrir** shows them; if they meet the rule, come back and press **Es la misma persona que…**,
+same person as…, J), **Posibles cambios dentro** (possible changes inside), **Sin verse más de 30 s** (unseen for
+more than 30 s) and **Se ve m:ss–m:ss de 5:00** (seen from … to … of 5:00). They are aids, not a verdict.
 
-- **«Persona N parecía ser dos aspectos unidos por un solo enlace, así que la máquina los separó. ¿Es la misma
-  persona que Persona M?»** (seemed to be two looks held together by one link, so the machine split them). The
-  One half looked different (for example, they took off a sweatshirt). Same rule.
-- **A row that looks mixed:** do not join it to anyone; repair it first (section 7, «A mixed person»).
+![The «Qué falta para esta persona» box](images/que_falta.png)
+
+#### Warnings when joining
+
+The preview may bring a yellow warning with the button **Es la misma persona de todos modos** (same person
+anyway). What to do depends on the warning:
+
+- **«Se ven distintos (parecido …)»** (they look different, similarity …): the machine does not recognise the
+  person by appearance (light, posture, from behind). Look at the images again: if the three conditions for «La
+  misma» hold, you may press the button. Otherwise **Cancelar**.
+- **«Una cámara muestra a las dos a la vez, como dos personas, en N momentos»** (one camera shows both at once, as
+  two people, at N moments): almost always one of the two rows holds a tracklet that is not that person. Below come
+  two images («golden-2 a las 1:03: a la izquierda, Persona 151…; a la derecha, Persona 13…», on the left / on the
+  right) and the tracklet the tool believes is wrong («Lo más probable es que ese tracklet no sea de Persona 151»,
+  most likely that tracklet is not Persona 151). Look at the two images:
+  - if that tracklet's image **does not show that person** (an empty box, the date, a pillar or someone else):
+    press **Quitar ese tracklet y unir** (take that tracklet out and join, Enter). The second preview says «2
+    cambios como una sola respuesta…» (2 changes as one answer): first that tracklet becomes unassigned, then the
+    two are joined. Read it and press **Hacerlo** (Enter). It is one answer: **Deshacer** undoes both;
+  - press **Es la misma persona de todos modos** only if you are sure both images show **the same person seen
+    twice**;
+  - if it is not clear to you, or the tool says it is not clear which one is wrong: **Cancelar**, and do not join
+    them.
+- **Any other warning** (for example «las vistas de golden-5 y golden-6 no coinciden…», the golden-5 and golden-6
+  views do not agree): **Cancelar**, and do not join them.
+
+**The date text or a pillar hides the person:** press **C** and look at another camera at the same moment.
+
+### Step 2. Inside each person: «Mira estos primero»
+
+Open each person by clicking their name. If it has **Mira estos primero** (look at these first; above the tracklet
+list, for example «Mira estos primero: 3 tracklets coinciden menos con el resto», 3 tracklets match the rest less
+well), review them:
+
+1. Click the first one. The bar **Sospechoso 1 de N** (suspect 1 of N) opens on that tracklet.
+2. Look at the whole of it and decide:
+   - if it is this person: **✓ Está bien: es Persona N** (it's fine: it is Persona N);
+   - if it is another person the whole time: **No es esta persona** (1) and choose where it goes (see «Where do
+     they go?» in section 5);
+   - if it starts as this person and then is someone else: **Separar…** (3), and follow section 5b;
+   - if it is not a person: **No es una persona** (2);
+   - if only some images are wrong (someone else, two people in one box, a bad pose): verdict **O**, **M** or **B**
+     on each of those images;
+   - if you are not sure: do nothing.
+3. Move to the next with **Siguiente sospechoso** (next suspect, ▶). **Sospechoso anterior** (previous suspect, ◀)
+   goes back.
+
+If a person has no **Mira estos primero**, there is nothing to check in it.
+
+![«Mira estos primero» and the «Sospechoso 1 de N» bar](images/mira_estos_primero.png)
+
+**Repeat steps 1 and 2** until every row in **Personas (N)** is a real person different from the others.
+Corrections in step 2 often make clear that two rows are the same person, and the other way round.
+
+**When a row is only a piece.** A row that drops below the line of 50 clear detections leaves **Personas** and
+moves to **Sin asignar**. If all that is left to join is in **Sin asignar**, you have identified everybody: go on
+to step 3.
+
+### Step 3. Inside each person: fill the significant gaps
+
+On each person's page, press **¿Qué podría faltar?** (what might be missing?). It opens **Hueco i de n · m:ss–m:ss
+(… s)** (gap i of n): a stretch when the person is not seen, with the unassigned pieces seen then. The gaps are in
+time order, and it opens on the longest.
+
+1. Look at each piece. If it meets the «La misma» rule: **Es Persona N** (it is Persona N). If it is visibly
+   someone else: **No es la misma**. If in doubt, do not mark it (there is no «No estoy seguro» here). If only its
+   end is wrong, do not accept it and tell Ian.
+2. Move to the next gap with **N** (▶); **Shift+N** (◀) goes back. Look at the length in brackets and deal with the
+   long gaps first.
+3. Stop when the gaps left are a few seconds long and the pieces shown are not this person. At the end you see
+   «Este es el último hueco.» (this is the last gap).
+
+### Step 4. What you come across on the way
+
+While doing steps 1 to 3, mark what you see: a tracklet that is not a person, mixed images, bad poses (the table in
+section 2). Do not hunt for these image by image: mark them when you meet them.
+
+### Step 5. Optional: Sugerencias and Sin asignar
+
+Only after step 3, if you have time left.
+
+**Sugerencias** (suggested) gathers the machine's questions. The first time you open it, the box **Cómo funciona
+Sugerencias** (how Suggested works) appears; read it and press **Empezar** (start). **The machine's questions are
+often wrong, above all the ones asking whether a tracklet changes person**: look for yourself and answer what you
+see, even when it goes against the question. Sugerencias almost never empties: each answer makes the tool check
+again and ask something new. Stop when you like.
+
+Besides answering, each question has two ways out: **No lo sé** (4) and **Saltar** (skip, N). What you answered
+«No lo sé» or skipped is **set aside**: **Sugerencias** shows **Apartadas por ti: N** (set aside by you), and each
+person's page lists it under **Apartadas (no lo sé o saltadas)** with **Volver a mirar** (look again). Later, when
+you know the people better, answer what you can.
+
+**Sin asignar** (a tab of **Personas**): each box is a piece that belongs to nobody. Under some the tool shows
+**Sugerida: Persona N** (suggested), with **sugerencia fuerte**, **media** or **débil** (strong, medium, weak).
+Look only at the groups with a strong suggestion in **Sin asignar**: **Es Persona N** (Y) or **No es Persona N**
+(X). If you are not sure, leave it unanswered: **No estoy seguro: luego** (not sure: later, Q) brings it back later
+as many small questions, one per tiny piece.
+
+![An unassigned piece with its suggestion](images/sin_asignar.png)
+
+---
+
+## 5. How to answer each question
+
+Questions come through the **N preguntas abiertas** button (step 1) and in **Sugerencias** (step 5). Each brings
+the images it is about and the buttons below.
+
+### a) «¿Cuáles de estas N son la misma persona que Persona M?»
+
+(Which of these N are the same person as Persona M?) Persona M is at the top; numbered cards below. On each card:
+**La misma** (Y), **No es la misma** (X) or **No lo sé** (Q), by the rule in step 1. **Ver más de cerca ▸** (look
+closer) opens a card with many more images. **Ninguno de los demás es Persona M** (none of the others is Persona M,
+Shift+X) marks all unmarked cards at once. When every card has an answer, read the preview and press **Listo**
+(done, Enter); it may bring the same warnings as joining (step 1). Use each card's own **No lo sé** (Q), not the
+one at the bottom: the bottom one sets the whole question aside.
+
+![Question «¿Cuáles de estas 5 son la misma persona…?»](images/pregunta_compara.png)
+
+It also arrives as: **«Persona N parecía ser dos aspectos unidos por un solo enlace, así que la máquina los separó.
+¿Es la misma persona que Persona M?»** (seemed to be two looks held together by one link, so the machine split
+them). One half looked different (for example, they took off a sweatshirt). Same rule. If the question says a
+camera showed two people at the same moments, do not answer **La misma** before taking the wrong tracklet out
+(section 7, «A mixed person»).
 
 ### b) «¿Este tracklet de golden-5 cambia de persona? Mira cerca de 2:49.5.»
 
 (Does this golden-5 tracklet change person? Look near 2:49.5.) The tracklet opens as a strip of images, zoomed to
-that moment. **The moment shown is only a hint:** the change may be elsewhere. Press **Todo el carril** (the whole
-lane) and go along the whole strip before answering; **🔍 N en medio** zooms in between two images. If several
-people are together, use **Mostrar la pose** (section 3) to see which one the tracklet follows before saying **No
-lo sé**.
+that moment. **The moment shown is only a hint:** the change may be elsewhere, or there may be no change. Press
+**Todo el carril** (the whole lane) and go along the whole strip before answering; **🔍 N en medio** zooms in
+between two images. If several people are together, use **Mostrar la pose** to see which one the tracklet follows.
 
 - If it is the same person the whole time: **Sin cambios: una sola persona todo el tiempo** (no change, Y).
 - If it changes person: press **✂ Empieza aquí** (starts here) on the first image of the other person. Below
   appears **2 partes: ¿quién es cada una?** (2 parts: who is each?). Each part says **¿quién? (sin decir)** (who?
-  not said yet), with the tool's **Sugerencia: …** (suggestion) and its reason. The suggestion can be wrong: look at
-  each part's images and press the suggestion only if you see it is so; otherwise press **¿quién?** and choose
-  yourself. While a part is missing, the confirm button is off and says «Primero di quién es cada parte» (first say
-  who each part is). Read the preview and confirm. If someone else is there at the start **and** at the end, press
-  **✂ Empieza aquí** at both changes: you get **3 partes**.
+  not said yet), with the tool's **Sugerencia: …** (suggestion) and its reason. The suggestion can be wrong: press
+  it only if you see it is so; otherwise press **¿quién?** and choose yourself. While a part is missing, the confirm
+  button is off and says «Primero di quién es cada parte» (first say who each part is). Read the preview and
+  confirm. If someone else is there at the start **and** at the end, press **✂ Empieza aquí** at both changes: you
+  get **3 partes**.
 - If **¿A dónde va esto?** (where does this go?) appears afterwards, choose only if you are sure; otherwise leave
   it: that part stays unassigned.
+
+**Separar…** (3) on a person's page opens the same tool.
 
 ![A split with two parts, each «¿quién? (sin decir)» with its suggestion](images/pregunta_cambia.png)
 
@@ -241,65 +317,27 @@ poster, a machine.
 rest of Persona M to compare. If one is someone else: leave only that one selected and press **No es esta
 persona** (1). If they are all Persona M: **Son todos Persona M** (Y).
 
-### e) The gaps: «¿Qué podría faltar?»
+### Where do they go?
 
-On a person's page, **¿Qué podría faltar?** (what might be missing?) opens **Hueco i de n · m:ss–m:ss** (gap i of
-n): the stretches where they are not seen, with the unassigned pieces seen then, each with **Es Persona N** and
-**No es la misma**. Go through the gaps with **N** (▶) until «Este es el último hueco.» (this is the last gap);
-**Shift+N** (◀) goes back. If you doubt a piece, do not mark it (there is no «No estoy seguro» here); if only its
-end is wrong, do not accept it and tell Ian.
-
-### The warnings with «Es la misma persona de todos modos»
-
-When joining (also when pressing **Listo** with a card on **La misma**), the preview may bring a yellow warning
-with the button **Es la misma persona de todos modos** (same person anyway). What to do depends on the warning:
-
-- **«Se ven distintos (parecido …)»** (they look different, similarity …): the machine does not recognise the
-  person by appearance (light, posture, from behind). Look at the images again: if the three conditions for «La
-  misma» hold (section 5a), you may press the button. Otherwise **Cancelar**.
-- **«Una cámara muestra a las dos a la vez, como dos personas, en N momentos»** (one camera shows both at once, as
-  two people, at N moments): see below.
-- **Any other warning** (for example «las vistas de golden-5 y golden-6 no coinciden…», the golden-5 and golden-6
-  views do not agree): **Cancelar** and **No lo sé**.
-
-**The «a la vez, en N momentos» warning** almost always means that one of the two rows holds a tracklet that is
-not that person. Below it come two images («golden-2 a las 1:03: a la izquierda, Persona 151…; a la derecha,
-Persona 13…», on the left / on the right) and the tracklet the tool believes is wrong («Lo más probable es que ese
-tracklet no sea de Persona 151», most likely that tracklet is not Persona 151). Look at the two images:
-
-- if that tracklet's image **does not show that person** (an empty box, the date, a pillar or someone else): press
-  **Quitar ese tracklet y unir** (take that tracklet out and join, Enter). The second preview says «2 cambios como
-  una sola respuesta…» (2 changes as one answer): first that tracklet becomes unassigned, then the two are joined.
-  Read it and press **Hacerlo** (Enter). It is one answer: **Deshacer** undoes both;
-- press **Es la misma persona de todos modos** only if you are sure both images show **the same person seen
-  twice**: everything stays together and the tool does not ask about those moments again;
-- if it is not clear to you, or the tool says it is not clear which one is wrong: **Cancelar** and **No lo sé**.
-
-If the same situation comes as a question in Trabajo («La cámara golden-2 mostró a dos personas en los mismos
-momentos (…) ¿Es la misma persona que Persona M?»), do not answer **La misma** before taking the wrong tracklet out
-(section 7, «A mixed person»).
-
-**The date text or a pillar hides the person:** press **C** and look at another camera at the same moment.
-
-**Where do they go?** When you take a tracklet out, the tool asks whom it belongs to, with suggested people. Choose
-one only if you are sure; otherwise **Todavía no lo sé (dejar sin asignar)**: it stays unassigned, that is fine,
-and you need not find its owner. If the list says «Pensando…» (thinking), wait a moment. If **Qué pasa con los
-demás** (what happens to the others: other parts the machine had joined to that person through what you take
-out) appears next, leave the default option.
+When you take a tracklet out, the tool asks whom it belongs to, with suggested people. Choose one only if you are
+sure; otherwise **Todavía no lo sé (dejar sin asignar)** (don't know yet, leave unassigned): it stays unassigned,
+that is fine, and you need not find its owner. If the list says «Pensando…» (thinking), wait a moment. If **Qué
+pasa con los demás** (what happens to the others: other parts the machine had joined to that person through what
+you take out) appears next, leave the default option.
 
 ---
 
 ## 6. How to know you are finished
 
-You are finished when:
+You decide. The tool gives you facts (**Qué falta para esta persona**, the gaps), but marks nobody as finished. You
+are finished when:
 
-1. **every real person is a single row** in **Personas** (step 1);
-2. you have gone through each large person's **Mira estos primero** **once** (step 2);
-3. you have spent your 30 minutes in **Trabajo** and answered the strong suggestions in **Sin asignar** (step 3);
-4. you have gone once through **Apartadas por ti** (step 4).
+1. **every real person is a single row** in **Personas**, and what is left to join is in **Sin asignar** (steps 1
+   and 2);
+2. you have reviewed each person's **Mira estos primero** (step 2);
+3. you have filled each person's long gaps (step 3).
 
-Trabajo will still have questions: do not wait for it to empty. The tool marks nobody as finished: these four points
-are all that counts.
+Step 5 is optional: **Sugerencias** will still have questions; do not wait for it to empty.
 
 When you finish, or if you are stuck, **tell Ian in the Slack channel**.
 
@@ -309,28 +347,28 @@ When you finish, or if you are stuck, **tell Ian in the Slack channel**.
 
 **Never guess.** Every answer of yours is treated as a fact seen by a person.
 
-- **Not sure → No lo sé** (4; Q on a card). Nothing is recorded; the question is set aside.
+- **Not sure → No lo sé** (4; Q on a card), or do nothing. Nothing is recorded.
 - **Not looked at properly yet → Saltar** (N). It comes back later. Skip and No lo sé do not keep card marks you
   did not confirm with **Listo**, nor an unconfirmed split: finish and confirm before moving on.
 - **¿A dónde va?** (where does it go?) and you don't know → **Todavía no lo sé (dejar sin asignar)**.
 
 **Never:**
-- say **La misma**, **Son todos…**, **Es Persona N** or **Está bien: es…** if you are not sure;
+- join rows, or say **La misma**, **Son todos…**, **Es Persona N** or **Está bien: es…**, if you are not sure;
 - join two people only because they dress the same;
-- press **Es la misma persona de todos modos** without being sure (section 5);
+- press **Es la misma persona de todos modos** without being sure (step 1);
 - confirm without reading the preview. If it says far more detections change than you expected, cancel;
 - go ahead if the preview says **Esto contradice una respuesta anterior** (this contradicts an earlier answer) or
   **Estas respuestas no pueden ser todas ciertas** (these answers cannot all be true) and you don't know which is
-  wrong: press **Cancelar**, answer **No lo sé** and note the person and time;
+  wrong: press **Cancelar** and note the person and time.
 
 **If you made a mistake:**
-- **A recent answer:** **Deshacer** in **Respuestas recientes**, or **Z** for the last.
+- **A recent answer:** **Deshacer** (undo) in **Respuestas recientes** (recent answers), or **Z** for the last.
 - **An older answer:** in **Historial**, choose your own e-mail under **Quién** (who): only your answers remain,
   newest first, each with its images (camera and time) and **Deshacer**. They do not show the person's number:
   recognise them by the images and the time.
-- **A mixed person** (for example a man and a woman in the same row), or a wrong tracklet you notice outside any
-  question: you do not need to find any answer. Open their page, expand the cameras under **Tracklets**, tick each tracklet of the other person and press **No es esta
-  persona** (1), as in section 5.
+- **A mixed person** (for example a man and a woman in the same row), or a wrong tracklet you notice at any time:
+  you do not need to find any answer. Open their page, expand the cameras under **Tracklets**, tick each tracklet
+  of the other person and press **No es esta persona** (1).
 
 **Grey images:** they take a few seconds; wait. **Questions** or **Puede estar trabado** (may be stuck): write to
 Ian in the Slack channel, with the person («Persona 12»), the time and, if you can, a screenshot.
@@ -339,33 +377,34 @@ Ian in the Slack channel, with the person («Persona 12»), the time and, if you
 
 ## 8. Quick reference
 
-**The order:** 1. small rows, join · 2. large people, one pass · 3. Trabajo (30 min) and Sin asignar · 4. what you
-set aside.
+**The order:** 1. join in Personas · 2. Mira estos primero in each person (repeat 1 and 2) · 3. gaps · 4. mark what
+you come across · 5. optional: Sugerencias and Sin asignar.
 
 **The keys worth learning first** (**?** shows all the keys that work where you are)
 
 | Key | Does |
 |---|---|
+| **1** | In **Personas**, with two or more rows ticked: Son la misma persona |
+| **1 / 2 / 3** | With tracklets selected: No es esta persona · No es una persona · Separar… |
+| **J** | On a person's page: Es la misma persona que… |
 | **Y** | Yes: «La misma», «Son todos…», «Sin cambios…», «Sí, es una persona», «Es Persona N» |
 | **X** | «No es la misma», «No es Persona N» |
 | **Shift+X** | Ninguno de los demás es Persona M |
 | **4** (or **Q** on a card) | No lo sé |
-| **N** | Saltar |
-| **1 / 2 / 3** | With tracklets selected: No es esta persona · No es una persona · Separar… |
-| **J** | On a person's page: Es la misma persona que… |
+| **N** | Saltar; in the gaps, the next gap (**Shift+N**, the previous one) |
 | **Enter** | Confirm, after reading the preview |
 | **Esc** | Cancel, close |
 | **Z** | Undo your last answer (where **Respuestas recientes** is shown) |
 | **C / L** | Camera's full image · magnifier |
 
-**Image verdicts** (pointer on the image and the letter; the ⚑ corner opens the same menu). Use them only when a
-question asks for them or when an image is clearly not a person or mixes two.
+**Image verdicts** (pointer on the image and the letter; the ⚑ corner opens the same menu). Use them when you come
+across such an image (step 4) or a question asks for them.
 
 | Key | Verdict | When | Example |
 |---|---|---|---|
 | **F** | Está bien (fine) | The image is fine (clears an earlier verdict). | A person partly hidden by a pillar, but it is them: **F**, not **U**. |
 | **P** | No es una persona (not a person) | Reflection, poster, machine. | An empty box, or a skeleton on a machine with nobody on it. |
 | **M** | Dos personas en una pose (two people in one pose) | The box mixes two people. | Two people together in one box, with one skeleton. |
-| **B** | Pose incorrecta (wrong pose) | The right person, but the skeleton is wrong. | |
+| **B** | Pose incorrecta (wrong pose) | The right person, but the skeleton is wrong. | The skeleton's arms on the bar, not on the person. |
 | **U** | Imagen inservible (unusable) | Too blurred, small or hidden to judge. | Only an arm visible behind a pillar. |
 | **O** | Es otra persona… (another person) | This image is of a different person from the rest of the tracklet. | |

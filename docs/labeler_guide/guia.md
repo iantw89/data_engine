@@ -1,6 +1,6 @@
 # Guía: una persona por cada persona real
 
-Versión 4 · para la grabación de práctica
+Versión 5 · para la grabación de práctica
 
 Qué hacer en una grabación, en qué orden y cómo saber que terminó. Léala entera una vez antes de empezar (unos 15
 minutos); la tiene siempre en la pestaña **Guía**. Al final hay una referencia rápida.
@@ -10,19 +10,26 @@ minutos); la tiene siempre en la pestaña **Guía**. Al final hay una referencia
 ## 1. El objetivo
 
 Una grabación es el mismo rato de un gimnasio filmado por varias cámaras a la vez (en la práctica: 5 minutos y
-7 cámaras). Al terminar, en la herramienta debe haber **una fila por cada persona real** que estuvo en la sala.
-Cada una debe tener **todas** las imágenes de esa persona real, de todas las cámaras y de todo el tiempo que
-estuvo allí, y **ninguna imagen de otra persona**.
+7 cámaras). Con su trabajo se calcula **dónde está cada persona en la sala y quién es**, momento a momento. Lo que
+importa es que esas posiciones y esas identidades sean correctas, no que cada detección tenga dueño.
 
-Los dos errores posibles no pesan lo mismo:
+Al terminar, en **Personas** debe haber:
+
+- **una fila por cada persona real** que estuvo en la sala;
+- **nadie más dentro de esa fila**: ninguna imagen de otra persona;
+- **una buena línea de posición**: la persona se ve en suficientes cámaras durante el tiempo que estuvo allí.
+
+No hace falta que cada fila tenga todas las imágenes de su persona: basta con suficientes cámaras en cada momento.
+
+Los dos errores de identidad no pesan lo mismo:
 
 - **Dos personas reales bajo un mismo nombre es grave.** Una persona mezclada con otra estropea todo lo que se
   aprenda de ella. Evitarlo es lo más importante de su trabajo.
 - **Una persona real partida en dos solo está incompleta.** Es un defecto menor.
 
-Por eso una solo cuando se cumple la regla de la sección 5a; si no se cumple, no junte: es mejor dejar dos partes
-separadas que unir a dos personas distintas.
-Al final recibe comentarios sobre qué persona, en qué momento y qué estaba mal.
+Por eso una solo cuando se cumple la regla de «La misma» (paso 1); si no se cumple, no junte: es mejor dejar dos
+partes separadas que unir a dos personas distintas. Al final recibe comentarios sobre qué persona, en qué momento
+y qué estaba mal.
 
 ---
 
@@ -37,37 +44,44 @@ La herramienta usa cuatro palabras. Aparecen en toda la pantalla:
 | **Track** | Tracklets de varias cámaras de un mismo rato. Usted no trabaja con tracks. |
 | **Persona** (o **Identidad**) | La persona real a lo largo de toda la grabación, con todos sus tracklets. Se muestra como «Persona 12». Las cámaras se llaman «golden-0» a «golden-6». |
 
-Los errores siempre tienen una de estas tres formas:
+**Los errores que va a encontrar, y qué hacer con cada uno:**
 
-- **una persona partida en varias filas** (hay que **unirlas**). Es lo más frecuente, con mucho;
-- **un tracklet en la persona equivocada** (hay que **sacarlo**);
-- **un tracklet que cambia de persona** a mitad de camino, porque la cámara saltó de una persona a otra que pasaba
-  cerca (hay que **separarlo** en el momento del cambio).
+| El error | Qué hacer |
+|---|---|
+| **Una persona partida en varias filas.** Es lo más frecuente, con mucho. | **Unirlas**: **Son la misma persona** (1) en **Personas** (paso 1). |
+| **Dos personas en una fila**: un tracklet entero de otra persona. | **Sacarlo**: seleccione el tracklet y pulse **No es esta persona** (1). |
+| **Un tracklet que cambia de persona** a mitad de camino (la cámara saltó a otra persona que pasaba cerca). | **Separarlo** en el momento del cambio: **Separar…** (3), sección 5b. |
+| **Un tracklet que no es una persona** (un reflejo, un cartel, una máquina). | Seleccione el tracklet y pulse **No es una persona** (2). |
+| **Un tracklet con detecciones mezcladas**: unas imágenes de esta persona y otras de alguien más. | Un rato seguido de otra persona: **Separar…** (3). Una imagen suelta de otra persona: veredicto **O**. Un recuadro que abarca a dos personas a la vez: veredicto **M**. |
+| **Una pose mala**: la persona correcta, pero el esqueleto está mal puesto. | Veredicto **B** en esa imagen. La imagen sigue con su persona y no se usa para la posición. |
+
+Los veredictos de imagen (letras **F P M B U O**) se dan con el puntero sobre la imagen y la letra; la tabla está en
+la sección 8. **No es una persona** sobre un tracklet seleccionado responde por todo el tracklet.
 
 **La máquina ya hizo un primer intento, y es bastante bueno.** Las personas grandes ya están casi bien. Su trabajo
-es **revisar y corregir**, empezando por lo que la herramienta le señala como dudoso.
+es **revisar y corregir**.
 
 **Sus respuestas valen al instante y se pueden deshacer** (sección 7). No hay que guardar nada al final.
 
 **Antes de confirmar, la herramienta le muestra qué va a cambiar** (una línea de vista previa). Léala siempre.
 
-**Los números no cuadran** entre **Personas**, la página de cada persona y **Trabajo**: no intente que coincidan.
+**Los números no cuadran** entre **Personas**, la página de cada persona y **Sugerencias**: no intente que
+coincidan.
 
 ---
 
 ## 3. Lo que va a encontrar
 
-1. En **Grabaciones** está solo su grabación. Haga clic en su nombre.
-2. Se abre **Trabajo**. La primera vez dice «Preparando la grabación…» durante unos segundos y luego aparece el
-   cuadro **Cómo funciona Trabajo**. Léalo y pulse **Empezar**.
-
-![El cuadro «Cómo funciona Trabajo» la primera vez](images/trabajo_primera_vez.png)
-
-3. Vaya a **Personas**. Verá unas **40 filas** (pestaña **Personas (40)**) y una pestaña **Sin asignar** con
-   cientos de trozos pequeños. Hay bastantes menos personas reales que filas:
-   - **las primeras 13 filas** son personas grandes (miles de detecciones, 5–7 cámaras). Ya están casi bien;
-   - **las otras filas** son trozos (una cámara, un rato corto). Muchos son **un pedazo de otra persona** que hay
-     que unir. **Aquí está la mayor parte de los errores.**
+1. En **Grabaciones** está solo su grabación. Haga clic en su nombre. La primera vez dice «Preparando la
+   grabación…» durante unos segundos.
+2. Se abre **Personas**. Arriba están las pestañas de la grabación: **Personas · Sugerencias · Historial · Guía ·
+   Ayuda**. Casi todo su trabajo se hace en **Personas** y en la página de cada persona.
+3. Encima de la lista, una frase dice cuántas personas hay, por ejemplo «99.1% de las detecciones nítidas están en
+   40 personas con al menos 50 detecciones nítidas cada una». Hay dos pestañas:
+   - **Personas (40)**: las filas con al menos 50 detecciones nítidas. Hay bastantes menos personas reales que
+     filas: las primeras (miles de detecciones, 5–7 cámaras) son personas grandes y ya están casi bien; muchas de
+     las demás son **un pedazo de otra persona** que hay que unir. **Aquí está la mayor parte de los errores.**
+   - **Sin asignar**: cientos de trozos pequeños, por debajo de esa línea de 50. Son opcionales (paso 5).
 
 ![La página Personas](images/personas.png)
 
@@ -85,132 +99,191 @@ a pulsar **C** para quitarla) y **L** activa una lupa.
 
 ## 4. Los pasos, en orden
 
-### Paso 1. Las filas pequeñas: unir cada una a su persona (lo más importante)
+Los pasos 1 a 3 se hacen en **Personas** y en la página de cada persona.
 
-**La mayor parte del valor de su trabajo está en este paso.** Siga hasta que cada persona real sea una sola fila.
+### Paso 1. Unir en Personas a las que son claramente la misma persona
 
-En **Personas**, elija el orden **Con preguntas abiertas primero**. Cada fila con preguntas muestra un botón
-**N preguntas abiertas**. Empiece por la primera fila pequeña (pocas cámaras, un rato corto):
+**La mayor parte del valor de su trabajo está en este paso.**
 
-1. Haga clic en su nombre. En su página, el recuadro **Qué falta para esta persona** lista sus preguntas
-   («N preguntas abiertas sobre esta persona») y unos datos: **Posibles coincidencias**, **Posibles cambios
-   dentro**, **Sin verse más de 30 s** y **Se ve m:ss–m:ss de 5:00**. Son ayudas: la herramienta no decide cuándo
-   una persona está terminada; eso lo dice la sección 6.
+1. En **Personas**, deje el orden **Las que más aparecen primero**. Recorra la lista y mire las imágenes de cada
+   fila hasta reconocer a las personas grandes: ropa, pelo, calzado, complexión.
+2. Cuando vea dos o más filas que son claramente la misma persona, **marque la casilla** a la izquierda de cada una
+   (la pantalla lo recuerda: «Marca dos o más personas que son la misma persona.»). Aparece una barra con
+   «2 personas elegidas» y el botón **Son la misma persona** (1). **✕** (Esc) quita la selección.
+3. Pulse **Son la misma persona** (1). Debajo aparece la **vista previa**: una línea que dice qué va a cambiar.
+   Léala. Si es lo que espera, pulse **Hacerlo** (Enter). Las filas unidas pasan a ser una sola.
+4. Si la vista previa trae un **aviso** en amarillo, vea abajo «Los avisos al unir».
 
-![El recuadro «Qué falta para esta persona»](images/que_falta.png)
-
-2. Haga clic en la pregunta **«¿Cuáles de estas N son la misma persona que Persona M?»** y respóndala con la regla
-   de la sección 5a. Si hay varias, empiece por la primera: el orden no importa, y al responder una las demás a
-   menudo desaparecen solas. Trabajo le hace solo las preguntas de esta persona («Preguntas abiertas sobre Persona N:
-   quedan k») y al final lo devuelve a su página (**Volver a Persona N**).
-3. Si bajo **Posibles coincidencias** dice **Podría ser Persona M**, pulse **Abrir** para verla. Si cumple la regla de la sección 5a,
-   vuelva y pulse **Es la misma persona que…** (J), elija a Persona M, lea la vista previa y confirme.
-4. Vuelva con **← Todas las personas** y pase a la fila pequeña siguiente.
-
-Una fila que se une desaparece de la lista. Una persona real que estuvo poco rato se queda como su propia fila.
-
-### Paso 2. Las personas grandes: una sola pasada, con tiempo limitado
-
-Las 13 personas grandes ya están casi bien. Dedique a cada una **unos 5 minutos como máximo**:
-
-1. Abra su página y mire sus imágenes de arriba hasta que la reconozca: ropa, pelo, calzado, complexión.
-2. En **Mira estos primero** (encima de la lista de tracklets), haga clic en el primero. Se abre la barra
-   **Sospechoso 1 de N**. Recórralos **una vez**:
-   - si es esta persona: **✓ Está bien: es Persona N**;
-   - si es otra persona todo el rato: **No es esta persona** (1) y elija a dónde va (vea «¿A dónde van?» en la
-     sección 5);
-   - si empieza siendo esta persona y luego es otra: **Separar…** (3), y siga la sección 5b;
-   - si no está seguro: no haga nada y pase al siguiente con **▶**.
-3. Pase a la siguiente persona grande. Si una no tiene **Mira estos primero**, no hay nada que revisar en ella.
-
-![«Mira estos primero» y la barra «Sospechoso 1 de N»](images/mira_estos_primero.png)
-
-**No persiga las preguntas que vuelven.** Después de sus respuestas la herramienta vuelve a comprobar y puede
-hacer nuevas preguntas sobre personas que ya revisó. Es normal: llegan a Trabajo (paso 3).
-
-### Paso 3. Trabajo y Sin asignar
-
-**Trabajo: unos 30 minutos.** Responda las preguntas una a una. Trabajo casi nunca se vacía: cada respuesta hace
-que la herramienta vuelva a comprobar y pregunte algo nuevo. Úselos enteros aunque varias seguidas sean difíciles
-(para eso está **Mostrar la pose**), y a los 30 minutos pare, aunque queden preguntas.
-
-**Sin asignar** (pestaña de **Personas**): cada recuadro es un trozo que no pertenece a nadie. Debajo de algunos
-aparece **Sugerida: Persona N**, con **sugerencia fuerte**, **media** o **débil**. Responda solo las de
-**sugerencia fuerte**: **Es Persona N** (Y) o **No es Persona N** (X). Si no está seguro, déjelo sin responder:
-**No estoy seguro: luego** (Q) lo devuelve más tarde como muchas preguntas pequeñas, una por trocito.
-
-![Un trozo sin asignar con su sugerencia](images/sin_asignar.png)
-
-### Paso 4. Lo apartado
-
-Lo que respondió con «No lo sé» o saltó queda **apartado**: en **Trabajo** aparece **Apartadas por ti: N**; en la
-página de cada persona, bajo **Apartadas (no lo sé o saltadas)**, con **Volver a mirar**. Ahora que conoce a la
-gente, responda las que pueda, en una sola pasada. Entonces ha terminado.
-
----
-
-## 5. Cómo responder cada pregunta
-
-Cada pregunta trae las imágenes de las que trata y los botones abajo. Siempre tiene dos salidas además de
-responder: **No lo sé** (4) y **Saltar** (N).
-
-### a) «¿Cuáles de estas N son la misma persona que Persona M?»
-
-Arriba está Persona M; debajo, tarjetas numeradas. En cada tarjeta: **La misma** (Y), **No es la misma** (X) o
-**No lo sé** (Q). **Ver más de cerca ▸** despliega una tarjeta con muchas más imágenes. **Ninguno de los demás es
-Persona M** (Mayús+X) marca de una vez las tarjetas sin marcar. Cuando todas tengan respuesta, lea la vista previa
-y pulse **Listo** (Enter). Use el botón **No lo sé** de cada tarjeta (Q), no el de abajo: el de abajo aparta toda
-la pregunta.
-
-![Pregunta «¿Cuáles de estas 5 son la misma persona…?»](images/pregunta_compara.png)
+Diga que son la misma persona solo con esta regla.
 
 **La regla para decir «La misma».** Casi nunca se ve la cara. Diga **La misma** solo si se cumplen **las tres**:
 
 1. **El aspecto coincide.** El cuerpo y la cabeza siempre: complexión, altura, pelo, piel, tatuajes, hombre o
    mujer. La ropa (camiseta, pantalón, calzado, gorra) solo entre imágenes **cercanas en el tiempo**: el final de
-   una parte y el principio de la otra, o dos partes con menos de un minuto entre ellas. Con mucho tiempo entre ellas,
-   la persona pudo quitarse una sudadera, cambiarse de camiseta o ponerse una gorra: ahí una ropa distinta no lo
-   contradice, y una ropa igual prueba poco.
+   una parte y el principio de la otra, o dos partes con menos de un minuto entre ellas. Con mucho tiempo entre
+   ellas, la persona pudo quitarse una sudadera, cambiarse de camiseta o ponerse una gorra: ahí una ropa distinta no
+   lo contradice, y una ropa igual prueba poco.
 2. **El lugar y la hora encajan**: una parte termina donde y cuando empieza la otra, o las dos muestran el mismo
    sitio o la misma máquina.
 3. **Nada lo contradice**: no se ven **separadas, a la vez**, como dos personas.
 
-Si falta una sola, responda **No lo sé**. La ropa sola nunca basta.
+Si falta una sola, no las una. La ropa sola nunca basta.
 
-**La regla para decir «No es la misma».** Basta **una** de estas: se ven **separadas a la vez**; se ve que es
-**otra persona** por el cuerpo o la cabeza (hombre y mujer, otro pelo, otra complexión, otro color de piel, tatuajes
-que la otra no tiene), a cualquier hora; o, en dos momentos **cercanos**, la ropa es claramente distinta.
+**«No es la misma»** basta con **una** de estas: se ven **separadas a la vez**; se ve que es **otra persona** por
+el cuerpo o la cabeza (hombre y mujer, otro pelo, otra complexión, otro color de piel, tatuajes que la otra no
+tiene), a cualquier hora; o, en dos momentos **cercanos**, la ropa es claramente distinta.
 
 Ejemplos:
 
 - **La misma:** una mujer con gafas y camiseta gris deja de verse en un banco en una cámara y un segundo después
   otra cámara la muestra en ese mismo banco.
 - **La misma:** un hombre alto y calvo con un tatuaje en el brazo, de sudadera roja hasta 0:40 y en camiseta desde
-  4:10, en la misma zona. Con más de tres minutos entre medias la ropa pudo cambiar; cuerpo, cabeza y tatuaje coinciden.
+  4:10, en la misma zona. Con más de tres minutos entre medias la ropa pudo cambiar; cuerpo, cabeza y tatuaje
+  coinciden.
 - **No lo sé:** dos trozos con camiseta negra, uno en las máquinas del fondo y otro en la puerta, un minuto después.
 - **No es la misma:** un hombre al principio de la grabación y una mujer con coleta al final.
 
-**Preguntas que también llegan así:**
+**Los conflictos que señala la máquina.** Algunas filas muestran un botón **N preguntas abiertas**. Resuélvalas
+cuando llegue a esa fila: pulse el botón y la herramienta le hace solo las preguntas de esa persona («Preguntas
+abiertas sobre Persona N: quedan k»); al terminar lo devuelve a su página (**Volver a Persona N**). Cómo responder
+cada pregunta está en la sección 5. En la página de una persona, el recuadro **Qué falta para esta persona** también
+da datos: **Posibles coincidencias** (si dice **Podría ser Persona M**, **Abrir** la muestra; si cumple la regla,
+vuelva y pulse **Es la misma persona que…** (J)), **Posibles cambios dentro**, **Sin verse más de 30 s** y **Se ve
+m:ss–m:ss de 5:00**. Son ayudas, no un veredicto.
 
-- **«Persona N parecía ser dos aspectos unidos por un solo enlace, así que la máquina los separó. ¿Es la misma
-  persona que Persona M?»** Una mitad se veía distinta (por ejemplo, se quitó una sudadera). Misma regla.
-- **Una fila que parece mezclada:** no la una a nadie; arréglela primero (sección 7, «Una persona mezclada»).
+![El recuadro «Qué falta para esta persona»](images/que_falta.png)
+
+#### Los avisos al unir
+
+La vista previa puede traer un aviso en amarillo con el botón **Es la misma persona de todos modos**. Lo que hay que
+hacer depende del aviso:
+
+- **«Se ven distintos (parecido …)»**: la máquina no reconoce a la persona por su aspecto (luz, postura, de
+  espaldas). Mire otra vez las imágenes: si se cumplen las tres condiciones de «La misma», puede pulsar el botón.
+  Si no, **Cancelar**.
+- **«Una cámara muestra a las dos a la vez, como dos personas, en N momentos»**: casi siempre una de las dos filas
+  tiene dentro un tracklet que no es de esa persona. Debajo hay dos imágenes («golden-2 a las 1:03: a la izquierda,
+  Persona 151…; a la derecha, Persona 13…») y el tracklet que la herramienta cree equivocado («Lo más probable es
+  que ese tracklet no sea de Persona 151»). Mire las dos imágenes:
+  - si la imagen de ese tracklet **no muestra a esa persona** (un recuadro vacío, la fecha, una columna u otra
+    persona): pulse **Quitar ese tracklet y unir** (Enter). La segunda vista previa dice «2 cambios como una sola
+    respuesta…»: primero ese tracklet queda sin asignar y después se unen las dos. Léala y pulse **Hacerlo**
+    (Enter). Es una sola respuesta: **Deshacer** devuelve las dos cosas;
+  - pulse **Es la misma persona de todos modos** solo si está seguro de que las dos imágenes muestran a **la misma
+    persona vista dos veces**;
+  - si no lo ve claro, o la herramienta dice que no está claro cuál es el error: **Cancelar**, y no las una.
+- **Cualquier otro aviso** (por ejemplo «las vistas de golden-5 y golden-6 no coinciden…»): **Cancelar**, y no las
+  una.
+
+**La fecha o una columna tapa a la persona:** pulse **C** y mire otra cámara en el mismo momento.
+
+### Paso 2. Dentro de cada persona: «Mira estos primero»
+
+Abra cada persona haciendo clic en su nombre. Si tiene **Mira estos primero** (encima de la lista de tracklets, por
+ejemplo «Mira estos primero: 3 tracklets coinciden menos con el resto»), revíselos:
+
+1. Haga clic en el primero. Se abre la barra **Sospechoso 1 de N** con ese tracklet.
+2. Mírelo entero y decida:
+   - si es esta persona: **✓ Está bien: es Persona N**;
+   - si es otra persona todo el rato: **No es esta persona** (1) y elija a dónde va (vea «¿A dónde van?» en la
+     sección 5);
+   - si empieza siendo esta persona y luego es otra: **Separar…** (3), y siga la sección 5b;
+   - si no es una persona: **No es una persona** (2);
+   - si solo algunas imágenes están mal (otra persona, dos personas en un recuadro, una pose mala): el veredicto
+     **O**, **M** o **B** en cada una de esas imágenes;
+   - si no está seguro: no haga nada.
+3. Pase al siguiente con **Siguiente sospechoso** (▶). **Sospechoso anterior** (◀) vuelve.
+
+Si una persona no tiene **Mira estos primero**, no hay nada que revisar en ella.
+
+![«Mira estos primero» y la barra «Sospechoso 1 de N»](images/mira_estos_primero.png)
+
+**Repita los pasos 1 y 2** hasta que cada fila de **Personas (N)** sea una persona real distinta de las demás. Las
+correcciones del paso 2 a menudo dejan claro que dos filas son la misma persona, y al revés.
+
+**Cuándo una fila es solo un trozo.** Una fila que baja de la línea de 50 detecciones nítidas sale de **Personas** y
+pasa a **Sin asignar**. Si lo único que le queda por unir está en **Sin asignar**, ya identificó a todas las
+personas: pase al paso 3.
+
+### Paso 3. Dentro de cada persona: rellenar los huecos importantes
+
+En la página de cada persona, pulse **¿Qué podría faltar?**. Se abre **Hueco i de n · m:ss–m:ss (… s)**: un rato en
+que no se ve a la persona, con los trozos sin asignar vistos entonces. Los huecos van en orden de tiempo, y se abre
+en el más largo.
+
+1. Mire cada trozo. Si cumple la regla de «La misma»: **Es Persona N**. Si se ve que es otra persona: **No es la
+   misma**. Si duda, no lo marque (aquí no hay «No estoy seguro»). Si solo su final está mal, no lo acepte y avise.
+2. Pase al hueco siguiente con **N** (▶); **Mayús+N** (◀) vuelve. Mire la duración entre paréntesis y atienda
+   primero los huecos largos.
+3. Pare cuando los huecos que quedan sean de pocos segundos y los trozos que se muestran no sean esta persona. Al
+   final verá «Este es el último hueco.».
+
+### Paso 4. Lo que encuentre por el camino
+
+Mientras hace los pasos 1 a 3, marque lo que vea: un tracklet que no es una persona, imágenes mezcladas, poses
+malas (la tabla de la sección 2). No busque estos errores imagen por imagen: márquelos cuando los encuentre.
+
+### Paso 5. Opcional: Sugerencias y Sin asignar
+
+Solo después del paso 3, si le queda tiempo.
+
+**Sugerencias** reúne las preguntas de la máquina. La primera vez que la abre aparece el cuadro **Cómo funciona
+Sugerencias**; léalo y pulse **Empezar**. **Las preguntas de la máquina se equivocan a menudo, sobre todo las que
+preguntan si un tracklet cambia de persona**: mire usted y responda lo que ve, aunque contradiga la pregunta.
+Sugerencias casi nunca se vacía: cada respuesta hace que la herramienta vuelva a comprobar y pregunte algo nuevo.
+Pare cuando quiera.
+
+Cada pregunta tiene dos salidas además de responder: **No lo sé** (4) y **Saltar** (N). Lo que respondió con «No
+lo sé» o saltó queda **apartado**: en **Sugerencias** aparece **Apartadas por ti: N**, y en la página de cada
+persona, bajo **Apartadas (no lo sé o saltadas)**, con **Volver a mirar**. Más tarde, cuando conozca mejor a la
+gente, responda las que pueda.
+
+**Sin asignar** (pestaña de **Personas**): cada recuadro es un trozo que no pertenece a nadie. Debajo de algunos
+aparece **Sugerida: Persona N**, con **sugerencia fuerte**, **media** o **débil**. Mire solo los grupos con
+sugerencia fuerte de **Sin asignar**: **Es Persona N** (Y) o **No es Persona N** (X). Si no está seguro, déjelo sin
+responder: **No estoy seguro: luego** (Q) lo devuelve más tarde como muchas preguntas pequeñas, una por trocito.
+
+![Un trozo sin asignar con su sugerencia](images/sin_asignar.png)
+
+---
+
+## 5. Cómo responder cada pregunta
+
+Las preguntas llegan con el botón **N preguntas abiertas** (paso 1) y en **Sugerencias** (paso 5). Cada una trae
+las imágenes de las que trata y los botones abajo.
+
+### a) «¿Cuáles de estas N son la misma persona que Persona M?»
+
+Arriba está Persona M; debajo, tarjetas numeradas. En cada tarjeta: **La misma** (Y), **No es la misma** (X) o
+**No lo sé** (Q), con la regla del paso 1. **Ver más de cerca ▸** despliega una tarjeta con muchas más imágenes.
+**Ninguno de los demás es Persona M** (Mayús+X) marca de una vez las tarjetas sin marcar. Cuando todas tengan
+respuesta, lea la vista previa y pulse **Listo** (Enter); puede traer los mismos avisos que al unir (paso 1). Use
+el botón **No lo sé** de cada tarjeta (Q), no el de abajo: el de abajo aparta toda la pregunta.
+
+![Pregunta «¿Cuáles de estas 5 son la misma persona…?»](images/pregunta_compara.png)
+
+También llega así: **«Persona N parecía ser dos aspectos unidos por un solo enlace, así que la máquina los separó.
+¿Es la misma persona que Persona M?»** Una mitad se veía distinta (por ejemplo, se quitó una sudadera). Misma regla.
+Si la pregunta dice que una cámara mostró a dos personas en los mismos momentos, no responda **La misma** sin haber
+sacado antes el tracklet equivocado (sección 7, «Una persona mezclada»).
 
 ### b) «¿Este tracklet de golden-5 cambia de persona? Mira cerca de 2:49.5.»
 
 El tracklet se abre como una tira de imágenes, acercada a ese momento. **El momento indicado es solo una pista:**
-el cambio puede estar en otro sitio. Pulse **Todo el carril** y recorra la tira entera antes de responder; **🔍 N
-en medio** acerca la vista entre dos imágenes. Si hay varias personas juntas, use **Mostrar la pose** (sección 3)
-para ver a cuál sigue el tracklet antes de decir **No lo sé**.
+el cambio puede estar en otro sitio, o no haber cambio. Pulse **Todo el carril** y recorra la tira entera antes de
+responder; **🔍 N en medio** acerca la vista entre dos imágenes. Si hay varias personas juntas, use **Mostrar la
+pose** para ver a cuál sigue el tracklet.
 
 - Si es la misma persona todo el rato: **Sin cambios: una sola persona todo el tiempo** (Y).
 - Si cambia de persona: pulse **✂ Empieza aquí** en la primera imagen de la otra persona. Abajo aparece **2 partes:
   ¿quién es cada una?**. Cada parte dice **¿quién? (sin decir)**, con la **Sugerencia: …** de la herramienta y su
-  motivo. La sugerencia puede equivocarse: mire las imágenes de cada parte y pulse la sugerencia solo si ve que es
-  así; si no, pulse **¿quién?** y elija usted. Mientras falte una parte, el botón de confirmar está apagado y dice
-  «Primero di quién es cada parte». Lea la vista previa y confirme. Si hay otra persona al principio **y** al
-  final, pulse **✂ Empieza aquí** en los dos cambios: salen **3 partes**.
+  motivo. La sugerencia puede equivocarse: pulse la sugerencia solo si ve que es así; si no, pulse **¿quién?** y
+  elija usted. Mientras falte una parte, el botón de confirmar está apagado y dice «Primero di quién es cada
+  parte». Lea la vista previa y confirme. Si hay otra persona al principio **y** al final, pulse **✂ Empieza aquí**
+  en los dos cambios: salen **3 partes**.
 - Si después aparece **¿A dónde va esto?**, elija solo si está seguro; si no, déjelo: esa parte queda sin asignar.
+
+**Separar…** (3) en la página de una persona abre la misma herramienta.
 
 ![Una separación con dos partes, cada una «¿quién? (sin decir)» con su sugerencia](images/pregunta_cambia.png)
 
@@ -227,63 +300,26 @@ Los sospechosos aparecen ya seleccionados, con imágenes del resto de Persona M 
 persona: deje seleccionado solo ese y pulse **No es esta persona** (1). Si todos son Persona M: **Son todos
 Persona M** (Y).
 
-### e) Los huecos: «¿Qué podría faltar?»
+### ¿A dónde van?
 
-En la página de una persona, **¿Qué podría faltar?** abre **Hueco i de n · m:ss–m:ss**: los ratos en que no se la
-ve, con los trozos sin asignar vistos entonces, cada uno con **Es Persona N** y **No es la misma**. Recorra los
-huecos con **N** (▶) hasta «Este es el último hueco.»; **Mayús+N** (◀) vuelve. Si duda de un trozo, no lo marque
-(aquí no hay «No estoy seguro»); si solo su final está mal, no lo acepte y avise.
-
-### Los avisos con «Es la misma persona de todos modos»
-
-Al unir (también al pulsar **Listo** con una tarjeta en **La misma**), la vista previa puede traer un aviso en amarillo con el botón **Es la misma persona de todos modos**.
-Lo que hay que hacer depende del aviso:
-
-- **«Se ven distintos (parecido …)»**: la máquina no reconoce a la persona por su aspecto (luz, postura, de
-  espaldas). Mire otra vez las imágenes: si se cumplen las tres condiciones de «La misma» (sección 5a), puede
-  pulsar el botón. Si no, **Cancelar**.
-- **«Una cámara muestra a las dos a la vez, como dos personas, en N momentos»**: vea abajo.
-- **Cualquier otro aviso** (por ejemplo «las vistas de golden-5 y golden-6 no coinciden…»): **Cancelar** y **No
-  lo sé**.
-
-**El aviso «a la vez, en N momentos»** significa casi siempre que una de las dos filas tiene dentro un tracklet
-que no es de esa persona. Debajo, dos imágenes («golden-2 a las 1:03: a la izquierda, Persona 151…; a la derecha,
-Persona 13…») y el tracklet que la herramienta cree equivocado («Lo más probable es que ese tracklet no sea de
-Persona 151»). Mire las dos imágenes:
-
-- si la imagen de ese tracklet **no muestra a esa persona** (un recuadro vacío, la fecha, una columna u otra
-  persona): pulse **Quitar ese tracklet y unir** (Enter). La segunda vista previa dice «2 cambios como una sola
-  respuesta…»: primero ese tracklet queda sin asignar y después se unen las dos. Léala y pulse **Hacerlo**
-  (Enter). Es una sola respuesta: **Deshacer** devuelve las dos cosas;
-- pulse **Es la misma persona de todos modos** solo si está seguro de que las dos imágenes muestran a **la misma
-  persona vista dos veces**: todo queda junto y la herramienta no vuelve a preguntar por esos momentos;
-- si no lo ve claro, o la herramienta dice que no está claro cuál es el error: **Cancelar** y **No lo sé**.
-
-Si la misma situación llega como pregunta en Trabajo («La cámara golden-2 mostró a dos personas en los mismos
-momentos (…) ¿Es la misma persona que Persona M?»), no responda **La misma** sin haber sacado antes el tracklet
-equivocado (sección 7, «Una persona mezclada»).
-
-**La fecha o una columna tapa a la persona:** pulse **C** y mire otra cámara en el mismo momento.
-
-**¿A dónde van?** Cuando saca un tracklet, la herramienta pregunta a quién pertenece, con personas sugeridas. Elija
-una solo si está seguro; si no, **Todavía no lo sé (dejar sin asignar)**: queda sin asignar, eso está bien y no
-hace falta buscarle dueño. Si la lista dice «Pensando…», espere un momento. Si después aparece **Qué
-pasa con los demás** (otras partes que la máquina había unido a esa persona a través de lo que saca), deje la
-opción que viene por defecto.
+Cuando saca un tracklet, la herramienta pregunta a quién pertenece, con personas sugeridas. Elija una solo si está
+seguro; si no, **Todavía no lo sé (dejar sin asignar)**: queda sin asignar, eso está bien y no hace falta buscarle
+dueño. Si la lista dice «Pensando…», espere un momento. Si después aparece **Qué pasa con los demás** (otras partes
+que la máquina había unido a esa persona a través de lo que saca), deje la opción que viene por defecto.
 
 ---
 
 ## 6. Cómo saber que terminó
 
-Terminó cuando:
+Lo decide usted. La herramienta le da datos (**Qué falta para esta persona**, los huecos), pero no marca a nadie
+como terminado. Terminó cuando:
 
-1. **cada persona real es una sola fila** en **Personas** (paso 1);
-2. recorrió **una vez** **Mira estos primero** de cada persona grande (paso 2);
-3. dedicó sus 30 minutos a **Trabajo** y respondió las sugerencias fuertes de **Sin asignar** (paso 3);
-4. pasó una vez por **Apartadas por ti** (paso 4).
+1. **cada persona real es una sola fila** en **Personas**, y lo que queda por unir está en **Sin asignar** (pasos 1
+   y 2);
+2. revisó **Mira estos primero** de cada persona (paso 2);
+3. rellenó los huecos largos de cada persona (paso 3).
 
-Trabajo seguirá teniendo preguntas: no espere a que se vacíe. La herramienta no marca a nadie como terminado:
-estos cuatro puntos son lo único que cuenta.
+El paso 5 es opcional: **Sugerencias** seguirá teniendo preguntas; no espere a que se vacíe.
 
 Cuando termine, o si se queda atascado, **avise a Ian en el canal de Slack**.
 
@@ -293,20 +329,19 @@ Cuando termine, o si se queda atascado, **avise a Ian en el canal de Slack**.
 
 **Nunca adivine.** Cada respuesta suya se trata como un hecho visto por una persona.
 
-- **No está seguro → No lo sé** (4; Q en una tarjeta). No se registra nada; la pregunta queda apartada.
+- **No está seguro → No lo sé** (4; Q en una tarjeta), o no haga nada. No se registra nada.
 - **Todavía no lo miró bien → Saltar** (N). Vuelve más adelante. Saltar y No lo sé no guardan las marcas de las
   tarjetas que no confirmó con **Listo**, ni una separación sin confirmar: termine y confirme antes de pasar a otra
   cosa.
 - **¿A dónde va?** y no lo sabe → **Todavía no lo sé (dejar sin asignar)**.
 
 **Nunca:**
-- diga **La misma**, **Son todos…**, **Es Persona N** o **Está bien: es…** si no está seguro;
+- una filas, ni diga **La misma**, **Son todos…**, **Es Persona N** o **Está bien: es…**, si no está seguro;
 - una a dos personas solo porque visten igual;
-- pulse **Es la misma persona de todos modos** sin estar seguro (sección 5);
+- pulse **Es la misma persona de todos modos** sin estar seguro (paso 1);
 - confirme sin leer la vista previa. Si dice que cambian muchas más detecciones de las que esperaba, cancele;
 - siga adelante si la vista previa dice **Esto contradice una respuesta anterior** o **Estas respuestas no pueden
-  ser todas ciertas** y no sabe cuál está mal: pulse **Cancelar**, responda **No lo sé** y anote la persona y la
-  hora;
+  ser todas ciertas** y no sabe cuál está mal: pulse **Cancelar** y anote la persona y la hora.
 
 **Si se equivocó:**
 - **Una respuesta reciente:** **Deshacer** en **Respuestas recientes**, o **Z** para la última.
@@ -314,8 +349,8 @@ Cuando termine, o si se queda atascado, **avise a Ian en el canal de Slack**.
   de la más reciente a la más antigua, cada una con sus imágenes (cámara y hora) y **Deshacer**. No muestran el
   número de la persona: reconózcalas por las imágenes y la hora.
 - **Una persona mezclada** (por ejemplo, un hombre y una mujer en la misma fila), o un tracklet equivocado que vea
-  fuera de una pregunta: no hace falta encontrar ninguna respuesta. Abra su página, despliegue las cámaras en **Tracklets**, marque la casilla de cada tracklet de la otra
-  persona y pulse **No es esta persona** (1), como en la sección 5.
+  en cualquier momento: no hace falta encontrar ninguna respuesta. Abra su página, despliegue las cámaras en
+  **Tracklets**, marque la casilla de cada tracklet de la otra persona y pulse **No es esta persona** (1).
 
 **Imágenes grises:** tardan unos segundos; espere. **Preguntas** o **Puede estar trabado**: escriba a Ian en el
 canal de Slack, con la persona («Persona 12»), la hora y, si puede, una captura.
@@ -324,33 +359,34 @@ canal de Slack, con la persona («Persona 12»), la hora y, si puede, una captur
 
 ## 8. Referencia rápida
 
-**El orden:** 1. filas pequeñas, unir · 2. personas grandes, una pasada · 3. Trabajo (30 min) y Sin asignar ·
-4. lo apartado.
+**El orden:** 1. unir en Personas · 2. Mira estos primero en cada persona (repita 1 y 2) · 3. huecos ·
+4. marcar lo que encuentre · 5. opcional: Sugerencias y Sin asignar.
 
 **Las teclas que conviene aprender primero** (**?** muestra todas las que sirven donde está)
 
 | Tecla | Hace |
 |---|---|
+| **1** | En **Personas**, con dos o más filas marcadas: Son la misma persona |
+| **1 / 2 / 3** | Con tracklets seleccionados: No es esta persona · No es una persona · Separar… |
+| **J** | En la página de una persona: Es la misma persona que… |
 | **Y** | Sí: «La misma», «Son todos…», «Sin cambios…», «Sí, es una persona», «Es Persona N» |
 | **X** | «No es la misma», «No es Persona N» |
 | **Mayús+X** | Ninguno de los demás es Persona M |
 | **4** (o **Q** en una tarjeta) | No lo sé |
-| **N** | Saltar |
-| **1 / 2 / 3** | Con tracklets seleccionados: No es esta persona · No es una persona · Separar… |
-| **J** | En la página de una persona: Es la misma persona que… |
+| **N** | Saltar; en los huecos, el hueco siguiente (**Mayús+N**, el anterior) |
 | **Enter** | Confirmar, después de leer la vista previa |
 | **Esc** | Cancelar, cerrar |
 | **Z** | Deshacer su última respuesta (donde se ve **Respuestas recientes**) |
 | **C / L** | Imagen completa de la cámara · lupa |
 
-**Los veredictos de imagen** (puntero sobre la imagen y la letra; la esquina ⚑ abre el mismo menú). Úselos solo
-cuando una pregunta se los pida o cuando una imagen claramente no es una persona o mezcla a dos.
+**Los veredictos de imagen** (puntero sobre la imagen y la letra; la esquina ⚑ abre el mismo menú). Úselos cuando
+encuentre una imagen así (paso 4) o una pregunta se los pida.
 
 | Tecla | Veredicto | Cuándo | Ejemplo |
 |---|---|---|---|
 | **F** | Está bien | La imagen está bien (quita un veredicto anterior). | Una persona tapada en parte por una columna, pero es ella: **F**, no **U**. |
 | **P** | No es una persona | Reflejo, cartel, máquina. | Un recuadro vacío o un esqueleto sobre una máquina sin nadie. |
 | **M** | Dos personas en una pose | El recuadro mezcla a dos personas. | Dos personas juntas en un mismo recuadro, con un solo esqueleto. |
-| **B** | Pose incorrecta | La persona correcta, pero el esqueleto está mal puesto. | |
+| **B** | Pose incorrecta | La persona correcta, pero el esqueleto está mal puesto. | Los brazos del esqueleto sobre la barra, no sobre la persona. |
 | **U** | Imagen inservible | Muy borrosa, pequeña o tapada para juzgar. | Solo se ve un brazo detrás de una columna. |
 | **O** | Es otra persona… | Esta imagen es de otra persona que la del resto del tracklet. | |
