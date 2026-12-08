@@ -214,11 +214,13 @@ lo sé**.
 
 - If it is the same person the whole time: **Sin cambios: una sola persona todo el tiempo** (no change, Y).
 - If it changes person: press **✂ Empieza aquí** (starts here) on the first image of the other person. Below
-  appears **2 partes: ¿quién es cada una?** (2 parts: who is each?), with a person proposed for each part (marked
-  «sugerida»). **Never just accept the proposals:** press **¿quién?** (who?) on each part and choose the person
-  yourself, or **Todavía no lo sé (dejar sin asignar)** (don't know yet, leave unassigned). Read the preview and
-  confirm. If someone else is there at the start **and** at the end, press **✂ Empieza aquí** at both changes:
-  you get **3 partes**.
+  appears **2 partes: ¿quién es cada una?** (2 parts: who is each?), and no part has a person chosen: each says
+  **¿quién? (sin decir)** (who? not said yet) and shows the tool's suggestion with its reason (**Sugerencia: …**,
+  suggestion). The suggestion can be wrong: for each part, look at its images and press the suggestion only if you
+  see it is so; otherwise press **¿quién?** (who?) and choose the person yourself, or **Todavía no lo sé (dejar sin
+  asignar)** (don't know yet, leave unassigned). While a part is missing, the confirm button is off and says why, and
+  Enter does not confirm. Read the preview and confirm. If someone else is there at the start **and** at the end,
+  press **✂ Empieza aquí** at both changes: you get **3 partes**.
 - If **¿A dónde va esto?** (where does this go?) appears afterwards, choose only if you are sure; otherwise leave
   it: that part stays unassigned.
 

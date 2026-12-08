@@ -203,10 +203,12 @@ para ver a cuál sigue el tracklet antes de decir **No lo sé**.
 
 - Si es la misma persona todo el rato: **Sin cambios: una sola persona todo el tiempo** (Y).
 - Si cambia de persona: pulse **✂ Empieza aquí** en la primera imagen de la otra persona. Abajo aparece **2 partes:
-  ¿quién es cada una?**, con una persona propuesta en cada parte (marcada «sugerida»). **Nunca acepte lo propuesto
-  sin más:** pulse **¿quién?** en cada parte y elija usted a la persona, o **Todavía no lo sé (dejar sin
-  asignar)**. Lea la vista previa y confirme. Si hay otra persona al principio **y** al final, pulse **✂ Empieza
-  aquí** en los dos cambios: salen **3 partes**.
+  ¿quién es cada una?**, y ninguna parte trae persona elegida: cada una dice **¿quién? (sin decir)** y muestra la
+  sugerencia de la herramienta con su motivo (**Sugerencia: …**). La sugerencia puede equivocarse: para cada parte,
+  mire sus imágenes y pulse la sugerencia solo si ve que es así; si no, pulse **¿quién?** y elija usted a la persona,
+  o **Todavía no lo sé (dejar sin asignar)**. Mientras falte alguna parte, el botón de confirmar está apagado y dice
+  por qué, e Intro no confirma. Lea la vista previa y confirme. Si hay otra persona al principio **y** al final,
+  pulse **✂ Empieza aquí** en los dos cambios: salen **3 partes**.
 - Si después aparece **¿A dónde va esto?**, elija solo si está seguro; si no, déjelo: esa parte queda sin asignar.
 
 ![Pregunta «¿Este tracklet cambia de persona?» con la tira de imágenes](images/pregunta_cambia.png)

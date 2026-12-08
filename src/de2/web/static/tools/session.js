@@ -4,9 +4,12 @@
 // same). Nothing is saved until its one confirm, which is ONE answer with one undo (cuts + who each part is + range
 // verdicts), carrying the open prompt as its context like every other commit.
 // openSession({row, identity, rest, zoomAt, why, mark, verdict, onDone, onCancel, onStale}) -> S (S.root: element)
-// * The session always has PARTS: one whole part, painted "this person" (A), to begin with. Marks (✂ Starts here) cut
-//   it into parts; each part is painted - a person label (A, B, …: who each is, the machine's suggestion pre-filled, the
-//   person decides) or a verdict paint for the whole part ("Not a person", "Two people in one pose", "Unusable", and,
+// * The session always has PARTS: one whole part (A) to begin with, whose person is not said. Marks (✂ Starts here) cut
+//   it into parts; each part is painted - a person label (A, B, …) or a verdict paint. NO label is pre-chosen: each
+//   starts unanswered, the server's suggestion for it (stays / another person / nobody known, with why: GET
+//   edit/split-parts) is shown beside it as a choice the person clicks, and with a cut Enter is refused until every
+//   part's person is said (choose() is the one place a label gets a choice). With no cut, an unanswered A says nothing:
+//   only its verdict stretches are sent, and "one person all the way" (5) is the answer about the tracklet. A verdict paint for the whole part ("Not a person", "Two people in one pose", "Unusable", and,
 //   from the image keys, "Bad pose" / "Fine"). A verdict paint does NOT cut: the stretch stays in the part of the
 //   tracklet it lies in (positionally) and the "after" bars show that person's lane with a hatched gap.
 // * Any image verdict on an image of this tracklet (key, menu, the enlarged image, the badge's x) comes here
@@ -20,7 +23,7 @@
 // lookStrip(row) -> element: the same strip, read only ("Over time", T).
 import { clock, commit, count, ctx, fill, get, guardLeave, h, kbd, nameOf, placeAt, preview, say, scrollNote, span, t, thumbImg } from './kit.js';
 import { imageCell, verdictOf } from './detection.js';
-import { keptChooser, choiceName } from './chooser.js';
+import { closeChooser, keptChooser, choiceName } from './chooser.js';
 import { againstView, previewButtons } from './preview.js';
 import { layer } from './keys.js';
 import { sessions } from './registry.js';
@@ -118,8 +121,7 @@ export function openSession(o) {
   const me = o.identity || null;
   const S = { tracklet: row.id, row, marks: [], paint: [0], brush: 0, window: { lo: 0, hi: n - 1 }, stack: [], loaded: new Map(),
     dets: new Map(), byDet: new Map(), offer: null, memo: {}, choosing: null, problem: null, closed: false, pvTimer: null,
-    labels: [{ choice: me ? { kind: 'stays', person: me } : { kind: 'unknown' }, suggested: true }], touched: false,
-    meThumbs: [] };
+    labels: [{ choice: null }], touched: false, meThumbs: [], partsAsked: { key: '', data: null } };
   const root = h('div', { class: 'strip-panel session', 'data-tracklet': String(row.id) });
   S.root = root;
   const strip = makeStrip(row, S, { marks: true });
@@ -171,9 +173,10 @@ export function openSession(o) {
     S.paint[j] = personNear(j);
     tidy();
   }
-  // a new person label for a part a "starts here" mark made: who the machine thinks it is, if it names someone else
+  // a new person label for a part a "starts here" mark made, unanswered (the server's suggestion for it is shown beside
+  // it as a choice the person clicks: suggestions())
   async function newLabel(i) {
-    S.labels.push({ choice: { kind: 'unknown' }, suggested: true });
+    S.labels.push({ choice: null });
     const L = S.labels.length - 1;
     // from i on the person is someone else (B): the person parts of the same person up to the next person change
     // take the new label; a verdict stretch among them stays painted (it lies in B's part, positionally)
@@ -186,19 +189,57 @@ export function openSession(o) {
       if (p !== old) break;
       S.paint[j] = L;
     }
-    const at = personCuts().map((m) => m.det).filter((x) => x !== null && x !== undefined);
-    if (!at.length) return;
-    const q = new URLSearchParams({ tracklet: String(row.id), at: at.join(',') });
+  }
+  // THE one place a label gets a choice: the person's click (the chooser's pick, or the suggestion's button). No label
+  // is ever pre-chosen: only what a person asserted is a human statement, and nothing assumes which part keeps the
+  // person (docs/REDESIGN.md 12.7 rule 3).
+  function choose(li, c) {
+    S.labels[li] = { choice: c };
+    S.touched = true;
+    if (S.choosing === li) { closeChooser(S); S.choosing = null; } // (its suggestion clicked while its chooser was open)
+    redraw();
+  }
+  // The server's suggestion for each label (GET edit/split-parts, looks.part_suggestions: stays / another person /
+  // nobody known, with why), asked again whenever the cuts change; shown, never applied. The server's parts follow the
+  // cuts in time order, as the session's person segments do; a label gets a suggestion when all its segments got the
+  // same one.
+  async function askParts() {
+    const cuts = personCuts().map((m) => m.det);
+    const key = cuts.join(',');
+    if (S.partsAsked.key === key) return;
+    S.partsAsked = { key, data: null };
+    if (!cuts.length || cuts.some((x) => x === null || x === undefined)) return;
+    const q = new URLSearchParams({ tracklet: String(row.id), at: key });
     if (me) q.set('identity', String(me.id));
-    let data;
+    let data = null;
     try { data = await get(`/edit/split-parts?${q}`, { quiet: true }); } catch (_) { return; }
-    const k = personCuts().findIndex((m) => m.i === i) + 1;
-    const part = data.parts[k];
-    const lab = part ? data.labels.find((x) => x.label === part.label) : null;
-    if (lab && lab.suggestion && lab.suggestion.kind === 'person' && lab.suggestion.brief && S.labels[L].suggested) {
-      S.labels[L] = { choice: { kind: 'person', ...lab.suggestion.brief }, suggested: true, why: lab.why };
-      redraw();
+    if (S.partsAsked.key !== key || S.closed) return; // the cuts changed meanwhile: a newer answer is asked
+    S.partsAsked = { key, data };
+    drawParts();
+  }
+  function suggestionFor(li) {
+    const data = S.partsAsked.data;
+    if (!data || S.partsAsked.key !== personCuts().map((m) => m.det).join(',')) return null;
+    const segs = segments();
+    if (data.parts.length !== segs.length) return null;
+    const mine = segs.map((sg, k) => (sg.label === li ? data.parts[k].label : null)).filter((x) => x !== null);
+    if (!mine.length || mine.some((x) => x !== mine[0])) return null;
+    const lab = data.labels.find((x) => x.label === mine[0]);
+    const s = lab && lab.suggestion;
+    if (!s) return null;
+    const c = s.kind === 'stays' ? (me ? { kind: 'stays', person: me } : null)
+      : s.kind === 'person' && s.brief ? { kind: 'person', ...s.brief } : s.kind === 'unknown' ? { kind: 'unknown' } : null;
+    return c ? { choice: c, why: lab.why } : null;
+  }
+  // the person segments (consecutive parts of one label, verdict stretches skipped): what the answer's cuts make
+  function segments() {
+    const segs = [];
+    for (const p of S.parts()) {
+      if (isVerdict(p.paint)) continue;
+      const last = segs[segs.length - 1];
+      if (last && last.label === p.paint) last.hi = p.hi; else segs.push({ label: p.paint, lo: p.lo, hi: p.hi });
     }
+    return segs;
   }
   // the marks where the person changes (the cuts the answer makes)
   function personCuts() {
@@ -295,8 +336,8 @@ export function openSession(o) {
       if (isVerdict(p)) el.append(` ${t(`edit.detection.${VERDICT_OF[p]}`)}`);
       else {
         const c = S.labels[p].choice;
-        el.append(...[` ${choiceName(c)}`, S.labels[p].suggested ? h('small', {}, ` · ${t('tools.suggested')}`) : null,
-          c.kind === 'stays' && S.meThumbs.length ? h('span', { class: 'part-thumbs', title: t('tools.sp.stays_as_shown') }, S.meThumbs.map((d) => thumbImg(d))) : null].filter(Boolean));
+        el.append(...[c ? ` ${choiceName(c)}` : h('em', { class: 'unanswered' }, ` ${t('tools.sp.not_said')}`),
+          c && c.kind === 'stays' && S.meThumbs.length ? h('span', { class: 'part-thumbs', title: t('tools.sp.stays_as_shown') }, S.meThumbs.map((d) => thumbImg(d))) : null].filter(Boolean));
       }
     }
     return el;
@@ -322,9 +363,10 @@ export function openSession(o) {
       S.labels.map((L, li) => h('span', { class: `pal${S.brush === li ? ' on' : ''}` },
         h('button', { type: 'button', class: 'pal-pick', role: 'radio', 'aria-checked': String(S.brush === li), title: t('tools.sp.brush_title'),
           onclick: () => { S.brush = li; drawParts(); } }, kbd(String(li + 1)), chip(li)),
-        h('button', { type: 'button', class: 'linkish', onclick: () => { S.choosing = li; drawParts(); } }, t('tools.sp.who')))),
+        h('button', { type: 'button', class: 'linkish', onclick: () => { S.choosing = li; drawParts(); } }, t('tools.sp.who')),
+        suggestionButton(li))),
       S.labels.length < 6 ? h('button', { type: 'button', class: 'linkish', onclick: () => {
-        S.labels.push({ choice: { kind: 'unknown' }, suggested: false });
+        S.labels.push({ choice: null });
         S.brush = S.labels.length - 1;
         S.choosing = S.brush;
         S.touched = true;
@@ -354,14 +396,22 @@ export function openSession(o) {
       onPick: (c) => {
         const at = S.choosing;
         S.choosing = null;
-        S.touched = true;
-        if (c.kind === 'label') S.paint = S.paint.map((x) => (x === at ? c.k : x));
-        else S.labels[at] = { choice: c, suggested: false };
-        redraw();
+        if (c.kind === 'label') { S.paint = S.paint.map((x) => (x === at ? c.k : x)); S.touched = true; redraw(); } else choose(at, c);
       },
       onCancel: () => { S.choosing = null; drawParts(); },
     }) : null;
     fill(partsBox, h('h4', {}, t('tools.sp.parts_title', { count: parts.length })), palette, choosing, list, afterBars(parts, used));
+  }
+  // the server's suggestion for a label, as a one-click choice with its why (only while the label is used by a person
+  // segment of a session with a cut, and not already chosen as that)
+  function suggestionButton(li) {
+    if (!personCuts().length || !S.paint.includes(li)) return null;
+    const s = suggestionFor(li);
+    const c = S.labels[li].choice;
+    if (!s || (c && choiceName(c) === choiceName(s.choice))) return null;
+    return h('span', { class: 'sp-suggest' }, h('button', { type: 'button', class: 'button small', title: t('tools.sp.take_title'),
+      onclick: () => choose(li, s.choice) }, t('tools.sp.take', { who: choiceName(s.choice) })),
+    s.why ? h('small', { class: 'muted' }, ` ${say(s.why)}`) : null);
   }
   function afterBars(parts) {
     const people = [...new Set(S.paint.filter((p) => !isVerdict(p)))];
@@ -381,7 +431,7 @@ export function openSession(o) {
         if (!isVerdict(q)) seg.style.background = S.colorOf(p);
         bar.append(seg);
       });
-      return h('div', { class: 'after-row' }, h('span', { class: 'after-name' }, chip(p, true), ' ', choiceName(S.labels[p].choice), ` · ${row.camera}`), bar);
+      return h('div', { class: 'after-row' }, h('span', { class: 'after-name' }, chip(p, true), ' ', S.labels[p].choice ? choiceName(S.labels[p].choice) : t('tools.sp.not_said'), ` · ${row.camera}`), bar);
     });
     const only = people.length ? [] : [h('div', { class: 'after-row' }, h('span', { class: 'after-name' }, t('tools.sp.all_flagged')),
       h('div', { class: 'after-bar' }, h('span', { class: 'after-seg after-gap', style: 'left:0;width:100%' })))];
@@ -402,17 +452,14 @@ export function openSession(o) {
   }
   // the requests of the session (null: nothing said yet): the person segments as a painted split (cuts only where the
   // person changes; nothing about which part keeps the person is assumed), every verdict part as a range verdict
+  // A single person segment (no cut) says nothing about who it is unless the person chose someone for it themself (the
+  // whole tracklet to another person): unanswered or "stays", only its verdict stretches are sent.
   async function requests() {
     const parts = S.parts();
-    const segs = [];
-    for (const p of parts) {
-      if (isVerdict(p.paint)) continue;
-      const last = segs[segs.length - 1];
-      if (last && last.label === p.paint) last.hi = p.hi; else segs.push({ label: p.paint, lo: p.lo, hi: p.hi });
-    }
+    const segs = segments();
     const reqs = [];
-    const staysOnly = segs.length === 1 && S.labels[segs[0].label].choice.kind === 'stays';
-    if (segs.length > 1 || (segs.length === 1 && !staysOnly)) {
+    const only = segs.length === 1 ? S.labels[segs[0].label].choice : null;
+    if (segs.length > 1 || (only && only.kind !== 'stays')) {
       const at = [];
       for (const sg of segs.slice(1)) at.push(await S.detAt(sg.lo));
       const paints = {};
@@ -434,23 +481,32 @@ export function openSession(o) {
     if (!reqs.length) return null;
     return reqs.length === 1 ? reqs[0] : { requests: reqs };
   }
-  const unanswered = () => S.labels.some((L, li) => S.paint.includes(li) && !L.choice);
-  function schedulePreview() { clearTimeout(S.pvTimer); S.pvTimer = setTimeout(drawPreview, 150); }
+  // with a cut, every part's person must be said by the person (a click on its suggestion, or "who?")
+  const unanswered = () => personCuts().length > 0 && segments().some((sg) => !S.labels[sg.label].choice);
+  // what Enter would confirm is gone the moment anything changes: until the new preview is drawn it says why instead
+  // (a cut just added leaves a part unanswered; Enter must not confirm the preview of before it)
+  function schedulePreview() {
+    S.ready = false;
+    S.commitNow = null;
+    S.why = unanswered() ? t('keys.why.unanswered') : t('keys.why.loading');
+    clearTimeout(S.pvTimer);
+    S.pvTimer = setTimeout(drawPreview, 150);
+  }
   let pvCall = 0;
   async function drawPreview() {
     const call = ++pvCall;
     S.ready = false; // (Enter never confirms the previous preview's request while the new one is coming)
     S.commitNow = null;
     S.why = t('keys.why.loading');
-    const body = await requests();
+    const body = unanswered() ? null : await requests(); // (no request is built while a part's person is not said)
     if (call !== pvCall || S.closed) return;
     const lines = [];
     const byPaint = new Map();
     S.parts().forEach((p) => { if (!byPaint.has(p.paint)) byPaint.set(p.paint, []); byPaint.get(p.paint).push(p.j + 1); });
-    for (const [key, ks] of byPaint) lines.push(t('tools.sp.goes', { parts: ks.join(', '), count: ks.length, who: isVerdict(key) ? t(`edit.detection.${VERDICT_OF[key]}`) : choiceName(S.labels[key].choice) }));
+    for (const [key, ks] of byPaint) lines.push(t('tools.sp.goes', { parts: ks.join(', '), count: ks.length, who: isVerdict(key) ? t(`edit.detection.${VERDICT_OF[key]}`) : S.labels[key].choice ? choiceName(S.labels[key].choice) : t('tools.sp.not_said') }));
     const problem = S.problem ? h('div', { class: 'warn-box', role: 'alert' }, h('p', {}, '⚠ ', t(S.problem.code, S.problem.values || {})),
       S.problem.code === 'edit.stale' ? h('p', {}, t('tools.sp.stale_how'), ' ', h('button', { type: 'button', class: 'button small', onclick: () => o.onStale && o.onStale(S) }, t('tools.sp.reload'))) : null) : null;
-    if (!body) {
+    if (!body && !unanswered()) {
       S.why = `${t('tools.sp.no_marks')} ${t('tools.sp.no_change')} (5)`;
       fill(pvBox, h('div', { class: 'pv' }, problem, h('p', { class: 'muted' }, t('tools.sp.no_marks')),
         h('div', { class: 'pv-buttons' },
@@ -460,6 +516,13 @@ export function openSession(o) {
     }
     const head = h('p', { class: 'pv-will' }, personCuts().length ? t('tools.sp.preview', { camera: row.camera, marks: count('places', personCuts().length), parts: personCuts().length + 1 })
       : t('tools.sp.preview_flag', { camera: row.camera }));
+    if (unanswered()) { // nothing is previewed (or sent) while a part's person is not said
+      S.why = t('keys.why.unanswered');
+      fill(pvBox, h('div', { class: 'pv' }, problem, head, h('ul', { class: 'goes' }, lines.map((x) => h('li', {}, x))),
+        h('p', { class: 'key-why', role: 'status' }, '⚠ ', S.why),
+        previewButtons({ ready: false, chooseFirst: S.why, onCommit: () => {}, onCancel: () => o.onCancel && o.onCancel(S) })));
+      return;
+    }
     fill(pvBox, h('div', { class: 'pv' }, problem, head, h('ul', { class: 'goes' }, lines.map((x) => h('li', {}, x))), h('p', { class: 'muted' }, t('tools.thinking'))));
     const got = await preview({ ...body, accept: false, others: (S.memo && S.memo.others) || {}, others_seen: (S.memo && S.memo.othersSeen) || [] });
     if (call !== pvCall || S.closed) return;
@@ -510,6 +573,7 @@ export function openSession(o) {
     drawOffer();
     drawParts();
     schedulePreview();
+    askParts();
   }
   S.redraw = redraw;
   // the State moved and this tracklet is no longer what the session was opened on (editbar.js, afterChanged): said, with
@@ -580,7 +644,7 @@ export function openSession(o) {
         S.touched = true;
         const at = i > 0 ? i : 1;
         zoomTo(Math.max(0, i - 12), Math.min(n - 1, i + 12));
-        if (at < n) { addMark(at, await S.detAt(at)); newLabel(at).then(() => redraw()); }
+        if (at < n) { addMark(at, await S.detAt(at)); await newLabel(at); }
       }
     } else if (o.zoomAt !== undefined && o.zoomAt !== null) {
       const i = await indexOf(Number(o.zoomAt));

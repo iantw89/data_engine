@@ -47,6 +47,7 @@ Tests enforce the principle, not the instance. Examples:
 - preview never changes state;
 - commit then undo restores the identical state;
 - every image a warning shows belongs to the person it is shown for;
+- only what a person asserted is recorded: the split session pre-chooses no label (`test_web_edit.py`);
 - every cached read equals a fresh computation, with reader threads running, after random previews, commits, undos,
   verdicts and machine attaches (`test_cache_discipline.py`). The events it does not simulate (detection and
   calibration changes, restarts with on-disk caches) have targeted tests. A change that adds a kind of copy or event

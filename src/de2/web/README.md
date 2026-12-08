@@ -199,7 +199,16 @@ one line, as a pre-selection does ([one-line folds](../../../docs/REDESIGN.md)).
 
 - A strip of 12 image slots in one row that scrolls sideways. Zooming between two images, or out to the whole
   tracklet, never changes its height.
-- It always has parts, starting with one whole part, "this person".
+- It always has parts, starting with one whole part whose person is not said yet ("who? (not said yet)"). With no cut
+  that part says nothing: "one person all the way" and verdict paints work on it as they are.
+- No label is pre-chosen. Each part shows the server's suggestion for it (stays this person, another person, or
+  nobody known), with its why, as a one-click "Suggested: …" button; the suggestion is never applied by itself. While
+  a cut exists and a part's person is not said, the preview is not asked for, the confirm button is off and says why,
+  and Enter says the same. Any change to the session takes back what Enter would confirm until the new preview is
+  shown.
+- The **whole-track split** (the edit bar on a whole track) follows the same rule: "From this moment on it is: who?
+  (not said yet)" until the person picks a person, a new person or "I don't know yet" in the chooser (suggested people
+  first); until then no preview, the confirm button says why, and Enter says it too.
 - **"Starts here"** on an image begins a new part. Each part is painted as a person (A, B, …): this person, another
   person or a new one. The first image shows "tracklet starts here".
 - **A verdict key** paints a stretch with that verdict. Painting a person cuts and assigns; painting a verdict does not

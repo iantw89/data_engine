@@ -745,3 +745,58 @@ def test_compare_card_marks_are_an_unsaved_edit_held_for_the_one_gate():
         for form in ("one", "other"):
             entry = CATALOG[f"{key}.{form}"]
             assert entry["en"] and entry["es"], (key, form)
+
+
+def test_the_split_session_pre_chooses_no_label():
+    """Only what a person asserted is a human statement, and no assumption about which part keeps the person: every
+    label of the split session starts unanswered; the one place a label gets a choice is choose(), called only from the
+    person's clicks (the chooser's pick, the suggestion's button); the server's suggestion (stays included) is shown
+    with its why, never applied; with a cut, Enter is refused until every part's person is said; a single whole part
+    with no cut sends nothing about who it is. Before, part A was pre-chosen "stays this person" and a new part
+    "unknown", both tagged suggested, and a server "stays" for another part was ignored: confirming recorded a human
+    "same" for detections the person never judged."""
+    s = (STATIC / "tools" / "session.js").read_text(encoding="utf-8")
+    code = re.sub(r"(?m)^\s*//.*$", "", s)
+    assert "suggested" not in code
+    choices = re.findall(r"choice:\s*([^,}\s]+)", code)
+    assert set(choices) <= {"null", "c"}, choices  # labels pushed unanswered; `c` only inside choose() and the suggestion
+    assert code.count("S.labels[li] = { choice: c }") == 1 and not re.search(r"S\.labels\[[^\]]+\]\s*=(?!=)", code.replace("S.labels[li] = { choice: c }", ""))
+    calls = [code[max(0, m.start() - 300):m.start()] for m in re.finditer(r"\bchoose\(", code) if not code[m.start() - 9:m.start()].endswith("function ")]
+    assert calls and all("onclick" in c or "onPick" in c for c in calls), calls
+    assert "suggestionFor(" in code and "s.kind === 'stays'" in code  # the server's stays is shown, as any suggestion
+    unans = code.split("const unanswered = () =>")[1].split("\n")[0]
+    assert "personCuts().length > 0" in unans and "!S.labels[sg.label].choice" in unans
+    req = code.split("async function requests()")[1].split("\n  }\n")[0]
+    assert "only && only.kind !== 'stays'" in req
+    draw = code.split("async function drawPreview()")[1].split("const got = await preview")[0]
+    assert "if (unanswered())" in draw and "unanswered() ? null : await requests()" in draw  # no request built unanswered
+    for key in ("tools.sp.not_said", "tools.sp.take", "tools.sp.take_title"):
+        assert key in CATALOG, key
+
+
+def test_every_split_host_starts_unanswered_and_enter_says_why():
+    """Every way into a split behaves the same: the split session (every host opens it through openSession) and the
+    whole-track split both start with who-it-is unanswered; while it is, no preview is asked, the confirm button is off
+    and says why (previewButtons chooseFirst), and Enter says the same instead of confirming. Whatever changes makes the
+    preview Enter would confirm stale at once (a cut just added leaves a part unanswered). A suggestion clicked while
+    that label's chooser is open closes the chooser."""
+    tools = STATIC / "tools"
+    s = re.sub(r"(?m)^\s*//.*$", "", (tools / "session.js").read_text(encoding="utf-8"))
+    sched = s.split("function schedulePreview() {")[1].split("\n  }\n")[0]
+    assert "S.ready = false" in sched and "S.commitNow = null" in sched and "unanswered()" in sched
+    assert "chooseFirst: S.why" in s
+    choose = s.split("function choose(li, c) {")[1].split("\n  }\n")[0]
+    assert "closeChooser(S)" in choose and "S.choosing = null" in choose
+    ts = re.sub(r"(?m)^\s*//.*$", "", (tools / "tracksplit.js").read_text(encoding="utf-8"))
+    assert "choice: null" in ts and "kind: 'unknown' }, choosing" not in ts
+    draw = ts.split("async function drawPreview() {")[1].split("const body = request();")[0]
+    assert "if (!st.choice)" in draw and "chooseFirst: root.why" in draw and "preview(" not in draw
+    assert "root.commitNow = v.ready ? onCommit : null" in ts
+    tsched = ts.split("function schedulePreview() {")[1].split("\n  }\n")[0]
+    assert "root.commitNow = null" in tsched
+    bar = (tools / "editbar.js").read_text(encoding="utf-8")
+    enter = bar.split("{ keys: ['Enter'], label: 'help.keys.enter'")[1].split("\n    { keys:")[0]
+    assert "action !== 'split')" in enter and "split_track' ? bar.pending.view" in enter
+    assert re.search(r"(?m)^\s+at: \(\) =>", enter)  # (not inside a comment)
+    for key in ("tools.ts.who_first", "tools.sp.not_said", "keys.why.unanswered"):
+        assert CATALOG[key]["en"] and CATALOG[key]["es"], key

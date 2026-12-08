@@ -784,15 +784,31 @@ across its redraw. ([web README](../src/de2/web/README.md#when-the-recording-cha
 every entry path: Split… (3), a change prompt (a normal viewer + bar, nothing moved out of it), "split it first", the
 done box, "someone else" on a long tracklet, an image verdict whose neighbours look the same). Never a dialog over a
 task (a page with no host of the person at all, the Log, opens the person's viewer in a dialog). The session always
-has parts (one whole part, "this person", to begin with); every image verdict on an image of its tracklet - key, menu,
+has parts (one whole part whose person is not said, to begin with; see "no pre-chosen label" below); every image verdict on an image of its tracklet - key, menu,
 enlarged image, badge - goes into it: on a person part a stretch around the image (the image at once; the neighbours
 check's stretch, as far as they look the same, when it answers; over NEIGH_PRESELECT_MAX offered as "Paint all N"); the
 same verdict on a painted stretch takes it back, another repaints it, Fine takes it back. "Someone else" is a mark (from
-that image on: a new label B whose machine suggestion is filled in when it names someone; the person parts of the same
+that image on: a new label B, unanswered; the person parts of the same
 person up to the next change take B; a verdict stretch among them stays painted, positionally in B's part). The first
 image shows "tracklet starts here". One confirm = ONE answer (cuts where the person changes, who each part is, a range
 verdict per painted stretch), one undo, the prompt context like any commit. Fixed slots: the strip is one row of 12
 images that scrolls sideways, so zooming never changes its height.
+
+No pre-chosen label (owner, 2026-12-08). Only what the person asserted is a human statement, so no label of the session
+starts with a choice: every part starts unanswered, and `choose()` (the chooser's pick, the suggestion's button) is the
+one place a label gets one; a suggestion clicked while that label's chooser is open closes the chooser. Each label shows
+the server's suggestion (`GET edit/split-parts`: stays / person / unknown, with its why) as a one-click "Suggested: ..."
+choice, never applied by itself; the server's "stays" for a part other than the first is shown like any other. With a
+cut, the preview is not asked for, the confirm button is off and says why, and Enter says the same, until every part's
+person is said. Anything that changes the session (a cut, a paint, a choice) takes back what Enter would confirm at once,
+before the new preview is drawn. A single whole part with no cut still serves verdict paints and "one person all the
+way". Every entry path opens the same session and so starts the same way: Split... and a change prompt (one unanswered
+part, no cut), "split it first" and the done box (likewise), "someone else" on a long tracklet (two unanswered parts,
+each with its suggestion), an image verdict whose neighbours look the same (a verdict stretch, no cut: Enter works). The
+whole-track split (`tracksplit.js`) follows the same rule: who it is from the moment on starts unanswered; until the
+person picks (a person, a new one, or "I don't know yet") no preview is asked, the confirm button says why, and Enter
+(the edit bar's, reading the view's `commitNow` / `why`) says it too. It has no per-part suggestion of its own: the
+chooser it opens lists the suggested people first.
 
 **Rule 4 - one key map** (`keys.js`): one keydown listener at document level; the tools register layers; the "?"
 sheet is drawn from them. Routing by the image under the pointer and by the open tool, never by focus. Scope order:

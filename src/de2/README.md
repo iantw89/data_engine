@@ -409,9 +409,8 @@ including open questions about them. A recording's progress is the share of clea
 
 ## Known issues
 
-- **Tracklet split tool records what the person did not assert.** It records its pre-filled "Still Person X" as a
-  "same" statement, and its "not a person" paint does not cut the painted part out. A fix is designed and waits for the
-  owner (roadmap).
+- **Tracklet split tool: a "not a person" paint does not cut the painted part out.** The cut is designed and waits
+  for the owner (roadmap).
 - The "these look different" warning on a person's join fires on most joins of occluded fragments and does not
   discriminate. It and the join decision's `two_looks` suspicion (`grouping/decide.py`, fingerprinted) still compare
   blended means, not looks: a person who changed clothes can still be warned about or raised as two looks there.

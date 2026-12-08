@@ -514,9 +514,11 @@ export function createEditBar(V, o = {}) {
     { keys: ['4'], label: 'edit.tracklet.not_sure', on: () => Boolean(o.prompt) && V.sel.size > 0, run: () => { choose('not_sure'); return true; } },
     // Enter does the pending edit; while it cannot (where to first, the preview still coming or refused, a link to pick,
     // being saved) it says why next to the bar's buttons (p.why: the state the preview shows)
-    { keys: ['Enter'], label: 'help.keys.enter', on: () => Boolean(bar.pending && !['split', 'split_track'].includes(bar.pending.action)), // (a split session has its own Enter) at: () => (bar.el && (bar.el.querySelector('.pv-buttons') || bar.el)) || null,
-      why: () => { const p = bar.pending; return p.busy ? t('keys.why.saving') : p.commitNow ? null : p.why || t('keys.why.loading'); },
-      run: () => { bar.pending.commitNow(); return true; } },
+    // (a split session has its own Enter; a whole-track split's view holds its own commitNow / why: tracksplit.js)
+    { keys: ['Enter'], label: 'help.keys.enter', on: () => Boolean(bar.pending && bar.pending.action !== 'split'),
+      at: () => (bar.el && (bar.el.querySelector('.pv-buttons') || bar.el)) || null,
+      why: () => { const p = bar.pending.action === 'split_track' ? bar.pending.view || {} : bar.pending; return p.busy ? t('keys.why.saving') : p.commitNow ? null : p.why || t('keys.why.loading'); },
+      run: () => { (bar.pending.action === 'split_track' ? bar.pending.view : bar.pending).commitNow(); return true; } },
     { keys: ['Escape'], label: 'help.keys.esc', run: () => cancel() },
   ] });
   return bar;

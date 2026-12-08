@@ -1,6 +1,10 @@
 // A whole track cut at one moment in every camera at once (docs/REDESIGN.md 12.1): pick an instant by scrubbing the
 // track's cameras side by side (GET edit/track-instant); from there on it is someone else (split_track, ONE answer).
 // trackSplitView({track, identity, rest, onDone, onCancel}) -> element. (A single tracklet's split is session.js.)
+// Who it is from the moment on starts unanswered, as every part of a split session does (only what a person asserted
+// is a human statement; docs/REDESIGN.md 12.7 rule 3): until the person says it (a person, a new one, or "I don't know
+// yet"), no preview is asked, the confirm button says why it is off, and Enter (editbar.js, root.why / root.commitNow)
+// says the same instead of confirming.
 import { clock, commit, count, ctx, fill, get, h, preview, say, t, thumbImg } from './kit.js';
 import { imageCell } from './detection.js';
 import { keptChooser, choiceName } from './chooser.js';
@@ -10,7 +14,7 @@ export function trackSplitView(o) {
   const tr = o.track;
   const rows = tr.rows.filter((r) => r.t0 >= 0);
   const cams = [...new Set(rows.map((r) => r.camera))].sort();
-  const st = { t: Math.round((tr.t0 + tr.t1) / 2), lanes: [], cuts: [], choice: { kind: 'unknown' }, choosing: false, memo: {}, timer: null };
+  const st = { t: Math.round((tr.t0 + tr.t1) / 2), lanes: [], cuts: [], choice: null, choosing: false, memo: {}, timer: null };
   const root = h('div', { class: 'strip-panel track-split' });
   const lanesBox = h('div', { class: 'ts-lanes' });
   const nowBox = h('div', { class: 'ts-now' });
@@ -71,12 +75,12 @@ export function trackSplitView(o) {
   function drawWho() {
     if (st.choosing) {
       const ch = keptChooser(st, 'who', { title: t('tools.ts.who'), compact: true, about: { tracklets: rows.filter((r) => r.t1 >= st.t).map((r) => r.id), t0: st.t, t1: tr.t1, exclude: [o.identity.id] },
-        picked: st.choice, onPick: (c) => { st.choice = c; st.choosing = false; drawWho(); schedulePreview(); }, onCancel: () => { st.choosing = false; drawWho(); } });
+        picked: st.choice || undefined, onPick: (c) => { st.choice = c; st.choosing = false; drawWho(); schedulePreview(); }, onCancel: () => { st.choosing = false; drawWho(); } });
       fill(whoBox, ch);
       return;
     }
-    fill(whoBox, h('p', {}, t('tools.ts.from_here'), ' ', h('strong', {}, choiceName(st.choice)), ' ',
-      h('button', { type: 'button', class: 'linkish', onclick: () => { st.choosing = true; drawWho(); } }, t('tools.change'))));
+    fill(whoBox, h('p', {}, t('tools.ts.from_here'), ' ', st.choice ? h('strong', {}, choiceName(st.choice)) : h('em', { class: 'unanswered' }, t('tools.sp.not_said')), ' ',
+      h('button', { type: 'button', class: 'linkish', onclick: () => { st.choosing = true; drawWho(); } }, st.choice ? t('tools.change') : t('tools.sp.who'))));
   }
   function request() {
     const seen = {};
@@ -94,30 +98,48 @@ export function trackSplitView(o) {
     else if (st.choice.kind === 'person') body.other = { identity: st.choice.identity, seen: (st.choice.thumbs || []).slice(0, 3) };
     return body;
   }
-  function schedulePreview() { clearTimeout(st.pvTimer); st.pvTimer = setTimeout(drawPreview, 120); }
+  // what Enter would confirm is gone the moment anything changes; it says why until the new preview is drawn
+  function schedulePreview() {
+    root.commitNow = null;
+    root.why = st.choice ? t('keys.why.loading') : t('tools.ts.who_first');
+    clearTimeout(st.pvTimer);
+    st.pvTimer = setTimeout(drawPreview, 120);
+  }
   async function drawPreview() {
+    root.commitNow = null;
+    if (!st.choice) { // nothing is previewed (or sent) while who it is from the moment on is not said
+      root.why = t('tools.ts.who_first');
+      fill(pvBox, h('div', { class: 'pv' }, h('p', { class: 'key-why', role: 'status' }, '⚠ ', root.why),
+        previewButtons({ ready: false, chooseFirst: root.why, onCommit: () => {}, onCancel: o.onCancel })));
+      return;
+    }
+    root.why = t('keys.why.loading');
     const body = request();
     fill(pvBox, h('div', { class: 'pv' }, h('p', { class: 'muted' }, t('tools.thinking'))));
     const got = await preview(body);
     if (JSON.stringify(body) !== JSON.stringify(request())) return;
     const box = h('div', { class: 'pv', 'aria-live': 'polite' });
     if (got.error) {
+      root.why = t(got.error.code, got.error.values);
       box.append(h('p', { class: 'error' }, t(got.error.code, got.error.values)), previewButtons({ ready: false, onCommit: () => {}, onCancel: o.onCancel }));
       fill(pvBox, box);
       return;
     }
     box.append(h('p', { class: 'pv-will' }, say(got.preview.sentence)));
     const v = againstView(got.preview, st.memo, { onChange: drawPreview });
-    box.append(v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText, onCancel: o.onCancel,
-      onCommit: async () => {
+    const onCommit = async () => {
+        if (root.busy) return;
         root.busy = true; // (being saved: the edit bar leaves it alone while the change bus runs)
         const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay,
           ...(v.others ? { others: v.others, others_exact: true, others_seen: v.othersSeen || [] } : {}) });
         root.busy = false;
         if (reply && reply.refused) { drawPreview(); return; }
-        if (reply && reply.error) { fill(pvBox, h('div', { class: 'pv' }, h('p', { class: 'error' }, t(reply.error.code, reply.error.values)))); return; }
+        if (reply && reply.error) { root.commitNow = null; root.why = t(reply.error.code, reply.error.values); fill(pvBox, h('div', { class: 'pv' }, h('p', { class: 'error' }, t(reply.error.code, reply.error.values)))); return; }
         if (reply) o.onDone && o.onDone(reply);
-      } }));
+      };
+    root.why = v.ready ? null : v.pickText || t('tools.pv.pick_first');
+    root.commitNow = v.ready ? onCommit : null;
+    box.append(v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText, onCancel: o.onCancel, onCommit }));
     fill(pvBox, box);
   }
   root.append(
