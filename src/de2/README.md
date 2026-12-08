@@ -152,6 +152,22 @@ among themselves. The machine re-attaches a group only where it is decisive. Oth
 go?" inline, under the edit, and only for tracklets the person acted on. Untouched tracklets are never auto-attached to
 a third person. Re-attachment never merges two existing identities as a side effect.
 
+**The re-check after an answer** (`grouping/recheck.py`). In the same follow-up job, after the trims and the same-time
+rule, the grouping's rules (autofit, co-located, hand-off, attach, continuation, small fragments) run where tracklets
+changed hands with the answer - fall-off pieces included - and join what now fits. Its links follow the answer: undo
+withdraws them. Recent answers says "Then the machine's re-check joined N more tracklets to Person X." It does not run
+the geometry rule; the full grouping still does ([REDESIGN 20](../../docs/REDESIGN.md)). It runs last in the job: the
+same-time result and the suggestions for detached pieces come first, and its lines arrive afterwards
+(`recheck_pending`). A piece still waiting for an answer in "Where do these go?" that the re-check joined is shown as
+placed.
+
+**What the server is working on** (`activity.py`, `GET /api/r/{dataset}/activity`). Long work says what it is on,
+with progress: the questions' warm-up, the People page's check of every person, an answer's follow-up and re-check.
+The requests in flight are counted too. Each task of an answer's follow-up names the answer, from the commit until
+the job ends. The endpoint takes no lock and needs no worker thread, so it answers even when every other request
+waits. A page shows it in a strip while it waits, and while the work of its own answer runs
+([the strip](web/README.md#what-the-server-is-working-on)).
+
 **What happens to the others.** When a move or split takes something out of a person, the preview lists the
 machine-linked tracklets that hang on it. They are grouped by why they are attached, and each group has a default
 (follow, stay, or become unassigned) the person can change before approving the whole operation. What nothing but the
@@ -172,13 +188,42 @@ after a person's edit. It follows one decision everywhere:
 `grouping/` is fingerprinted as a whole (every `*.py`, [pipeline fingerprints](pipeline/README.md#fingerprints)), so
 it has no README of its own; this section documents it.
 
+**The tracklets** (`grouping/partition.py`). Each raw single-camera tracker run is cut where either Autofit pass
+changes its track id. Where Autofit is silent (no Autofit id on one side of two consecutive detections) it is also cut
+at a gap over `GROUP_CUT_GAP_S` (1 s) or a box jump over `GROUP_CUT_JUMP` (0.75: centre shift in box heights plus
+|log height ratio|), because a switch onto a body Autofit does not track is invisible to Autofit. Where Autofit gives
+the same id on both sides, a gap or a jump does not cut: on golden those cuts split one verified person 1,322 times
+and caught no switch Autofit missed, and no machine rule can rejoin the pieces of 1-4 detections they leave
+([REDESIGN 12.11](../../docs/REDESIGN.md)).
+
+**Trims** (`grouping/trim.py`). The tracker's other gaps and jumps are remembered as possible cut points
+(`grouping/cut_points.npy`). A piece of a tracklet is cut out (a machine cut, `machine:trim`) only where a conflict
+needs it: two detections of one camera at one instant in what is, or would become, one person. Each conflicting
+detection of the cheaper side must lie in a piece of at most `GROUP_TRIM_MAX_PIECE` (20) detections costing at most
+`GROUP_TRIM_SHARE` of that side; a longer stretch is two people side by side, and nothing is cut. Trims run in the
+grouping (on links refused for a clash, up to `GROUP_TRIM_ROUNDS` times) and after every answer, before the same-time
+rule. A trim never links, and a human `same` that saw both sides refuses it.
+
 **Rules produce evidence; one decision acts on it** (`grouping/rules.py`, `grouping/decide.py`). The rules:
 - both Autofit passes agree;
 - simultaneous geometry;
 - co-located views;
 - a hand-off between cameras;
 - attaching a tracklet to a person whose projected 3D pose it matches;
-- a unique continuation across a gap.
+- a unique continuation across a gap;
+- a lone small fragment that fits one person in 3D with nobody stacked (below).
+
+**Small fragments** (`grouping/fragments.py`, `python -m de2 fragments DATASET [--apply]`). A lone tracklet of at most
+`FRAGMENT_MAX_DETS` (4) detections - an unassigned person on its own - joins the person whose projected 3D pose it
+matches at every one of its instants, when no other person matches it at any instant, that person has no detection of
+its own in that camera then, and that person's projected body overlaps nobody else's projected body in that camera
+(`FRAGMENT_STACK_IOU` = 0). A single detection is also refused when crowded or when the single-camera tracker hands it
+to another person. The overlap test exists because on cameras that look down a row of machines two people one behind
+the other are in nearly the same pose and the one behind is often in no other camera; any overlap is refused (the
+owner's choice). Measured: golden @refix 672 joins right / 0 wrong; the owner's felix reviews 29 yes / 0 no / 1 unsure
+at zero overlap, 2 wrong of 41 at an IoU below 0.2. Joins are machine links (`machine:fragment`). It runs by hand on a
+workspace and in the re-check after an answer; it is not a step of the group stage
+([REDESIGN 20](../../docs/REDESIGN.md)).
 
 Each rule declares whether its evidence is *simultaneous* (the same instants from different cameras). That is the only
 kind strong enough to train on.
@@ -295,26 +340,42 @@ it. The person is never asked to arbitrate between a question and its own follow
 
 ## Derived state and caches
 
-All derived state lives in one registry (`derived.py`, [REDESIGN 5a](../../docs/REDESIGN.md)):
+Every copy of what the stored state implies follows one discipline ([design principle 13](../../docs/design.md),
+[REDESIGN 5a](../../docs/REDESIGN.md)). A copy is exact when it is either keyed by everything it is computed from, or
+registered in one place and dropped by one counter. That must hold after every event that can reach it, on every path
+that reads it.
 
-- **A check or a machine commit computes from the state as it is.** Geometry keeps no per-person cache. Its only cache
-  is keyed by the exact detections at an instant, which cannot alias.
-- **Content keys for appearance.** A tracklet's cached appearance is keyed by the exact set of usable detections, never
-  by counts or sums.
-- **Content keys for the cameras' view model** behind the Person page's camera rows (`sight.py`): the cameras' digest,
-  a digest of the detection columns it reads, the frame sizes, its thresholds and its version. It is kept in memory only.
-- **One registry, one counter, for advisory caches** (candidate lists, the proposers' index, "what is left", look-alike
-  pages). The counter moves whenever committed memory changes, including failure paths. There are no hand-written lists
-  of "people affected".
-- **Advisory values are re-checked under the lock** before a machine commit trusts them.
+- **One registry.** All derived state in memory lives in `state.derived` (`derived.py`): content-keyed caches,
+  identity- and epoch-stamped ones, and the per-State objects (geometry, the proposers' index, the questions' engine,
+  the follow-ups, the activity board).
+- **One counter for advisory caches** (candidate lists, the proposers' index, "what is left", look-alike pages). The
+  counter moves whenever committed memory changes, failure paths included. There are no hand-written lists of "people
+  affected". Advisory values are re-checked under the lock before a machine commit trusts them.
+- **Content keys name every input.** That means the detections and their flags, plus every input outside the state the
+  value depends on: the cameras' digest (`Geometry.cal_key`), the version of the computation, the time window. Never
+  counts, sums, or person or tracklet numbers. Geometry's caches are all of this kind: triangulated instants, group
+  positions, torso rows, measurements of two groups, detection rays. Appearance is keyed by a tracklet's exact usable
+  detections. The cameras' view model behind the Person page's camera rows (`sight.py`) is keyed by the
+  cameras' digest, a digest of the detection columns it reads, the frame sizes, its thresholds and its version; it is
+  kept in memory only. A check or a machine commit computes from the state as it is, through these.
+- **Derived data on disk** (`cache/`: the triangulation memo, the server's detection rays) records the inputs outside
+  the state it was computed with: the folder's fingerprint, the cameras' digest per shard. Each entry is checked at
+  every read against the detection's current content. Shards are written whole and renamed, never changed in place.
+  A superseded owner (a Geometry closed by a calibration change) writes nothing more. Unreadable shards are removed.
 - **Background readers read committed copies**, swapped in at commit, so they never see a trial run in progress.
 - **A page's view is a copy too.** It is read again after every answer or undo on the page and after a change made
   elsewhere (the page watches the State's version, `GET epoch`); a pending edit's preview is valid for one version
   ([when the recording changes](web/README.md#when-the-recording-changes)).
 - **An incrementally maintained structure must provably equal a rebuild.**
-- **Enforced by tests** (`test_cache_discipline.py`, `test_cache_fuzz_real.py`). After random previews, commits and
-  undos with reader threads running, every cached read equals a fresh computation. Any change to the state's content
-  moves the counter. No cache of derived state exists outside the registry.
+- **The lock.** One writer at a time holds the State's lock briefly. Background work yields to an answer between its
+  steps (`edits.pause_for_answers`), but never while it holds the lock: the answer it would wait for needs that lock.
+  Long work reports on the activity board (`activity.py`).
+- **Enforced by tests.** `test_cache_discipline.py` and `test_cache_fuzz_real.py` run random previews, commits, undos,
+  verdicts and machine attaches with reader threads running, and check that every cached read equals a fresh
+  computation and that every change of content moves the counter. They also check that no container of derived state
+  exists outside the registry. Events they do not simulate are covered by targeted tests: the on-disk rays across a
+  detection change, other cameras, a restart and a closed owner (`test_geometry3d.py`); waiting under the lock
+  (`test_edits.py`). A new kind of copy or event extends these tests.
 - A cache must earn its place by measurement. Those that save nothing are deleted.
 
 ## Done
@@ -358,12 +419,18 @@ including open questions about them. A recording's progress is the share of clea
   3,000-tracklet person takes over 1 s.
 - A mixed person held together by many machine links is neither cut nor raised; a low-priority purity hint for those
   is parked by the owner's choice.
+- The re-check after an answer takes about 10 s after an answer on a big person of felix 12-22 (Person 4, 158,000
+  detections), about half of it the small-fragment gate. While it commits, other requests of that recording wait for
+  the State's lock (the activity strip says so).
+- The Person page's floor plan and camera views come from this recording's own detections; there is no site registry,
+  so two recordings of one site each draw their own, and a corner nobody walked in reads as outside every view. A
+  camera row is unknown wherever the person was seen by one camera only (no 3D position).
+- 409 refusals are not logged, so a refused answer cannot be explained after the fact.
+- The differential cache test does not simulate detection changes, calibration changes or restarts with the on-disk
+  caches. Only targeted tests cover those events.
 - The imported recordings have never had the machine rules re-run. Their old-engine links surface through normal
   questions and the same-time rule.
 - Recovery of missed detections as first-class detections (`recover-plan` / `recover-run` / `recover-apply`) is built
   but has not been run on a real recording.
-- The Person page's floor plan and camera views come from this recording's own detections; there is no site registry,
-  so two recordings of one site each draw their own, and a corner nobody walked in reads as outside every view. A
-  camera row is unknown wherever the person was seen by one camera only (no 3D position).
 - 3D pose quality has no per-joint "solved" status, and no floor area of interest is defined (roadmap).
 </content>

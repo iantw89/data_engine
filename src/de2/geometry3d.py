@@ -27,6 +27,7 @@ join meets it as a warning; a machine join never does (owner's decision 2026-11-
 from __future__ import annotations
 
 import atexit
+import copy
 import json
 import logging
 import os
@@ -47,6 +48,8 @@ BODY = np.arange(5, 17)
 HIPS, SHOULDERS = [11, 12], [5, 6]
 MEMO_FLUSH_ROWS = 2000  # newly triangulated rows written to disk once at least this many are pending
 MEMO_MAX_SHARDS = 40  # more memo shards on disk are compacted into one at open
+RAY_FLUSH_ROWS = 20_000  # newly computed detection rays written to disk once at least this many are pending
+RAY_MAX_SHARDS = 40  # more ray shards on disk are compacted into one at load
 
 
 @dataclass
@@ -230,7 +233,9 @@ class Geometry:
         self.calibration = dict(calibration) if calibration else None
         self.cal_key = cams_key(self.cams)
         self._closed = False
-        self.ray_cache = ray_cache  # rays per detection computed once (de2.grouping); dropped on a detection change
+        # rays per detection computed once: the grouping's (memory, dropped on a detection change) or the server's
+        # (on disk in cache_dir, every entry checked by content key at use: RayCache)
+        self.ray_cache = ray_cache
         self._ray_epoch = state.det_epoch()
         from .detstore import Column
         self.boxes = boxes if isinstance(boxes, (Column, _Given)) else _Given(state, boxes, "boxes")
@@ -244,6 +249,7 @@ class Geometry:
         # positions of groups by content key (de2.derived: content-keyed, so valid inside an attempt too)
         self._groups = state.derived.content_cache("geometry.positions", config.POSITIONS_CACHE_ROWS,
                                                    weigh=lambda p: max(1, len(p)))
+        self._measured = state.derived.content_cache("geometry.measure", config.MEASURE_CACHE_PAIRS)
         atexit.register(self.flush)
 
     # ------------------------------------------------------------------ construction
@@ -290,8 +296,12 @@ class Geometry:
         cams = cameras_of(state, src)
         cache = memo_folder(ws, src)
         ds = DetStore.of(ws, state)
-        return cls(state, cams, Column(ds, "boxes"), Column(ds, "kp"), cache_dir=cache, seed=seed_path(ws, src),
-                   calibration=src["calibration"])
+        kp = Column(ds, "kp")
+        rays = RayCache(cams, kp, state.det["cam"], directory=cache,
+                        content_key=lambda dets: _content_key(state.det, dets),
+                        cam_of=lambda n: state.det["cam"][:n])
+        return cls(state, cams, Column(ds, "boxes"), kp, cache_dir=cache, seed=seed_path(ws, src),
+                   calibration=src["calibration"], ray_cache=rays)
 
     def _seed(self, path: Path) -> int:
         """Old rows (component, t) -> memo entries keyed by their member detections. The old rows name raw rows of
@@ -335,6 +345,8 @@ class Geometry:
         if self.kp is None:
             return
         self.flush()
+        if self.ray_cache is not None and self.ray_cache.persistent:
+            self.ray_cache.close()
         with self._lock:  # from now on nothing this object computes is written to the memo on disk: a thread still
             self._closed = True  # holding it (a read that began before a calibration change) must not leave rows of
         atexit.unregister(self.flush)  # the old cameras where the next Geometry of the same cache folder reads them
@@ -346,6 +358,8 @@ class Geometry:
         with self._lock:
             if not self._closed:
                 self.memo.flush(force=True)
+                if self.ray_cache is not None:
+                    self.ray_cache.flush()
 
     # ------------------------------------------------------------------ member tables and triangulation
     def _read(self, tracklets):
@@ -401,8 +415,16 @@ class Geometry:
         return t, table
 
     def _rays(self):
-        """The ray cache, dropped when the detection table changed since it was made (it is keyed by detection id)."""
-        if self.ray_cache is not None and self.st.det_epoch() != self._ray_epoch:
+        """The ray cache: the grouping's (keyed by detection id) is dropped when the detection table changed since it
+        was made; the server's is loaded from disk on first use and checks content keys itself."""
+        rc = self.ray_cache
+        if rc is None:
+            return None
+        if rc.persistent:
+            if not rc.loaded:
+                rc.load()
+            return rc  # its entries are checked by content key at every use
+        if self.st.det_epoch() != self._ray_epoch:
             self.ray_cache = None
         return self.ray_cache
 
@@ -686,6 +708,18 @@ class Geometry:
         t0, t1 = max(sa[0], sb[0]), min(sa[1], sb[1])
         if t0 > t1:  # never at the same time: nothing to compare (most pairs of a reconcile)
             return out
+        # remembered by CONTENT: both groups' usable detections and bad_pose bits (``_read``'s key, with the detection
+        # table's epoch), their spans (the window), the cameras and the measurement's version - the same inputs give
+        # the same verdict, so a pair tried again (a committer's next round, a re-check) is not measured again
+        key = (self._read(tracklets_a)[4], self._read(tracklets_b)[4], sa, sb, self.cal_key, MEASURE_VERSION)
+        hit = self._measured.get(key)
+        if hit is not None:
+            return copy.deepcopy(hit)
+        out = self._measure(tracklets_a, tracklets_b, t0, t1, out)
+        self._measured.put(key, copy.deepcopy(out))
+        return out
+
+    def _measure(self, tracklets_a, tracklets_b, t0: int, t1: int, out: dict) -> dict:
         pa, pb = self._compute_torso(tracklets_a, t0, t1), self._compute_torso(tracklets_b, t0, t1)
         three, used = _three_d(self, pa, pb)
         out["parts"]["three_d"] = three
@@ -865,15 +899,40 @@ def two_view(cam_a, cam_b, rays_a: np.ndarray, rays_b: np.ndarray, ok_a: np.ndar
 
 class RayCache:
     """World rays of the 17 joints of every detection (float32, the values ``Cam.rays`` gives: each point is undistorted
-    on its own), computed once per detection on first use. kp: (N, 17, 3) native pixels; cam_of_det: (N,)."""
+    on its own), computed once per detection on first use. kp: (N, 17, 3) native pixels; cam_of_det: (N,).
 
-    def __init__(self, cams: list, kp, cam_of_det: np.ndarray):
+    With a `directory` (the web server's Geometry: ``cache/positions``, emptied with the triangulation memo when the
+    calibration changes) the rays are also kept on disk, in shards like the memo's (``rays_*.npz``: content keys and
+    rays, written whole and renamed), and every detection's entry is stamped with its CONTENT key (detstore.content_key:
+    id, generation, store, idx, frame - what its keypoints are read from). An entry is used only while that key is the
+    detection's current one (checked at every read: ``get``, ``ensure``), so a stored ray is exactly the value
+    computing it again gives. A shard also records the cameras' digest (``cams_key``) and each ray's detection id and
+    camera; a shard of other cameras, or a ray whose detection is now of another camera, is not taken. A closed cache
+    (its Geometry closed: a calibration change) writes nothing more. Without a directory (the grouping run) it is
+    memory only and dropped on a detection change."""
+
+    def __init__(self, cams: list, kp, cam_of_det: np.ndarray, directory: Path | None = None, content_key=None,
+                 cam_of=None, stamp: bytes | None = None):
+        # the cameras the rays are computed with (cams_key; given by tests whose cameras are stand-ins)
+        self.stamp = np.frombuffer(stamp if stamp is not None else cams_key(cams), np.uint8).copy()
+        self.closed = False
         self.cams, self.kp = list(cams), kp
         self.cam = np.asarray(cam_of_det, np.int64)
         n = len(self.cam)
         self.rays = np.zeros((n, 17, 3), np.float32)
         self.done = np.zeros(n, bool)
+        self.dir = Path(directory) if directory is not None else None
+        self._ckey = content_key  # dets -> int64 content keys (with a directory)
+        self._cam_of = cam_of  # n -> camera index of detections 0..n-1 (with a directory: after a detection change)
+        self.key = np.full(n, -1, np.int64) if self.dir is not None else None
+        self.pending: list = []
+        self.loaded = self.dir is None
+        self.stats = {"loaded": 0, "computed": 0}
         self._lock = threading.Lock()
+
+    @property
+    def persistent(self) -> bool:
+        return self.dir is not None
 
     def fill(self, dets, threads: int = 8) -> None:
         from concurrent.futures import ThreadPoolExecutor
@@ -896,13 +955,134 @@ class RayCache:
 
         with ThreadPoolExecutor(max_workers=max(1, min(threads, len(self.cams)))) as pool:
             list(pool.map(one, np.unique(cams).tolist()))
+        got = miss[self.done[miss]]
+        self.stats["computed"] += int(len(got))
+        if self.dir is not None and len(got):
+            self.key[got] = np.asarray(self._ckey(got), np.int64)
+            self.pending.append((got,))
+            self._flush(force=False)
 
     def get(self, dets) -> np.ndarray:
+        """The rays of these detections (computed now where not known or no longer their detection's)."""
         dets = np.asarray(dets, np.int64)
-        if not self.done[dets].all():
-            with self._lock:
-                self.fill(dets, threads=1)
-        return self.rays[dets]
+        with self._lock:
+            self._ensure(dets, threads=1)
+            return self.rays[dets]
+
+    def ensure(self, dets, threads: int = 8) -> None:
+        """Make the rays of these detections known (many at once: the grouping's evidence); read them with
+        ``rays_of``."""
+        with self._lock:
+            self._ensure(np.unique(np.asarray(dets, np.int64)), threads)
+
+    def rays_of(self, dets) -> np.ndarray:
+        """A copy of the rays of detections ``ensure`` made known."""
+        with self._lock:
+            return self.rays[np.asarray(dets, np.int64)]
+
+    def _ensure(self, dets: np.ndarray, threads: int) -> None:
+        if self.dir is not None and len(dets):  # every entry checked against its detection's content key now
+            # (inside an attempt too: a detection change being tried is seen before any epoch moves)
+            if int(dets.max()) >= len(self.done):
+                self._grow(int(dets.max()) + 1)
+            k = np.asarray(self._ckey(dets), np.int64)
+            bad = dets[self.done[dets] & (self.key[dets] != k)]
+            self.done[bad] = False
+        if len(dets) and not self.done[dets].all():
+            self.fill(dets, threads=threads)
+
+    def _grow(self, n: int) -> None:
+        old = len(self.done)
+        if n <= old:
+            return
+        n = max(n, old + old // 8)
+        self.rays = np.concatenate([self.rays, np.zeros((n - old, 17, 3), np.float32)])
+        self.done = np.concatenate([self.done, np.zeros(n - old, bool)])
+        self.key = np.concatenate([self.key, np.full(n - old, -1, np.int64)])
+        cam = np.full(n, -1, np.int64)
+        known = np.asarray(self._cam_of(n), np.int64)
+        cam[:len(known)] = known
+        self.cam = cam
+
+    # ------------------------------------------------------------------ on disk (with a directory)
+    def load(self) -> int:
+        """Take the rays stored on disk whose detection still has that content key; returns how many."""
+        with self._lock:
+            if self.loaded:
+                return 0
+            self.loaded = True
+            shards = sorted(self.dir.glob("rays_*.npz"))
+            keys_all, dets_all, cams_all, rays_all = [], [], [], []
+            for p in shards:
+                try:
+                    with np.load(p) as z:
+                        if not np.array_equal(z["stamp"], self.stamp):  # rays of other cameras
+                            continue
+                        keys_all.append(z["keys"].astype(np.int64))
+                        dets_all.append(z["dets"].astype(np.int64))
+                        cams_all.append(z["cams"].astype(np.int64))
+                        rays_all.append(z["rays"].astype(np.float32))
+                except Exception:  # a torn shard, or one of an earlier layout: recomputable data, removed
+                    log.warning("unreadable ray shard %s (removed)", p)
+                    if not self.closed:
+                        p.unlink(missing_ok=True)
+            if not keys_all:
+                return 0
+            keys, det = np.concatenate(keys_all), np.concatenate(dets_all)
+            cams, rays = np.concatenate(cams_all), np.concatenate(rays_all)
+            inside = np.flatnonzero((det >= 0) & (det < len(self.cam)))
+            inside = inside[self.cam[det[inside]] == cams[inside]]
+            good = inside[np.asarray(self._ckey(det[inside]), np.int64) == keys[inside]]
+            d = det[good]
+            self.rays[d], self.done[d], self.key[d] = rays[good], True, keys[good]
+            u = np.unique(d)
+            self.stats["loaded"] = int(len(u))
+            if len(shards) > RAY_MAX_SHARDS and len(u) and not self.closed:
+                stem = self._stem()
+                try:
+                    self._write(u, self.rays[u], stem)
+                    for p in shards:
+                        p.unlink(missing_ok=True)
+                except OSError:
+                    log.warning("could not compact ray shards in %s", self.dir)
+            return int(len(u))
+
+    def _write(self, dets, rays, stem) -> None:
+        """A shard of these detections' rays (with their content keys, cameras and the cameras' digest)."""
+        self.dir.mkdir(parents=True, exist_ok=True)
+        tmp = self.dir / f"{stem}.tmp.npz"
+        np.savez(tmp, dets=dets, keys=self.key[dets], cams=self.cam[dets], rays=rays, stamp=self.stamp)
+        os.replace(tmp, self.dir / f"{stem}.npz")
+
+    def _flush(self, force: bool) -> None:
+        if not self.pending or self.dir is None:
+            return
+        if self.closed:  # a calibration change since: nothing of the old cameras is left where the next cache reads
+            self.pending = []
+            return
+        if not force and sum(len(p[0]) for p in self.pending) < RAY_FLUSH_ROWS:
+            return
+        dets = np.unique(np.concatenate([p[0] for p in self.pending]))
+        self.pending = []
+        dets = dets[self.done[dets]]
+        try:
+            self._write(dets, self.rays[dets], self._stem())
+        except OSError:  # recomputable data: a later process computes them again
+            log.warning("could not write a ray shard in %s", self.dir)
+
+    def close(self) -> None:
+        """Write what is pending, then nothing more (the owner Geometry is closed)."""
+        with self._lock:
+            self._flush(force=True)
+            self.closed = True
+
+    def flush(self) -> None:
+        with self._lock:
+            self._flush(force=True)
+
+    @staticmethod
+    def _stem() -> str:
+        return f"rays_{os.getpid()}_{threading.get_ident()}_{int.from_bytes(os.urandom(6), 'little')}"
 
 
 def body_rays(cam, kp: np.ndarray):
@@ -1163,7 +1343,7 @@ def memo_folder(ws, src: dict) -> Path:
                    "gates": [config.JOINT_PEAK, config.MIN_RAY_ANGLE_DEG, config.MAX_REPROJECTION_PX]}
     meta = cache / "memo.json"
     if not meta.is_file() or json.loads(meta.read_text(encoding="utf-8")) != fingerprint:
-        for p in cache.glob("memo_*.npz"):
+        for p in [*cache.glob("memo_*.npz"), *cache.glob("rays_*.npz")]:  # both made with the old calibration
             p.unlink()
         for name in ("keypoints.npy", "boxes.npy", "detections.json"):  # caches of the earlier layout
             try:

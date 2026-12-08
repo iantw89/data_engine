@@ -114,6 +114,7 @@ def warm_all(data_root, state_of_) -> None:
 # memory-mapped arrays, the image source and det-table caches; the video readers are on the shared store), writes
 # pipeline/released.json, and answers 409 ``recording.preparing`` until the pipeline marks the recording READY again.
 # Then the next request opens it afresh. No call between the two processes.
+_RECORDING_API = re.compile(r"^/api/r/([^/]+)/")
 _REBUILD_ROUTES = re.compile(r"^/api/r/([^/]+)/(?!admin/(pipeline|alignment|calibration|change))")
 
 
@@ -245,6 +246,26 @@ def create_app(data_root: Path | str | None = None, dev: bool = False, warm: boo
                 return errors.response(409, "recording.preparing", recording=m.group(1)[:120])
         return await call_next(request)
 
+    @app.middleware("http")
+    async def in_flight(request: Request, call_next):
+        """Requests in flight per open recording, on its activity board (de2.activity: ``GET .../activity`` says how
+        many wait and for how long)."""
+        m = _RECORDING_API.match(request.url.path)
+        st = None
+        if m:
+            from ..state import State
+            st = State.opened(Workspace.of(m.group(1), data_root))
+        if st is None:
+            return await call_next(request)
+        from .. import activity
+        b = activity.board(st)
+        k = b.request_started(request.url.path)
+        request.state.activity_id = k
+        try:
+            return await call_next(request)
+        finally:
+            b.request_ended(k)
+
     api_admin.install(app)  # refuses changes while a recording is locked; runs after the sign-in gate
     auth.install(app)
     app.state.images, app.state.auth, app.state.data_root = images, auth, data_root
@@ -274,6 +295,17 @@ def create_app(data_root: Path | str | None = None, dev: bool = False, warm: boo
     @app.get("/api/r/{dataset}/summary")
     def summary(request: Request, dataset: str) -> dict:
         return {"dataset": dataset, "summary": recording_summary(recording(request, dataset), images)}
+
+    @app.get("/api/r/{dataset}/activity")
+    async def activity_of(request: Request, dataset: str) -> dict:
+        """What the server is doing for this recording (de2.activity), read without the State's lock and on the event
+        loop (no worker thread: when every worker waits for the State's lock, this still answers)."""
+        from .. import activity
+        from ..state import State
+        st = State.opened(recording(request, dataset))
+        if st is None:
+            return {"open": False, "tasks": [], "requests": {"n": 0, "oldest": 0.0}}
+        return {"open": True, **activity.board(st).snapshot(exclude=getattr(request.state, "activity_id", None))}
 
     @app.post("/api/r/{dataset}/labeler")
     def assign(request: Request, dataset: str, body: dict = Body(...)) -> dict:

@@ -122,7 +122,6 @@ image of the next suspects was ready (8 s per suspect: 5–34 ms each; 3 s per s
 after the click, 3 of about 140 slower than 0.2 s). The ~0.5 s before the first image is the page redrawing, not
 images.
 
-
 ### When the recording changes
 
 What a page shows is a copy of the State, read when it was drawn. One event says the State moved, the change bus
@@ -165,6 +164,15 @@ else selected is dropped.
   new person, or "I don't know yet".
 - **One-line folds.** While a pre-selection is shown, every other track, lane and tracklet row is one 28 px line (time
   range, camera, count, a fold icon).
+- **Look at these first** lists the tracklets that agree least with the rest of the person by appearance (`GET
+  edit/agreement`). A click on one reveals and selects it and opens a small **review bar** (`tools/reviewnav.js`),
+  sticky at the top right of the tracklet column: "Suspect k of n", previous / next, and "Looks right: it is <name>".
+  Looks right is the purity answer "They are all <name>" for that one tracklet: its images on screen are linked to the
+  person's summary images (the identity panel's), the other flagged tracklets stay open, and anything that stands
+  against it (measured apart, a statement) is shown in the bar for the usual choice first. A flagged tracklet held in
+  the person by a human `same` statement is no longer listed (undo lists it again). The bar never blocks the page: any
+  other tool still acts on any tracklet, and a flagged one moved out or split leaves the list. It closes with ×, when
+  no flagged tracklet is left, or with the page.
 - Thumbnails for a person or tracklet are chosen for clarity and for being typical of it, not the first frame.
 - A person who changed clothes (two or three looks) is shown with a row of images per look, each saying when it was
   worn ("Look 1 until 21:57 · Look 2 from 26:26"): on the People lanes, the Person page, and Work's reference card and
@@ -240,7 +248,24 @@ A chain asks which earlier answer is wrong, so every link must be judgeable and 
 
 A column at the side, never over the work: the last 8 answers of this person on this recording, one sentence each, with
 Undo beside each. An answer that cannot be undone now says why. The follow-up "Where do these go?" sits in the flow of
-the page, under the edit it belongs to.
+the page, under the edit it belongs to; while it is computed it says which stage it is on and for how long, not just
+"Thinking…".
+
+### What the server is working on
+
+`activity.js`: a strip at the bottom says what the server is doing for the recording (`GET /api/r/{dataset}/activity`,
+`de2/activity.py`), in one of two states:
+- **Waiting for the server**: a request of the page to the recording has been out for 1.5 s. Each task with its progress
+  and time, how many requests wait, and "No progress for N s. This may be stuck" after a minute without movement.
+- **The server is still working on your change**: the follow-up and re-check of an answer this page made (Commit or
+  Undo) has been running for 1.5 s. The board names the answer each follow-up belongs to, from the commit until the
+  job ends, including while it is queued behind earlier answers. Only that work is shown, never other background work,
+  and also while the page's requests wait behind it (then with what else the server is on and how many requests wait).
+  The stage is left out while the "Where do these go?" card showing it is on screen.
+
+The strip is one episode. Its counter runs from when it appeared. Once it is up, any request of the page keeps it up,
+and it goes 2 s after the last request is back and the page's own change is finished. It does not blink in the
+gaps between a series of re-reads or between polls queued behind the State's lock.
 
 ### Camera rows and floor plan
 

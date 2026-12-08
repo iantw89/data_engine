@@ -778,6 +778,12 @@ class State:
             raise
 
     @classmethod
+    def opened(cls, workspace: Workspace) -> "State | None":
+        """The process-wide State of `workspace` if it is open already (never opens one)."""
+        with cls._instances_lock:
+            return cls._instances.get(str(Path(workspace.root).resolve()))
+
+    @classmethod
     def open(cls, workspace: Workspace) -> "State":
         """The process-wide State of `workspace` (opened on first use)."""
         key = str(Path(workspace.root).resolve())

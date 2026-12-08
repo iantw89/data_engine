@@ -450,3 +450,86 @@ def test_real_workspace_seen_apart_is_fast():
                 g.seen_apart(st.tracklets_of(a), st.tracklets_of(b))
                 times.append(time.perf_counter() - t)
     assert np.median(times) < 0.1
+
+
+def test_ray_cache_on_disk_is_exact_and_follows_content_keys(tmp_path):
+    from de2.geometry3d import RayCache
+
+    class Cam:
+        calls = 0
+
+        def rays(self, pts):
+            Cam.calls += len(pts)
+            v = np.concatenate([pts, np.ones(pts.shape[:-1] + (1,))], axis=-1)
+            return v / np.linalg.norm(v, axis=-1, keepdims=True)
+
+    rng = np.random.default_rng(0)
+    kp = rng.uniform(0, 100, (50, 17, 3))
+    cam_of = np.array([0, 1] * 25)
+    keys = np.arange(50, dtype=np.int64) | (1 << 30)
+    cams = [Cam(), Cam()]
+
+    def make(stamp=b"cams-A"):
+        return RayCache(cams, kp, cam_of, directory=tmp_path, content_key=lambda d: keys[np.asarray(d)],
+                        cam_of=lambda n: cam_of[:n], stamp=stamp)
+
+    def want(d):
+        return cams[cam_of[d]].rays(kp[d:d + 1, :, :2])[0].astype(np.float32)
+
+    some = np.arange(0, 50, 3)
+    a = make()
+    a.load()
+    assert np.array_equal(a.get(some), np.stack([want(d) for d in some]))
+    a.flush()
+    assert list(tmp_path.glob("rays_*.npz"))
+    # a new process: the stored rays are taken, nothing computed for them
+    b = make()
+    assert b.load() == len(some)
+    expect = np.stack([want(d) for d in some])
+    Cam.calls = 0
+    assert np.array_equal(b.get(some), expect) and Cam.calls == 0
+    # the many-at-once path (the grouping's evidence) checks the same way
+    b.ensure(some)
+    assert np.array_equal(b.rays_of(some), expect) and Cam.calls == 0
+    # other cameras: the shards are not taken
+    assert make(stamp=b"cams-B").load() == 0
+    # a detection whose content changed (another generation) is computed again from its current keypoints, on
+    # both read paths
+    keys[3] += 1 << 22
+    kp[3] += 5.0
+    w3 = want(3)
+    Cam.calls = 0
+    assert np.array_equal(b.get(np.array([3, 6]))[0], w3) and Cam.calls == 1
+    keys[6] += 1 << 22
+    kp[6] += 5.0
+    b.ensure(np.array([6, 9]))
+    assert Cam.calls == 2
+    assert np.array_equal(b.rays_of(np.array([6]))[0], want(6))
+    # a new process does not take the stored rays of 3 and 6: their keys are not the detections' any more
+    c = make()
+    c.load()
+    assert not c.done[3] and not c.done[6] and c.done[9]
+    # a detection now of another camera is not taken either
+    cam_of[9] = 0
+    d = make()
+    d.load()
+    assert not d.done[9]
+    cam_of[9] = 1
+    # closed (a calibration change): nothing more is written
+    for p in tmp_path.glob("rays_*.npz"):
+        p.unlink()
+    e = make()
+    e.load()
+    e.get(np.arange(50))
+    e.close()
+    assert not list(tmp_path.glob("rays_*.npz")) or e.closed
+    n = len(list(tmp_path.glob("rays_*.npz")))
+    kp[1] += 1.0
+    keys[1] += 1 << 22
+    e.get(np.array([1]))
+    e.flush()
+    assert len(list(tmp_path.glob("rays_*.npz"))) == n
+    # a torn or old-layout shard is removed, not read
+    (tmp_path / "rays_old.npz").write_bytes(b"not a shard")
+    make().load()
+    assert not (tmp_path / "rays_old.npz").exists()

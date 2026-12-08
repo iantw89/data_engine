@@ -1,6 +1,7 @@
 // api(path, {method, body}): JSON in, JSON out. An error response {code, values} becomes a translated toast
 // and a thrown ApiError (so a page can stop what it was doing). 401 sends the person to the sign-in page.
 import { t } from './i18n.js';
+import { requestEnded, requestStarted } from './activity.js';
 
 export class ApiError extends Error {
   constructor(status, code, values = {}) {
@@ -17,15 +18,21 @@ export async function api(path, { method = 'GET', body, quiet = false } = {}) {
   if (method !== 'GET') headers['X-Requested-With'] = 'de2';
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   let response;
+  let data;
+  const watched = requestStarted(path); // a slow request shows what the server is working on (activity.js)
   try {
-    response = await fetch(path, {
-      method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  } catch (_) {
-    if (!quiet) toast(t('error.network'), 'error');
-    throw new ApiError(0, 'error.network');
+    try {
+      response = await fetch(path, {
+        method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch (_) {
+      if (!quiet) toast(t('error.network'), 'error');
+      throw new ApiError(0, 'error.network');
+    }
+    data = await response.json().catch(() => ({}));
+  } finally {
+    requestEnded(watched, method !== 'GET' && response && response.ok ? data : null); // (an answer's reply: activity.js)
   }
-  const data = await response.json().catch(() => ({}));
   if (response.ok) return data;
   const error = new ApiError(response.status, data.code || 'error.internal', data.values || {});
   if (response.status === 401) {

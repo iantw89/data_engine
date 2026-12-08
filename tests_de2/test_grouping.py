@@ -22,12 +22,14 @@ FPS_MULT = 3
 T = 80
 
 
-def make_inputs(seed=0, autofit_p1=False, extra=()):
+def make_inputs(seed=0, autofit_p1=False, extra=(), tail=False):
     """Four cameras at the corners of a room (inches). P0 walks (-60,-40) -> (58,-40) over t 0..59 (cams 0-3); P1
     stands at (50, 60), t 0..79 (cams 0-2); P2 stands at (62, -40) from t 62 (cams 0-2): P0 continued after 0.3 s.
     Raw tracklets: one per (person, camera), except that camera 2's raw tracklet of P0 SWITCHES to P1 at t 40 (P1's
     own raw tracklet there ends at t 39). Autofit: forward id = person + 1, backward id = person + 11 (P1 untracked
-    unless autofit_p1). `extra`: (camera, person-like xy, t0, t1, raw id) single-camera detections of someone else."""
+    unless autofit_p1). `extra`: (camera, person-like xy, t0, t1, raw id) single-camera detections of someone else.
+    `tail`: camera 0's raw tracklet of P0 jumps to P1 for t 45..48 (no dropout) and Autofit FOLLOWS it (P0's ids);
+    the tracker restarts on P0 as raw 150 at t 45."""
     rng = np.random.default_rng(seed)
     cams = [look_at((-150, -150, 110)), look_at((150, -150, 110)), look_at((150, 150, 110)),
             look_at((-150, 150, 110))]
@@ -35,7 +37,9 @@ def make_inputs(seed=0, autofit_p1=False, extra=()):
             1: {t: skeleton((50, 60), heading=1.0) for t in range(T)},
             2: {t: skeleton((62, -40)) for t in range(62, T)}}
     spec = []  # (cam, person, t0, t1, raw)
-    spec += [(c, 0, 0, 59, 100 + c) for c in (0, 1, 3)]
+    spec += [(c, 0, 0, 59, 100 + c) for c in ((1, 3) if tail else (0, 1, 3))]
+    if tail:
+        spec += [(0, 0, 0, 44, 100), (0, 1, 45, 48, 100), (0, 0, 45, 59, 150)]
     spec += [(2, 0, 0, 39, 102), (2, 1, 40, 79, 102)]  # the switch
     spec += [(0, 1, 0, 79, 200), (1, 1, 0, 79, 201), (2, 1, 0, 39, 202)]
     spec += [(c, 2, 62, 79, 300 + c) for c in (0, 1, 2)]
@@ -73,6 +77,9 @@ def make_inputs(seed=0, autofit_p1=False, extra=()):
     if not autofit_p1:
         fwd[person == 1] = -1
         bwd[person == 1] = -1
+    if tail:
+        followed = (raw == 100) & (person == 1)
+        fwd[followed], bwd[followed] = 1, 11
     det = {"cameras": np.array([f"cam{c}" for c in range(4)]), "cam": cam, "frame": frame, "idx": idx, "t": t,
            "clear": np.ones(n, bool), "kept": np.ones(n, bool), "gen": np.zeros(n, np.int16)}
     inp = Inputs(det=det, raw=raw, forward=fwd, backward=bwd, boxes=box, kp=kp, cams=cams,
@@ -101,7 +108,8 @@ def test_partition_cuts_where_either_pass_changes(tmp_path):
     inp, person = make_inputs()
     part = partition(inp.det, inp.raw, inp.forward, inp.backward, inp.boxes)
     tl = part["tracklet_of"]
-    # the switching raw tracklet is cut at the switch: no tracklet holds two people
+    # the switching raw tracklet is cut at the switch: no tracklet holds two people (the switch is onto P1, whom
+    # Autofit does not track: Autofit is silent there and the box jump cuts it)
     for x in np.unique(tl[tl >= 0]):
         assert len(np.unique(person[tl == x])) == 1
     # a change in ONE pass only cuts too
@@ -110,13 +118,57 @@ def test_partition_cuts_where_either_pass_changes(tmp_path):
     b[sel] = 99
     part2 = partition(inp.det, inp.raw, inp.forward, b, inp.boxes)
     assert part2["stats"]["tracklets"] == part["stats"]["tracklets"] + 1
-    # an Autofit-less stretch stays with its tracklet; a gap cuts
+    # a gap Autofit spans with the same id on both sides does not cut (2026-12-04); where Autofit is silent it does
     t = inp.det["t"].copy()
     keep = ~((inp.raw == 101) & (t >= 20) & (t < 35))
     det = {k: (v[keep] if k != "cameras" else v) for k, v in inp.det.items()}
     part3 = partition(det, inp.raw[keep], inp.forward[keep], inp.backward[keep], inp.boxes[keep])
-    assert part3["stats"]["cuts"]["gap"] == 1
+    assert part3["stats"]["cuts"]["gap"] == 0 and part3["stats"]["tracklets"] == part["stats"]["tracklets"]
+    f, b = inp.forward[keep].copy(), inp.backward[keep].copy()
+    after = (inp.raw[keep] == 101) & (det["t"] >= 35)
+    f[after], b[after] = -1, -1  # Autofit has no id after the gap: the gap decides
+    part4 = partition(det, inp.raw[keep], f, b, inp.boxes[keep])
+    assert part4["stats"]["cuts"]["gap"] == 1
+    # a box jump with the same Autofit id on both sides does not cut
+    boxes = inp.boxes.copy()
+    sel = np.flatnonzero(inp.raw == 100)
+    boxes[sel[len(sel) // 2:], :4] += 400  # (the second half of that raw tracklet jumps far away)
+    part5 = partition(inp.det, inp.raw, inp.forward, inp.backward, boxes)
+    assert part5["stats"]["cuts"]["jump"] == part["stats"]["cuts"]["jump"] == 1  # (the one: P0 -> untracked P1)
+    # ... it is remembered as a possible cut point (trims)
+    assert int(sel[len(sel) // 2]) in set(part5["cut_points"].tolist())
     assert combined_ids(np.array([1, 1, 2, -1]), np.array([5, 6, 6, 6])).tolist()[3] == -1
+
+
+def test_trims_clear_a_followed_switch(tmp_path, monkeypatch):
+    """A tracker switch Autofit follows is not cut by the partition; the tracklet's few detections of the neighbour
+    then conflict with P0's restarted raw tracklet and keep it out of P0. A trim cuts that tail out at the remembered
+    jump - at the grouping, and after an answer that puts the two in one person."""
+    monkeypatch.setattr(config, "GROUP_TRIM_ROUNDS", 0)
+    st0, rep0, person, inp = group_tmp(tmp_path, "no", tail=True)
+    tail = np.flatnonzero((inp.raw == 100) & (person == 1))
+    tl0 = np.asarray(st0.tracklet_of)
+    assert len(np.unique(person[tl0 == tl0[tail[0]]])) == 2  # not cut by the partition
+    restarted = int(np.flatnonzero(inp.raw == 150)[0])
+    p0 = int(np.flatnonzero(inp.raw == 101)[0])
+    assert st0.identity_of(int(tl0[restarted])) != st0.identity_of(int(tl0[p0]))
+    assert (tmp_path / "no" / "grouping" / "cut_points.npy").is_file()
+    # after an answer: the person says the restarted tracklet is P0; the conflict inside the person is trimmed
+    from de2.grouping import trim
+    out = st0.say_same([p0], [restarted], "tester")
+    assert out.status == "applied"
+    rep = trim.enforce(st0, None)
+    assert rep["cuts"] >= 1
+    tl0 = np.asarray(st0.tracklet_of)
+    assert st0.identity_of(int(tl0[tail[0]])) != st0.identity_of(int(tl0[p0]))
+    # at the grouping
+    monkeypatch.setattr(config, "GROUP_TRIM_ROUNDS", 2)
+    st1, rep1, _p, _i = group_tmp(tmp_path, "yes", tail=True)
+    assert rep1["trims"][0]["cleared"] >= 1 and rep1["trims"][0]["cuts"] >= 1
+    tl1 = np.asarray(st1.tracklet_of)
+    assert st1.identity_of(int(tl1[restarted])) == st1.identity_of(int(tl1[p0]))
+    for x in np.unique(tl1[tl1 >= 0]):
+        assert len(np.unique(person[tl1 == x])) == 1
 
 
 # --------------------------------------------------------------------------- proposers

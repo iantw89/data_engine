@@ -116,6 +116,9 @@ def _warm_geometry(st: State) -> None:
     g = _geometry(st)
     if g is None:
         return
+    rc = getattr(g, "ray_cache", None)
+    if rc is not None and rc.persistent:  # the stored rays, read here without the State's lock (else the first check
+        rc.load()  # that needs a ray reads them, holding it)
     for r in st.identities():
         try:
             g.positions(r["id"])
@@ -238,28 +241,34 @@ class Engine:
         self._warm()
 
     def _warm(self) -> None:
+        from . import activity
         t0 = time.perf_counter()
         try:
-            self.status.update(stage="geometry")
-            _warm_geometry(self.st)
-            self.timings["geometry_s"] = round(time.perf_counter() - t0, 2)
-            lone = self._lone()
-            self.status.update(stage="attach", done=0, total=len(lone))
-            e0 = self.st.epoch()
-            for k, (tl, _i, _n) in enumerate(lone):
-                self._attach_of(tl, stale_ok=False)
-                self.status["done"] = k + 1
-            with self._lock:
-                if self.st.epoch() == e0:
-                    self._settled = e0
-            self.timings["attach_s"] = round(time.perf_counter() - t0 - self.timings["geometry_s"], 2)
-            self.status.update(ready=True, stage="links", seconds=round(time.perf_counter() - t0, 2))
-            refs = self.st.identities(config.QUESTION_MIN_CLEAR)
-            self.status.update(done=0, total=len(refs))
-            for k, r in enumerate(refs):
-                self._links_of(r["id"], stale_ok=False)
-                self.status["done"] = k + 1
-            self.status.update(stage="done", seconds=round(time.perf_counter() - t0, 2))
+            with activity.task(self.st, "activity.warm.geometry") as tk:
+                self.status.update(stage="geometry")
+                _warm_geometry(self.st)
+                self.timings["geometry_s"] = round(time.perf_counter() - t0, 2)
+                lone = self._lone()
+                self.status.update(stage="attach", done=0, total=len(lone))
+                tk.step(0, len(lone), code="activity.warm.attach")
+                e0 = self.st.epoch()
+                for k, (tl, _i, _n) in enumerate(lone):
+                    self._attach_of(tl, stale_ok=False)
+                    self.status["done"] = k + 1
+                    tk.step(k + 1)
+                with self._lock:
+                    if self.st.epoch() == e0:
+                        self._settled = e0
+                self.timings["attach_s"] = round(time.perf_counter() - t0 - self.timings["geometry_s"], 2)
+                self.status.update(ready=True, stage="links", seconds=round(time.perf_counter() - t0, 2))
+                refs = self.st.identities(config.QUESTION_MIN_CLEAR)
+                self.status.update(done=0, total=len(refs))
+                tk.step(0, len(refs), code="activity.warm.links")
+                for k, r in enumerate(refs):
+                    self._links_of(r["id"], stale_ok=False)
+                    self.status["done"] = k + 1
+                    tk.step(k + 1)
+                self.status.update(stage="done", seconds=round(time.perf_counter() - t0, 2))
         except Exception:  # never leave the page waiting forever: questions are generated without the caches
             log.exception("warm-up of %s failed", self.st.ws.dataset)
             self.status.update(ready=True, stage="failed")

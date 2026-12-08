@@ -14,17 +14,33 @@ const CHOICE_SEEN = 2; // images of the chosen person the card shows
 export function followUp(reply) {
   if (!reply || !reply.answer || (!reply.follow_up_pending && !(reply.follow_up || []).length)) return null;
   const F = { answer: reply.answer, groups: (reply.follow_up || []).map((g) => ({ ...g, choice: null, open: false })),
-    pending: Boolean(reply.follow_up_pending), el: h('section', { class: 'follow-up', 'aria-live': 'polite' }), gone: false };
+    pending: Boolean(reply.follow_up_pending), el: h('section', { class: 'follow-up', 'aria-live': 'polite', 'data-answer': String(reply.answer) }), gone: false };
   F.open = () => !F.gone && (F.pending || F.groups.some((g) => !g.auto && !g.done));
   const off = onChanged((info) => { if (info && info.undo && info.undo.undid === F.answer) { F.gone = true; F.el.remove(); off(); } });
   async function poll() {
     let data;
     try { data = await get(`/edit/follow-up?answer=${F.answer}`, { quiet: true }); } catch (_) { F.pending = false; paint(); return; }
     if (F.gone) return;
-    if (data.pending) { setTimeout(poll, 700); return; }
-    F.pending = false;
-    F.groups = (data.groups || []).map((g) => ({ ...g, choice: null, open: false }));
+    F.stage = data.stage || null;
+    if (data.pending) { paint(); setTimeout(poll, 700); return; }
+    if (F.pending) {
+      F.pending = false;
+      F.groups = (data.groups || []).map((g) => ({ ...g, choice: null, open: false }));
+    } else { // the re-check after the answer placed a group nobody has answered yet (de2 edits.FollowUps._recheck)
+      for (const fresh of data.groups || []) {
+        const g = F.groups.find((x) => x.group === fresh.group);
+        if (g && fresh.auto && !g.auto && !g.done && !g.busy && !g.choice && !g.open) Object.assign(g, fresh);
+      }
+    }
     paint();
+    if (data.recheck_pending && F.open()) setTimeout(poll, 1500);
+  }
+  function stageLine() { // what the follow-up job is on, and for how long (instead of a bare "thinking...")
+    const s = F.stage;
+    if (!s) return t('tools.thinking');
+    const values = { ...s.values };
+    if (values.rule) values.rule = t(`activity.rule.${values.rule}`);
+    return `${t(s.code, values)}${s.total ? ` · ${Math.min(s.done, s.total)}/${s.total}` : ''} · ${Math.round(s.seconds)} s`;
   }
   function paint() {
     if (F.gone) return;
@@ -32,7 +48,7 @@ export function followUp(reply) {
     fill(F.el,
       h('h3', {}, t('tools.where_go', { count: Math.max(1, F.groups.length) }), ' ',
         h('span', { class: 'muted small-text' }, t('tools.fu.of', { sentence: say(reply.result) }))),
-      F.pending && !F.groups.length ? h('p', { class: 'muted' }, t('tools.thinking')) : null,
+      F.pending && !F.groups.length ? h('p', { class: 'muted fu-stage' }, stageLine()) : null, // (activity.js: in view, the strip leaves the stage to it)
       F.groups.map((g) => groupLine(g)),
       left.length ? h('p', { class: 'muted small-text' }, t('tools.unanswered_stay')) : null);
     if (!F.open()) setTimeout(() => { if (!F.open() && F.el.isConnected) F.el.classList.add('closed'); }, 0);
@@ -45,7 +61,7 @@ export function followUp(reply) {
       h('span', {}, h('strong', {}, count('tracklets', (g.tracklets || []).length)), ' ', h('span', { class: 'muted' }, `${cams.join(', ')} · ${span(g.t0, g.t1)}`)));
     if (g.auto) return h('div', { class: 'fu-group done' }, head, h('span', {}, '→ ', nameOf(g.suggestion), ' ', h('small', { class: 'muted' }, t('tools.machine_attached'))));
     if (g.done) return h('div', { class: 'fu-group done' }, head, h('span', {}, g.done));
-    if (g.pending) return h('div', { class: 'fu-group' }, head, h('span', { class: 'muted' }, t('tools.thinking')));
+    if (g.pending) return h('div', { class: 'fu-group' }, head, h('span', { class: 'muted' }, stageLine()));
     const choice = g.choice || (g.suggestion ? { ...g.suggestion, suggested: true } : null);
     const body = h('div', { class: 'fu-group-choice' },
       choice ? h('span', {}, '→ ', h('span', { class: 'fu-thumbs' }, (choice.thumbs || []).slice(0, CHOICE_SEEN).map((d) => thumbImg(d, 'tiny'))), ' ', h('strong', {}, choice.kind === 'new' ? t('tools.ch.new') : nameOf(choice)),

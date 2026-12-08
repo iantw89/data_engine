@@ -65,19 +65,23 @@ export function noteRecent(sentence) {
 // The machine's same-time pass after an answer or undo (docs/REDESIGN.md 14) runs in the answer's follow-up job: the
 // reply does not wait for it (same_time_pending). Its line ("Then the machine separated ...") is added to that answer's
 // row here when it arrives (GET edit/follow-up), and the page re-reads what it shows if the machine changed something.
-async function sameTimeLine(id, row) {
-  for (let k = 0; k < 90; k += 1) {
+// The machine's re-check after an answer (de2 grouping/recheck.py) runs after that, in the same job
+// (recheck_pending): its lines ("Then the machine's re-check joined ...") are added the same way when it ends.
+async function sameTimeLine(id, row, shown = 0) { // shown: the job's notes the row has already
+  for (let k = 0; k < 240; k += 1) {
     let d;
     try { d = await get(`/edit/follow-up?answer=${id}`, { quiet: true }); } catch (_) { return; }
     const s = d && d.same_time;
     if (!s || !s.pending) {
-      if (s && (s.notes || []).length) {
-        row.notes = [...(row.notes || []), ...s.notes];
+      const fresh = ((s && s.notes) || []).slice(shown);
+      if (fresh.length) {
+        shown += fresh.length;
+        row.notes = [...(row.notes || []), ...fresh];
         save();
         paint();
         await changed({ sameTime: true });
       }
-      return;
+      if (!d.recheck_pending) return;
     }
     await new Promise((resolve) => setTimeout(resolve, k < 5 ? 700 : 2000));
   }
@@ -88,7 +92,7 @@ onAnswer(({ reply, undo: done }) => {
     P.list = P.list.filter((x) => x.answer !== reply.answer);
     P.list.unshift({ answer: reply.answer, ts: new Date().toISOString(), in_force: true, sentence: reply.result, notes: reply.notes || [] });
     P.list = P.list.slice(0, MAX);
-    if (reply.same_time_pending) sameTimeLine(reply.answer, P.list[0]);
+    if (reply.same_time_pending || reply.recheck_pending) sameTimeLine(reply.answer, P.list[0], reply.same_time_shown || 0);
   }
   if (done) {
     const row = P.list.find((x) => x.answer === done.undid);

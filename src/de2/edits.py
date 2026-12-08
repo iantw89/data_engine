@@ -1862,6 +1862,7 @@ def commit(st: State, body, user: str, admin: bool = False, lang: str = "en") ->
         before = _before(st, acted)
         moved = _moved(st, reqs)
         e0 = st.epoch()
+        held = _membership(st)  # where the answer changes hands: the re-check's focus
         if acts:
             accept = True if _verdicts_only(reqs) else top["accept"]
             answer = st.commit(_with_others(acts, top), user, accept=accept, give_way=top["give_way"] or None,
@@ -1913,7 +1914,7 @@ def commit(st: State, body, user: str, admin: bool = False, lang: str = "en") ->
     if answer is not None:  # outside the state's lock: a background thread computes, inline mode computes here
         # the standing same-time rule on what the answer changed runs FIRST in the same follow-up job; the reply does
         # not wait for it (a big person's cut takes seconds): its line arrives with GET edit/follow-up (same_time)
-        fu.submit(answer.answer, user, groups, items, same_time=e0, lang=lang)
+        fu.submit(answer.answer, user, groups, items, same_time=e0, lang=lang, recheck=held)
         done = fu.get(answer.answer, admin)
         reply["follow_up"], reply["follow_up_pending"] = done["groups"], bool(done["groups"]) and done["pending"]
         _same_time_reply(reply, done)
@@ -1935,9 +1936,19 @@ def _same_time_reply(reply: dict, done: dict) -> None:
     (``same_time_pending``: the page asks GET edit/follow-up and adds the line to the answer in Recent answers)."""
     stp = done.get("same_time") or {}
     reply["same_time_pending"] = bool(stp.get("pending"))
+    # the re-check after the answer still running: its lines come the same way (``same_time_shown``: how many of the
+    # job's notes this reply carries already)
+    reply["recheck_pending"] = bool(done.get("recheck_pending"))
+    reply["same_time_shown"] = 0
     if not stp.get("pending"):
         reply["notes"] = list(reply.get("notes") or []) + list(stp.get("notes") or [])
         reply["raised"] = list(reply.get("raised") or []) + list(stp.get("raised") or [])
+        reply["same_time_shown"] = len(stp.get("notes") or [])
+
+
+def _membership(st):
+    from .grouping.recheck import membership
+    return membership(st)
 
 
 def same_time_pass(st: State, e0: int, lang: str = "en") -> dict:
@@ -1951,6 +1962,11 @@ def same_time_pass(st: State, e0: int, lang: str = "en") -> dict:
     changed = st.changed_since(e0)
     if changed is not None and not changed:
         return out
+    try:  # trims first: a few detections of a neighbour that conflict are cut out of their tracklet (grouping.trim)
+        from .grouping import trim
+        trim.enforce(st, changed)
+    except Exception:
+        log.exception("trims after an answer failed")
     try:
         rep = sametime.enforce(st, changed, author=sametime.AUTHOR)
     except Exception:  # the answer is saved; the rule runs again with the next pass over these people
@@ -2254,20 +2270,29 @@ class FollowUps:
         return (set(), True) if changed is None else (changed, False)
 
     def submit(self, answer: int, user: str, groups: list[dict], items: list[dict], same_time: int | None = None,
-               lang: str = "en") -> dict:
+               lang: str = "en", recheck=None) -> dict:
         """``same_time``: the epoch before the answer: the same-time pass (same_time_pass) runs first in the job, its
-        result in ``res['same_time']`` ({pending, notes, raised, withdrawn})."""
+        result in ``res['same_time']`` ({pending, notes, raised, withdrawn}). ``recheck``: each tracklet's identity
+        before the answer (``recheck.membership``; an answer, not an undo):
+        the re-check (grouping/recheck.py) runs last, after the same-time result and the groups' suggestions are out
+        (``recheck_pending`` meanwhile); its notes are added to the same-time ones."""
         res = {"answer": int(answer), "user": user, "pending": bool(groups) or same_time is not None, "groups": items,
                "delivered": False, "started": time.perf_counter(), "cancelled": False,
                "same_time": {"pending": same_time is not None, "notes": [], "raised": [], "withdrawn": []},
-               "same_time_epoch": same_time, "lang": lang}
+               "same_time_epoch": same_time, "lang": lang, "recheck": recheck}
         with self._lock:
             self._results[int(answer)] = res
             while len(self._results) > config.EDIT_FOLLOWUP_KEPT:
                 self._results.popitem(last=False)
         if not groups and same_time is None:
             return res
-        job = (int(answer), groups, res)
+        # on the activity board from now on, queued behind earlier answers included, until the job ends (_work): the
+        # page that made the answer says the server is still on it while it is there (activity.js), with no gap
+        from . import activity
+        tk = activity.task(self.st, "activity.followup.queued", answer=int(answer))
+        with self._lock:
+            res["stage"] = {"code": tk.code, "values": {}, "done": 0, "total": None}
+        job = (int(answer), groups, res, tk)
         if not self.background:
             self._work(job)
             return res
@@ -2310,10 +2335,88 @@ class FollowUps:
         st = self.st
         return st.has_identity(g["identity"]) and sorted(st.tracklets_of(g["identity"])) == g["tracklets"]
 
-    def _work(self, job) -> None:
-        answer, groups, res = job
+    def _stage(self, res: dict, tk, code: str | None = None, done=None, total=None, **values) -> None:
+        """The follow-up's current stage: on the activity board and in the result (GET edit/follow-up: ``stage``)."""
+        tk.step(done, total, code=code, **values)
+        with self._lock:
+            res["stage"] = {"code": tk.code, "values": dict(tk.values), "done": tk.done, "total": tk.total}
+
+    def _recheck(self, answer: int, res: dict, groups: list[dict], tk) -> None:
+        """The re-check after the answer (grouping/recheck.py) on what the answer, its trims, the same-time rule and
+        the follow-up's attaches changed, when the answer is still in force; then trims and the same-time rule again
+        on what it joined. Its joins follow the answer (undo withdraws them). It runs after the same-time result and
+        the groups' suggestions are out (the page does not wait for it): its ``edit.note.recheck`` lines are added to
+        the same-time notes, and a group still unplaced that it joined to a person is shown as placed (``auto``)."""
+        from .grouping import recheck
         st = self.st
+        lang = res.get("lang") or "en"
+        row = st.evidence(answer) or {}
+        if row.get("status") not in ("applied", "noop"):
+            return
+        e1 = st.epoch()
+        intact = [g for g in groups if self._intact(g)]
+
+        def progress(code, done=None, total=None, **values):
+            self._stage(res, tk, code, done, total, **values)
+
+        try:
+            rep = recheck.run(st, st.changed_since(res["same_time_epoch"]), follows=int(answer), before=res["recheck"],
+                              progress=progress)
+        except Exception:
+            log.exception("re-check after answer %s failed", answer)
+            return
+        res["recheck"] = None  # the snapshot is not kept
+        res["recheck_report"] = {k: rep.get(k) for k in ("rounds", "committed", "focus_s", "ms", "skipped")}
+        log.info("re-check after answer %s: %s", answer, res["recheck_report"])
+        if not rep["joined"]:
+            return
+        notes, raised, withdrawn = [], [], []
+        by_person: dict = {}
+        for j in rep["joined"]:
+            by_person.setdefault(j["identity"], []).extend(j["tracklets"])
+        for ident, tls in sorted(by_person.items()):
+            if st.has_identity(ident):
+                notes.append(_named(st, {"code": "edit.note.recheck", "values": {
+                    "identity": ident, "count": len(tls)}}, lang, {}))
+        placed = {}
+        for g in intact:  # a group the re-check put in a bigger person: all its tracklets in one, with others
+            owners = {st.identity_of(t) for t in g["tracklets"]}
+            now = owners.pop() if len(owners) == 1 else None
+            if now is not None and len(st.tracklets_of(now)) > len(g["tracklets"]):
+                placed[g["identity"]] = _person_brief(st, now)
+        try:  # what it joined: the standing rules again (trims, same-time)
+            again = same_time_pass(st, e1, lang)
+            notes += again["notes"]
+            raised += again["raised"]
+            withdrawn += again["withdrawn"]
+        except Exception:
+            log.exception("same-time pass after the re-check of answer %s failed", answer)
+        with self._lock:
+            stp = res["same_time"]
+            res["same_time"] = dict(stp, notes=list(stp.get("notes") or []) + notes,
+                                    raised=list(stp.get("raised") or []) + raised,
+                                    withdrawn=list(stp.get("withdrawn") or []) + withdrawn)
+            for it in res["groups"]:
+                brief = placed.get(it["group"])
+                if brief is not None and not it.get("auto"):
+                    it.update(pending=False, auto=True, alternatives=[], suggestion=brief,
+                              why={"code": "edit.why.recheck", "values": {}})
+
+    def _work(self, job) -> None:
+        answer, groups, res, tk = job
+        with tk:  # leaves the board however the job ends
+            self._stage(res, tk, "activity.followup.same_time" if res.get("same_time_epoch") is not None
+                        else "activity.followup.groups")
+            self._work_in(answer, groups, res, tk)
+        with self._lock:
+            res["recheck_pending"] = False
+            res["stage"] = None
+
+    def _work_in(self, answer: int, groups: list[dict], res: dict, tk) -> None:
+        st = self.st
+        rechecking = res.get("recheck") is not None
         if res.get("same_time_epoch") is not None:
+            self._stage(res, tk)
             try:
                 got = same_time_pass(st, res["same_time_epoch"], res.get("lang") or "en")
             except Exception:
@@ -2321,22 +2424,26 @@ class FollowUps:
                 got = {"notes": [], "raised": [], "withdrawn": []}
             with self._lock:
                 res["same_time"] = dict(got, pending=False)
+                res["recheck_pending"] = rechecking and not res["cancelled"]
                 if not groups:
                     res["pending"] = False
                     res["seconds"] = round(time.perf_counter() - res["started"], 3)
         items = {it["group"]: it for it in res["groups"]}
         todo = list(groups)
+        if todo:
+            self._stage(res, tk, "activity.followup.groups", 0, len(todo))
         for attempt in range(config.EDIT_FOLLOWUP_RETRIES + 1):
             if res["cancelled"] or not todo:
                 break
             v0 = st.epoch()
             computed = []
-            for g in todo:
+            for k, g in enumerate(todo):
                 item = dict(items[g["identity"]])
                 if not self._intact(g):
                     computed.append((g, item, None, False))
                     continue
                 computed.append((g, item, _suggest(st, g, item), True))
+                self._stage(res, tk, done=k + 1)
             with st.lock:
                 touched, reset = self._touched_after(v0)
                 row = st.evidence(answer) or {}
@@ -2377,6 +2484,10 @@ class FollowUps:
             res["pending"] = False
             res["seconds"] = round(time.perf_counter() - res["started"], 3)
             self.timings.append(res["seconds"])
+        # the re-check last: the page has the same-time result and the suggestions already (recheck_pending)
+        if rechecking and not res["cancelled"]:
+            self._stage(res, tk, "activity.followup.recheck")
+            self._recheck(answer, res, groups, tk)
 
     def get(self, answer: int, admin: bool = False) -> dict | None:
         with self._lock:
@@ -2388,7 +2499,10 @@ class FollowUps:
             stp = res.get("same_time") or {}
             return {"answer": res["answer"], "pending": res["pending"],
                     "groups": [_public(dict(it), admin) for it in res["groups"]], "seconds": res.get("seconds"),
-                    "same_time": {k: stp.get(k) for k in ("pending", "notes", "raised", "withdrawn")}}
+                    "same_time": {k: stp.get(k) for k in ("pending", "notes", "raised", "withdrawn")},
+                    "recheck_pending": bool(res.get("recheck_pending")),
+                    "stage": dict(res["stage"], seconds=round(time.perf_counter() - res["started"], 1))
+                    if res.get("stage") else None}
 
     def ready_for(self, user: str, admin: bool = False, skip=()) -> list[dict]:
         """Finished follow-ups of this user's answers not delivered yet (each delivered once)."""
@@ -2408,7 +2522,7 @@ class FollowUps:
         while time.perf_counter() < end:
             with self._lock:
                 res = self._results.get(int(answer))
-                if res is None or not res["pending"]:
+                if res is None or not (res["pending"] or res.get("recheck_pending")):
                     return True
             time.sleep(0.01)
         return False

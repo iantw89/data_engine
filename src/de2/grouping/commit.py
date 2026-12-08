@@ -160,8 +160,10 @@ class RuleReport:
 class Committer:
     """Decides and commits candidates of one grouping (holds the measured tables)."""
 
-    def __init__(self, state, cells, clash: dict, n_tracklets: int, author: str = "grouping", context=None):
+    def __init__(self, state, cells, clash: dict, n_tracklets: int, author: str = "grouping", context=None,
+                 follows=None):
         self.st = state
+        self.follows = follows  # the answer these commits follow up (undoing it withdraws them); None: none
         self.cells = cells
         ck = sorted(k for k, v in clash.items() if v[1] >= 1)
         self.clash_a = np.array([k[0] for k in ck], np.int64)
@@ -173,6 +175,7 @@ class Committer:
         self.reports: dict = {}
         self.left: dict = {}  # rule -> [(a, b, score, why)] candidates left open (ambiguous / pooled below)
         self.touched: set = set()  # identities changed by the commits (cleared by the caller)
+        self.clash_refused: list = []  # (tracklet a, tracklet b) of candidates refused for a clash (cut on demand)
 
     def tables(self) -> Tables:
         return Tables(group_ids(self.st, self.n_tl), self.cells, self.clash_a, self.clash_b)
@@ -228,6 +231,8 @@ class Committer:
                 c = T.conflict(x, y)
                 if c:
                     done[i] = True
+                    if c == "clash":
+                        self.clash_refused.append((int(ta[i]), int(tb[i])))
                     rep.note(decide(cand.rule, against=c))
                     rep.refused[c] = rep.refused.get(c, 0) + 1
                     continue
@@ -250,7 +255,7 @@ class Committer:
                 break
             t = time.perf_counter()
             out = st.add_machine_edges(cand.rule, edges + support, author=self.author, checks=True,
-                                       context=self.context)
+                                       context=self.context, follows=self.follows)
             rep.state_s += time.perf_counter() - t
             rep.rounds += 1
             self.touched |= {int(x) for x in out.changes.get("identities", ())}
@@ -288,7 +293,8 @@ class Committer:
             support.append((int(cand.a[i]), int(cand.b[i]), round(max(float(cand.score[i]), 1e-6), 6)))
         if support:
             t = time.perf_counter()
-            out = st.add_machine_edges(cand.rule, support, author=self.author, checks=True, context=self.context)
+            out = st.add_machine_edges(cand.rule, support, author=self.author, checks=True, context=self.context,
+                                       follows=self.follows)
             rep.state_s += time.perf_counter() - t
             skipped = {(int(a), int(b)) for a, b, _, _k in out.changes.get("skipped", [])}
             rep.supporting += sum(1 for a, b, _s in support if (a, b) not in skipped)

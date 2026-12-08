@@ -81,6 +81,21 @@ ATTACH_AGREE_SHARE = 0.7
 ATTACH_PIXEL_FLOOR = 20.0
 ATTACH_DIAGONAL_SHARE = 0.06
 ATTACH_MIN_BODY_JOINTS = 6
+# small fragments (grouping/fragments.py): a lone tracklet of at most FRAGMENT_MAX_DETS detections joins the person
+# its 3D fits at every instant, with no rival, when P's projected body overlaps nobody else's in that camera
+# (FRAGMENT_STACK_IOU: owner's choice 2026-12-06, "only allow cases with 0 IoU overlap"). Measured on golden @refix
+# and felix 12-23 (scratch smallfrag): golden 672 right / 0 wrong; the owner's two felix review sets 29 yes / 0 no /
+# 1 unsure at IoU 0 (at IoU < 0.2: golden 857 / 0 but 2 no of 41 on felix-5). A single detection is also refused when
+# crowded or when the tracker hands it to another person within FRAGMENT_TRACKER_GAP_S and FRAGMENT_TRACKER_JUMP box
+# heights (the experiment's gate).
+FRAGMENT_MAX_DETS = 4
+FRAGMENT_STACK_IOU = 0.0
+FRAGMENT_TRACKER_GAP_S = 0.3
+FRAGMENT_TRACKER_JUMP = 0.5
+# the re-check after an answer (grouping/recheck.py; owner, 2026-12-06): the grouping's rules on the people an answer
+# changed and those alive within RECHECK_REACH_S of them, up to RECHECK_ROUNDS rounds (switched on in edits.py).
+RECHECK_REACH_S = 10.0
+RECHECK_ROUNDS = 4
 # unattached(): tracklets alone in their identity with at least this many clear detections (2 s at 10 Hz).
 UNATTACHED_MIN_CLEAR = 20
 # links: reachable when the distance between where one ends and the other begins is at most
@@ -571,11 +586,18 @@ TWO_VIEW_ROOM_MARGIN_IN = 150.0
 CONSISTENT_MIN_SAMPLES = 10
 CONSISTENT_CONTRADICT = 0.5
 CONSISTENT_MAX_INSTANTS = 200
-# Partition: a raw tracklet is cut where the tracker bridged more than GROUP_CUT_GAP_S, where the box jumps by more
-# than GROUP_CUT_JUMP (centre shift in box heights + |log height ratio|; the old split_jump_heights) and wherever
-# either Autofit pass changes its track id.
+# Partition (de2.grouping.partition): a raw tracklet is cut where either Autofit pass changes its track id and, only
+# where Autofit is silent (no id on one side), where the tracker bridged more than GROUP_CUT_GAP_S or the box jumps by
+# more than GROUP_CUT_JUMP (centre shift in box heights + |log height ratio|). Since 2026-12-04 (owner): cut everywhere,
+# these two cut one verified person 1,322 times on golden and added no needed cut.
 GROUP_CUT_GAP_S = 1.0
 GROUP_CUT_JUMP = 0.75
+# Trims (de2.grouping.trim): a remembered cut point is used where a conflict needs it - a side's conflicting
+# detections all in pieces of at most GROUP_TRIM_MAX_PIECE detections costing at most GROUP_TRIM_SHARE of that
+# side; the grouping repeats proposers + trims at most GROUP_TRIM_ROUNDS times.
+GROUP_TRIM_MAX_PIECE = 20
+GROUP_TRIM_SHARE = 0.25
+GROUP_TRIM_ROUNDS = 2
 # Pair evidence: cross-camera detection pairs whose torso-centre rays pass further apart than GROUP_PREFILTER_IN are
 # counted as far samples without the joint-by-joint test (a body is ~20 in wide: no such pair is within the gate).
 GROUP_PREFILTER_IN = 40.0
@@ -645,6 +667,7 @@ PROPOSE_BUILD_BATCH = 200
 # earlier is recomputed), and the bounds of the caches (entries, or rows of positions).
 STATE_CHANGE_LOG = 20000
 POSITIONS_CACHE_ROWS = 1_000_000  # content-keyed positions of groups (~290 B a row: <= ~0.3 GB)
+MEASURE_CACHE_PAIRS = 20_000  # content-keyed results of Geometry.measure (a few KB each at most)
 TORSO_MEMO_ROWS = 2_000_000  # torso-only triangulations of the checks (memory only): dropped whole beyond this
 LINKS_CACHE_KEPT = 20000  # propose.links_cached entries (identities)
 ATTACH_CACHE_KEPT = 50000  # the questions' attach candidates of lone tracklets

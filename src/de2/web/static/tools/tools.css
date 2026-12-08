@@ -222,6 +222,16 @@ main:has(> .tools) { max-width: 92rem; }
 .lf-item { display: flex; gap: .35rem; align-items: center; padding: .15rem .4rem .15rem .15rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: inherit; font: inherit; font-size: .8rem; cursor: pointer; text-align: left; }
 .lf-item .thumb-img { height: calc(var(--img-small, 100px) * .6); }
 .lf-item span { display: flex; flex-direction: column; line-height: 1.2; }
+/* the review nav of "Look at these first" (tools/reviewnav.js): floating, small, never in the way of the rows */
+.review-anchor { position: sticky; top: 4.5rem; height: 0; z-index: 40; } /* zero height: in the viewer's column, over its rows, out of the flow */
+.review-nav { position: absolute; right: .5rem; top: 0; max-width: min(30rem, 100%); padding: .35rem .5rem; border: 1px solid var(--warn); border-radius: var(--radius); background: var(--panel); box-shadow: 0 2px 10px rgba(0, 0, 0, .18); font-size: .85rem; }
+.review-nav:empty { display: none; }
+.rn-row { display: flex; gap: .35rem; align-items: center; flex-wrap: wrap; }
+.rn-row .button { padding: .15rem .5rem; font-size: .82rem; }
+.rn-count { font-weight: 600; margin-right: .2rem; }
+.rn-close { font-size: 1.1rem; line-height: 1; margin-left: auto; padding: 0 .2rem; }
+.rn-why { cursor: help; border: 1px solid var(--line); border-radius: 50%; width: 1.1rem; height: 1.1rem; display: inline-flex; align-items: center; justify-content: center; font-size: .75rem; }
+.rn-pv { margin-top: .35rem; max-height: 50vh; overflow: auto; }
 .fold-more { grid-column: 2 / -1; font-size: .85rem; border-left: 3px solid var(--line); padding: .2rem .6rem; }
 .fold-more h4 { margin: .2rem 0 .1rem; font-size: .85rem; }
 .fold-more ul { margin: .1rem 0; padding-left: 1.1rem; }

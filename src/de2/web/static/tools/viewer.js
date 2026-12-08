@@ -15,6 +15,7 @@
 import { clock, count, ctx, fill, get, h, kbd, nameOf, notePlace, restorePlace, say, span, sum, t, thumbImg, when } from './kit.js';
 import { imageCell, trackletOf } from './detection.js';
 import { layer } from './keys.js';
+import { createReviewNav } from './reviewnav.js';
 import { hint } from '../prefetch.js';
 
 const LANE_K = 6;   // images in a folded lane's filmstrip
@@ -108,6 +109,7 @@ export function createViewer(data, opts = {}) {
   };
   const byId = (id) => V.rows.find((r) => r.id === id);
   V.byId = byId;
+  V.review = createReviewNav(V); // the floating bar that steps through "Look at these first" (tools/reviewnav.js)
 
   function tracks() { return tracksOf(V.rows); }
   V.tracks = tracks;
@@ -121,6 +123,7 @@ export function createViewer(data, opts = {}) {
 
   // ---------------------------------------------------------------- data
   V.setData = (next) => {
+    if (next.person.id !== V.person.id) V.review.reset(); // another person: the review of this one ends
     V.data = next;
     V.person = next.person;
     // a tracklet that is unchanged keeps the images it showed: an image just given a verdict stays where it was,
@@ -246,7 +249,8 @@ export function createViewer(data, opts = {}) {
         h('button', { type: 'button', class: 'linkish', onclick: () => { for (const tr of tracks()) V.open.add(tr.k); render(); } }, t('tools.tl.open_all')), ' · ',
         h('button', { type: 'button', class: 'linkish', onclick: () => { V.open.clear(); V.openCam.clear(); render(); } }, t('tools.tl.fold_all'))));
     const place = V.el.isConnected ? notePlace() : null; // a redraw keeps the reader's place (kit.keepPlace)
-    fill(V.el, head, V.topSlot, V.flagged.length ? lookFirst() : null, list);
+    const nav = V.review.view();
+    fill(V.el, head, V.topSlot, V.flagged.length ? lookFirst() : null, nav ? h('div', { class: 'review-anchor' }, nav) : null, list);
     paintSelection();
     opts.onRender && opts.onRender(V);
     if (place) restorePlace(place);
@@ -260,7 +264,7 @@ export function createViewer(data, opts = {}) {
     const shown = V.flaggedAll ? items : items.slice(0, 4);
     return h('div', { class: 'look-first' },
       h('strong', {}, '⚑ ', t('tools.tl.look_first', { count: items.length })),
-      h('div', { class: 'lf-items' }, shown.map(({ f, r }) => h('button', { type: 'button', class: 'lf-item', onclick: () => reveal(r.id, true) },
+      h('div', { class: 'lf-items' }, shown.map(({ f, r }) => h('button', { type: 'button', class: 'lf-item', onclick: () => { V.review.start(r.id); reveal(r.id, true); } },
         r.samples.length ? thumbImg(r.samples[Math.floor(r.samples.length / 2)], '', { pose: true }) : null,
         h('span', {}, h('strong', {}, r.camera), h('small', {}, `${span(r.t0, r.t1)} · ${count('dets', r.n)}`),
           h('small', { class: 'ch-why' }, f.reasons.map((x) => say({ ...x, values: { ...x.values, name: nameOf(V.person) } })).join(' ')))))),

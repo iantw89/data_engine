@@ -17,7 +17,9 @@ sorted by detection id); nothing here writes.
   so a tracklet on the wrong side of a change stands out); the tracklets far above the person's own spread
   (median + LOOK_FIRST_MAD x MAD, at least LOOK_FIRST_MIN_DIST, at most LOOK_FIRST_SHARE of them) are "Look at these
   first", and for those the 3D check of ``propose.attach`` (the person measured without the tracklet) adds whether the
-  pose agrees, when the recording's geometry is built. Kept like thumbs.
+  pose agrees, when the recording's geometry is built. Kept like thumbs. A tracklet a person's own statement holds in
+  the identity (an active human `same` link: "Looks right" from the list's review bar, a purity prompt's "They are all
+  this person", a move here) is left out: the person looked and said so.
 * ``suggest(st, tracklets, exclude)`` - where a set of tracklets may go: ``propose.attach`` (3D, measured) over the
   largest of them when the geometry is built, and appearance (the set's mean against every sizeable person's mean).
 * ``people(st, ...)`` - the person chooser's pool: identities with thumbnails, filtered by name or number, by time
@@ -351,7 +353,8 @@ def _tracklet_sums(st: State, tracklets) -> dict:
 
 
 def agreement(st: State, identity: int, admin: bool = False) -> dict:
-    """{identity, scored: n, look_first: [{tracklet, reasons: [{code, values}]}], details?} (see the docstring)."""
+    """{identity, scored: n, look_first: [{tracklet, reasons: [{code, values}]}], vouched: n, details?} (see the
+    docstring; vouched: flagged tracklets left out because a person's statement holds them in the identity)."""
     def compute():
         with st.lock:
             tls = list(st.tracklets_of(int(identity)))
@@ -384,7 +387,10 @@ def agreement(st: State, identity: int, admin: bool = False) -> dict:
         return {"dist": dist, "flagged": flagged, "pose": pose}
     got = _cached(st, "agreement", identity, compute)
     items = []
+    vouched = _vouched(st, got["flagged"])
     for t in got["flagged"]:
+        if t in vouched:
+            continue
         reasons = [{"code": "look.why.appearance", "values": {}}]
         p = got["pose"].get(t)
         if p is not None and p["n_compared"]:
@@ -392,11 +398,22 @@ def agreement(st: State, identity: int, admin: bool = False) -> dict:
             if share < config.SUSPECT_ATTACH_SHOWN:
                 reasons.append({"code": "look.why.pose", "values": {"percent": int(round(100 * share))}})
         items.append({"tracklet": int(t), "reasons": reasons})
-    out = {"identity": int(identity), "scored": len(got["dist"]), "look_first": items,
+    out = {"identity": int(identity), "scored": len(got["dist"]), "look_first": items, "vouched": len(vouched),
            "pending": not vectors_ready(st)}  # the vectors are still loading: ask again later
     if admin:
         out["details"] = {"dist": {str(k): round(v, 4) for k, v in got["dist"].items()},
                           "pose": {str(k): v for k, v in got["pose"].items()}}
+    return out
+
+
+def _vouched(st: State, tracklets) -> set:
+    """The tracklets a person's own statement holds in their identity (an active human `same` link with an end in
+    them: "They are all this person" from the look-first list or a purity prompt, a move here, a split's stays part):
+    a person looked and said so, so the appearance measure no longer asks them to look first."""
+    out = set()
+    for t in tracklets:
+        if any(e["source"] == "human" for e in st.edges_of_tracklet(int(t), kind="same")):
+            out.add(int(t))
     return out
 
 

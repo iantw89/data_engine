@@ -47,13 +47,16 @@ Tests enforce the principle, not the instance. Examples:
 - preview never changes state;
 - commit then undo restores the identical state;
 - every image a warning shows belongs to the person it is shown for;
-- every cached read equals a fresh computation, with reader threads running (`test_cache_discipline.py`);
-- no data path of data_management in de2 or the old-engine code it runs (`test_dm_boundary.py`);
-- the real label store is never opened, and a confirmed publication cannot be undone (`test_publish.py`,
-  `test_export*.py`);
+- every cached read equals a fresh computation, with reader threads running, after random previews, commits, undos,
+  verdicts and machine attaches (`test_cache_discipline.py`). The events it does not simulate (detection and
+  calibration changes, restarts with on-disk caches) have targeted tests. A change that adds a kind of copy or event
+  extends one of them ([derived state](../src/de2/README.md#derived-state-and-caches));
 - the Person page's camera rows follow their definitions, a camera's far range stops where its own floor points stop,
   and a person's rows are exact after an answer, an undo, a detection change and a calibration change
   (`test_sight.py`);
+- no data path of data_management in de2 or the old-engine code it runs (`test_dm_boundary.py`);
+- the real label store is never opened, and a confirmed publication cannot be undone (`test_publish.py`,
+  `test_export*.py`);
 - a backup restores to the same evidence and identities (`test_backup.py`);
 - the state at the scale of a real recording: 2 million detections, 26 thousand tracklets (`test_state_scale.py`).
 

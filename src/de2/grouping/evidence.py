@@ -67,8 +67,8 @@ def prepare(det: dict, tracklet_of: np.ndarray, kp: np.ndarray, boxes: np.ndarra
     centre = np.full((m, 3), np.nan, np.float32)
     height = np.zeros(m, np.float32)
     cam_u = cam_all[use]
-    if ray_cache is not None:
-        ray_cache.fill(use)
+    if ray_cache is not None:  # the server's cache checks content keys and holds its lock (RayCache.ensure)
+        ray_cache.ensure(use)
 
     def one(c: int):
         k = np.flatnonzero(cam_u == c)
@@ -79,7 +79,7 @@ def prepare(det: dict, tracklet_of: np.ndarray, kp: np.ndarray, boxes: np.ndarra
             kk, dd = k[s:s + 200_000], d[s:s + 200_000]
             p = np.asarray(kp[dd], np.float64)
             if ray_cache is not None:
-                r = ray_cache.rays[dd][:, BODY]
+                r = ray_cache.rays_of(dd)[:, BODY]
                 o = np.isfinite(r).all(axis=-1) & (p[:, BODY, 2] >= config.JOINT_PEAK)
                 r = np.nan_to_num(r)
             else:

@@ -570,9 +570,17 @@ REID = {"reid-finetune": _reid_finetune, "reid-eval": _reid_eval}
 #       the first grouping, natively, from the pipeline's inputs/: tracklets cut from the raw tracklets, machine links
 #       of the grouping's rules (de2.grouping); a new workspace (refused when one exists); report in
 #       <workspace>/grouping/grouping.json
+#   fragments DATASET [--apply] [--author A]
+#       lone tracklets of at most 4 detections joined to the person their 3D fits with nobody stacked
+#       (de2.grouping.fragments); counts only without --apply
 def _group_parsers(commands, common) -> None:
     command = commands.add_parser("group", parents=[common], help="group a recording natively (no human input)")
     command.add_argument("dataset")
+    command = commands.add_parser("fragments", parents=[common],
+                                  help="join lone small fragments that fit one person in 3D (grouping.fragments)")
+    command.add_argument("dataset")
+    command.add_argument("--apply", action="store_true", help="commit the joins (default: count only)")
+    command.add_argument("--author", default="fragments")
 
 
 def _group(args) -> int:
@@ -585,7 +593,18 @@ def _group(args) -> int:
     return 0
 
 
-GROUP = {"group": _group}
+def _fragments(args) -> int:
+    import json
+
+    from .grouping import fragments
+    from .state import State
+    st = State.open(Workspace.of(args.dataset, args.data_root))
+    report = fragments.run(st, author=args.author, apply=args.apply, log_fn=lambda m: print(m, file=sys.stderr))
+    print(json.dumps(report, indent=1))
+    return 0
+
+
+GROUP = {"group": _group, "fragments": _fragments}
 
 
 # --------------------------------------------------------------------------- new / pipeline / gpu-stage (appended by the pipeline builder)

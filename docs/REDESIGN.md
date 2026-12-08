@@ -242,13 +242,29 @@ mechanisms deleted. As built (`de2/derived.py`, `state.py`):
   caches describe committed states only: inside an attempt they are neither read nor written (`Registry.strict` makes
   that raise in tests). Advisory values only propose: every machine merge (attach, follow-up attach, grouping, recover,
   reconcile) goes through `add_machine_edges` with the State's checks computed fresh under the lock.
+* **Every input, every event, every path** (2026-12-07, after the server's detection rays were first read on a path
+  that skipped their check, and could outlive a calibration change). A content key names everything the value is
+  computed from: the detections and flags, and every input outside the State (the cameras' digest `cal_key`, the
+  computation's version, the window). Derived data on disk (`cache/positions`: the memo, the server's rays) records
+  those outside inputs (the folder fingerprint, the cameras' digest per shard). It is checked against the detections'
+  current content keys at every read, written whole and renamed, and not written by a closed owner. A value several
+  paths read has one entry point that checks it (the rays: `RayCache.get` / `ensure` + `rays_of`, used by the checks,
+  triangulation and the grouping evidence a reconcile builds). The events each copy must survive: commit, undo, a
+  rolled-back attempt, a detection change, a calibration or settings change, a restart or crash, another thread or
+  process.
+* **The lock.** Work holding the State's lock is short and never waits. Background work yields to an answer between its
+  steps (`edits.pause_for_answers`), but returns at once when its own thread holds the lock (2026-12-06: a People page
+  ranking under the lock paused 1 s per candidate behind an Undo preview that waited for that lock, tens of minutes).
+  Long work reports on the activity board (`de2/activity.py`, read without the lock).
 * **Enforced** (`tests_de2/test_cache_discipline.py`, `test_cache_regressions.py`, `test_cache_fuzz_real.py` on
   demand): every cached read equals a fresh computation from a reload after random edit sequences with background
   threads and forced interleavings; any content change moves the epoch and is named by `changed_since` (failure paths
   included); no container of derived state outside the registry (an AST scan with a justified allow-list of
   content-keyed / immutable-input ones); checks inside attempts never touch stamped caches; the audit's reproductions;
   the per-identity record says what `changed_since` says; the features of some rows are the full computation's; an
-  attach brought up to date equals one measured now; pooled sums brought up to date equal a rebuild's bit for bit.
+  attach brought up to date equals one measured now; pooled sums brought up to date equal a rebuild's bit for bit. The
+  random sequences do not include detection changes, calibration changes or restarts: those events have targeted
+  tests (the rays: `test_geometry3d.py`; waiting under the lock: `test_edits.py`).
 
 ## 6. Geometry  (`de2/geometry3d.py`)
 
@@ -328,7 +344,18 @@ group's content key per identity (registry `geometry.identity_key`, an identity 
 while the identity is not in `changed_since`), so an unchanged identity's positions are found without reading all its
 detections again; never inside an attempt (the group is read there). The checks compute from the State
 as it is, inside an attempt or not, from the memos alone (`measure`, 6.1, over the groups' common
-span). The ray cache (per detection id) is dropped when `det_epoch()` moves.
+span). The ray cache: the grouping run's (per detection id, memory) is dropped when `det_epoch()` moves; the web
+server's (`RayCache` with a directory, 2026-12-07) keeps every computed ray on disk in `cache/positions/rays_*.npz`
+(shards like the memo's) stamped with its detection's content key, and uses an entry only while that key is the
+detection's current one, checked at every read (`get`, and `ensure`/`rays_of` for the grouping evidence a reconcile
+builds; inside an attempt too). A shard also carries the cameras' digest (`cams_key`) and each ray's detection id and
+camera: a shard of other cameras, or a ray whose detection is now of another camera, is not taken. A closed Geometry's
+cache writes nothing more (a thread still holding it after a calibration change cannot leave old-camera rays), and the
+memo folder's fingerprint deletes the shards with the memo's. Stored rays are read during the warm-up, not under the
+State's lock. Unreadable shards (torn, an earlier layout) are removed. A stored ray is the value computing it again
+gives. On felix 12-22 it took the measurement of Person 4 against a neighbour from 20 s to 3.7 s. `Geometry.measure`
+results are also remembered by content (`geometry.measure`: both groups' `_read` keys, their spans, `cal_key`,
+`MEASURE_VERSION`), so a pair tried again (a committer's next round, a re-check) is not measured again.
 Positions are assembled from the memo through `Geometry._sane`: a joint not finite in every coordinate, or more than
 `POSITION_MAX_OUTSIDE_M` (100 m) outside the room, is not measured (NaN). Applied on read, so no memo row (shard, seed)
 can bring such a value into a position, a check or an export, and the memo needs no new fingerprint (measured
@@ -1028,7 +1055,13 @@ Owner (2026-11-30): "The fragments finding is great, we should apply it." The fi
 mechanism's size floor (`UNATTACHED_MIN_CLEAR`, `QUESTION_MIN_CLEAR` 20, `ATTACH_MIN_INSTANTS` 5,
 `moves_and_looks_alike`), so each was one box and one decision. Many of them are pieces of ONE single-camera track
 (BoT-SORT) that the tracklet partition cut (box jumps, gaps): presented together they are one decision. The cut rule is
-NOT changed (the version that removes most cuts mixes people 15 % of the time). Modules: `de2/groups.py` (new),
+NOT changed (the version that removes most cuts mixes people 15 % of the time). **Changed 2026-12-04 (owner), more
+narrowly:** the gap and box-jump cuts now apply only where Autofit is silent (no Autofit id on one side); where
+Autofit gives the same id on both sides they do not cut, an Autofit id change still cuts (`grouping/partition.py`).
+Measured on golden against its published people: unneeded cuts 1,488 -> 426, pieces of 1-4 detections 2,460 -> 1,936,
+the same 118 switches cut, and none of today's cuts between a verified person and anyone else dropped (removing every
+cut drops 906 of those: the blunt version above). Scripts: `C:\data_engine_data\_scratch\smallfrag\cutvariants*.py`.
+Modules: `de2/groups.py` (new),
 `web/static/tools/groups.js` (new), `pages/people.js` (the Unassigned list), `api_edit.py` (`GET edit/unassigned`,
 `GET edit/unassigned-refresh`), `config.GROUPS_*`, State `_apply_batch` (one answer of N statements with one
 destination, planned as one batch), `crop.js` (images loaded first).
@@ -1426,7 +1459,8 @@ vector per person then sits between the outfits, and a tracklet in the second ou
   person-level appearance score of the pages (`looks.suggest`, `gap_candidates`, `part_suggestions`, `groups._looks`);
   the link ranking keeps one pooled row per look and scores a pair by its best two looks (exact as before: per-row
   `pooled_similarity`, then a max); `looks.agreement` compares a tracklet with the rest of the look its time falls in
-  (a tracklet on the wrong side stands out); `looks.purity` is empty for a person with looks; `looks.look_thumbs` gives
+  (a tracklet on the wrong side stands out; one a human `same` statement holds in the identity is left out - the
+  review bar's "Looks right", purity's "They are all" - and counted as `vouched`); `looks.purity` is empty for a person with looks; `looks.look_thumbs` gives
   a card LOOKS_THUMBS images per look from its core, and `looks.thumbs` takes the looks' images in turn.
 * **Not changed**: the join decision's `two_looks` suspicion and the `looks_different` warning
   (`grouping/decide.py`, fingerprinted) still compare blended means.
@@ -1913,6 +1947,8 @@ it. What depends on the cameras, by name:
 | `geometry.positions` (content) | group's usable dets, bad_pose bits, `det_epoch`, and now the cameras' digest `Geometry.cal_key` | emptied; a value of other cameras can never be found again (cal_key), even by a thread still holding the old Geometry |
 | `geometry.identity_key` (identity) | identity, stamped; its value is the group key incl. cal_key | emptied; a key of other cameras is not used (`positions` checks cal_key) |
 | memo on disk `cache/positions/memo_*.npz` | detections' content keys; folder fingerprint `memo.json` = source.json's calibration descriptor, gates, key format | the next Geometry deletes the shards (fingerprint differs; `memo.json` is replaced, never written in place: a snapshot may link it); a closed Geometry writes nothing (`_closed`) |
+| rays on disk `cache/positions/rays_*.npz` (the web server's `RayCache`) | detections' content keys and cameras, checked at every read; the cameras' digest per shard; the memo's folder fingerprint | deleted with the memo shards (fingerprint differs); a shard of other cameras is never taken; a closed cache writes nothing |
+| `geometry.measure` (content) | both groups' usable dets, bad_pose bits, `det_epoch`, spans, `cal_key`, `MEASURE_VERSION` | a value of other cameras is never found (cal_key) |
 | memo seed `import/tracks3d.npz` (the old round's triangulation) | detections | used only while the calibration is the import's (`geometry3d.seed_path`, `calibration_imported`) |
 | `propose.index` (object: first / last measured position per identity), `propose.attach`, `propose.links`, `propose.descriptors` | object rebuilt when its Geometry differs; identity caches | dropped / emptied |
 | `questions.*` (links, attach, memo, purity, same_time_prompt, change_*), `groups.*` (3D votes, briefs, strong), `done.*` (suspicions, timelines), `sametime.status` / `components` / `multi` / `accepts`, `looks.table` | identity / epoch | emptied (and invalid anyway) |
@@ -2373,3 +2409,35 @@ only rebuild path is a state backup (19.4).
   `verify` and has the same evidence count and the same identities (each identity's summary compared) as the state it
   was taken from: golden 1,079 evidence rows / 1,711 identities, felix 12-23 1,769 / 13,851, felix 12-22 42 / 12,032.
   `tests_de2/test_backup.py` repeats this on a synthetic state and checks the refusal while locked.
+
+## 20. Small fragments and the re-check after an answer (owner, 2026-12-06; `grouping/fragments.py`, `grouping/recheck.py`)
+
+**Small fragments** (the small-fragment note). A lone tracklet of at most `FRAGMENT_MAX_DETS` detections joins the
+person whose projected 3D pose matches it at every instant, with no rival, that person absent from the camera then,
+and that person's projected body overlapping nobody else's in that camera (`FRAGMENT_STACK_IOU` = 0, the owner's
+words: "only allow cases with 0 IoU overlap"). Measured on golden @refix and felix 12-23 (scratch `smallfrag`): golden
+672 right / 0 wrong; the owner's two felix review sets 29 yes / 0 no / 1 unsure at zero overlap (at IoU < 0.2:
+golden 857 / 0 but 2 no of 41, both felix-5, a person behind another). A fit margin over the other people does not
+separate right from wrong (wrong joins fit 3-5x better than any person with a 3D pose: the real owner is usually not
+triangulated). Applied to a scratch copy of felix 12-22 (regroup_b): 6,157 lone fragments, 430 joined; refused:
+no fit 4,285, stacked 679, rival 305, crowded 301, tracker 155.
+
+**The re-check after an answer.** The owner's question: "Why wouldn't we re-check or suggest pieces that fall off?"
+- *When*: in the answer's follow-up job, right after the trims and the same-time pass (14), while the answer is in
+  force; not after an undo.
+- *Where*: where tracklets changed hands. `recheck.membership` (each tracklet's identity) is taken before the answer
+  commits; `recheck.moved` names the tracklets that, by the job's start, are new, away from the part of their old
+  person that kept most of it, or in a person most of which was someone else (fall-off pieces included). Their spans
+  widened by `RECHECK_REACH_S` are the focus. A candidate needs one side in a changed identity, the other in an
+  identity alive in the focus, and an anchor in the focus. A changed person's whole span is not the focus: an
+  hour-long person would re-check the whole recording (measured: 170-270 s on felix's two biggest people).
+- *What*: the grouping's rules through `Committer` - autofit, colocated, handoff, attach, continuation - then small
+  fragments; rounds on what each round moved, up to `RECHECK_ROUNDS`. No geometry rule (its two-view table is
+  whole-recording, ~90 s) and no clash table (the State's same-time check refuses those merges at commit).
+- *Belongs to the answer*: every link is committed with `follows` = the answer, so undo withdraws it in the same
+  transaction; a human statement is never overridden. Then trims and the same-time pass run again on what it joined.
+- *Shown*: one line per person it joined something to (`edit.note.recheck`, "Then the machine's re-check joined N more
+  tracklets to Person X.") with the same-time lines in Recent answers; a detached group it placed shows as joined with
+  `edit.why.recheck`. A group it did not place still gets the follow-up's own decisive attach.
+- *Cost* (scratch copy of felix 12-22, CPU, one "not this person" each on eight people of 4 to 828 tracklets):
+  2.5-8.5 s per answer in the background job, focus 21-398 s of recording; the lone-fragment gate is about half.

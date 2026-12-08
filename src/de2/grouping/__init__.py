@@ -4,14 +4,16 @@ input and nothing of the old engine's solve (docs/REDESIGN.md sections 1, 5-7; o
 ``group(inputs, workspace) -> report`` (``inputs``: ``grouping.inputs.Inputs``, read from the pipeline's ``inputs/`` by
 ``inputs.from_pipeline`` - the pipeline's group stage):
 
-1. the partition (``partition.py``): raw tracklets cut at bridged gaps, box jumps and wherever either Autofit pass
-   changes its track id;
+1. the partition (``partition.py``): raw tracklets cut where Autofit says the person changed; the other gaps and
+   jumps are remembered (``grouping/cut_points.npy``) for trims (``trim.py``);
 2. ``State.create`` from it (no links), the workspace's Geometry from the same arrays;
 3. the measured tables (``evidence.py``): two-view evidence per tracklet pair, same-camera clashes;
 4. the proposers (``rules.py``), committed by ``commit.Committer`` through ``State.add_machine_edges`` (the State's
    checks at every merge) in this order: ``autofit``, ``geometry`` (with rivals and elimination), then the 3D rules
    repeated while they join (at most GROUP_REFINE_ROUNDS): ``colocated``, ``handoff``, ``attach``; then
-   ``continuation`` round by round (each link changes where an identity begins and ends);
+   ``continuation`` round by round (each link changes where an identity begins and ends); then trims (``trim.py``):
+   where a candidate was refused because its groups conflict and a few short pieces cause it, those pieces are cut
+   out (machine cuts) and steps 3-4 run again (at most GROUP_TRIM_ROUNDS times);
 5. ``grouping/grouping.json`` (counts per rule: proposed / committed / refused by which check / left ambiguous; timings;
    settings; input fingerprints), ``grouping/links.json`` (every committed link with the sentence that explains it)
    and ``grouping/ambiguous.json`` (candidates with a comparably good rival: proposals for a person).
@@ -69,13 +71,14 @@ def _plain(x):
     return str(x)
 
 
-def tracks3d(state, g, want_joints: bool = True) -> rules.Tracks3D:
-    """The measured 3D rows of every identity with >= 2 tracklets (Geometry.positions)."""
+def tracks3d(state, g, want_joints: bool = True, only=None) -> rules.Tracks3D:
+    """The measured 3D rows of every identity with >= 2 tracklets (Geometry.positions); ``only``: of these
+    identities only (the re-check after an answer)."""
     from concurrent.futures import ThreadPoolExecutor
 
     ids, t0, t1 = [], [], []
     rid, rt, rroot, rdet, rj, rdets = [], [], [], [], [], []
-    rows = [r for r in state.identities() if r["n_tracklets"] >= 2]
+    rows = [r for r in state.identities() if r["n_tracklets"] >= 2 and (only is None or r["id"] in only)]
 
     def torso(i):
         # the root is made of the torso joints, each triangulated on its own: torso-only rows are exactly the full
@@ -142,7 +145,7 @@ def _attach_candidates(state, inputs_kp, inputs_boxes, cams, tr: rules.Tracks3D,
 
 
 def propose_and_commit(state, g, forward: np.ndarray, backward: np.ndarray, kp, boxes, cams, author="grouping",
-                       context=None, log=print) -> dict:
+                       context=None, log=print, refused_out: list | None = None) -> dict:
     """Steps 3-4 of the module docstring on `state` (its partition and human statements as they are)."""
     timings = {}
     mark = time.perf_counter()
@@ -213,6 +216,8 @@ def propose_and_commit(state, g, forward: np.ndarray, backward: np.ndarray, kp, 
         cm.run(cand, rounds=1, report=reports3d["continuation"])
         if reports3d["continuation"].committed == before:
             break
+    if refused_out is not None:
+        refused_out.extend(cm.clash_refused)
     timings["refine_rounds"] = refine_rounds
     timings.update({k: round(v, 2) for k, v in t3d.items()})
     for name in ("colocated", "handoff", "attach", "continuation"):
@@ -263,8 +268,26 @@ def group(inputs: Inputs, workspace, log=print) -> dict:
     g = Geometry.install(state, Geometry(state, inputs.cams, inputs.boxes, inputs.kp, cache_dir=None,
                                          ray_cache=RayCache(inputs.cams, inputs.kp, inputs.det["cam"])))
     timings["create_s"] = round(time.perf_counter() - mark, 2)
-    result = propose_and_commit(state, g, inputs.forward, inputs.backward, inputs.kp, inputs.boxes, inputs.cams,
-                                log=log)
+    from . import trim
+    out_dir = Path(workspace.root) / "grouping"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    np.save(trim.cut_points_path(workspace), part["cut_points"])
+    trims, links, rounds_rules = [], [], []
+    for r in range(config.GROUP_TRIM_ROUNDS + 1):
+        refused: list = []
+        result = propose_and_commit(state, g, inputs.forward, inputs.backward, inputs.kp, inputs.boxes, inputs.cams,
+                                    log=log, refused_out=refused)
+        links += result["links"]
+        rounds_rules.append(result["rules"])
+        if r == config.GROUP_TRIM_ROUNDS:
+            break
+        mark = time.perf_counter()
+        cut_at, st_ = trim.for_refused(state, refused, part["cut_points"], inputs.kp, inputs.boxes)
+        made = trim.apply(state, cut_at, author="grouping") if cut_at else {"cuts": 0}
+        trims.append({**st_, **made, "seconds": round(time.perf_counter() - mark, 2)})
+        log(f"grouping: trims, round {r + 1}: {trims[-1]}")
+        if not made["cuts"]:
+            break
     timings.update(result["timings"])
     decision = None
     if decide.looks_of(state) is not None:  # vectors already there (a regroup keeps cache/appearance)
@@ -275,14 +298,15 @@ def group(inputs: Inputs, workspace, log=print) -> dict:
     state.verify()
     timings["verify_s"] = round(time.perf_counter() - mark, 2)
     timings["total_s"] = round(time.perf_counter() - started, 2)
-    report = {"dataset": workspace.dataset, "partition": part["stats"], "rules": result["rules"],
+    report = {"dataset": workspace.dataset, "partition": part["stats"], "trims": trims, "rules_by_round": rounds_rules,
+              "rules": result["rules"],
               "evidence": result["evidence"], "clash_pairs": result["clash_pairs"], "alignment": result["alignment"], "result": _summary(state),
               "left_open": {k: len(v) for k, v in result["ambiguous"].items()}, "decide": _brief(decision),
               "timings": timings,
               "settings": settings(), "inputs": inputs.fingerprints}
     out = Path(workspace.root) / "grouping"
     _write_json(out / "grouping.json", report)
-    _write_json(out / "links.json", _links_json(result["links"]))
+    _write_json(out / "links.json", _links_json(links))
     _write_json(out / "ambiguous.json", {rule: [{"a": a, "b": b, "score": s, "left": why} for a, b, s, why in v]
                                          for rule, v in result["ambiguous"].items()})
     persist_memo(g, workspace.cache / "positions")

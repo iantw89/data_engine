@@ -344,16 +344,20 @@ def assess(state: State, min_clear: int | None = None, ranges: bool = True) -> d
         rows = state.identities()
     entries: dict[int, dict] = {}
     small_n = small_clear = 0
-    for r in rows:
-        if r["n_clear"] < min_clear:
-            small_n += 1
-            small_clear += int(r["n_clear"])
-            continue
-        with state.lock:  # one identity at a time: statements are not held up for long
-            try:
-                entries[int(r["id"])] = _entry(state, int(r["id"]), *ctx, ranges=ranges)
-            except KeyError:  # merged away meanwhile
+    from . import activity
+    big = [r for r in rows if r["n_clear"] >= min_clear]
+    with activity.task(state, "activity.assess", total=len(big)) as tk:
+        for r in rows:
+            if r["n_clear"] < min_clear:
+                small_n += 1
+                small_clear += int(r["n_clear"])
                 continue
+            tk.step(len(entries), identity=int(r["id"]))
+            with state.lock:  # one identity at a time: statements are not held up for long
+                try:
+                    entries[int(r["id"])] = _entry(state, int(r["id"]), *ctx, ranges=ranges)
+                except KeyError:  # merged away meanwhile
+                    continue
     total = sum(e["n_clear"] for e in entries.values())
 
     def share(pred) -> float:

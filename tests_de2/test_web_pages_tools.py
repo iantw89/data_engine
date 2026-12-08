@@ -181,6 +181,23 @@ def test_agreement_names_the_tracklet_that_looks_least_like_the_person(rec, monk
     assert "details" in admin
 
 
+def test_a_flagged_tracklet_said_to_be_the_person_leaves_the_look_first_list(rec, monkeypatch):
+    """The review nav's "Looks right" (tools/reviewnav.js): tracklet all_this for the flagged tracklet against the
+    person's summary images. The statement holds it in the person, so it is no longer listed; an undo lists it again."""
+    data, st, d = rec
+    x = st.identity_of(0)
+    fake_vectors(monkeypatch, st, groups={2: "odd"})
+    c = client(data, "ana")
+    assert [i["tracklet"] for i in read(c, f"edit/agreement?identity={x}")["look_first"]] == [2]
+    rest = [t for t in read(c, f"edit/thumbs?identities={x}&k=5")["people"][str(x)]["thumbs"] if t not in d[2]]
+    out = call(c, "edit/commit", {"level": "tracklet", "action": "all_this", "targets": [2], "seen": {"2": [d[2][0]]},
+                                  "identity": x, "rest": rest, "left_open": []})
+    got = read(c, f"edit/agreement?identity={st.identity_of(2)}")
+    assert got["look_first"] == [] and got["vouched"] == 1
+    call(c, "edit/undo", {"answer": out["answer"]})
+    assert [i["tracklet"] for i in read(c, f"edit/agreement?identity={x}")["look_first"]] == [2]
+
+
 def test_suggest_people_and_the_chooser_pool(rec, monkeypatch):
     data, st, d = rec
     fake_vectors(monkeypatch, st, groups={4: st.identity_of(0)})  # the fragment looks like X
