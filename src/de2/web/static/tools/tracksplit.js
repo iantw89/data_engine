@@ -3,7 +3,7 @@
 // trackSplitView({track, identity, rest, onDone, onCancel}) -> element. (A single tracklet's split is session.js.)
 import { clock, commit, count, ctx, fill, get, h, preview, say, t, thumbImg } from './kit.js';
 import { imageCell } from './detection.js';
-import { chooser, choiceName } from './chooser.js';
+import { keptChooser, choiceName } from './chooser.js';
 import { againstView, previewButtons } from './preview.js';
 // ------------------------------------------------------------------ a whole track cut at one moment
 export function trackSplitView(o) {
@@ -70,10 +70,9 @@ export function trackSplitView(o) {
   const nudge = (by) => { slider.value = String(Math.min(tr.t1, Math.max(tr.t0 + 1, st.t + by))); moved(); };
   function drawWho() {
     if (st.choosing) {
-      const ch = chooser({ title: t('tools.ts.who'), compact: true, about: { tracklets: rows.filter((r) => r.t1 >= st.t).map((r) => r.id), t0: st.t, t1: tr.t1, exclude: [o.identity.id] },
+      const ch = keptChooser(st, 'who', { title: t('tools.ts.who'), compact: true, about: { tracklets: rows.filter((r) => r.t1 >= st.t).map((r) => r.id), t0: st.t, t1: tr.t1, exclude: [o.identity.id] },
         picked: st.choice, onPick: (c) => { st.choice = c; st.choosing = false; drawWho(); schedulePreview(); }, onCancel: () => { st.choosing = false; drawWho(); } });
       fill(whoBox, ch);
-      ch.focusFirst();
       return;
     }
     fill(whoBox, h('p', {}, t('tools.ts.from_here'), ' ', h('strong', {}, choiceName(st.choice)), ' ',

@@ -9,13 +9,39 @@
 // unassigned)" ({kind: 'unknown'}: left as it is, for the machine's follow-up and a later prompt) - two different
 // choices. Keys: 1-8 the visible cards (while the search box is empty), 9 a new person, 0 I don't know yet, + more,
 // Esc cancel.
+// A host takes its chooser through keptChooser(holder, key, options): while it stays open, the host drawing itself
+// again gets the SAME element back (the search text, the focus, the lists already loaded and the order of the cards
+// stay); a pick or a cancel closes it, so the next opening starts empty and asks afresh. A host that hides it any other
+// way closes it with closeChooser(holder).
 import { clock, count, fill, focusByKeyboard, get, h, kbd, nameOf, say, span, t, thumbImg } from './kit.js';
 import { layer } from './keys.js';
 
 const FIRST = 3;
 const MORE = 6;
 
-export function chooser(o) {
+export function keptChooser(holder, key, options) {
+  const kept = holder.keptChooser;
+  if (kept && kept.key === key && !kept.el.closed) {
+    // the host takes it out and puts it back: the control that had the keys gets them back once it is on the page again
+    const a = document.activeElement;
+    if (a && kept.el.contains(a)) queueMicrotask(() => { if (a.isConnected && (!document.activeElement || document.activeElement === document.body)) a.focus({ preventScroll: true }); });
+    return kept.el;
+  }
+  const el = chooser(options);
+  holder.keptChooser = { key, el };
+  setTimeout(() => { if (el.isConnected && !el.closed) el.focusFirst(); }, 0); // (once, when it opens)
+  return el;
+}
+
+export function closeChooser(holder) {
+  if (holder.keptChooser) holder.keptChooser.el.closed = true;
+}
+
+function chooser(given) {
+  // a pick or a cancel closes it (keptChooser then makes a new one the next time it is opened)
+  const o = { ...given,
+    onPick: (c) => { root.closed = true; given.onPick(c); },
+    onCancel: given.onCancel ? () => { root.closed = true; given.onCancel(); } : null };
   const about = o.about || {};
   const exclude = new Set((about.exclude || []).map(Number));
   const st = { suggested: o.suggested || null, pool: [], poolTotal: 0, shown: FIRST, filters: { time: false, camera: false }, found: null, loading: !o.suggested };
@@ -104,12 +130,12 @@ export function chooser(o) {
       if (!q) { st.found = null; draw(); return; }
       const query = new URLSearchParams({ q, limit: '8' });
       if (exclude.size) query.set('exclude', [...exclude].join(','));
-      try {
-        const data = await get(`/edit/people?${query}`, { quiet: true });
-        if (input.value.trim() !== q) return;
-        st.found = data.people;
-        st.foundTotal = data.total;
-      } catch (_) { st.found = []; st.foundTotal = 0; }
+      // the answer to an older search (the box changed meanwhile) is dropped, a failed one too
+      let data;
+      try { data = await get(`/edit/people?${query}`, { quiet: true }); } catch (_) { data = { people: [], total: 0 }; }
+      if (input.value.trim() !== q) return;
+      st.found = data.people;
+      st.foundTotal = data.total;
       draw();
     }, 180);
   });

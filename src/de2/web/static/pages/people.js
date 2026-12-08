@@ -25,7 +25,7 @@ import { followUp } from '../tools/followup.js';
 import { imageCell } from '../tools/detection.js';
 import { recall } from '../prefetch.js';
 import { personUrl, prepare } from '../tools/linkhints.js';
-import { chooser, choiceName } from '../tools/chooser.js';
+import { keptChooser, choiceName } from '../tools/chooser.js';
 import { againstView, previewButtons } from '../tools/preview.js';
 import { cardImages, fragmentCard } from '../tools/identity.js';
 import { compareImages, groupFrame, personChoice, suggestionBlock } from '../tools/groups.js';
@@ -616,11 +616,11 @@ export async function render(main, context) {
     if (!people && p.action === 'belongs' && (!p.choice || p.open)) {
       const t0 = Math.min(...sel.map((f) => f.t0).filter((x) => x >= 0));
       const t1 = Math.max(...sel.map((f) => f.t1));
-      const ch = chooser({ title: t('tools.frag.belong_who', { count: sel.length }), noUnknown: true, noNew: sel.length < 2, suggested: p.suggested || undefined,
+      // the same chooser across redraws of the bar while it is open for this selection (chooser.js keptChooser)
+      const ch = keptChooser(p, sel.map((f) => f.identity).join(','), { title: t('tools.frag.belong_who', { count: sel.length }), noUnknown: true, noNew: sel.length < 2, suggested: p.suggested || undefined,
         about: { tracklets: sel.flatMap((f) => f.tracklets.map((x) => x.id)).slice(0, 300), t0, t1, exclude: sel.map((f) => f.identity) },
         picked: p.choice, onPick: (c) => { p.choice = c; p.open = false; p.server = undefined; drawBar(); }, onCancel: () => { view.pending = null; drawBar(); } });
       wrap.append(ch);
-      setTimeout(() => ch.focusFirst(), 0);
       return wrap;
     }
     if (!people && p.action === 'belongs') wrap.append(h('div', { class: 'group-line' }, h('strong', {}, '→ ', choiceName(p.choice)), ' ',

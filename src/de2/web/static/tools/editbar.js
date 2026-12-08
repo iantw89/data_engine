@@ -12,7 +12,7 @@
 import { action, afterChanged, commit, count, fill, get, guardLeave, h, kbd, nameOf, preview, say, stateVersion, sum, t, thumbImg, timings, toast } from './kit.js';
 import { trackletOf } from './detection.js';
 import { suggestRows } from './suggest.js';
-import { chooser, choiceName } from './chooser.js';
+import { keptChooser, choiceName } from './chooser.js';
 import { againstView, previewButtons } from './preview.js';
 import { openSession } from './session.js';
 import { trackSplitView } from './tracksplit.js';
@@ -76,6 +76,8 @@ export function createEditBar(V, o = {}) {
   guardLeave(() => (V.el.isConnected ? bar.unsaved() : null));
 
   function render() {
+    // what the bar keeps across renders (an open chooser, a split session) and had the keys gets them back below
+    const keys = bar.el && bar.el.contains(document.activeElement) ? document.activeElement : null;
     bar.el?.remove();
     bar.el = null;
     const rows = V.selected();
@@ -102,6 +104,7 @@ export function createEditBar(V, o = {}) {
     if (p) bar.el.append(body(p, rows));
     const anchor = V.dockAnchor(p && p.mine);
     if (anchor) anchor.after(bar.el); else V.el.append(bar.el);
+    if (keys && bar.el.contains(keys) && (!document.activeElement || document.activeElement === document.body)) keys.focus({ preventScroll: true });
     bar.el.classList.toggle('tall', Boolean(p && ['split', 'split_track', 'not_this'].includes(p.action)));
   }
   bar.render = render;
@@ -262,14 +265,11 @@ export function createEditBar(V, o = {}) {
       if (!p.choice || p.open) {
         const t0 = Math.min(...rows.map((r) => r.t0).filter((x) => x >= 0));
         const t1 = Math.max(...rows.map((r) => r.t1));
-        const ch = p.chooserEl || chooser({ title: rows.length > 1 ? t('tools.where_many') : t('tools.where_one'),
+        // the same chooser across re-renders while it is open (chooser.js keptChooser)
+        wrap.append(keptChooser(p, 'where', { title: rows.length > 1 ? t('tools.where_many') : t('tools.where_one'),
           about: { tracklets: rows.map((r) => r.id), t0, t1, camera: rows[0] && rows[0].camera, exclude: [identity().id] },
-          picked: p.choice, onPick: (c) => { p.choice = c; p.open = false; p.server = undefined; p.chooserEl = null; render(); bar.el?.querySelector('.pv-commit:not([disabled])')?.focus(); },
-          onCancel: cancel });
-        const fresh = !p.chooserEl;
-        p.chooserEl = ch; // kept across re-renders: the search text and focus stay
-        wrap.append(ch);
-        if (fresh) setTimeout(() => ch.focusFirst(), 0);
+          picked: p.choice, onPick: (c) => { p.choice = c; p.open = false; p.server = undefined; render(); bar.el?.querySelector('.pv-commit:not([disabled])')?.focus(); },
+          onCancel: cancel }));
       } else {
         wrap.append(h('div', { class: 'groups' }, h('div', { class: 'group-line' },
           h('strong', {}, '→ ', choiceName(p.choice)),

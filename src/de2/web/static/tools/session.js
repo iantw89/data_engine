@@ -20,7 +20,7 @@
 // lookStrip(row) -> element: the same strip, read only ("Over time", T).
 import { clock, commit, count, ctx, fill, get, guardLeave, h, kbd, nameOf, placeAt, preview, say, scrollNote, span, t, thumbImg } from './kit.js';
 import { imageCell, verdictOf } from './detection.js';
-import { chooser, choiceName } from './chooser.js';
+import { keptChooser, choiceName } from './chooser.js';
 import { againstView, previewButtons } from './preview.js';
 import { layer } from './keys.js';
 import { sessions } from './registry.js';
@@ -344,7 +344,9 @@ export function openSession(o) {
       b.style.setProperty('--lc', S.colorOf(p.paint));
       return b;
     }));
-    const choosing = S.choosing !== null ? chooser({
+    // the same chooser across redraws (a mark's suggestion, the card images, a neighbours check arriving) while it is
+    // open for this label; a label added meanwhile (its "same as C" choice) makes a new one
+    const choosing = S.choosing !== null ? keptChooser(S, `${S.choosing}/${S.labels.length}`, {
       title: t('tools.sp.label_who', { label: LETTER(S.choosing) }), compact: true,
       about: { tracklets: [row.id], t0: row.t0, t1: row.t1, camera: row.camera, exclude: me ? [me.id] : [] },
       extras: [me ? { kind: 'stays', person: me, text: t('tools.ch.stays', { name: nameOf(me) }) } : null,
@@ -360,7 +362,6 @@ export function openSession(o) {
       onCancel: () => { S.choosing = null; drawParts(); },
     }) : null;
     fill(partsBox, h('h4', {}, t('tools.sp.parts_title', { count: parts.length })), palette, choosing, list, afterBars(parts, used));
-    if (choosing) choosing.focusFirst();
   }
   function afterBars(parts) {
     const people = [...new Set(S.paint.filter((p) => !isVerdict(p)))];

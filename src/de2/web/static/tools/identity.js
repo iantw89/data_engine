@@ -9,7 +9,7 @@
 // with the People page's Unassigned list (its "More images" expansion; its name opens the Person page in a new tab).
 import { afterChanged, clock, commit, count, ctx, fill, get, h, kbd, looksRows, nameOf, preview, say, span, t, thumbImg } from './kit.js';
 import { imageCell } from './detection.js';
-import { chooser } from './chooser.js';
+import { keptChooser } from './chooser.js';
 import { againstView, previewButtons } from './preview.js';
 import { trackClass } from './viewer.js';
 import { layer } from './keys.js';
@@ -143,12 +143,10 @@ export function identityTool(V, o = {}) {
     if (!p) return null;
     const P = person();
     if (!p.target) {
-      // kept across repaints (the thumbnails arriving repaint the header): the search text and focus stay
-      if (p.chooserEl) return p.chooserEl;
-      p.chooserEl = chooser({ title: t('tools.id.pick_same', { name: nameOf(P) }), noNew: true, noUnknown: true,
+      // the same chooser across repaints (the thumbnails arriving repaint the header): kept by chooser.js
+      return keptChooser(p, 'same', { title: t('tools.id.pick_same', { name: nameOf(P) }), noNew: true, noUnknown: true,
         about: { tracklets: V.rows.map((r) => r.id).slice(0, 200), t0: P.t0, t1: P.t1, exclude: [P.id] },
-        onPick: (c) => { p.target = c; p.server = undefined; p.chooserEl = null; paint(); }, onCancel: () => { T.pending = null; paint(); } });
-      return p.chooserEl;
+        onPick: (c) => { p.target = c; p.server = undefined; paint(); }, onCancel: () => { T.pending = null; paint(); } });
     }
     const box = h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, h('span', { class: 'ch-thumbs' }, (p.target.thumbs || []).slice(0, 3).map((d) => thumbImg(d, 'tiny'))), ' ',
       t('tools.id.same_line', { name: nameOf(P), target: nameOf(p.target) })), h('p', { class: 'muted' }, t('tools.thinking')));

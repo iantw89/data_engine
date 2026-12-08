@@ -166,6 +166,12 @@ else selected is dropped.
   (look-alikes) never carry it out of view.
 - "Not this person" asks **where they go** with the one **person chooser**: suggested people first with thumbnails, a
   new person, or "I don't know yet".
+- **The person chooser** (`tools/chooser.js`) is the same everywhere a person is picked: "Same person as…", "Where
+  does it go?", "Who is B?" in a split session, the whole-track split, the People page's "belongs to", and the "Where do
+  these go?" card. While it is open it stays the same chooser when what is around it is drawn again (a preview, images
+  or a suggestion arriving, the change bus): the search text, the focus, the lists already loaded and the order of the
+  cards stay. A pick or a cancel closes it; the next opening starts with an empty search box and asks afresh. A search
+  answer that arrives after the box has changed is dropped.
 - **One-line folds.** While a pre-selection is shown, every other track, lane and tracklet row is one 28 px line (time
   range, camera, count, a fold icon).
 - **Look at these first** lists the tracklets that agree least with the rest of the person by appearance (`GET
@@ -361,4 +367,8 @@ chain view, split session, edit bar, prompt, viewer, page.
 - Splitting several tracklets of one lane together was removed with the single split session; whole-track split
   remains.
 - The Publish button does not say beside it why it is disabled (roadmap).
+- The person chooser's cards can still move under the pointer while one opening loads: the people seen around that
+  time are shown first, and the machine's suggestions, when they arrive, are put above them; a search replaces the
+  cards about 0.2 s after the last key. In "Where does it go?" the person's card images, arriving, add a line above the
+  chooser. Labelers clicked the wrong person this way (2026-12-08); how the cards should stay put is a design decision.
 </content>

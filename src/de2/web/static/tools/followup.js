@@ -6,7 +6,7 @@
 // detections are the images the card shows; "Leave unassigned" closes the line. A refusal is said in the card.
 // followUp(reply) -> {el, open(): an unanswered group is left or the suggestion is still coming, answer} | null.
 import { commit, count, fill, get, h, nameOf, onChanged, say, span, t, thumbImg, when } from './kit.js';
-import { chooser } from './chooser.js';
+import { closeChooser, keptChooser } from './chooser.js';
 
 const GROUP_SEEN = 1; // images of each tracklet of a group the card shows (and the request names as seen)
 const CHOICE_SEEN = 2; // images of the chosen person the card shows
@@ -68,9 +68,9 @@ export function followUp(reply) {
         choice.suggested ? h('small', { class: 'muted' }, ` · ${t('tools.suggested')} · ${say(g.why)}`) : null) : h('span', { class: 'muted' }, say(g.why) || t('tools.no_suggestion')),
       g.refused ? h('span', { class: 'error-line', role: 'alert' }, '⚠ ', g.refused) : null,
       choice && !g.refused && !g.busy ? h('button', { type: 'button', class: 'button small primary', onclick: () => place(g, choice) }, t('tools.do_it')) : null,
-      h('button', { type: 'button', class: 'linkish', onclick: () => { g.open = !g.open; paint(); } }, g.open ? t('tools.cancel') : t('tools.change')),
-      h('button', { type: 'button', class: 'linkish', onclick: () => { g.done = t('tools.left_unassigned'); paint(); } }, t('tools.leave_unassigned')));
-    const ch = g.open ? chooser({ title: t('tools.where_group'), compact: true,
+      h('button', { type: 'button', class: 'linkish', onclick: () => { if (g.open) closeChooser(g); g.open = !g.open; paint(); } }, g.open ? t('tools.cancel') : t('tools.change')),
+      h('button', { type: 'button', class: 'linkish', onclick: () => { closeChooser(g); g.done = t('tools.left_unassigned'); paint(); } }, t('tools.leave_unassigned')));
+    const ch = g.open ? keptChooser(g, 'where', { title: t('tools.where_group'), compact: true,
       about: { tracklets: (g.tracklets || []).map((x) => x.id), t0: g.t0, t1: g.t1, exclude: [g.group] },
       onPick: (c) => {
         g.open = false;
@@ -80,7 +80,6 @@ export function followUp(reply) {
         paint();
       },
       onCancel: () => { g.open = false; paint(); } }) : null;
-    if (ch) setTimeout(() => ch.focusFirst(), 0);
     return h('div', { class: 'fu-group' }, head, body, ch);
   }
   async function place(g, choice) {

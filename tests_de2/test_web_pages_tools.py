@@ -215,6 +215,33 @@ def test_suggest_people_and_the_chooser_pool(rec, monkeypatch):
     assert all("cam3" in p["cameras"] for p in cam["people"])
 
 
+def test_every_host_keeps_one_chooser_while_it_is_open():
+    """Labelers' report (2026-12-08): in a split session's "Who is B?" the list showed "Thinking…", loaded and moved,
+    and a click landed on another person. Cause: the session made a new chooser on every redraw (a mark's suggestion,
+    the card images, a neighbours check arriving): the search emptied, the lists were asked again and the cards came
+    back in a new order under the pointer. The one chooser (tools/chooser.js) is now only reachable through
+    keptChooser: a host drawing itself again gets the same element while it is open; a pick or a cancel (or
+    closeChooser) closes it, so the next opening starts empty. A search answer for older text never replaces a newer
+    one, failed or not."""
+    tools = STATIC / "tools"
+    src = (tools / "chooser.js").read_text(encoding="utf-8")
+    assert "export function keptChooser(holder, key, options)" in src and "export function chooser" not in src
+    assert "root.closed = true; given.onPick(c)" in src and "root.closed = true; given.onCancel()" in src
+    assert "!kept.el.closed" in src
+    search = src[src.index("input.addEventListener('input'"):]
+    search = search[:search.index("}, 180);")]
+    # the staleness check comes after the request, failed or not, and before anything is drawn
+    assert search.index("catch (_)") < search.index("if (input.value.trim() !== q) return;") < search.index("st.found = data.people")
+    js = {p.relative_to(STATIC).as_posix(): p.read_text(encoding="utf-8")
+          for p in list((STATIC / "pages").glob("*.js")) + list(tools.glob("*.js"))}
+    hosts = {name for name, s in js.items() if "from './chooser.js'" in s or "from '../tools/chooser.js'" in s}
+    assert {"tools/identity.js", "tools/editbar.js", "tools/session.js", "tools/followup.js", "tools/tracksplit.js",
+            "pages/people.js"} <= hosts
+    for name in hosts:
+        s = js[name]
+        assert "keptChooser(" in s and "chooserEl" not in s, name  # no host keeps (or rebuilds) a chooser by hand
+        assert not re.search(r"(?<![A-Za-z])chooser\(", s), name
+
 def test_gap_candidates_rank_what_fits_and_leave_out_what_cannot_be_this_person(rec, monkeypatch):
     data, st, d = rec
     x = st.identity_of(0)
