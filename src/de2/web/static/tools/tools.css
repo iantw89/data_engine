@@ -95,7 +95,8 @@ main:has(> .tools) { max-width: 92rem; }
 .id-panel:empty { display: none; }
 .id-panel { margin-top: .4rem; }
 .gap-panel { margin-top: .6rem; padding: .4rem .6rem; border: 2px dashed var(--focus); border-radius: var(--radius); background: var(--bg); }
-.gap-head { display: flex; flex-wrap: wrap; gap: .3rem 1rem; align-items: baseline; }
+.gap-head { display: flex; flex-wrap: wrap; gap: .3rem .6rem; align-items: center; }
+.gap-order { margin: .2rem 0 0; }
 .gap-head h3 { margin: 0; font-size: 1rem; }
 
 /* fragments (gap candidates, the Unassigned list) */

@@ -95,6 +95,7 @@ will show them, because only it knows the person's image size, screen density an
 | A person's tracklets are drawn (Person page, a prompt's viewer, People's "Closer") | the next four "Look at these first" tracklets from the one in focus, as opening each draws it (`V.revealImages`, the reveal and lane rules: its row and the rows on the screen with it, then the rows near it, then its track's folded lanes; first parts of all four before later parts), the other flagged rows, then the filmstrips of folded tracks, then the first rows of folded lanes | `viewer.js` `V.likely` |
 | "Look at these first" arrives | the strips the split tool and "Over time" open with, for the first three | `viewer.js` `V.hintStrips` |
 | "What is left" lists "may change person" questions | the split session strip of each | `person.js` |
+| The gap panel shows a gap's suggestions | the next gap the way the person last moved: its suggestions read ahead (`remember` / `recall`, as a link's person data) and its card images | `identity.js` |
 | A prompt is shown (Work) | the next prompt (`upcoming`): its images at the sizes it shows them, its person's first view and "Look at these first" list, a compare's card images | `work.js` `preload` |
 | The pointer rests on a link to a person, or on "Closer" | the person's data (handed to the page, once, within 15 s, never across an answer) and the images of its first view | `tools/linkhints.js` |
 | The pointer rests on an image | its enlarged image (and the magnifier's, when on) | `crop.js` |
@@ -323,6 +324,11 @@ On the Person page, under the Tracks row of the timeline, each camera has a row 
   slider's time a dot shows where the person is (hollow: the nearest measured place within 1 s) and a line runs from
   each camera that sees them. The dot and lines follow the slider in the next frame without asking the server.
 - Hovering a row or a camera mark shows the area that camera sees.
+- **The gap panel** ("What might be missing?", from the button, a gap on the Tracks row, or a gap under "What is left")
+  lists the unassigned people seen in one gap of the person, best fit first. Its head says "Gap i of n · 1:04–1:39
+  (35 s)" between previous and next (Shift+N / N). It opens at the longest gap inside the person's time and moves in
+  time order; after an answer or a change elsewhere it stays on the gap it was on, or the nearest one after it when
+  that gap is gone. The rules and states: `tools/gaps.js`, [REDESIGN 12.10](../../../docs/REDESIGN.md).
 - The rows are asked for again after every save or undo, keeping the slider's time; a reply with the same content is a
   short "same". A labeler sees the same rows.
 
@@ -346,6 +352,7 @@ chain view, split session, edit bar, prompt, viewer, page.
 | N | Prompt | Skip |
 | Arrows, Space, A W E T I | Viewer | Move · select · all · track · lane · over time · more |
 | S, G, Shift+G | Chain view | Next link · open it · this one is wrong |
+| N / Shift+N | Person page, the gap panel open | Next / previous gap |
 | I / N | Publish list, row under the pointer | Export this person / do not export |
 | Enter · Esc | Open tool | Its primary action · back one level |
 | Z (also Ctrl+Z, routed as Z) | Where Recent answers is on the page | Undo the newest answer; anywhere else it says where answers are undone |

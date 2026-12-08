@@ -1,10 +1,12 @@
 // The identity tool (docs/REDESIGN.md 12.5): the person's header - name, facts, "Same person as…" (J), "Rename" (R),
 // a few views that look most like the person (GET edit/thumbs) and the TRACKS on the recording's timeline (a click
 // opens that track and folds the others, Shift adds), with a row per camera under them, a time slider and the floor
-// view (tools/sight.js, GET edit/sight). The GAPS between tracks are clickable too: "What might be
-// missing here?" lists the fragments seen then, ranked by how well they fit (GET edit/gap), as cards (fragmentCard:
-// "More images" to look closer, the name opens that person's page in a new tab); "This is <person>" joins (identity
-// same_as, with preview), "Not the same" records it (apart).
+// view (tools/sight.js, GET edit/sight). The GAPS between tracks are clickable too: the gap panel ("What might be
+// missing?") lists the fragments seen in the chosen gap, ranked by how well they fit (GET edit/gap), as cards
+// (fragmentCard: "More images" to look closer, the name opens that person's page in a new tab); "This is <person>" joins
+// (identity same_as, with preview), "Not the same" records it (apart). The panel moves between the person's gaps
+// (previous / next, Shift+N / N; the rules in tools/gaps.js): it opens at the longest gap, moves in time order, and the
+// next gap that way is read ahead (prefetch.js remember / recall, its card images hinted).
 // identityTool(V, {onMerged}) -> {el, startSame, startRename, openGap, refresh()}; fragmentCard(f, opts) is shared
 // with the People page's Unassigned list (its "More images" expansion; its name opens the Person page in a new tab).
 import { afterChanged, clock, commit, count, ctx, fill, get, h, kbd, looksRows, nameOf, preview, say, span, t, thumbImg } from './kit.js';
@@ -14,9 +16,11 @@ import { againstView, previewButtons } from './preview.js';
 import { trackClass } from './viewer.js';
 import { layer } from './keys.js';
 import { sightTool } from './sight.js';
+import { defaultGap, gapList, latest, reselect, step } from './gaps.js';
+import { cancel as cancelHint, hint, recall, remember, remembered } from '../prefetch.js';
 
 export function identityTool(V, o = {}) {
-  const T = { reps: [], looks: [], pending: null, renaming: false, gap: null, el: h('section', { class: 'id-tool', 'aria-label': nameOf(V.person) }) };
+  const T = { reps: [], looks: [], pending: null, renaming: false, el: h('section', { class: 'id-tool', 'aria-label': nameOf(V.person) }) };
   const person = () => V.person;
   // the camera rows, slider and floor view: kept across repaints (their canvases, slider and drawing stay)
   const S = sightTool({ person: () => person().id });
@@ -41,7 +45,7 @@ export function identityTool(V, o = {}) {
     const actions = T.renaming ? renameRow() : h('div', { class: 'id-actions' },
       h('button', { type: 'button', class: 'button', onclick: startSame }, t('edit.identity.same_as'), kbd('J')),
       h('button', { type: 'button', class: 'button', onclick: startRename }, t('edit.identity.rename'), kbd('R')),
-      h('button', { type: 'button', class: 'button', onclick: () => openGap(largestGap()) }, t('tools.id.missing')));
+      h('button', { type: 'button', class: 'button', onclick: () => openGap(null) }, t('tools.id.missing')));
     fill(T.el,
       h('div', { class: 'id-top' },
         h('div', { class: 'id-name' },
@@ -51,10 +55,11 @@ export function identityTool(V, o = {}) {
       // the timeline across the whole width (the track row, the camera rows, the slider), the floor view under it
       timeline(), S.floor,
       h('div', { class: 'id-panel' }, panel()),
-      T.gap ? T.gap.el : null);
+      G.open ? G.el : null);
   }
-  // after a commit or an undo: everything read again (the timeline follows the viewer's new data)
-  T.refresh = () => { loadReps(); S.refresh(); if (T.gap) loadGap(T.gap); };
+  // after a commit or an undo (or a change made elsewhere): everything read again (the timeline follows the viewer's
+  // new data); the gap panel follows the gap it was on (gaps.js reselect) and asks for its suggestions again
+  T.refresh = () => { loadReps(); S.refresh(); if (G.open) { const L = gaps(); select(L, G.cur ? reselect(L, G.cur) : defaultGap(L, total())); } };
   // the State moved (kit.afterChanged: an answer anywhere on the page, an undo, another person, a machine job): a
   // pending "same person as" is previewed again, the person chosen and the picks kept; being saved, it is left alone
   const offAfter = afterChanged(() => {
@@ -66,24 +71,8 @@ export function identityTool(V, o = {}) {
   });
 
   // ---------------------------------------------------------------- the timeline: tracks and gaps
-  function gaps() {
-    const list = V.tracks().filter((tr) => tr.k).sort((a, b) => a.t0 - b.t0);
-    const out = [];
-    const total = Math.max(1, Math.round(ctx.seconds * ctx.hz));
-    let at = 0;
-    for (const tr of list) {
-      if (tr.t0 - at > ctx.hz) out.push({ t0: at, t1: tr.t0 });
-      at = Math.max(at, tr.t1);
-    }
-    if (total - at > ctx.hz) out.push({ t0: at, t1: total });
-    return out;
-  }
-  function largestGap() {
-    const g = gaps();
-    const inner = g.filter((x) => x.t0 > 0 && x.t1 < Math.round(ctx.seconds * ctx.hz));
-    const pool = inner.length ? inner : g;
-    return pool.sort((a, b) => (b.t1 - b.t0) - (a.t1 - a.t0))[0] || null;
-  }
+  const total = () => Math.max(1, Math.round(ctx.seconds * ctx.hz));
+  const gaps = () => gapList(V.tracks().filter((tr) => tr.k), total(), ctx.hz);
   function timeline() {
     const total = Math.max(1, ctx.seconds * ctx.hz);
     const axis = h('div', { class: 'tl-axis', 'aria-hidden': 'true' });
@@ -91,7 +80,7 @@ export function identityTool(V, o = {}) {
     for (let s = 0; s <= ctx.seconds; s += step) { const x = h('span', {}, clock(s * ctx.hz)); x.style.left = `${(100 * s) / ctx.seconds}%`; axis.append(x); }
     const bars = h('div', { class: 'tl-bars' });
     for (const g of gaps()) {
-      const b = h('button', { type: 'button', class: `tl-gap${T.gap && T.gap.t0 === g.t0 ? ' on' : ''}`, title: t('tools.id.gap_title', { from: clock(g.t0), to: clock(g.t1) }),
+      const b = h('button', { type: 'button', class: `tl-gap${G.open && G.cur && G.cur.t0 === g.t0 && G.cur.t1 === g.t1 ? ' on' : ''}`, title: t('tools.id.gap_title', { from: clock(g.t0), to: clock(g.t1) }),
         'aria-label': t('tools.id.gap_title', { from: clock(g.t0), to: clock(g.t1) }), onclick: () => openGap(g) });
       b.style.left = `${(100 * g.t0) / total}%`;
       b.style.width = `${(100 * (g.t1 - g.t0)) / total}%`;
@@ -117,7 +106,7 @@ export function identityTool(V, o = {}) {
   function startRename() { T.pending = null; T.renaming = true; paint(); T.el.querySelector('#rename-input')?.focus(); }
   T.startSame = startSame;
   T.startRename = startRename;
-  T.cancel = () => { if (T.pending || T.renaming) { T.pending = null; T.renaming = false; paint(); return true; } if (T.gap) { T.gap = null; paint(); return true; } return false; };
+  T.cancel = () => { if (T.pending || T.renaming) { T.pending = null; T.renaming = false; paint(); return true; } if (G.open) { closeGap(); return true; } return false; };
   function renameRow() {
     const input = h('input', { id: 'rename-input', type: 'text', value: person().label || '', maxlength: '60', 'aria-label': t('tools.id.name') });
     const save = async () => {
@@ -176,113 +165,192 @@ export function identityTool(V, o = {}) {
     return box;
   }
 
-  // ---------------------------------------------------------------- a gap: what might be missing here?
+  // ---------------------------------------------------------------- the gap panel: what might be missing?
+  // G: the panel's state. cur = the chosen gap {t0, t1} (null: the person has no gap); data = its suggestions (null while
+  // the first read of this gap runs); sel / pv = ticked cards and their pending "These are" preview, which belong to one
+  // gap: choosing another gap drops them, as closing the panel does; dir = the way the person last moved (the gap read
+  // ahead is the next one that way). One element for the panel, kept while it is open (its key layer lives with it).
+  const G = { open: false, cur: null, data: null, loading: false, error: false, sel: new Map(), looks: { open: new Set(), data: new Map() },
+    pv: null, bar: null, dir: 1, el: h('section', { class: 'gap-panel' }) };
+  const loads = latest();
+  const gapRest = (g) => `/edit/gap?identity=${person().id}&t0=${g.t0}&t1=${g.t1}`;
+  const readKey = (g) => `gap:${ctx.recording}:${gapRest(g)}`;
+  const at = (L) => (G.cur ? L.findIndex((x) => x.t0 === G.cur.t0 && x.t1 === G.cur.t1) : -1);
+  const length = (g) => { const s = Math.round((g.t1 - g.t0) / ctx.hz); return s < 90 ? t('tools.gap.secs', { s }) : t('tools.gap.mins', { m: Math.round(s / 60) }); };
+  // g: a gap from the timeline or from "What is left" (its bounds are matched to the list: the gap overlapping it most);
+  // null: the panel's starting gap (gaps.js defaultGap)
   function openGap(g) {
-    if (!g) return;
-    T.gap = { t0: g.t0, t1: g.t1, el: h('section', { class: 'gap-panel', 'aria-label': t('tools.gap.title', { from: clock(g.t0), to: clock(g.t1) }) }, h('p', { class: 'muted' }, t('tools.thinking'))) };
-    paint();
-    loadGap(T.gap);
-    T.gap.el.scrollIntoView({ block: 'nearest' });
+    const L = gaps();
+    G.open = true;
+    select(L, g ? reselect(L, g) : defaultGap(L, total()), { scroll: true });
   }
   T.openGap = openGap;
-  async function loadGap(gap) {
+  function select(L, i, opts = {}) {
+    const g = i >= 0 ? L[i] : null;
+    const same = Boolean(G.cur && g && G.cur.t0 === g.t0 && G.cur.t1 === g.t1);
+    G.cur = g ? { t0: g.t0, t1: g.t1 } : null;
+    if (!same) { G.data = null; G.sel = new Map(); G.pv = null; }
+    G.el.setAttribute('aria-label', G.cur ? t('tools.gap.title', { from: clock(G.cur.t0), to: clock(G.cur.t1) }) : t('tools.id.missing'));
+    loadGap();
+    paint();
+    if (opts.scroll) G.el.scrollIntoView({ block: 'nearest' });
+  }
+  function moveGap(dir) {
+    const L = gaps();
+    const j = step(L, at(L), dir);
+    if (j < 0) return false;
+    G.dir = dir;
+    select(L, j);
+    return true;
+  }
+  function closeGap() {
+    G.open = false;
+    G.cur = null;
+    G.data = null;
+    loads.take(); // an answer still on its way is for a panel that is gone
+    cancelHint(ctx.recording, `gap:${person().id}`);
+    paint();
+  }
+  async function loadGap() {
+    const token = loads.take();
+    const g = G.cur;
+    G.error = false;
+    G.loading = Boolean(g);
+    drawGap();
+    if (!g) return;
     let data;
-    try { data = await get(`/edit/gap?identity=${person().id}&t0=${gap.t0}&t1=${gap.t1}`, { quiet: true }); } catch (_) { fill(gap.el, h('p', { class: 'error' }, t('error.internal'))); return; }
-    if (T.gap !== gap) return;
-    gap.data = data;
-    drawGap(gap);
+    try { data = await (recall(readKey(g)) || get(gapRest(g), { quiet: true })); } catch (_) {
+      if (!loads.current(token)) return;
+      G.loading = false;
+      G.error = true;
+      drawGap();
+      return;
+    }
+    if (!loads.current(token)) return; // a late answer for a gap no longer chosen (or an older read of it): dropped
+    G.loading = false;
+    G.data = data;
+    drawGap();
+    prepareNext();
+  }
+  // the gap the person will most likely open next (the next one the way they last moved): its suggestions read ahead,
+  // handed to loadGap once within 15 s and never across a change (prefetch.js), and its card images made
+  function prepareNext() {
+    const L = gaps();
+    const j = step(L, at(L), G.dir);
+    if (j < 0) return;
+    const key = readKey(L[j]);
+    if (remembered(key)) return;
+    const read = get(gapRest(L[j]), { quiet: true });
+    remember(key, read);
+    const id = person().id;
+    read.then((d) => {
+      if (G.open && person().id === id) hint(ctx.recording, `gap:${id}`, d.candidates.flatMap((f) => cardImages(f).map((x) => ({ det: x.det, role: 'small' }))));
+    }).catch(() => {});
   }
   // the candidates can be chosen several at a time (a tick, or a click on the card): "These are <name>" / "None of these
   // is <name>" then says it of every chosen one - one statement per candidate, all in ONE answer, one undo (as the
   // People page's chosen boxes, docs/REDESIGN.md 12.11); each card's own buttons still answer for that card alone
-  function drawGap(gap) {
+  function drawGap() {
+    if (!G.open) return;
     const P = person();
-    const data = gap.data;
-    gap.sel = gap.sel || new Map();
-    gap.looks = gap.looks || { open: new Set(), data: new Map() };
-    for (const id of [...gap.sel.keys()]) if (!data.candidates.some((x) => x.identity === id)) gap.sel.delete(id);
-    gap.bar = h('div', { class: 'gap-bar' });
-    fill(gap.el,
-      h('div', { class: 'gap-head' }, h('h3', {}, t('tools.gap.title', { from: clock(gap.t0), to: clock(gap.t1) })),
-        h('span', { class: 'muted small-text' }, t('tools.gap.how', { name: nameOf(P), count: data.total })),
-        h('button', { type: 'button', class: 'linkish', onclick: () => { T.gap = null; paint(); } }, t('crop.close'))),
-      gap.bar,
+    const L = gaps();
+    const i = at(L);
+    const head = h('div', { class: 'gap-head' },
+      h('button', { type: 'button', class: 'button small gap-prev', disabled: i <= 0, 'aria-label': t('tools.gap.key_previous'), onclick: () => moveGap(-1) }, '◀', kbd('Shift+N')),
+      h('h3', {}, G.cur ? t('tools.gap.of', { i: i + 1, n: L.length, from: clock(G.cur.t0), to: clock(G.cur.t1), length: length(G.cur) }) : t('tools.gap.no_gaps')),
+      h('button', { type: 'button', class: 'button small gap-next', disabled: i < 0 || i >= L.length - 1, 'aria-label': t('tools.gap.key_next'), onclick: () => moveGap(1) }, kbd('N'), '▶'),
+      h('button', { type: 'button', class: 'linkish', onclick: () => closeGap() }, t('crop.close')));
+    const order = G.cur && L.length > 1 ? h('p', { class: 'muted small-text gap-order' }, t('tools.gap.order')) : null;
+    if (!G.cur) { fill(G.el, head, h('p', { class: 'muted' }, t('tools.gap.none_left'))); return; }
+    if (G.error) { fill(G.el, head, order, h('p', { class: 'error' }, t('error.internal'))); return; }
+    const data = G.data;
+    if (!data) { fill(G.el, head, order, h('p', { class: 'muted', role: 'status' }, t('tools.gap.loading', { from: clock(G.cur.t0), to: clock(G.cur.t1) }))); return; }
+    for (const id of [...G.sel.keys()]) if (!data.candidates.some((x) => x.identity === id)) G.sel.delete(id);
+    G.bar = h('div', { class: 'gap-bar' });
+    fill(G.el, head, order,
+      h('p', { class: 'muted small-text' }, t('tools.gap.how', { name: nameOf(P), count: data.total }),
+        G.loading ? h('span', { role: 'status' }, ' · ', t('tools.gap.updating')) : null),
+      G.bar,
       data.candidates.length ? h('div', { class: 'frag-list' }, data.candidates.map((f) => fragmentCard(f, {
-        reasons: true, selectable: true, selected: gap.sel.has(f.identity), looks: gap.looks,
-        onToggle: (x, on) => { if (on) gap.sel.set(x.identity, x); else gap.sel.delete(x.identity); gap.pv = null; gapMarks(gap); drawGapBar(gap); },
+        reasons: true, selectable: true, selected: G.sel.has(f.identity), looks: G.looks,
+        onToggle: (x, on) => { if (on) G.sel.set(x.identity, x); else G.sel.delete(x.identity); G.pv = null; gapMarks(); drawGapBar(); },
         actions: (card) => [
           h('button', { type: 'button', class: 'button small primary', onclick: (e) => { e.stopPropagation(); joinFragment(f, card); } }, t('tools.gap.is', { name: nameOf(P) })),
           h('button', { type: 'button', class: 'button small', onclick: (e) => { e.stopPropagation(); notSame(f, card); } }, t('tools.gap.not_same')),
         ],
       }))) : h('p', { class: 'muted' }, t('tools.gap.none')));
-    drawGapBar(gap);
+    drawGapBar();
   }
-  function gapMarks(gap) {
-    for (const c of gap.el.querySelectorAll('.frag-card[data-identity]')) {
-      const on = gap.sel.has(Number(c.dataset.identity));
+  function gapMarks() {
+    for (const c of G.el.querySelectorAll('.frag-card[data-identity]')) {
+      const on = G.sel.has(Number(c.dataset.identity));
       c.classList.toggle('on', on);
       const box = c.querySelector(':scope > .frag-head input[type=checkbox]');
       if (box) box.checked = on;
     }
   }
-  const gapCard = (gap, id) => gap.el.querySelector(`.frag-card[data-identity="${id}"]`);
+  const gapCard = (id) => G.el.querySelector(`.frag-card[data-identity="${id}"]`);
   // one request per chosen candidate, with what was on screen of it
-  function gapRequests(gap, action) {
-    return { requests: [...gap.sel.keys()].map((id) => ({ level: 'identity', action, targets: [id], seen: (gapCard(gap, id) ? fragSeen(gapCard(gap, id)) : []).slice(0, 8),
+  function gapRequests(action) {
+    return { requests: [...G.sel.keys()].map((id) => ({ level: 'identity', action, targets: [id], seen: (gapCard(id) ? fragSeen(gapCard(id)) : []).slice(0, 8),
       other: { identity: person().id, tracklets: null, seen: T.reps.slice(0, 3) } })) };
   }
-  function gapAnswered(gap, ids, reply) {
-    if (T.gap !== gap || !gap.data) return;
-    gap.data.candidates = gap.data.candidates.filter((x) => !ids.has(x.identity));
-    for (const id of ids) gap.sel.delete(id);
-    gap.pv = null;
-    drawGap(gap);
+  // an answer given in the panel: its candidates leave the list at once (the change bus then reads the gap again)
+  function gapAnswered(cur, ids, reply) {
+    if (G.cur !== cur || !G.data) return;
+    G.data.candidates = G.data.candidates.filter((x) => !ids.has(x.identity));
+    for (const id of ids) G.sel.delete(id);
+    G.pv = null;
+    drawGap();
     if (reply) o.onMerged && o.onMerged(reply, null);
   }
-  function drawGapBar(gap) {
-    const bar = gap.bar;
+  function drawGapBar() {
+    const bar = G.bar;
     if (!bar) return;
-    const sel = [...gap.sel.values()];
+    const sel = [...G.sel.values()];
     if (!sel.length) { fill(bar); bar.hidden = true; return; }
     bar.hidden = false;
     const P = person();
     fill(bar, h('div', { class: 'dock-top' },
       h('span', { class: 'sel-text' }, t('tools.frag.selected', { count: sel.length, dets: count('dets', sel.reduce((a, x) => a + x.n, 0)) })),
-      h('button', { type: 'button', class: 'linkish clear-sel', 'aria-label': t('tools.sel.clear'), onclick: () => { gap.sel.clear(); gap.pv = null; gapMarks(gap); drawGapBar(gap); } }, '✕'),
+      h('button', { type: 'button', class: 'linkish clear-sel', 'aria-label': t('tools.sel.clear'), onclick: () => { G.sel.clear(); G.pv = null; gapMarks(); drawGapBar(); } }, '✕'),
       h('div', { class: 'acts' },
-        h('button', { type: 'button', class: 'button small primary', 'aria-pressed': String(Boolean(gap.pv)), onclick: () => { gap.pv = { memo: {} }; drawGapBar(gap); } }, t('tools.gap.are', { name: nameOf(P) })),
-        h('button', { type: 'button', class: 'button small', onclick: () => gapApart(gap) }, t('tools.gap.not_any', { name: nameOf(P) })))),
-    gap.pv ? gapPreview(gap) : null);
+        h('button', { type: 'button', class: 'button small primary', 'aria-pressed': String(Boolean(G.pv)), onclick: () => { G.pv = { memo: {} }; drawGapBar(); } }, t('tools.gap.are', { name: nameOf(P) })),
+        h('button', { type: 'button', class: 'button small', onclick: () => gapApart() }, t('tools.gap.not_any', { name: nameOf(P) })))),
+    G.pv ? gapPreview() : null);
   }
-  function gapPreview(gap) {
-    const p = gap.pv;
+  function gapPreview() {
+    const p = G.pv;
+    const cur = G.cur;
     const slot = h('div', { class: 'frag-pv' }, h('p', { class: 'muted' }, t('tools.thinking')));
-    const body = gapRequests(gap, 'same_as');
-    const ids = new Set(gap.sel.keys());
+    const body = gapRequests('same_as');
+    const ids = new Set(G.sel.keys());
     (async () => {
       const got = await preview({ ...body, accept: false, give_way: [...(p.memo.picks || [])] });
-      if (gap.pv !== p) return;
+      if (G.pv !== p) return;
       if (got.error) { fill(slot, h('p', { class: 'error' }, t(got.error.code, got.error.values))); return; }
-      const v = againstView(got.preview, p.memo, { onChange: () => { gap.pv = { memo: p.memo }; drawGapBar(gap); } });
+      const v = againstView(got.preview, p.memo, { onChange: () => { G.pv = { memo: p.memo }; drawGapBar(); } });
       fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText,
         onCommit: async () => {
           const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay });
           if (reply.refused || reply.error) { fill(slot, h('p', { class: 'error' }, reply.error ? t(reply.error.code, reply.error.values) : say(reply.refused.sentence))); return; }
-          if (reply.answer) gapAnswered(gap, ids, reply);
+          if (reply.answer) gapAnswered(cur, ids, reply);
         },
-        onCancel: () => { gap.pv = null; drawGapBar(gap); } })));
+        onCancel: () => { G.pv = null; drawGapBar(); } })));
     })();
     return slot;
   }
-  async function gapApart(gap) {
-    const ids = new Set(gap.sel.keys());
-    const reply = await commit({ ...gapRequests(gap, 'apart'), accept: false });
-    if (reply.answer) gapAnswered(gap, ids, null);
+  async function gapApart() {
+    const ids = new Set(G.sel.keys());
+    const cur = G.cur;
+    const reply = await commit({ ...gapRequests('apart'), accept: false });
+    if (reply.answer) gapAnswered(cur, ids, null);
   }
   // what the person saw of a card: its own images and, when expanded, its "More images" (they show this very person)
   function fragSeen(card) { return [...card.querySelectorAll('.frag-crops .img-cell[data-det], .frag-more:not([hidden]) .img-cell[data-det]')].map((c) => Number(c.dataset.det)); }
   async function joinFragment(f, card) {
     const slot = card.querySelector('.frag-pv') || card.appendChild(h('div', { class: 'frag-pv' }));
+    const cur = G.cur;
     const body = { level: 'identity', action: 'same_as', targets: [f.identity], seen: fragSeen(card).slice(0, 8),
       other: { identity: person().id, tracklets: null, seen: T.reps.slice(0, 3) } };
     const memo = {};
@@ -294,18 +362,26 @@ export function identityTool(V, o = {}) {
       fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText,
         onCommit: async () => {
           const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay });
-          if (reply.answer && T.gap && T.gap.data) { T.gap.data.candidates = T.gap.data.candidates.filter((x) => x.identity !== f.identity); T.gap.sel?.delete(f.identity); o.onMerged && o.onMerged(reply, null); }
+          if (reply.answer) gapAnswered(cur, new Set([f.identity]), reply);
         },
         onCancel: () => fill(slot) })));
     }
     draw();
   }
   async function notSame(f, card) {
+    const cur = G.cur;
     const body = { level: 'identity', action: 'apart', targets: [f.identity], seen: fragSeen(card).slice(0, 8),
       other: { identity: person().id, tracklets: null, seen: T.reps.slice(0, 3) } };
     const reply = await commit({ ...body, accept: false });
-    if (reply.answer && T.gap) { gapAnswered(T.gap, new Set([f.identity]), null); }
+    if (reply.answer) gapAnswered(cur, new Set([f.identity]), null);
   }
+  // previous / next gap while the panel is open (its element carries the layer: the keys live only with it). The same
+  // pair as the People page's next / previous box; at an end the key says why
+  const gapEnd = (dir) => { const L = gaps(); const i = at(L); return !G.cur ? t('tools.gap.no_gaps') : step(L, i, dir) < 0 ? t(dir > 0 ? 'tools.gap.at_last' : 'tools.gap.at_first') : null; };
+  layer({ scope: 'page', el: G.el, keys: [
+    { keys: ['N'], label: 'tools.gap.key_next', why: () => gapEnd(1), at: () => G.el.querySelector('.gap-next'), run: () => moveGap(1) },
+    { keys: ['Shift+N'], label: 'tools.gap.key_previous', why: () => gapEnd(-1), at: () => G.el.querySelector('.gap-prev'), run: () => moveGap(-1) },
+  ] });
 
   layer({ scope: 'page', el: T.el, keys: [
     { keys: ['J'], label: 'edit.identity.same_as', run: () => { startSame(); return true; } },

@@ -1096,6 +1096,22 @@ few more images per chip". As built (`tools/identity.js fragmentCard`, `pages/pe
   verdict whose neighbours open a split session, opens that person's viewer in a dialog (the existing path for a page
   with no host of the person, 12.7 rule 3) - the full-width viewer, closed after the commit; the list behind it, its
   selection and expanded boxes stay. The gap panel of the Person page ("What might be missing here?") uses the same box, with the same ticks: "These are <name>" / "None of these is <name>" says it of every chosen box, one statement per box in ONE answer (previewed first for "These are"); each box's own buttons still answer for it alone.
+* **Moving between the gaps** (owner, 2026-12-08: "there's no way to move between the gaps"; `static/tools/gaps.js`,
+  `identity.js`, `tests_de2/test_gap_nav.py`). A gap is a stretch of more than 1 s where the person has no track
+  (tracks already join stretches up to `TRACK_GAP_S` apart), between two tracks, before the first or after the last;
+  overall, not per camera. The panel's head reads "Gap i of n · 1:04–1:39 (35 s)" between previous (Shift+N) and next
+  (N), which stop at the ends and say so. It opens at the longest gap inside the person's time (else the longest), where
+  something is most likely missing, and moves in time order, which is what previous / next mean to a person. The
+  suggestions are read again for each gap (GET `edit/gap`); the next gap the way the person last moved is read ahead
+  (`prefetch.js` remember / recall: once within 15 s, never across a change) and its card images hinted (scope
+  `gap:<person>`). States:
+
+  | state \ event | open (button, timeline gap, "What is left" gap) | previous / next | answer arrives | commit or undo here, change elsewhere (change bus) | Close / Esc |
+  |---|---|---|---|---|---|
+  | closed | opens at that gap (the button: the starting gap; none: "No gaps" and why) | keys not live | - | nothing | - |
+  | loading a gap ("Looking for unassigned people seen …", the activity strip after 1.5 s) | chosen gap, read again | the other gap, its own read; this one's answer is dropped when it comes | used only if it is the latest request | the gap re-chosen as below, read again | closes; the answer is dropped |
+  | showing a gap's suggestions (ticks, a pending "These are") | as loading | ticks and preview dropped (they belong to one gap, as on Close) | - | answered cards leave at once; the gap re-chosen: the one overlapping it most (shrunk or split), else the next after it, else the last; ticks kept when it is the same gap; "updating…" while read again | closes |
+  | no gaps ("This person is not missing for more than 1 s …") | stays | say why | - | a gap that appears (an undo) is chosen as on opening | closes |
 * **Suggested groups of boxes**: built in 12.11 (a frame around boxes, keyed by identity in the same `view.fragSel` /
   `view.looks`; no new selection model).
 
