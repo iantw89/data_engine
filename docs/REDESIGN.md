@@ -733,15 +733,16 @@ Built (page; `static/tools/sight.js` draws, `qrow.js` holds the rules, `viewer.j
   is the same as on the row; one already opened is marked while the page is open). Never a share or total, nothing on the People page, not part of
   `de2.done`: the publish acknowledgement is unchanged (the design's option to count it there is left to the owner).
 * **The time filter** of the tracklet list (`viewer.js`), one explicit state: off | an instant (follows the slider) |
-  a span. A chip says it while on ("Tracklets at 1:39 · 6 of 81 · Show all ✕", or "Nothing left in 0:44–1:04"), with
-  the stretch's line and action; "Only at this moment" beside the slider toggles it. A selected tracklet outside it
+  a span. A chip says it while on ("Tracklets at the slider's time (1:39) · 6 of 81 · Show all ✕", or "Nothing left in 0:44–1:04"), with
+  the stretch's line and action. While off, the list's header offers it where it acts: "Only the tracklets at
+  the slider's time (1:39)" (the list is far below the slider, so both texts name the slider; kept current as it moves); while on, the chip in the same place ends it. A selected tracklet outside it
   stays listed and marked ("selected, outside this moment"; the chip counts them): a selection is never dropped
   silently. States (`qrow.js nextFilter`, tested):
 
   | event \ state | off | instant | span |
   |---|---|---|---|
   | slider moved (by the person) | nothing filtered | follows (redrawn once the slider rests 120 ms) | becomes the instant |
-  | "Only at this moment" | -> instant | -> off | -> off |
+  | "Only the tracklets at the slider's time (<time>)" (list header) | -> instant | not shown | not shown |
   | chip "Show all ✕" | - | -> off | -> off |
   | a stretch clicked (row or "What is left") | -> span, slider to its start | -> span | -> the new span |
   | "Look at these first" opened or stepped | stays off | -> off, "Showing all (to review the suspects)" | same |

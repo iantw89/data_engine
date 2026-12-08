@@ -208,9 +208,9 @@ well), review them:
 
 If a person has no **Mira estos primero**, there is nothing to check in it.
 
-**The time filter** helps in steps 2 to 4. Under the time on a person's page, **Solo en este momento** (only at
-this moment) keeps in the list only the tracklets at the slider's moment («Tracklets a las … · x de y»,
-tracklets at … · x of y); **Mostrar todos** (show all) removes the filter. A selected tracklet left outside says
+**The time filter** helps in steps 2 to 4. In the header of the tracklet list on a person's page, **Solo los tracklets a la hora del
+deslizador (…)** (only the tracklets at the slider's time) keeps in the list only the tracklets at the slider's moment
+(«Tracklets a la hora del deslizador (…) · x de y», tracklets at the slider's time · x of y); **Mostrar todos** (show all) removes the filter. A selected tracklet left outside says
 «seleccionado, fuera de este momento» (selected, outside this moment). Opening **Mira estos primero** shows them all
 again («Mostrando todos (para revisar sospechosos)», showing all, to review the suspects).
 
@@ -453,7 +453,7 @@ cámaras** (pale yellow, only 2 cameras: if long, **¿Qué podría faltar aquí?
 (magenta, one camera doesn't match: click and check the tracklet) · **las cámaras no se cruzan: sin 3D** (red
 hatched, the cameras don't meet: no 3D) · **una sola cámara: sin 3D** (grey, one camera only: no 3D). On the camera
 rows: **visto, no coincide** (magenta, seen, doesn't match) · **visto, no se usa aquí** (faint, seen, not used here:
-nothing to do). Filter: **Solo en este momento** · **Mostrar todos**.
+nothing to do). Filter: **Solo los tracklets a la hora del deslizador (…)** · **Mostrar todos**.
 
 **Image verdicts** (pointer on the image and the letter; the ⚑ corner opens the same menu). Use them when you come
 across such an image or a question asks for them.

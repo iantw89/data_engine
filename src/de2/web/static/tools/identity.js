@@ -28,14 +28,17 @@ import { cancel as cancelHint, hint, recall, remember, remembered } from '../pre
 export function identityTool(V, o = {}) {
   const T = { reps: [], looks: [], pending: null, renaming: false, el: h('section', { class: 'id-tool', 'aria-label': nameOf(V.person) }) };
   const person = () => V.person;
-  // the time filter of the tracklet list (viewer.js; the rules: qrow.js nextFilter): its toggle sits beside the slider
-  const filterBtn = h('button', { type: 'button', class: 'button small filter-toggle', 'aria-pressed': 'false',
-    onclick: () => applyFilter({ type: 'toggle', t: S.time ?? 0 }) }, t('filter.toggle'));
+  // the time filter of the tracklet list (viewer.js; the rules: qrow.js nextFilter). Turning it on is offered where
+  // it acts: in the tracklet list's header (V.filterOffer), far below the slider, so it says that the time is the slider's
+  // ("Only the tracklets at the slider's time (5:14)", kept current as the slider moves). While the filter is on, the chip in the same place says it and ends it.
+  const filterBtn = h('button', { type: 'button', class: 'button small filter-toggle',
+    onclick: () => applyFilter({ type: 'toggle', t: S.time ?? 0 }) });
+  const offerLabel = () => fill(filterBtn, t('filter.toggle', { time: clock(S.time ?? 0) }));
   // the 3D row, camera rows, slider and floor view: kept across repaints (their canvases, slider and drawing stay)
-  const S = sightTool({ person: () => person().id, slideTools: filterBtn, onTime: followTime, onStretch: openStretch,
+  const S = sightTool({ person: () => person().id, onTime: followTime, onShown: offerLabel, onStretch: openStretch,
     onQuality: qualityChanged });
   T.sight = S;
-  V.onFilterChange = () => filterBtn.setAttribute('aria-pressed', String(Boolean(V.filter && V.filter.mode === 'instant')));
+  V.filterOffer = () => { if (V.filter) return null; offerLabel(); return filterBtn; };
   function applyFilter(ev) { V.setFilter(nextFilter(V.filter, ev)); }
   // the slider moved by the person: a filter that is on follows it (an instant; a span becomes the instant), redrawn
   // once the slider rests a moment (the list can be thousands of rows)

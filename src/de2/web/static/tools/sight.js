@@ -21,8 +21,8 @@
 // The server computes everything (GET edit/sight, de2.sight); this page only draws it. It is read after the page and
 // again after every commit or undo (refresh: `have` = the key of what is shown, so an unchanged person costs nothing);
 // a reply that is no longer the newest call is dropped. The slider's time is the page's: kept across refreshes.
-// sightTool({person: () => identity, onTime(t) (the person moved the slider), onStretch(stretch), onQuality(S),
-// slideTools (an element beside the slider)}) -> {lanes (persistent: rows + slider), legend (the camera rows'), cursor (the line), floor
+// sightTool({person: () => identity, onTime(t) (the person moved the slider), onShown(t) (the time now shown, however
+// it got there), onStretch(stretch), onQuality(S)}) -> {lanes (persistent: rows + slider), legend (the camera rows'), cursor (the line), floor
 // (the floor view), refresh(), place(stack), setTime(t) (moves the slider; not the person's move), time, q (the last
 // ready 3D reply), qstate (null | {computing, done, total} | {unavailable} | {error})}.
 import { clock, ctx, fill, get, h, t } from './kit.js';
@@ -106,7 +106,7 @@ export function sightTool(o) {
     h('span', { class: 'tlane-label', title: t('quality.row_title') }, t('quality.row')), qCanvas);
   const qNote = h('p', { class: 'muted small-text q-note', role: 'status', hidden: true });
   S.lanes = h('div', { class: 'sight-lanes' }, status, h('div', { class: 'q-group' }, qLane, qNote, qLegend), rows,
-    h('div', { class: 'tlane sight-slide' }, readout, slider, o.slideTools || null));
+    h('div', { class: 'tlane sight-slide' }, readout, slider));
   S.legend = legend;
   S.cursor = h('div', { class: 'sight-cursor', 'aria-hidden': 'true', hidden: true });
   const svg = s('svg', { class: 'sight-floor-svg', role: 'img', 'aria-label': t('sight.floor_title') });
@@ -333,6 +333,7 @@ export function sightTool(o) {
     S.cursor.hidden = false;
     S.cursor.style.setProperty('--at', String(S.time / total()));
     drawMoment();
+    if (o.onShown) o.onShown(S.time);
   }
   // the rows, the slider and the line go into the timeline's stack of lanes (identity.js, at every repaint: the same
   // elements, so the canvases and the slider keep what they show); the line spans the stack's time column

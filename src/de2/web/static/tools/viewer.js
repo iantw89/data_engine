@@ -252,9 +252,9 @@ export function createViewer(data, opts = {}) {
     return r.t0 <= b && r.t1 >= a;
   };
   V.inFilter = inFilter;
-  V.setFilter = (f) => { V.filter = f; V.filterNote = null; render(); V.onFilterChange && V.onFilterChange(V); };
+  V.setFilter = (f) => { V.filter = f; V.filterNote = null; render(); };
   // off, saying why (a review of the suspects); nothing to say when it was already off
-  V.filterOff = (note) => { if (!V.filter) return; V.filter = null; V.filterNote = note || null; render(); V.onFilterChange && V.onFilterChange(V); };
+  V.filterOff = (note) => { if (!V.filter) return; V.filter = null; V.filterNote = note || null; render(); };
   function filterChip() {
     const f = V.filter;
     if (!f) return V.filterNote ? h('div', { class: 'filter-chip note', role: 'status' }, t(`filter.${V.filterNote}`)) : null;
@@ -285,6 +285,7 @@ export function createViewer(data, opts = {}) {
     const head = opts.compact ? null : h('div', { class: 'tl-toolbar' },
       h('h2', {}, t('tools.tl.title'), ' ', h('span', { class: 'muted' }, `(${V.rows.length})`)),
       h('span', { class: 'muted small-text' }, t('tools.tl.hint')),
+      V.filterOffer ? V.filterOffer() : null, // "Only the tracklets at <the slider's time>" (the host's; null while on)
       h('span', { class: 'fold-all' },
         h('button', { type: 'button', class: 'linkish', onclick: () => { for (const tr of tracks()) V.open.add(tr.k); render(); } }, t('tools.tl.open_all')), ' · ',
         h('button', { type: 'button', class: 'linkish', onclick: () => { V.open.clear(); V.openCam.clear(); render(); } }, t('tools.tl.fold_all'))));

@@ -28,7 +28,8 @@ export function stretchAt(q, instant) {
 // The time filter: null (off) | {mode: 'instant', t} | {mode: 'span', t0, t1, ...}. The design's state table:
 //   event \ state          off                  instant              span
 //   slider moved           off (nothing)        instant at t         instant at t
-//   toggle                 instant at t         off                  off
+//   toggle (the list header's button: shown only while off)
+//                          instant at t         off                  off
 //   chip "Show all"        -                    off                  off
 //   a stretch clicked      span                 span                 the new span
 //   review of suspects     off                  off (said)           off (said)

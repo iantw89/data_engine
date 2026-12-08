@@ -197,8 +197,9 @@ ejemplo «Mira estos primero: 3 tracklets coinciden menos con el resto»), reví
 
 Si una persona no tiene **Mira estos primero**, no hay nada que revisar en ella.
 
-**El filtro de tiempo** ayuda en los pasos 2 a 4. Bajo la hora de la página de una persona, **Solo en este
-momento** deja en la lista solo los tracklets del momento del deslizador («Tracklets a las … · x de y»);
+**El filtro de tiempo** ayuda en los pasos 2 a 4. En el encabezado de la lista de tracklets de la página de una persona,
+**Solo los tracklets a la hora del deslizador (…)** deja en la lista solo los tracklets del momento del deslizador
+(«Tracklets a la hora del deslizador (…) · x de y»);
 **Mostrar todos** quita el filtro. Un tracklet seleccionado que queda fuera dice «seleccionado, fuera de este
 momento». Al abrir **Mira estos primero** se ven todos otra vez («Mostrando todos (para revisar sospechosos)»).
 
@@ -428,8 +429,8 @@ canal de Slack, con la persona («Persona 12»), la hora y, si puede, una captur
 **La fila 3D** (página de una persona): **las cámaras coinciden** (verde, nada que hacer) · **solo 2 cámaras**
 (amarillo pálido: si es largo, **¿Qué podría faltar aquí?**) · **una cámara no coincide** (magenta: clic y revise el
 tracklet) · **las cámaras no se cruzan: sin 3D** (rojo rayado) · **una sola cámara: sin 3D** (gris). En las filas de
-las cámaras: **visto, no coincide** (magenta) · **visto, no se usa aquí** (tenue: nada que hacer). Filtro: **Solo en
-este momento** · **Mostrar todos**.
+las cámaras: **visto, no coincide** (magenta) · **visto, no se usa aquí** (tenue: nada que hacer). Filtro: **Solo los
+tracklets a la hora del deslizador (…)** · **Mostrar todos**.
 
 **Los veredictos de imagen** (puntero sobre la imagen y la letra; la esquina ⚑ abre el mismo menú). Úselos cuando
 encuentre una imagen así o una pregunta se los pida.

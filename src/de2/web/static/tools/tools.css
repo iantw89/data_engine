@@ -88,9 +88,6 @@ main:has(> .tools) { max-width: 92rem; }
 .sight-sw.q-kind-4 { background: repeating-linear-gradient(135deg, var(--q-kind-4) 0 3px, #fff 3px 4px); } .sight-sw.q-kind-5 { background: var(--q-kind-5); height: .2rem; }
 .sight-sw.q-cam-4 { background: var(--q-cam-4); } .sight-sw.q-cam-5 { background: var(--q-cam-5); height: .3rem; align-self: flex-end; }
 .filter-toggle { white-space: nowrap; font-size: .75rem; }
-/* under the time readout, in the label column: the slider keeps the rows' time scale */
-.sight-slide .filter-toggle { grid-column: 1; justify-self: start; }
-.filter-toggle[aria-pressed="true"] { background: var(--accent); color: #fff; border-color: var(--accent); }
 .filter-chip { display: flex; flex-wrap: wrap; gap: .3rem .7rem; align-items: center; padding: .3rem .6rem; margin: 0 0 .4rem; border: 1px solid var(--accent); border-radius: 999px; font-size: .88rem; width: max-content; max-width: 100%; }
 .filter-chip.note { border-color: var(--line); color: var(--muted); }
 .filter-why { font-weight: 600; }

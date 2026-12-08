@@ -375,7 +375,8 @@ It says how well the cameras agree at each moment, never whether the person is r
 - While the server works the row out it says "Working out the 3D row… k of n moments"; after a change the old row is
   faded until the new one arrives.
 - A click on a stretch that is not green moves the slider there and filters the tracklet list to it (the chip says so;
-  "Show all ✕" ends it). "Only at this moment", under the slider's time, makes the list follow the slider. "Look at
+  "Show all ✕" ends it). "Only the tracklets at the slider's time (0:30)", in the tracklet list's header while the filter is
+  off, makes the list follow the slider. "Look at
   these first" turns the filter off and says so. A selected tracklet outside the filter stays listed and marked.
 - The gap panel opened from a too-few-cameras stretch also lists other people's tracklets measured at the person's
   place, each with "Take it from <holder>", which shows the usual preview (what changes, what it opposes) first.
