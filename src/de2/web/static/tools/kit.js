@@ -46,6 +46,9 @@ export function action(level, id) {
 //   late or changing size are placed again as they load and at a few moments up to 3 s, until the person scrolls it);
 //   none left: its nearest surviving neighbour along the tracklet (a slot's key is "<tracklet>:<index>"), else the old
 //   offsets. A MutationObserver sees every insertion, whatever redrew it, so no call site saves or restores anything;
+// * a scroller whose content is taken away for a while - a "thinking..." line while its content is asked for again -
+//   cannot be scrolled, and the browser puts it at its start: its place waits (up to PLACE_WAIT_MS) and is given back
+//   when content it can scroll arrives, in the same element or in a new one with the same key;
 // * fill(node, ...kids), THE redraw of a part of a page, notes the places of the scrollers in it just before (their
 //   images may have arrived since the last scroll) and keeps the keyboard cursor on the same image or control: focused
 //   again with preventScroll, keyboard focus staying keyboard focus and click focus click focus (rule 4: it never makes
@@ -60,7 +63,9 @@ export function fill(node, ...kids) {
 }
 const SCROLLER = '[data-scroll]';
 const PLACE_MS = 5000;
-const places = new Map(); // data-scroll -> {note, gone: time it left the page | null}
+const PLACE_WAIT_MS = 120000; // (a preview of a large change can take a minute)
+const cannotScroll = (s) => s.scrollHeight <= s.clientHeight && s.scrollWidth <= s.clientWidth;
+const places = new Map(); // data-scroll -> {note, gone: time it left the page | null, waiting: time it was emptied | null}
 function scrollersIn(node) {
   if (!node || node.nodeType !== 1) return [];
   return [...(node.matches(SCROLLER) ? [node] : []), ...node.querySelectorAll(SCROLLER)];
@@ -87,8 +92,13 @@ export function scrollNote(s) { return noteOf(s); }
 export function placeAt(s, note) { if (s && note) keepPlaceOf(s, note); }
 function notePlaceOf(s) {
   if (!s.isConnected || !s.dataset.scroll) return;
-  if (!s.scrollLeft && !s.scrollTop) { places.delete(s.dataset.scroll); return; } // at its start: nothing to keep
-  places.set(s.dataset.scroll, { note: noteOf(s), gone: null });
+  if (!s.scrollLeft && !s.scrollTop) {
+    const p = places.get(s.dataset.scroll);
+    if (p && cannotScroll(s)) { if (p.waiting === null) p.waiting = performance.now(); return; } // emptied for now: its place waits
+    places.delete(s.dataset.scroll); // at its start: nothing to keep
+    return;
+  }
+  places.set(s.dataset.scroll, { note: noteOf(s), gone: null, waiting: null });
 }
 let noting = null;
 document.addEventListener('scroll', (e) => { // (scroll does not bubble: seen while capturing)
@@ -147,9 +157,27 @@ new MutationObserver((records) => {
       for (const s of scrollersIn(n)) {
         const p = places.get(s.dataset.scroll);
         if (!p || !s.isConnected) continue;
-        if (p.gone !== null && now - p.gone <= PLACE_MS) { p.gone = null; keepPlaceOf(s, p.note); } else if (p.gone !== null) places.delete(s.dataset.scroll);
+        if (p.gone === null) continue;
+        if (now - p.gone > PLACE_MS && p.waiting === null) { places.delete(s.dataset.scroll); continue; }
+        p.gone = null;
+        if (cannotScroll(s)) { if (p.waiting === null) p.waiting = now; } else if (p.waiting === null || now - p.waiting <= PLACE_WAIT_MS) { p.waiting = null; keepPlaceOf(s, p.note); } else places.delete(s.dataset.scroll);
       }
     }
+  }
+  // a scroller whose content changed: emptied, its place waits; scrollable again, it gets its place back
+  const touched = new Set();
+  for (const rec of records) {
+    const s = rec.target.nodeType === 1 ? rec.target.closest(SCROLLER) : null;
+    if (s && s.isConnected) touched.add(s);
+  }
+  for (const s of touched) {
+    const p = places.get(s.dataset.scroll);
+    if (!p) continue;
+    if (cannotScroll(s)) { if (p.waiting === null) p.waiting = now; continue; }
+    if (p.waiting === null) continue;
+    const since = p.waiting;
+    p.waiting = null;
+    if (now - since <= PLACE_WAIT_MS) keepPlaceOf(s, p.note); else places.delete(s.dataset.scroll);
   }
 }).observe(document.documentElement, { childList: true, subtree: true });
 function noteFocus(node) {

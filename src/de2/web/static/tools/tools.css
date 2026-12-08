@@ -283,8 +283,11 @@ main:has(> .tools) { max-width: 92rem; }
 .v-menu hr { border: 0; border-top: 1px solid var(--line); margin: .2rem 0; width: 100%; }
 
 /* the edit bar: right under the selection; sticks to the bottom while the selection runs below the window */
-.dock { position: sticky; bottom: 0; z-index: 6; background: var(--panel); border: 2px solid var(--accent); border-radius: var(--radius); padding: .4rem .6rem; box-shadow: 0 -4px 14px rgb(0 0 0 / .12); margin: .3rem 0; }
-.dock.tall, .dock:has(.strip-panel) { position: static; }
+/* pinned to the window's bottom, so never taller than the window: the page's own scrolling cannot bring the rest of a
+   pinned box into view. What does not fit scrolls inside it (data-scroll="dock": a redraw keeps the place) */
+.dock { position: sticky; bottom: 0; z-index: 6; background: var(--panel); border: 2px solid var(--accent); border-radius: var(--radius); padding: .4rem .6rem; box-shadow: 0 -4px 14px rgb(0 0 0 / .12); margin: .3rem 0;
+  box-sizing: border-box; max-height: calc(100vh - 1rem); max-height: calc(100dvh - 1rem); overflow-y: auto; }
+.dock.tall, .dock:has(.strip-panel) { position: static; max-height: none; overflow-y: visible; } /* in the page's flow: the page scrolls it */
 .people-dock { position: sticky; bottom: 0; }
 .people-dock[hidden] { display: none; }
 .dock-top { display: flex; flex-wrap: wrap; gap: .3rem .8rem; align-items: center; }

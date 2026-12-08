@@ -996,7 +996,10 @@ surviving neighbour takes its place.
   view - are placed again as they load and at a few moments up to 3 s, until the person scrolls it themselves). None
   left: the nearest surviving neighbour along the tracklet (a slot's key is `<tracklet>:<index>`), else the old
   offsets. A scroller a redraw removed for a moment (a "thinking..." line before the new preview) gets its place back
-  when a redraw within 5 s draws it again. The focus: the focused control inside the part, by the image or row it
+  when a redraw within 5 s draws it again. A scroller that stays while its content is taken away - the edit box showing
+  "thinking..." while a choice inside it is previewed again - cannot be scrolled, so the browser puts it at its start:
+  its place waits (`PLACE_WAIT_MS`, 2 minutes: a large preview takes a while) and is given back when content it can
+  scroll arrives. The focus: the focused control inside the part, by the image or row it
   belongs to, is focused again with `preventScroll`, keyboard focus staying keyboard focus and click focus staying click
   focus (rule 4: it never makes a control capture Enter / Space). The aids K C L change how every image is drawn
   without a redraw: they run inside `kit.keepView` (the window's place by `notePlace` / `restorePlace` plus every
@@ -1006,7 +1009,11 @@ surviving neighbour takes its place.
   draw on every paint / mark / zoom, and the viewer's redraw after a commit); the "Over time" strip and the chain view's
   tracklet strip `.ss-strip` (`look:` - the viewer's redraw after a commit, the preview's redraw on every pick); the
   track split's camera lanes `.ts-thumbs`; the Suggested page's neighbour strip of a person prompt `.ring-strip`; the Recent
-  answers panel `.recent` (vertical); the window (vertical; `keepPlace`). Not scrollers: `.tl-crops` / `.filmstrip`
+  answers panel `.recent` (vertical); the edit box `.dock` (`dock`, vertical - the edit bar's and the People page's:
+  pinned to the bottom of the window, so never taller than the window, because the window's own scrolling moves the
+  page behind a pinned box and cannot bring the rest of it into view; what does not fit scrolls inside it. A box that
+  lies in the page - a split, "not this person" - has no limit: the window scrolls it); the window (vertical;
+  `keepPlace`). Not scrollers: `.tl-crops` / `.filmstrip`
   (clipped, `overflow: hidden`). `tests_de2/test_scroll_rule.py` keeps it so: every CSS class that scrolls is created
   with `data-scroll`, and no page or tool replaces children of a part of the page except through `fill`.
 * Measured in a browser on golden @refix (scratch copy; `tests_de2/test_scroll_browser.py`, on demand): before, a

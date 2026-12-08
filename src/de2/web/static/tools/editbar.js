@@ -96,7 +96,7 @@ export function createEditBar(V, o = {}) {
     const summary = saving && bar.summary ? bar.summary
       : t('tools.sel.summary', { count: rows.length, tracklets: count('tracklets', rows.length), dets: count('dets', sum(rows, (r) => r.n)) });
     if (!saving) bar.summary = summary;
-    bar.el = h('div', { class: 'dock', role: 'region', 'aria-label': summary },
+    bar.el = h('div', { class: 'dock', 'data-scroll': 'dock', role: 'region', 'aria-label': summary },
       bar.question ? questionBox(bar.question) : null,
       h('div', { class: 'dock-top' },
         h('span', { class: 'sel-text' }, summary),

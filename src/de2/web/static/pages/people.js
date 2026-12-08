@@ -57,7 +57,7 @@ export async function render(main, context) {
   let data = null;
   let done = null;
   let open = null; // {by_identity: {id: count}} from GET prompt/open
-  const bar = h('div', { class: 'dock people-dock', hidden: true });
+  const bar = h('div', { class: 'dock people-dock', 'data-scroll': 'dock', hidden: true });
   const listBox = h('div', {});
   // the lanes unfolded into the person's viewer ("Closer"), by identity: kept when the lanes are drawn again (a change
   // anywhere, a sort) and read again in place, so that what the person is doing in one is never thrown away
