@@ -39,9 +39,9 @@ expensive.
 
 **What success looks like.**
 
-- Every person in a recording ends as one identity that is *complete*, *pure*, *covered*, *solved* and *seen for the
-  whole recording*. A person seen only part of the time is at most "settled within its time"
-  ([done](src/de2/README.md#done)).
+- Every person in a recording ends as one identity that is *complete* and *pure*, for as long as they are in the room.
+  Whether a person is there is for a person to decide: the engine lists what is left for each person
+  ([what is left](src/de2/README.md#what-is-left-for-a-person)) and never says one is done.
 - A person's answer takes effect at once, visibly, and can be undone exactly. There are no rounds to wait for.
 - A new recording goes from video to "ready for labeling" through one resumable pipeline, with a human confirming only
   what needs a human.
@@ -100,7 +100,7 @@ the engine exports, and how, is in [docs/publishing.md](docs/publishing.md).
 |---|---|---|
 | Rules for agents | Binding rules, how a change is designed, built, verified and released, operating constraints, keeping these documents current | [AGENTS.md](AGENTS.md) |
 | Design | Design principles, acceptance, measurements on record, lessons and dead ends | [docs/design.md](docs/design.md) |
-| The system | Parts and how they change the state, the stored state, the edit path, the machine's grouping and join decision, prompts, derived state, done | [src/de2/README.md](src/de2/README.md) |
+| The system | Parts and how they change the state, the stored state, the edit path, the machine's grouping and join decision, prompts, derived state, what is left for a person | [src/de2/README.md](src/de2/README.md) |
 | A new recording | Pipeline stages, fingerprints, alignment, calibration and recalibration, re-identification | [src/de2/pipeline/README.md](src/de2/pipeline/README.md) |
 | Pages and tools | Pages, the shared tools, keys, errors and language | [src/de2/web/README.md](src/de2/web/README.md) |
 | Publishing | Label sets, of interest, confirmation, the boundary with data_management, calibration | [docs/publishing.md](docs/publishing.md) |
@@ -168,6 +168,6 @@ it produces move into the README that owns them. Known defects without a plan ar
 | 3D pose status | No per-joint "solved" status; no floor area of interest; short-gap interpolation exists only in the export | Open design |
 | Boxes of unlabeled people as ignore regions | Only needed if a model is trained to find every person in a frame from a partial publication | Idea |
 | data_management over the network | The engine runs data_management's code directly through its interpreter; a small service would let it talk to the container instead | Idea; contained by `dm_adapter.py` |
-| Dead code in fingerprinted files | `data_engine/stages/ingest.py` keeps an unused old `run`; `workers/autofit_tracks.py`'s docstring names a removed script. Removing them changes stage fingerprints of every recording | At the next deliberate fingerprint change |
+| Dead code in fingerprinted files | `data_engine/stages/ingest.py` keeps an unused old `run`; `workers/autofit_tracks.py`'s docstring names a removed script; `questions.Engine.progress` still computes `clear_settled` / `settled_share`, which no page shows since the done badge was removed (2026-12-08). Removing them changes stage fingerprints of every recording | At the next deliberate fingerprint change |
 </content>
 </invoke>

@@ -53,7 +53,7 @@ export async function render(main, context) {
   });
 
   // What is left for this person (de2.done): loaded after the page, never blocking it.
-  const leftBox = h('section', { class: 'left-box' }, h('h2', {}, t('done.left.title')), h('p', { class: 'muted' }, t('done.checking')));
+  const leftBox = h('section', { class: 'left-box' }, h('h2', {}, t('left.title')), h('p', { class: 'muted' }, t('left.checking')));
   let leftCall = 0;
   let leftRetry = null;
   async function loadLeft(tries = 0) {
@@ -68,7 +68,7 @@ export async function render(main, context) {
     if (call !== leftCall || !root.isConnected) return;
     const left = doneReply && doneReply.identity;
     if (!left) {
-      fill(leftBox, h('h2', {}, t('done.left.title')), h('p', { class: 'muted' }, t('done.unavailable')));
+      fill(leftBox, h('h2', {}, t('left.title')), h('p', { class: 'muted' }, t('left.unavailable')));
       return;
     }
     const asks = (openReply && openReply.prompts) || [];
@@ -83,9 +83,15 @@ export async function render(main, context) {
     const pureAsks = asks.filter((q) => q.reason === 'same_time');
     const otherAsks = asks.filter((q) => q.reason !== 'same_time');
     const c = left.checks;
-    const item = (ok, title, kids) => h('li', { class: `check ${ok ? 'ok' : 'open'}` }, h('strong', {}, ok ? '✓ ' : '• ', title), kids && kids.length ? h('ul', { class: 'plain' }, kids) : null);
+    // one line per kind of open item: its name, or "<name>: none" when nothing of that kind is listed. Never a tick or
+    // a "complete" - an empty list is not a verdict (owner, 2026-12-08: doneness is for a person to decide)
+    const item = (title, kids, none) => {
+      const list = (kids || []).filter(Boolean);
+      return h('li', { class: `check${list.length ? ' open' : ''}` }, list.length ? h('strong', {}, '• ', title) : h('span', { class: 'muted' }, none || title),
+        list.length ? h('ul', { class: 'plain' }, list) : null);
+    };
     // a tracklet that may change person: its split session here (the one entry path of the edit bar)
-    const qlink = (q) => h('li', {}, h('button', { type: 'button', class: 'linkish', onclick: () => bar.openSession(q.tracklet, {}) }, t('done.question.cut')));
+    const qlink = (q) => h('li', {}, h('button', { type: 'button', class: 'linkish', onclick: () => bar.openSession(q.tracklet, {}) }, t('left.question.cut')));
     // set aside ("not sure", skipped), each under the check it keeps open; a manager may say a pair nobody can tell
     const manager = Boolean(context.dev || (context.user && ['admin', 'manager'].includes(context.user.role)));
     const aside = asideEntries(asideReply, { person, recording: context.recording, manager, onChanged: () => loadLeft() });
@@ -93,26 +99,27 @@ export async function render(main, context) {
     // the split sessions those questions open: their strips made ahead of time (prefetch.js)
     V.hintStrips([...c.complete.questions, ...c.pure.questions].map((q) => q.tracklet).slice(0, 4), 'left');
     fill(leftBox,
-      h('h2', {}, t('done.left.title'), ' ', h('span', { class: `badge status-${left.status}` }, t(`done.status.${left.status}`))),
-      later ? h('p', { class: 'muted small-text left-pending' }, t('done.pending')) : null,
+      h('h2', {}, t('left.title')),
+      later ? h('p', { class: 'muted small-text left-pending' }, t('left.pending')) : null,
       h('ul', { class: 'plain checks' },
-        otherAsks.length ? item(false, t('done.check.asked', { count: otherAsks.length }), otherAsks.slice(0, 8).map(askItem)) : null,
-        aside.asked.length ? item(false, t('aside.check_asked'), aside.asked) : null,
-        item(c.complete.ok, t('done.check.complete'), [
-          ...c.complete.likeliest.map((x) => h('li', {}, t('done.likely', { name: t('identity.person', { n: String(x.identity) }), count: x.n_clear }), ' ',
+        otherAsks.length ? item(t('left.check.asked', { count: otherAsks.length }), otherAsks.slice(0, 8).map(askItem)) : null,
+        aside.asked.length ? item(t('aside.check_asked'), aside.asked) : null,
+        item(t('left.matches'), [
+          ...c.complete.likeliest.map((x) => h('li', {}, t('left.likely', { name: t('identity.person', { n: String(x.identity) }), count: x.n_clear }), ' ',
             x.left_unsure ? h('span', { class: 'aside-tag' }, t('aside.tag')) : null, ' ',
             h('a', { href: `/r/${encodeURIComponent(context.recording)}/people/${x.identity}` }, t('tools.open')))),
-          ...c.complete.questions.map(qlink), ...asideHead(aside.complete), ...aside.complete, ...aside.cantTell]),
-        item(c.pure.ok && !pureAsks.length && !aside.pure.length, t('done.check.pure'), [...c.pure.questions.map(qlink), ...pureAsks.map(askItem),
+          ...c.complete.questions.map(qlink), ...asideHead(aside.complete), ...aside.complete, ...aside.cantTell], t('left.matches_none')),
+        item(t('left.inside'), [...c.pure.questions.map(qlink), ...pureAsks.map(askItem),
           // measured overlaps no open prompt is about yet (the rule is separating them, or they wait on the answer asked)
-          c.pure.suspicions.length && !pureAsks.length ? h('li', { class: 'muted' }, t('done.pure_measured', { count: c.pure.suspicions.length })) : null,
-          ...asideHead(aside.pure), ...aside.pure].filter(Boolean)),
-        aside.notes.length ? item(false, t('aside.check_notes'), aside.notes) : null,
-        item(c.covered.ok, t('done.check.covered'), c.covered.gaps.map((g) => h('li', {},
+          c.pure.suspicions.length && !pureAsks.length ? h('li', { class: 'muted' }, t('left.pure_measured', { count: c.pure.suspicions.length })) : null,
+          ...asideHead(aside.pure), ...aside.pure], t('left.inside_none')),
+        aside.notes.length ? item(t('aside.check_notes'), aside.notes) : null,
+        item(t('left.gaps', { s: c.covered.gap_s }), c.covered.gaps.map((g) => h('li', {},
           h('button', { type: 'button', class: 'button small', onclick: () => T.openGap({ t0: Math.round(g.from_s * ctx.hz), t1: Math.round(g.to_s * ctx.hz) }) },
-            t('tools.gap.show', { from: fmt(g.from_s), to: fmt(g.to_s) }))))),
-        item(c.whole.ok, t('done.check.whole'), c.whole.ok || c.whole.first_s === null ? [] : [h('li', { class: 'muted' },
-          t('done.seen', { from: fmt(c.whole.first_s), to: fmt(c.whole.last_s), length: fmt(c.whole.recording_s) }))])));
+            t('tools.gap.show', { from: fmt(g.from_s), to: fmt(g.to_s) })))), t('left.gaps_none', { s: c.covered.gap_s })),
+        // a measurement, not a check: when the person is seen, against the recording's length
+        left.seen.first_s === null ? null : h('li', { class: 'check muted' },
+          t('left.seen', { from: fmt(left.seen.first_s), to: fmt(left.seen.last_s), length: fmt(left.seen.recording_s) }))));
   }
   const fmt = (s) => { const x = Math.floor(s); return `${Math.floor(x / 60)}:${String(x % 60).padStart(2, '0')}`; };
 

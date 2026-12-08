@@ -129,7 +129,7 @@ export async function render(main, context) {
     const source = row.source === 'human'
       ? t('publish.people.set_by', { name: row.statement.author, when: when(row.statement.ts) })
       : t('publish.people.suggested');
-    const status = row.status ? t(`publish.people.status.${row.status.status}`) + (row.status.pending ? ' …' : '') : '';
+    const status = row.status ? t(row.status.open ? 'publish.people.left.open' : 'publish.people.left.none') + (row.status.pending ? ' …' : '') : '';
     const el = h('div', { class: `person-row ${row.of_interest ? 'interest' : ''}`, tabindex: '0', 'data-identity': String(row.identity),
       onfocus: () => { ui.focus = row; }, onmouseenter: () => { ui.focus = row; } },
     h('label', { class: 'toggle' }, toggle, ' ', t(ui.scope === 'of_interest_only' ? 'publish.people.export_this' : 'publish.people.of_interest'), ' ', kbd('I'), ' / ', kbd('N')),

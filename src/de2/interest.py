@@ -368,7 +368,7 @@ def _row(st: State, f: dict, d: dict, s, status: dict | None, ext: dict | None) 
 def listing(st: State, sort: str = "interest", offset: int = 0, limit: int | None = None, status_of=None) -> dict:
     """The export page's list: every identity outside the long tail as a row (sorted; of interest first by default),
     the tail as one group with its counts, the common floor extent of every row's heatmap. ``status_of(identity)``
-    gives the done-check status of a row on this page (de2.done.of_identity(wait=False) in the web layer)."""
+    gives whether something is left for a row on this page ({open, pending}: de2.done.of_identity(wait=False) in the web layer)."""
     limit = config.INTEREST_PAGE_ROWS if limit is None else int(limit)
     said = resolve(st)
     rows, tail_n, tail_clear, tail_dets = [], 0, 0, 0
@@ -405,9 +405,8 @@ def listing(st: State, sort: str = "interest", offset: int = 0, limit: int | Non
     rows.sort(key=key)
     page = rows[offset:offset + limit]
     out = [_row(st, f, d, s, status_of(f["identity"]) if status_of else None, ext) for f, d, s in page]
-    if sort == "status":  # sorted within the page only: the status is computed for the page's rows
-        order = {"open": 0, "settled_in_span": 1, "done": 2}
-        out.sort(key=lambda x: (order.get((x["status"] or {}).get("status"), 3), not x["of_interest"]))
+    if sort == "status":  # sorted within the page only: what is left is computed for the page's rows
+        out.sort(key=lambda x: (not (x["status"] or {}).get("open", False), not x["of_interest"]))
     n_of_interest = sum(1 for f, d, s in rows if (s["of_interest"] if s else d["of_interest"]))
     return {"rows": out, "total": len(rows), "offset": offset, "limit": limit, "sort": sort, "floor": ext,
             "of_interest": n_of_interest, "human_statements": len(said),

@@ -592,7 +592,8 @@ queue reads it through `questions.Engine._set_aside_keys` / `_excluded_pairs`, t
   under).
 * **"Can't tell"** is a manager's, offered on a pair two or more people were not sure about (`POST prompt/cant-tell`,
   refused otherwise). It takes the pair out of everybody's queue (also user None, so the progress counts it decided),
-  and done's Complete passes with the pair listed under it (`complete.cant_tell`). The identities set's production
+  and "What is left" lists the pair under Possible matches with that note (`complete.cant_tell`), not as a match to
+  decide. The identities set's production
   notes list such pairs among the exported identities. It is not evidence and joins nothing: the two stay apart.
   `POST prompt/reopen` takes it back.
 * States and events (per user): open → "not sure" → set aside; open → skip → skipped; any → a real answer by anyone
@@ -2169,7 +2170,8 @@ on <date>[: note]" or "machine default: ..."; only on of_interest true). 3D trac
   in a few words, with how much was checked ("167 of 168 checked single-view detections agree"). The placement test is
   one more fixed-threshold geometric test, kept in `interest.placement` with its constants in config and used for nothing
   but this suggestion; it should move onto the engine's corrected ray-consistency measurement when that lands.
-* **Gate**: only open identities OF INTEREST hold publication back (each acknowledgeable); one not of interest is
+* **Gate**: only open identities OF INTEREST (something listed under "What is left", `done.py`'s `open`; never a verdict
+  that a person is done, owner 2026-12-08) hold publication back (each acknowledgeable); one not of interest is
   exported flagged, whatever its state.
 
 ### 17.4 Provenance and calibration

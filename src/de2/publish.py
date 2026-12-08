@@ -87,12 +87,12 @@ def _reconcile_in_progress(state: State) -> bool:
 
 
 def open_of_interest(state: State, eff: dict | None = None, done_result: dict | None = None) -> list[dict]:
-    """The identities of interest whose done-check is ``open`` (largest first): [{identity, n_clear, label}]. Only these
-    hold publication back (an identity not of interest is exported flagged, whatever its state)."""
+    """The identities of interest with something listed as left (``done``'s ``open``, largest first): [{identity,
+    n_clear, label}]. Only these hold publication back (an identity not of interest is exported flagged, whatever its state)."""
     from . import done, interest
     eff = interest.effective(state) if eff is None else eff
     wanted = {i for i, e in eff.items() if e["of_interest"]}
-    a = done_result if done_result is not None else done.assess(state, config.PUBLISH_MIN_CLEAR, ranges=False)
+    a = done_result if done_result is not None else done.assess(state, config.PUBLISH_MIN_CLEAR)
     entries = {i: e for i, e in a["identities"].items() if i in wanted}
     for i in sorted(wanted - set(entries)):  # of interest by a person's statement but small: checked on its own
         try:
@@ -100,7 +100,7 @@ def open_of_interest(state: State, eff: dict | None = None, done_result: dict | 
         except KeyError:
             continue
     return [{"identity": int(e["identity"]), "n_clear": int(e["n_clear"]), "label": e.get("label")}
-            for e in sorted(entries.values(), key=lambda e: -e["n_clear"]) if e["status"] == "open"]
+            for e in sorted(entries.values(), key=lambda e: -e["n_clear"]) if e["open"]]
 
 
 def can_publish(state: State, done_result: dict | None = None, eff: dict | None = None) -> list[dict]:
@@ -702,7 +702,7 @@ def build_draft(state: State, out: Path | None = None, stride: int | None = None
                                                                 identities_payload)
 
     with state.lock:
-        a = done.assess(state, config.PUBLISH_MIN_CLEAR, ranges=False)
+        a = done.assess(state, config.PUBLISH_MIN_CLEAR)
     blocks = can_publish(state, a, eff)
     scope.update(left_out={"identities": len(left_ids), "detections": left_dets},
                  exported={"identities": id_stats["identities"], "detections": total},
@@ -884,9 +884,9 @@ def _notes(state, counts, total, in_3d, human_rows, stride, done_summary, recove
                                                if scope["kind"] == "of_interest_only" else "")
     common = lead + (f" DRAFT built by de2 from workspace {state.ws.dataset} at evidence {counts['last_evidence']}: "
               f"{counts['human']} human statement(s) applied. Published detections: {total}, of which {in_3d} belong to "
-              f"an identity's 3D track; {human_rows} have a human-reviewed identity assignment. Identities done: "
-              f"{done_summary['done']} of {done_summary['assessed']} with >= {done_summary['min_clear']} clear "
-              f"detections ({done_summary['settled_in_span']} settled within their time only). 3D positions: source measured, or interpolated over gaps of at most "
+              f"an identity's 3D track; {human_rows} have a human-reviewed identity assignment. Identities with open items listed (possible matches, "
+              f"possible switches inside, gaps over {done_summary['gap_s']:g} s): {done_summary['open']} of "
+              f"{done_summary['assessed']} with >= {done_summary['min_clear']} clear detections. 3D positions: source measured, or interpolated over gaps of at most "
               f"{config.PUBLISH_INTERPOLATE_MAX} instants ({interpolated} positions); joints null where unmeasured; "
               f"a measured position may have xyz null (root unmeasured) with its measured joints. Recovered "
               f"detections: {recovered}. Sampling: "

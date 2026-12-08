@@ -50,8 +50,9 @@ Publish is a section of the Admin page.
    - the exact set names;
    - what blocks, and the differences.
 
-   The admin types the tag to confirm. Each open person of interest needs its own acknowledgement. The confirmation is
-   recorded as human evidence of kind `publish`.
+   The admin types the tag to confirm. Each open person of interest (one with something listed under "What is left":
+   [what is left](../src/de2/README.md#what-is-left-for-a-person); the engine never calls a person done) needs its own
+   acknowledgement. The confirmation is recorded as human evidence of kind `publish`.
 4. **Publication.** A fresh check runs first. Then data_management is written, in order:
    - a de2 calibration candidate is registered as a new version;
    - the provenances are registered;

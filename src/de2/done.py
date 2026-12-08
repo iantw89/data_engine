@@ -1,27 +1,22 @@
-"""When is an identity, and a recording, finished? (owner, 2026-11-24; ported from the old ``tasks/done.py``.)
+"""What is left for an identity: the open items the machine can list about it (owner, 2026-12-08: "Remove the done
+badge, we don't really know when something is done. That's for a human to decide").
 
-An identity is **done** when it is
+Nothing here says that a person, or a recording, is done, finished or complete: the machine reads only some kinds of
+evidence (the candidates the questions would offer, open cut requests, same-time pairs, the timeline's gaps), so an
+empty list is not a verdict. Each check is named after the property it looks for evidence against; ``ok`` means only
+that nothing of that kind is listed.
 
-``complete``  nothing is missing: no undecided candidate that could be the same object (the candidates the questions
-              would offer, ``questions.Engine.candidates``: unattached tracklets whose best attach is this identity and
-              ``propose.links`` with ``p >= config.DONE_MIN_P``; a candidate answered "not sure" stays undecided).
-              (Edits never leave a statement in conflict: a contradiction is settled in the preview, 12.2.)
-              *Estimate*: n_clear / (n_clear + sum over undecided candidates of p x their clear detections).
-``pure``      nothing in it is something else: no open question about the inside of its tracklets (a cut asked for)
-              and no suspicion (two of its tracklets in one camera at the same
-              instants that are not double detections and stand apart: the ``seen_apart`` view test inside it).
-              *Estimate*: the share of its clear detections that no such question or suspicion is about.
-``covered``   its timeline (its tracks, ``State.tracks_of``) has no gap longer than ``config.DONE_GAP_S``: no gap has a
-              known reason yet, so every long gap is open. *Estimate*: the share of its span outside open gaps.
-``whole``     it is seen from the recording's first instant to its last (within ``DONE_GAP_S``). Someone who leaves and
-              comes back looking different is two identities to every check above, and nothing tells automatically:
-              an identity seen only part of the recording is at most **settled within its time** (all but ``whole``),
-              never done for its whole range. *Estimate*: its span over the recording's.
+``complete``  undecided candidates that could be the same object (the candidates the questions would offer,
+              ``questions.Engine.candidates``: unattached tracklets whose best attach is this identity and
+              ``propose.links`` with ``p >= config.DONE_MIN_P``; a candidate answered "not sure" stays undecided), and
+              the pairs a manager marked "can't tell" (listed, not undecided).
+``pure``      open questions about the inside of its tracklets (a cut asked for) and suspicions (two of its tracklets
+              in one camera at the same instants that stand apart: the same-time rule's measurement).
+``covered``   gaps in its timeline (its tracks, ``State.tracks_of``) longer than ``config.DONE_GAP_S``.
 
-``status``: ``done`` | ``settled_in_span`` | ``open``; ``estimate`` = complete x pure x covered. ``ranges`` tells along
-its timeline which stretches are settled, open (with the reasons) or a gap. Over a recording: how many identities
-(with >= ``config.DONE_MIN_CLEAR`` clear detections) are done / settled within their time, the share of clear
-detections in them and the clear-weighted mean estimate. Nothing here decides a label, asks anything or writes.
+``seen``: the identity's first and last instant against the recording's (a measurement). ``open``: something is listed
+under one of the checks - what the publish gate asks a publisher to acknowledge for a person of interest. Over a recording: how many identities (with >= ``config.DONE_MIN_CLEAR`` clear detections) have something listed. Nothing here decides a
+label, asks anything or writes.
 
 API: ``of_identity(state, identity, wait=True) -> dict`` (any identity), ``assess(state, min_clear=DONE_MIN_CLEAR) ->
 {summary, identities: {id: dict}}``, ``lanes(state)`` (compact per identity, for the People page). The per-identity geometry
@@ -38,12 +33,10 @@ engine's entries are exact or stale, its refill asks again, and ``pending`` says
 """
 from __future__ import annotations
 
-import numpy as np
-
 from . import config
 from .state import OUT, State
 
-CHECKS = ("complete", "pure", "covered", "whole")
+CHECKS = ("complete", "pure", "covered")
 
 
 # --------------------------------------------------------------------------- seams (tests replace these)
@@ -115,10 +108,9 @@ def recording_span(st: State) -> tuple[int, int]:
 
 # --------------------------------------------------------------------------- open questions, read fresh
 def _open_questions(st: State) -> tuple[dict, dict, dict]:
-    """identity -> questions about who it is; identity -> questions about its inside; tracklet -> issue kinds."""
+    """identity -> questions about who it is; identity -> questions about its inside."""
     who: dict[int, list] = {}
     inside: dict[int, list] = {}
-    issues: dict[int, set] = {}
     for r in st.asked_get(shape="cut.request", state="open"):
         hint = ((r["anchors"] or {}).get("dets") or [None])[0] if isinstance(r["anchors"], dict) else None
         if hint is None:
@@ -127,9 +119,7 @@ def _open_questions(st: State) -> tuple[dict, dict, dict]:
         tl = int(st.tracklet_of[int(hint)]) if 0 <= int(hint) < st.n_det else -1
         if i is not None:
             inside.setdefault(i, []).append({"shape": "cut", "asked": int(r["id"]), "tracklet": tl})
-        if tl >= 0:
-            issues.setdefault(tl, set()).add("cut_asked")
-    return who, inside, issues
+    return who, inside
 
 
 # --------------------------------------------------------------------------- suspicions (geometry, cached)
@@ -150,49 +140,6 @@ def _seconds(t: float) -> float:
     return round(float(t) / config.SYNC_HZ, 1)
 
 
-def _ranges(pieces: list[tuple], gap: float) -> tuple[list[dict], list[dict]]:
-    """Along a timeline of pieces (first, last, reasons open): stretches ``settled`` (no reason), ``open`` (with its
-    reasons) or ``gap`` (untracked, longer than `gap` instants; a shorter one is a brief miss and joins its
-    neighbours). Overlapping pieces: the instant takes every reason. Returns the stretches and the settled ones, in
-    seconds (old tasks/done._ranges, as one sorted sweep over the pieces' ends)."""
-    if not pieces:
-        return [], []
-    events: dict[int, list] = {}
-    for first, last, why in pieces:
-        events.setdefault(first, []).append((1, why))
-        events.setdefault(last + 1, []).append((-1, why))
-    active, reasons = 0, {}
-    runs: list[list] = []
-    cuts = sorted(events)
-    for a, b in zip(cuts, cuts[1:]):
-        for sign, why in events[a]:
-            active += sign
-            for w in why:
-                reasons[w] = reasons.get(w, 0) + sign
-        key = tuple(sorted(w for w, n in reasons.items() if n > 0)) if active > 0 else None
-        if runs and runs[-1][2] == key:
-            runs[-1][1] = b - 1
-        else:
-            runs.append([a, b - 1, key])
-    out: list[dict] = []
-    for first, last, key in runs:
-        if key is None:
-            if last - first + 1 > gap:
-                out.append({"from": first, "to": last, "state": "gap", "why": []})
-            continue
-        state = "open" if key else "settled"
-        if out and out[-1]["state"] == state and tuple(out[-1]["why"]) == key:
-            out[-1]["to"] = last
-        else:
-            out.append({"from": first, "to": last, "state": state, "why": list(key)})
-
-    def seconds(item):
-        return {"from_s": _seconds(item["from"]), "to_s": _seconds(item["to"] + 1),
-                "seconds": _seconds(item["to"] - item["from"] + 1)}
-    return ([{**seconds(x), "state": x["state"], "why": x["why"]} for x in out],
-            [seconds(x) for x in out if x["state"] == "settled"])
-
-
 def _static(st: State, identity: int) -> dict:
     """What depends on the identity's own members only (cached; dropped when an operation touches it)."""
     cache = _kept(st, "done.static")
@@ -200,34 +147,28 @@ def _static(st: State, identity: int) -> dict:
     if held is not None:
         return held
     epoch = st.epoch()
-    members = st.tracklets_of(identity)
-    summaries = {t: st.tracklet_summary(t) for t in members}
-    out = {"members": members, "clear_of": {t: s["n_clear"] for t, s in summaries.items()},
-           "pieces": [(t, int(s["t0"]), int(s["t1"])) for t, s in summaries.items() if s["t0"] >= 0],
-           "spans": [(tr["t0"], tr["t1"]) for tr in st.tracks_of(identity)]}
+    out = {"spans": [(tr["t0"], tr["t1"]) for tr in st.tracks_of(identity)]}
     cache.put(identity, out, epoch)
     return out
 
 
-def _entry(st: State, identity: int, who: dict, inside: dict, issues: dict, unsure: set, ranges: bool = True,
-           candidates: list | None = None) -> dict:
+def _entry(st: State, identity: int, who: dict, inside: dict, unsure: set, candidates: list | None = None) -> dict:
     """``candidates``: the identity's undecided candidates when the caller has them (of_identity without waiting);
     None = computed now (cached per identity)."""
     summary = st.identity_summary(identity)
     head = int(summary["n_clear"])
     gap = config.DONE_GAP_S * config.SYNC_HZ
-    rec_first, rec_last = recording_span(st)
+    _rec_first, rec_last = recording_span(st)
     static = _static(st, identity)
     checks: dict[str, dict] = {}
 
     # complete
-    undecided, missing = [], 0.0
+    undecided = []
     for c in ([dict(c) for c in _candidates(st, identity)] if candidates is None else candidates):
         p = float(c.get("p") or 0.0)
         if p < config.DONE_MIN_P or int(c["identity"]) == identity:
             continue
         n = int(c.get("n_clear") or 0)
-        missing += p * n
         undecided.append({"identity": int(c["identity"]), "kind": c.get("kind"), "tracklet": c.get("tracklet"),
                           "p": round(p, 3), "n_clear": n, "left_unsure": (identity, int(c["identity"])) in unsure})
     undecided.sort(key=lambda x: -x["p"])
@@ -235,65 +176,38 @@ def _entry(st: State, identity: int, who: dict, inside: dict, issues: dict, unsu
                   key=lambda x: x["identity"])
     questions = who.get(identity, [])
     checks["complete"] = {"ok": not undecided and not questions,
-                          "estimate": round(head / (head + missing), 4) if head + missing > 0 else 1.0,
                           "undecided": len(undecided), "likeliest": undecided[:config.DONE_SHOWN],
-                          "expected_missing_clear": int(round(missing)), "questions": questions,
+                          "questions": questions,
                           "cant_tell": cant}
 
     # pure
-    members, clear_of = static["members"], static["clear_of"]
     suspected = _suspicions(st, identity)
     inner = inside.get(identity, [])
-    named = {q["tracklet"] for q in inner if q.get("tracklet") is not None and q.get("tracklet", -1) >= 0}
-    named |= {x for s in suspected for x in s["tracklets"]}
-    stake = sum(clear_of[t] for t in named if t in clear_of)
-    if inner and not named:  # a question whose tracklet is not known any more: the whole identity is in doubt
-        stake = head
-    stake = min(stake, head)
-    checks["pure"] = {"ok": not inner and not suspected, "estimate": round(1.0 - stake / head, 4) if head else 1.0,
-                      "questions": inner, "suspicions": suspected}
+    checks["pure"] = {"ok": not inner and not suspected, "questions": inner, "suspicions": suspected}
 
-    # covered
+    # covered; seen (a measurement: first and last instant against the recording's)
     spans = static["spans"]
     if spans:
         first, last = spans[0][0], max(b for _, b in spans)
         span = last - first + 1
         tracked = sum(b - a + 1 for a, b in spans)
-        gaps = [{"from_s": _seconds(a_end + 1), "to_s": _seconds(b_start), "seconds": _seconds(b_start - a_end - 1),
-                 "reason": None}
+        gaps = [{"from_s": _seconds(a_end + 1), "to_s": _seconds(b_start), "seconds": _seconds(b_start - a_end - 1)}
                 for (_, a_end), (b_start, _) in zip(spans, spans[1:]) if b_start - a_end - 1 > gap]
-        open_instants = sum(round(x["seconds"] * config.SYNC_HZ) for x in gaps)
-        checks["covered"] = {"ok": not gaps, "estimate": round(1.0 - open_instants / span, 4),
-                             "tracked_share": round(tracked / span, 4), "gaps": gaps,
-                             "first_s": _seconds(first), "last_s": _seconds(last + 1)}
-        rec_span = rec_last - rec_first + 1
-        checks["whole"] = {"ok": first - rec_first <= gap and rec_last - last <= gap,
-                           "estimate": round(span / rec_span, 4) if rec_span > 0 else 0.0,
-                           "first_s": _seconds(first), "last_s": _seconds(last + 1),
-                           "recording_s": _seconds(rec_last + 1)}
-    else:  # no detection on the timeline: nothing measured to be covered
-        checks["covered"] = {"ok": False, "estimate": 0.0, "tracked_share": 0.0, "gaps": [], "first_s": None,
-                             "last_s": None}
-        checks["whole"] = {"ok": False, "estimate": 0.0, "first_s": None, "last_s": None,
-                           "recording_s": _seconds(rec_last + 1)}
+        checks["covered"] = {"ok": not gaps, "tracked_share": round(tracked / span, 4), "gaps": gaps,
+                             "gap_s": config.DONE_GAP_S}
+        seen = {"first_s": _seconds(first), "last_s": _seconds(last + 1), "recording_s": _seconds(rec_last + 1)}
+    else:  # no detection on the timeline: nothing measured
+        checks["covered"] = {"ok": False, "tracked_share": 0.0, "gaps": [], "gap_s": config.DONE_GAP_S}
+        seen = {"first_s": None, "last_s": None, "recording_s": _seconds(rec_last + 1)}
 
-    done = all(checks[k]["ok"] for k in CHECKS)
-    in_span = all(checks[k]["ok"] for k in CHECKS if k != "whole")
-    estimate = float(np.prod([checks[k]["estimate"] for k in ("complete", "pure", "covered")]))
     entry = {"identity": int(identity), "cls": summary["cls"], "label": summary["label"], "n_clear": head,
-             "status": "done" if done else "settled_in_span" if in_span else "open", "done": done,
-             "settled_in_span": in_span and not done, "estimate": round(estimate, 4), "checks": checks}
-    if ranges:  # along its timeline
-        suspect = {x for s in suspected for x in s["tracklets"]}
-        pieces = [(t0, t1, sorted(set(issues.get(t, ())) | ({"two_poses_inside"} if t in suspect else set())))
-                  for t, t0, t1 in static["pieces"]]
-        entry["ranges"], entry["settled"] = _ranges(pieces, gap)
+             "open": not all(checks[k]["ok"] for k in CHECKS), "checks": checks, "seen": seen}
     return entry
 
 
 def _context(st: State) -> tuple:
-    who, inside, issues = _open_questions(st)
-    return who, inside, issues, _reasons_unsure(st)
+    who, inside = _open_questions(st)
+    return who, inside, _reasons_unsure(st)
 
 
 def of_identity(state: State, identity: int, wait: bool = True) -> dict:
@@ -335,9 +249,9 @@ def of_identity(state: State, identity: int, wait: bool = True) -> dict:
     return entry
 
 
-def assess(state: State, min_clear: int | None = None, ranges: bool = True) -> dict:
-    """Every identity with >= min_clear clear detections, checked, and the recording's numbers (ranges: also each
-    identity's stretches along its timeline)."""
+def assess(state: State, min_clear: int | None = None) -> dict:
+    """Every identity with >= min_clear clear detections, checked, and the recording's counts: how many were checked
+    and how many have something listed (``open``)."""
     min_clear = config.DONE_MIN_CLEAR if min_clear is None else int(min_clear)
     with state.lock:
         ctx = _context(state)
@@ -355,27 +269,15 @@ def assess(state: State, min_clear: int | None = None, ranges: bool = True) -> d
             tk.step(len(entries), identity=int(r["id"]))
             with state.lock:  # one identity at a time: statements are not held up for long
                 try:
-                    entries[int(r["id"])] = _entry(state, int(r["id"]), *ctx, ranges=ranges)
+                    entries[int(r["id"])] = _entry(state, int(r["id"]), *ctx)
                 except KeyError:  # merged away meanwhile
                     continue
-    total = sum(e["n_clear"] for e in entries.values())
-
-    def share(pred) -> float:
-        return round(sum(e["n_clear"] for e in entries.values() if pred(e)) / total, 4) if total else 0.0
-
     det = state.det
     clear_all = int((det["clear"] & (state.tracklet_of >= 0) & ((state.flags & OUT) == 0)).sum())
-    first, last = recording_span(state)
+    _first, last = recording_span(state)
     summary = {"min_clear": min_clear, "assessed": len(entries),
-               "done": sum(1 for e in entries.values() if e["status"] == "done"),
-               "settled_in_span": sum(1 for e in entries.values() if e["status"] == "settled_in_span"),
-               "open": sum(1 for e in entries.values() if e["status"] == "open"),
-               "clear_assessed": total, "clear_total": clear_all,
-               "done_share": share(lambda e: e["status"] == "done"),
-               "settled_in_span_share": share(lambda e: e["status"] == "settled_in_span"),
-               "estimated_share": round(sum(e["n_clear"] * e["estimate"] for e in entries.values()) / total, 4)
-               if total else 0.0,
-               "by_check": {k: share(lambda e, k=k: e["checks"][k]["ok"]) for k in CHECKS},
+               "open": sum(1 for e in entries.values() if e["open"]),
+               "clear_assessed": sum(e["n_clear"] for e in entries.values()), "clear_total": clear_all,
                "small": {"identities": small_n, "clear": small_clear},
                "recording_s": _seconds(last + 1),
                "gap_s": config.DONE_GAP_S, "min_p": config.DONE_MIN_P}
@@ -383,16 +285,14 @@ def assess(state: State, min_clear: int | None = None, ranges: bool = True) -> d
 
 
 def lane(entry: dict) -> dict:
-    """What the People page shows per lane."""
+    """What the People page shows per lane: the counts of what is listed, nothing else."""
     c = entry["checks"]
-    return {"status": entry["status"], "estimate": entry["estimate"],
-            "open": {"undecided": c["complete"]["undecided"], "who": len(c["complete"]["questions"]),
+    return {"open": {"undecided": c["complete"]["undecided"], "who": len(c["complete"]["questions"]),
                      "inside": len(c["pure"]["questions"]) + len(c["pure"]["suspicions"]),
-                     "gaps": len(c["covered"]["gaps"])},
-            "whole": c["whole"]["ok"]}
+                     "gaps": len(c["covered"]["gaps"])}}
 
 
 def lanes(state: State, min_clear: int | None = None) -> dict:
     """{summary, lanes: {identity: lane}}."""
-    a = assess(state, min_clear, ranges=False)
+    a = assess(state, min_clear)
     return {"summary": a["summary"], "lanes": {i: lane(e) for i, e in a["identities"].items()}}

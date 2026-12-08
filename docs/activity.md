@@ -191,8 +191,10 @@ fingerprints):
 | Conflict | Two statements in conflict after a merge or split | Which holds; the other is superseded |
 | Can't tell (admin only) | The cant-tell statements of a recording | The admin's statement supersedes it, or it stays masked |
 
-Activity work on an identity opens only when the identity is of interest and `done` or `settled_in_span`
-([done](../src/de2/README.md#done)): a mixed identity corrupts activity labels, while a fragmented one only splits them.
+Activity work on an identity opens only when the identity is of interest and a person has said its identity work is
+finished: the machine never says a person is done ([what is left](../src/de2/README.md#what-is-left-for-a-person)), and
+a human statement that it is done is not designed yet (open decision). A mixed identity corrupts activity labels, while
+a fragmented one only splits them.
 
 ### Blind QA
 

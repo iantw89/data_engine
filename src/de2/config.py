@@ -175,18 +175,19 @@ QUESTION_CUT_MIN_DETS = 10
 # ---------------------------------------------------------------------------------------------------------------
 # done.py / publish.py / recover.py (appended by the done-publish-recover builder, 2026-11-26)
 # ---------------------------------------------------------------------------------------------------------------
-# done (the old tasks/done.py, RECIPE["done"]): identities with at least DONE_MIN_CLEAR clear detections are assessed
-# (smaller ones are counted, not assessed); an undecided candidate with p >= DONE_MIN_P keeps an identity from
-# complete (only candidates a question can ask about: >= QUESTION_MIN_CLEAR clear detections); a gap in its timeline
-# longer than DONE_GAP_S needs a reason; "whole" = seen from the recording's first instant to its last within
-# DONE_GAP_S; DONE_SHOWN undecided candidates are listed per identity, likeliest first.
+# done.py, what is left for a person (never a verdict that it is done: owner, 2026-12-08): identities with at least
+# DONE_MIN_CLEAR clear detections are assessed (smaller ones are counted, not assessed); an undecided candidate with
+# p >= DONE_MIN_P is listed as a possible match (only candidates a question can ask about: >= QUESTION_MIN_CLEAR clear
+# detections); a gap in its timeline longer than DONE_GAP_S is listed; DONE_SHOWN undecided candidates are listed per
+# identity, likeliest first.
 DONE_MIN_CLEAR = PEOPLE_MIN_CLEAR
 DONE_MIN_P = 0.05
 DONE_GAP_S = 30.0
 DONE_SHOWN = 5
 # publish: every DRAFT is built at this stride (1 = every sync instant, 10 Hz) with the old worker's frame_alignment
-# rule ("auto": the engine's checkpoints when they reproduce the sync table exactly, else re-derived). The gate asks
-# every identity with >= PUBLISH_MIN_CLEAR clear detections to be done or settled within its time. The store check
+# rule ("auto": the engine's checkpoints when they reproduce the sync table exactly, else re-derived). The gate asks the
+# publisher to acknowledge each identity of interest with >= PUBLISH_MIN_CLEAR clear detections that has something
+# listed as left (done.py). The store check
 # (data_management's validator in a throw-away scratch store) may take this long. Comparison with an old draft:
 # positions closer than PUBLISH_COMPARE_TOLERANCE_IN (inches, the label store's unit) count as equal.
 PUBLISH_STRIDE = 1

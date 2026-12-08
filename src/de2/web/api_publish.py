@@ -1,6 +1,7 @@
 """Done and publish routes (``de2.done``, ``de2.publish``, ``de2.interest``). Under ``/api/r/{dataset}/``.
 
-* ``GET done`` -> ``{summary, lanes: {identity: {status, estimate, open: {undecided, who, inside, gaps}, whole}}}``;
+* ``GET done`` -> ``{summary, lanes: {identity: {open: {undecided, who, inside, gaps}}}}`` (what is left: counts, never
+  a verdict that a person is done);
   ``GET done?identity=N`` -> ``{identity: <of_identity>}`` (a labeler gets no candidate probabilities), answered at
   once (``of_identity(wait=False)``): ``pending: true`` while the questions' engine still ranks what its candidates
   depend on (its warm-up, the refill after an edit) - the page asks again. Labelers need
@@ -8,7 +9,7 @@
 * admin (docs/REDESIGN.md 17):
   ``GET publish`` -> ``{blocked_by, drafts, job, publishing, building}``;
   ``GET publish/identities?sort=&offset=`` -> the export's identity list (``interest.listing``, each row with its
-  done-check status, answered at once: ``pending`` while candidates are ranked); ``GET publish/identities/tail?offset=``;
+  ``{open, pending}``: whether something is listed as left, answered at once: ``pending`` while candidates are ranked); ``GET publish/identities/tail?offset=``;
   ``POST publish/interest {seen: [det], of_interest: bool, note?}`` -> the human statement (``State.say_interest``);
   ``POST publish/draft`` -> starts the build + validation in its own process (202; 409 ``publish.busy`` while one runs);
   ``POST publish/cancel`` stops it;
@@ -96,7 +97,7 @@ def _status_of(st):
             e = done_mod.of_identity(st, identity, wait=False)
         except KeyError:
             return None
-        return {"status": e["status"], "pending": bool(e.get("pending"))}
+        return {"open": bool(e["open"]), "pending": bool(e.get("pending"))}
     return status
 
 

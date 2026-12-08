@@ -1,6 +1,6 @@
 // People: two lists with the same identity cards (docs/REDESIGN.md 12.5).
 // * PEOPLE - the sizeable identities as lanes over time (GET people; thumbnails nearest each person's mean appearance),
-//   their status from done.py loaded after the page (GET done), multi-select -> "These are the same person" (identity
+//   the counts of what is left for each from done.py loaded after the page (GET done), multi-select -> "These are the same person" (identity
 //   same_as requests as one answer, with preview). Open questions (GET prompt/open: the prompts Work serves, one
 //   source) mark the lanes involved ("1 open question", a button opening that prompt in Work); the sort "open
 //   questions first" lists only those people, the most questions first.
@@ -100,17 +100,17 @@ export async function render(main, context) {
     setContext({ hz: data.timeline.hz || 10, seconds: data.timeline.seconds });
   }
   function statusOf(p) {
-    if (!done) return h('span', { class: 'lane-status muted small-text', 'data-id': String(p.id) }, t('done.checking'));
+    if (!done) return h('span', { class: 'lane-status muted small-text', 'data-id': String(p.id) }, t('left.checking'));
     const lane = done.lanes[String(p.id)];
     if (!lane) return h('span', { class: 'lane-status' });
     const o = lane.open;
     const parts = [];
-    if (o.undecided) parts.push(t('done.open.undecided', { count: o.undecided }));
-    if (o.who) parts.push(t('done.open.who', { count: o.who }));
-    if (o.inside) parts.push(t('done.open.inside', { count: o.inside }));
-    if (o.gaps) parts.push(t('done.open.gaps', { count: o.gaps }));
-    return h('span', { class: `lane-status status-${lane.status}` }, h('span', { class: 'badge' }, t(`done.status.${lane.status}`)),
-      parts.length ? h('span', { class: 'muted small-text' }, ` ${parts.join(' · ')}`) : null);
+    if (o.undecided) parts.push(t('left.open.undecided', { count: o.undecided }));
+    if (o.who) parts.push(t('left.open.who', { count: o.who }));
+    if (o.inside) parts.push(t('left.open.inside', { count: o.inside }));
+    if (o.gaps) parts.push(t('left.open.gaps', { count: o.gaps }));
+    // counts of what is listed as left, never a verdict on the person (an empty list is not "done")
+    return h('span', { class: 'lane-status' }, parts.length ? h('span', { class: 'muted small-text' }, parts.join(' · ')) : null);
   }
   // "N open questions" on a lane: opens the person's first open prompt in Work
   function openMark(p) {

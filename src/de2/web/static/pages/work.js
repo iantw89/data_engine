@@ -257,7 +257,7 @@ export async function render(main, context) {
   function drawHead() {
     const pr = W.progress;
     fill(head, runLine(),
-      h('span', { class: 'muted small-text' }, pr ? t('tools.work.progress', { people: pr.people ?? 0, share: `${((pr.settled_share ?? 0) * 100).toFixed(1)}%` }) : ''),
+      h('span', { class: 'muted small-text' }, pr ? t('tools.work.progress', { people: pr.people ?? 0 }) : ''),
       A ? null : asideLink(pr && pr.aside_mine, context.recording),
       h('span', { class: 'work-buttons' },
         h('button', { type: 'button', class: 'linkish', onclick: guide }, t('tools.work.how')),
@@ -268,7 +268,7 @@ export async function render(main, context) {
     if (!p) {
       const pr = W.progress;
       fill(body, h('h1', { class: 'question-text' }, t('tools.work.nothing_left')),
-        pr ? h('p', {}, t('tools.work.progress', { people: pr.people ?? 0, share: `${((pr.settled_share ?? 0) * 100).toFixed(1)}%` })) : null,
+        pr ? h('p', {}, t('tools.work.progress', { people: pr.people ?? 0 })) : null,
         h('p', {}, h('a', { href: `/r/${encodeURIComponent(context.recording)}/people` }, t('tools.work.to_people'))));
       return;
     }

@@ -1,4 +1,5 @@
-"""de2.done: the four checks per identity, the recording's numbers, invalidation, and the web route."""
+"""de2.done: what is left per identity (never a verdict that it is done), the recording's counts, invalidation, and
+the web route."""
 from __future__ import annotations
 
 import pytest
@@ -27,58 +28,77 @@ def _id(st, dets, k):
     return st.identity_of(int(st.tracklet_of[dets[k][0]]))
 
 
-def test_whole_part_and_gap(tiny):
+VERDICT_WORDS = ("done", "status", "settled", "finished", "estimate", "whole")
+
+
+def _keys(x, out=None):
+    """Every dict key anywhere in a payload."""
+    out = set() if out is None else out
+    if isinstance(x, dict):
+        for k, v in x.items():
+            out.add(str(k))
+            _keys(v, out)
+    elif isinstance(x, (list, tuple)):
+        for v in x:
+            _keys(v, out)
+    return out
+
+
+def _no_verdict(payload):
+    """The machine lists what is left; it never says a person is done (owner, 2026-12-08): no key of any payload names
+    a verdict."""
+    bad = {k for k in _keys(payload) if any(w in k.lower() for w in VERDICT_WORDS)}
+    assert not bad, bad
+
+
+def test_what_is_left_lists_facts_never_a_verdict(tiny):
     st, dets = tiny
     a, b, c = _id(st, dets, 0), _id(st, dets, 2), _id(st, dets, 3)
     whole = done.of_identity(st, a)
-    assert whole["status"] == "done" and whole["done"] and whole["estimate"] == 1.0
-    assert whole["checks"]["whole"]["ok"] and whole["ranges"] == [{"from_s": 0.0, "to_s": 100.0, "seconds": 100.0,
-                                                                     "state": "settled", "why": []}]
+    assert not whole["open"] and whole["seen"] == {"first_s": 0.0, "last_s": 100.0, "recording_s": 100.0}
     part = done.of_identity(st, b)
-    assert part["status"] == "settled_in_span" and not part["done"]  # never "done" for its whole range
-    assert not part["checks"]["whole"]["ok"] and part["checks"]["whole"]["estimate"] == pytest.approx(0.301)
+    assert not part["open"] and part["seen"]["first_s"] == 10.0 and part["seen"]["last_s"] == 40.1  # a measurement
     gap = done.of_identity(st, c)
-    assert gap["status"] == "open" and not gap["checks"]["covered"]["ok"]
+    assert gap["open"] and not gap["checks"]["covered"]["ok"] and gap["checks"]["covered"]["gap_s"] == config.DONE_GAP_S
     g = gap["checks"]["covered"]["gaps"]
     assert len(g) == 1 and g[0]["from_s"] == 20.1 and g[0]["seconds"] == 39.9
-    assert [r["state"] for r in gap["ranges"]] == ["settled", "gap", "settled"]
+    for e in (whole, part, gap):
+        _no_verdict(e)
+        assert set(e["checks"]) == set(done.CHECKS)
 
 
-def test_candidates_keep_it_from_complete(tiny, monkeypatch):
+def test_candidates_are_listed(tiny, monkeypatch):
     st, dets = tiny
     a, b = _id(st, dets, 0), _id(st, dets, 2)
-    n = st.identity_summary(a)["n_clear"]
     monkeypatch.setattr(done, "_candidates", lambda s, i: [{"identity": b, "p": 0.5, "n_clear": 100, "kind": "identity"},
                                                           {"identity": 77, "p": 0.01, "n_clear": 100}] if i == a else [])
     e = done.of_identity(st, a)
     c = e["checks"]["complete"]
-    assert not c["ok"] and c["undecided"] == 1 and c["likeliest"][0]["identity"] == b
-    assert c["estimate"] == pytest.approx(n / (n + 50), abs=1e-4) and e["status"] == "open"
+    assert not c["ok"] and c["undecided"] == 1 and c["likeliest"][0]["identity"] == b and e["open"]
     # a "not sure" answer leaves the candidate undecided, marked
     questions.record_unsure(st, "ana", None, {"level": "identity", "targets": [b], "seen": [dets[2][0]],
                                               "other": {"identity": a, "seen": [dets[0][0]]}})
     assert done.of_identity(st, a)["checks"]["complete"]["likeliest"][0]["left_unsure"]
 
 
-def test_a_cut_asked_for_keeps_it_from_pure(tiny):
+def test_a_cut_asked_for_is_listed_inside(tiny):
     st, dets = tiny
     a = _id(st, dets, 0)
     st.asked_set("cut.request", {"dets": [dets[1][500]]}, "open", "ana")
     e = done.of_identity(st, a)
-    assert not e["checks"]["pure"]["ok"] and e["checks"]["pure"]["questions"][0]["shape"] == "cut"
-    assert e["checks"]["pure"]["estimate"] == pytest.approx(0.5)  # one of its two tracklets is in doubt
-    assert any(r["state"] == "open" and "cut_asked" in r["why"] for r in e["ranges"])
+    assert not e["checks"]["pure"]["ok"] and e["checks"]["pure"]["questions"][0]["shape"] == "cut" and e["open"]
 
 
 def test_assess_counts_the_recording(tiny):
     st, dets = tiny
     a = done.assess(st, min_clear=50)
     s = a["summary"]
-    assert (s["assessed"], s["done"], s["settled_in_span"], s["open"]) == (3, 1, 1, 1)
-    assert s["done_share"] == pytest.approx(2000 / (2000 + 301 + 601), abs=1e-4)
-    assert s["by_check"]["whole"] == pytest.approx((2000 + 601) / 2902, abs=1e-4)
-    lanes = done.lanes(st, 50)["lanes"]
-    assert lanes[_id(st, dets, 3)]["open"]["gaps"] == 1 and lanes[_id(st, dets, 0)]["status"] == "done"
+    assert (s["assessed"], s["open"]) == (3, 1)
+    _no_verdict(s)
+    lanes = done.lanes(st, 50)
+    assert lanes["lanes"][_id(st, dets, 3)]["open"]["gaps"] == 1
+    assert lanes["lanes"][_id(st, dets, 0)] == {"open": {"undecided": 0, "who": 0, "inside": 0, "gaps": 0}}
+    _no_verdict(lanes)
     small = done.assess(st, min_clear=1000)["summary"]
     assert small["assessed"] == 1 and small["small"]["identities"] == 2
 
@@ -119,6 +139,8 @@ def test_done_route(tmp_path, monkeypatch):
     some = next(iter(r.json()["lanes"]))
     one = c.get(f"/api/r/syn/done?identity={some}").json()["identity"]
     assert one["identity"] == int(some) and set(one["checks"]) == set(done.CHECKS)
+    _no_verdict({k: v for k, v in one.items() if k != "pending"})
+    _no_verdict(r.json())
     assert c.get("/api/r/syn/done?identity=999999").json()["code"] == "person.unknown"
     json.dumps(one)  # plain data
 
@@ -136,5 +158,4 @@ def test_cached_candidates_follow_a_different(tiny, monkeypatch):
     assert done.of_identity(st, a)["checks"]["complete"]["undecided"] == 1  # cached
     st.say_different([dets[0][3]], [dets[2][3]], author="ana")  # changes no identity
     assert done.of_identity(st, a)["checks"]["complete"]["undecided"] == 0
-    lanes = done.lanes(st, 50)["lanes"]
-    assert "ranges" not in done.assess(st, 50, ranges=False)["identities"][a] and lanes[a]["status"] == "done"
+    assert not done.lanes(st, 50)["lanes"][a]["open"]["undecided"]

@@ -275,12 +275,7 @@ ol.candidate-tiles { list-style: none; padding: 0; margin: 0; display: grid; gap
 
 /* done: People lane status, Person "what is left" */
 .lane-status { display: flex; flex-wrap: wrap; gap: .2rem; align-items: center; }
-.lane-status .badge, .left-box .badge { margin-left: 0; }
-.badge.status-done { color: var(--accent-ink); background: #15803d; border-color: #15803d; }
-.badge.status-settled_in_span { color: var(--accent); border-color: var(--accent); }
-.badge.status-open { color: var(--warn); background: var(--warn-bg); border-color: var(--warn); }
 .left-box { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: .5rem .75rem; margin: .75rem 0; }
-.left-box .check.ok strong { color: #15803d; }
 .left-box .check ul { margin: .2rem 0 .5rem 1.2rem; }
 .time-mark { position: absolute; top: -3px; bottom: -3px; border: 2px solid var(--focus); border-radius: 3px; background: color-mix(in srgb, var(--focus) 25%, transparent); }
 

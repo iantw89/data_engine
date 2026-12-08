@@ -24,7 +24,7 @@ Everything a page shows is derived from that state.
 | Edit path (`edits.py`) | The catalogue of what a person can say; preview, commit, undo | The state, geometry, appearance | Human statements, one atomic answer each |
 | Prompts (`questions.py`) | Which question to ask next and when it is settled | The state, proposers | Nothing; an answer goes through the edit path |
 | Pages and tools ([web/](web/README.md)) | What the person sees and the one pending edit | Everything above, over HTTP | The edit path only |
-| Done and publishing (`done.py`, `publish.py`, `interest.py`) | Whether a person and a recording are finished; label drafts | The state | Nothing in the state; writes drafts, and at publication writes to data_management ([publishing](../../docs/publishing.md)) |
+| What is left and publishing (`done.py`, `publish.py`, `interest.py`) | What is left for each person (never a verdict that one is done); label drafts | The state | Nothing in the state; writes drafts, and at publication writes to data_management ([publishing](../../docs/publishing.md)) |
 
 **Life of an answer.**
 
@@ -323,7 +323,8 @@ Details are in [REDESIGN 12.4.1](../../docs/REDESIGN.md); the code is `aside.py`
   review run). A note from the edit bar's "not sure" outside a prompt is listed until a person's statement touches
   those tracklets, or its author removes it.
 - **"Can't tell"** (a manager's, on a pair two or more people were not sure about) takes the pair out of every queue.
-  The person's Complete check passes with the pair listed, and the export's notes name it. It is not evidence: the
+  "What is left" lists the pair under Possible matches with that note, not as a match to decide, and the export's
+  notes name it. It is not evidence: the
   two stay apart.
 
 **An open prompt always shows what it asks.** Every prompt carries its *subject*: the tracklet with the suspected point,
@@ -380,12 +381,23 @@ that reads it.
   (`test_edits.py`). A new kind of copy or event extends these tests.
 - A cache must earn its place by measurement. Those that save nothing are deleted.
 
-## Done
+## What is left for a person
 
-A person is **done** when complete, pure, covered, solved, and seen for the whole recording (`done.py`,
-`python -m de2 done`). A person seen only part of the time is at most "settled within its time" and is never reported
-as done for the whole range. "What is left for this person" lists exactly what stands between the person and done,
-including open questions about them. A recording's progress is the share of clear detections that are settled.
+The machine never says that a person, or a recording, is done (owner, 2026-12-08: "we don't really know when something
+is done. That's for a human to decide"). It reads only some kinds of evidence, so an empty list is not a verdict.
+`done.py` (`python -m de2 done`, `GET done`) lists, per person, the open items it can see:
+
+- **Possible matches**: undecided candidates the questions would offer (`p >= config.DONE_MIN_P`), and pairs a manager
+  marked "can't tell" (listed with that note).
+- **Possible switches inside**: an open request to mark where a tracklet changes person, and pairs of its tracklets one
+  camera sees as two people at the same moments (the same-time rule's measurement).
+- **Not seen for more than `config.DONE_GAP_S` s**: gaps in its timeline.
+- **Seen from–to of the recording's length**: a measurement, not a check.
+
+The Person page shows them, with the open questions about the person and what was set aside, under "What is left
+for this person"; People shows the counts on each lane. A person of interest with something listed needs the
+publisher's acknowledgement ([publishing](../../docs/publishing.md)). Work shows how many people there are, never a
+share "settled". A human statement that a person is done is not built (an open decision).
 
 ## Files
 
@@ -401,7 +413,7 @@ including open questions about them. A recording's progress is the share of clea
 | `appearance.py`, `embed.py`, `reid_train.py` | Appearance vectors, dense embedding (GPU, queue only), the recording's re-id model |
 | `recover.py`, `redetect.py` | Recovery of missed detections as first-class detections; replacing detections while keeping ids |
 | `recalibrate.py` | A new calibration version for an imported recording ([pipeline](pipeline/README.md#calibration)) |
-| `done.py`, `interest.py`, `publish.py`, `compare_ref.py`, `dm_adapter.py`, `dm_migrate.py` | Done; publishing and the data_management boundary ([publishing](../../docs/publishing.md)) |
+| `done.py`, `interest.py`, `publish.py`, `compare_ref.py`, `dm_adapter.py`, `dm_migrate.py` | What is left for a person; publishing and the data_management boundary ([publishing](../../docs/publishing.md)) |
 | `activity_kin.py` | Dormant: candidate rep bouts with a class guess from an identity's 3D joints, for the census and first prelabels only; nothing imports it ([activity](../../docs/activity.md#kinematic-census-m0)) |
 | `config.py` | Every threshold, with where its value comes from |
 | `cli.py` | `python -m de2 ...` ([operations](../../docs/operations.md#commands)) |
