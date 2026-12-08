@@ -2,10 +2,10 @@
 // in ../tools/ (no page keeps its own idea of state: after every commit or undo the person is read again from the
 // server - GET edit/person/{id} - and every part re-renders from it). "What is left for this person" (GET done) is
 // loaded after the page, with what was set aside ("not sure", skipped: GET prompt/aside, tools/aside.js) under the check
-// each item keeps open. Keys: the one key map of the tools (keys.js; the "?" sheet is drawn from it) - this page adds
+// each item keeps open, and the stretches where a camera doesn't match (the 3D row's; this page only). Keys: the one key map of the tools (keys.js; the "?" sheet is drawn from it) - this page adds
 // none of its own.
 import { api, recordingPath } from '../api.js';
-import { count, ctx, fill, get, h, loadCatalogue, nameOf, onChanged, say, setContext, t, timings } from '../tools/kit.js';
+import { clock, count, ctx, fill, get, h, loadCatalogue, nameOf, onChanged, say, setContext, t, timings } from '../tools/kit.js';
 import { host, viewerWithBar } from '../tools/someone.js';
 import { identityTool } from '../tools/identity.js';
 import { showRecent } from '../tools/answers.js';
@@ -50,7 +50,28 @@ export async function render(main, context) {
         if (other) context.navigate(`/r/${encodeURIComponent(context.recording)}/people/${other}`, { replace: true });
       }
     },
+    onQuality: () => drawMismatch(),
   });
+
+  // "Where a camera doesn't match" (the 3D row's stretches that need looking at: GET edit/quality, docs/REDESIGN.md
+  // 12.5.3), listed under What is left with their times - this page only: never a share or a total, nothing on the
+  // People page, not part of de2.done (the publish acknowledgement is unchanged). One element, kept across the list's
+  // redraws, redrawn when the row changes; while the row is being worked out it says so.
+  const mismatchItem = h('li', { class: 'check', hidden: true });
+  function drawMismatch() {
+    const S = T.sight;
+    const st = S.qstate;
+    mismatchItem.hidden = Boolean(st && st.unavailable);
+    if (mismatchItem.hidden) return;
+    if (st && st.error) { fill(mismatchItem, h('span', { class: 'muted' }, t('left.mismatch'), ': ', t('quality.error'))); return; }
+    if (!S.q || st) { mismatchItem.classList.remove('open'); fill(mismatchItem, h('span', { class: 'muted' }, t('left.mismatch_computing'))); return; }
+    const list = S.q.stretches.filter((s) => s.kind === 'mismatch');
+    mismatchItem.classList.toggle('open', list.length > 0);
+    fill(mismatchItem, list.length ? h('strong', {}, '• ', t('left.mismatch')) : h('span', { class: 'muted' }, t('left.mismatch_none')),
+      list.length ? h('ul', { class: 'plain' }, list.map((s) => h('li', {},
+        h('button', { type: 'button', class: 'button small', onclick: () => T.openStretch(s) },
+          t('left.mismatch_item', { camera: s.camera, tracklet: String(s.tracklet), from: clock(s.t0), to: clock(s.t1) }))))) : null);
+  }
 
   // What is left for this person (de2.done): loaded after the page, never blocking it.
   const leftBox = h('section', { class: 'left-box' }, h('h2', {}, t('left.title')), h('p', { class: 'muted' }, t('left.checking')));
@@ -117,6 +138,7 @@ export async function render(main, context) {
         item(t('left.gaps', { s: c.covered.gap_s }), c.covered.gaps.map((g) => h('li', {},
           h('button', { type: 'button', class: 'button small', onclick: () => T.openGap({ t0: Math.round(g.from_s * ctx.hz), t1: Math.round(g.to_s * ctx.hz) }) },
             t('tools.gap.show', { from: fmt(g.from_s), to: fmt(g.to_s) })))), t('left.gaps_none', { s: c.covered.gap_s })),
+        mismatchItem,
         // a measurement, not a check: when the person is seen, against the recording's length
         left.seen.first_s === null ? null : h('li', { class: 'check muted' },
           t('left.seen', { from: fmt(left.seen.first_s), to: fmt(left.seen.last_s), length: fmt(left.seen.recording_s) }))));

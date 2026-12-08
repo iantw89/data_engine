@@ -44,7 +44,9 @@ Reads of the tools' pages (``de2.looks``; no score for a labeler, ``details`` fo
 * ``GET edit/agreement?identity=`` -> ``{identity, scored, look_first: [{tracklet, reasons}]}``.
 * ``GET edit/suggest?tracklets=&exclude=`` -> ``{suggested: [brief + why]}``: where these tracklets may go.
 * ``GET edit/people?q=&t0=&t1=&camera=&exclude=&offset=&limit=`` -> ``{total, people: [brief]}``: the chooser's pool.
-* ``GET edit/gap?identity=&t0=&t1=`` -> ``{candidates: [fragment + reasons], total}``: fragments that may fill a gap.
+* ``GET edit/gap?identity=&t0=&t1=[&held=1]`` -> ``{candidates: [fragment + reasons], total[, held: [tracklet card]]}``:
+  fragments that may fill a gap; ``held``: other people's tracklets measured at the person's place (a stretch the 3D
+  row shows with too few cameras; looks.held_candidates).
 * ``GET edit/unassigned?t0=&t1=&camera=&singles=&sort=suggested|size|time|camera&offset=&limit=`` -> ``{total,
   singles_hidden, cameras, people: [fragment], entries: [{key, kind: group | single, members, n, n_tracklets, t0, t1,
   cameras, header, strip, suggestion, rank}], n_entries, groups, tracked, epoch, order_key, settled}`` (de2.groups,
@@ -457,13 +459,16 @@ def edit_people(request: Request, dataset: str, q: str | None = Query(None, max_
 
 @router.get("/edit/gap")
 def edit_gap(request: Request, dataset: str, identity: int = Query(..., ge=0), t0: int = Query(...),
-             t1: int = Query(...), limit: int = Query(config.LOOK_GAP_LIMIT, ge=1, le=40)) -> dict:
-    """What might be missing in a gap of a person: fragments seen then, best fit first (looks.gap_candidates)."""
+             t1: int = Query(...), limit: int = Query(config.LOOK_GAP_LIMIT, ge=1, le=40),
+             held: bool = Query(False)) -> dict:
+    """What might be missing in a gap of a person: fragments seen then, best fit first; with held=1 (a stretch the
+    3D row shows with too few cameras) also other people's tracklets measured at the person's place
+    (looks.gap_candidates)."""
     st = api_state._state(request, dataset)
     if t1 < t0:
         raise AppError(422, "error.invalid", field="t1")
     try:
-        return looks.gap_candidates(st, identity, t0, t1, limit, _admin(request))
+        return looks.gap_candidates(st, identity, t0, t1, limit, _admin(request), held)
     except KeyError:
         raise AppError(404, "person.unknown") from None
 

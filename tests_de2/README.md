@@ -58,7 +58,12 @@ Tests enforce the principle, not the instance. Examples:
 - the Person page's 3D row counts exactly the cameras the export triangulates with, names a whole wrong tracklet as
   needing action and never a brief mismatch, follows its kinds' definitions, and stays exact after an answer, an undo, a
   rolled-back attempt, a verdict, a split, a detection change, a calibration change and a restart, recomputing only the
-  instants whose members changed (`test_quality.py`; the 3D row is also in the cache-discipline comparison);
+  instants whose members changed (`test_quality.py`; the 3D row is also in the cache-discipline comparison); a
+  too-few-cameras stretch offers the view another person holds there - measured at the person's place by the one
+  geometric check, nothing measured elsewhere - and taking it is previewed with what it opposes (`test_quality.py`);
+- a click on the 3D row opens exactly the stretch drawn there (nothing on green), the tracklet list's time filter follows
+  the design's state table, the gap panel reaches the gaps on both sides of a stretch, every text is in both languages
+  and the Person page says while the row is worked out and lists no totals (`test_quality_page.py`, node);
 - on Suggested, every act that replaces the prompt (Skip, Not sure, Next question, an undo's prompt) goes through one gate
   that asks about an unsaved edit first (an edit bar's, or a compare's card marks before Done); the recording in view is the router's alone, Z undoes only where Recent
   answers is on the page, and Ctrl+Z is routed as Z (`test_web_edit.py`, `test_keys_route.py`);

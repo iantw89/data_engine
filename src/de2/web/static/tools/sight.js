@@ -9,15 +9,27 @@
 //   while its row or mark is under the pointer), the person's measured position at the slider's time and a line from
 //   every camera that saw them then. Only measured positions are drawn; within SIGHT_NEAREST_S of one the nearest is
 //   drawn hollow and said as such.
+// * The 3D row (docs/REDESIGN.md 12.5.3, GET edit/quality, de2.quality) above the camera rows: per instant, the cameras
+//   agree / only 2 cameras (a third has the place in view and no detection) / one camera doesn't match / the cameras
+//   don't meet (no 3D) / one camera only (no 3D). It shows how well the cameras agree, never whether the person is
+//   right. A camera row also shows "seen, doesn't match" (that camera's tracklet does not match the others: it needs
+//   looking at) and, faint, "seen, not used here" (a brief mismatch of a tracklet that otherwise matches). One legend
+//   for both. While the server works it out the row says so ("Working out the 3D row… k of n moments", read again
+//   every QUALITY_POLL_MS); an old row is drawn faded meanwhile, never as if current. A click on a stretch that is not
+//   green is the host's (o.onStretch); elsewhere it moves the slider.
 // The server computes everything (GET edit/sight, de2.sight); this page only draws it. It is read after the page and
 // again after every commit or undo (refresh: `have` = the key of what is shown, so an unchanged person costs nothing);
 // a reply that is no longer the newest call is dropped. The slider's time is the page's: kept across refreshes.
-// sightTool({person: () => identity}) -> {lanes (persistent: rows + slider), legend, cursor (the line), floor (the
-// floor view), refresh(), place(stack)}.
+// sightTool({person: () => identity, onTime(t) (the person moved the slider), onStretch(stretch), onQuality(S),
+// slideTools (an element beside the slider)}) -> {lanes (persistent: rows + slider), legend, cursor (the line), floor
+// (the floor view), refresh(), place(stack), setTime(t) (moves the slider; not the person's move), time, q (the last
+// ready 3D reply), qstate (null | {computing, done, total} | {unavailable} | {error})}.
 import { clock, ctx, fill, get, h, t } from './kit.js';
+import { runAt, stretchAt } from './qrow.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 const STATES = ['unknown', 'seen', 'out', 'missed']; // the server's codes 0..3 (de2.sight)
+const QUALITY_POLL_MS = 1500;
 function s(tag, attrs = {}, ...kids) {
   const el = document.createElementNS(SVG, tag);
   for (const [k, v] of Object.entries(attrs)) if (v !== null && v !== undefined && v !== false) el.setAttribute(k, v);
@@ -73,15 +85,26 @@ export function stateAt(cam, instant) {
 }
 
 export function sightTool(o) {
-  const S = { data: null, time: null, call: 0, hover: null, key: null };
+  const S = { data: null, time: null, call: 0, hover: null, key: null, q: null, qstate: { computing: true, done: 0, total: 0 }, qcall: 0, qtimer: 0 };
   const total = () => Math.max(1, Math.round(ctx.seconds * ctx.hz));
   const status = h('p', { class: 'muted small-text sight-status' }, t('sight.loading'));
   const rows = h('div', { class: 'sight-rows' });
   const slider = h('input', { type: 'range', class: 'sight-slider', min: '0', max: String(total()), step: '1', value: '0', 'aria-label': t('sight.slider') });
   const readout = h('span', { class: 'tlane-label sight-time' }, t('sight.slider'));
+  const sw = (cls, text) => h('span', {}, h('i', { class: `sight-sw ${cls}`, 'aria-hidden': 'true' }), text);
+  // one legend: the camera states (with the two the 3D row adds), then the 3D row's kinds
   const legend = h('div', { class: 'sight-legend small-text' },
-    ['seen', 'out', 'missed', 'unknown'].map((k) => h('span', {}, h('i', { class: `sight-sw sight-${k}`, 'aria-hidden': 'true' }), t(`sight.legend.${k}`))));
-  S.lanes = h('div', { class: 'sight-lanes' }, status, rows, h('div', { class: 'tlane sight-slide' }, readout, slider));
+    ['seen', 'out', 'missed', 'unknown'].map((k) => sw(`sight-${k}`, t(`sight.legend.${k}`))),
+    sw('q-cam-4', t('quality.cam.4')), sw('q-cam-5', t('quality.cam.5')),
+    h('strong', { class: 'q-legend-head', title: t('quality.row_title') }, t('quality.legend')),
+    [1, 2, 3, 4, 5].map((k) => sw(`q-kind-${k}`, t(`quality.kind.${k}`))));
+  // the 3D row: its lane (label, canvas) and the line saying it is being worked out
+  const qCanvas = h('canvas', { class: 'sight-row q-row', role: 'img', 'aria-label': t('quality.row_title') });
+  const qLane = h('div', { class: 'tlane sight-lane q-lane', hidden: true },
+    h('span', { class: 'tlane-label', title: t('quality.row_title') }, t('quality.row')), qCanvas);
+  const qNote = h('p', { class: 'muted small-text q-note', role: 'status', hidden: true });
+  S.lanes = h('div', { class: 'sight-lanes' }, status, qLane, qNote, rows,
+    h('div', { class: 'tlane sight-slide' }, readout, slider, o.slideTools || null));
   S.legend = legend;
   S.cursor = h('div', { class: 'sight-cursor', 'aria-hidden': 'true', hidden: true });
   const svg = s('svg', { class: 'sight-floor-svg', role: 'img', 'aria-label': t('sight.floor_title') });
@@ -89,7 +112,45 @@ export function sightTool(o) {
   S.floor = h('figure', { class: 'sight-floor', hidden: true }, svg, caption, h('figcaption', { class: 'muted small-text' }, t('sight.floor_how')));
 
   // ---------------------------------------------------------------- reading
-  S.refresh = async () => {
+  S.refresh = () => { readQuality(); return readSight(); };
+  // the 3D row: computed in the background by the server; read again until it is ready (and after every change)
+  async function readQuality() {
+    const call = ++S.qcall;
+    clearTimeout(S.qtimer);
+    const person = o.person();
+    const have = S.q && S.q.identity === person ? `&have=${S.q.key}` : '';
+    let r;
+    try { r = await get(`/edit/quality?identity=${person}${have}`, { quiet: true }); } catch (_) {
+      if (call !== S.qcall) return;
+      S.qstate = { error: true };
+      showQuality();
+      return;
+    }
+    if (call !== S.qcall || o.person() !== person) return; // a newer read, or another person
+    if (r.same) { if (S.qstate) { S.qstate = null; showQuality(); } return; }
+    if (r.state === 'computing') {
+      S.qstate = { computing: true, done: r.done, total: r.total };
+      showQuality();
+      S.qtimer = setTimeout(() => { if (S.lanes.isConnected && o.person() === person) readQuality(); }, QUALITY_POLL_MS);
+      return;
+    }
+    if (r.state === 'unavailable') { S.q = null; S.qstate = { unavailable: r.reason }; showQuality(); return; }
+    S.q = { ...r, identity: person };
+    S.qstate = null;
+    showQuality();
+  }
+  function showQuality() {
+    const st = S.qstate;
+    qLane.hidden = !S.q && !(st && st.computing);
+    qLane.classList.toggle('stale', Boolean(st)); // an old row while a new one is worked out: faded, never as current
+    qNote.hidden = !st || Boolean(st.unavailable);
+    if (st && st.computing) fill(qNote, st.total ? t('quality.computing', { done: st.done, total: st.total }) : t('quality.computing_start'));
+    else if (st && st.error) fill(qNote, t('quality.error'));
+    paintQuality();
+    paintRows();
+    if (o.onQuality) o.onQuality(S);
+  }
+  async function readSight() {
     const call = ++S.call;
     const person = o.person();
     let reply;
@@ -122,7 +183,63 @@ export function sightTool(o) {
   // ---------------------------------------------------------------- the camera rows
   function colours() {
     const cs = getComputedStyle(S.lanes);
-    return Object.fromEntries(STATES.map((k) => [k, cs.getPropertyValue(`--sight-${k}`).trim() || '#999']));
+    const v = (name, dflt) => cs.getPropertyValue(name).trim() || dflt;
+    return { ...Object.fromEntries(STATES.map((k) => [k, v(`--sight-${k}`, '#999')])),
+      q: [null, 1, 2, 3, 4, 5].map((k) => (k ? v(`--q-kind-${k}`, '#999') : null)), cam4: v('--q-cam-4', '#e8860c'), cam5: v('--q-cam-5', '#f3c48a') };
+  }
+  // the canvas sized to its box (device pixels): [context, width, height]
+  function sized(canvas) {
+    const w = Math.max(1, Math.round(canvas.clientWidth * devicePixelRatio));
+    const hgt = Math.max(1, Math.round(canvas.clientHeight * devicePixelRatio));
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== hgt) canvas.height = hgt;
+    const g = canvas.getContext('2d');
+    g.clearRect(0, 0, w, hgt);
+    return [g, w, hgt];
+  }
+  // the 3D row: green / pale yellow / magenta full height, red hatched (no 3D: the cameras don't meet), thin grey (one
+  // camera only)
+  function paintQuality() {
+    if (!S.q || qLane.hidden) return;
+    const col = colours();
+    const T = total();
+    const [g, w, hgt] = sized(qCanvas);
+    for (const [a, b, k] of S.q.kinds) {
+      const x0 = (a / T) * w;
+      const x1 = Math.max(x0 + 1, ((b + 1) / T) * w);
+      g.fillStyle = col.q[k];
+      if (k === 5) { g.fillRect(x0, hgt * 0.4, x1 - x0, hgt * 0.2); continue; }
+      g.fillRect(x0, 0, x1 - x0, hgt);
+      if (k === 4) { // hatched: white diagonals over the red
+        g.save();
+        g.beginPath(); g.rect(x0, 0, x1 - x0, hgt); g.clip();
+        g.strokeStyle = 'rgba(255,255,255,0.7)';
+        g.lineWidth = Math.max(1, devicePixelRatio);
+        for (let x = x0 - hgt; x < x1; x += 4 * devicePixelRatio) { g.beginPath(); g.moveTo(x, hgt); g.lineTo(x + hgt, 0); g.stroke(); }
+        g.restore();
+      }
+    }
+  }
+  qCanvas.addEventListener('pointermove', (e) => {
+    const instant = timeAt(e, qCanvas);
+    const run = S.q && runAt(S.q.kinds, instant);
+    const s = stretchAt(S.q, instant);
+    qCanvas.title = !run ? t('quality.tip_none', { time: clock(instant) })
+      : s ? t('quality.tip_click', { kind: t(`quality.kind.${run[2]}`), from: clock(s.t0), to: clock(s.t1) })
+        : t('quality.tip', { time: clock(instant), kind: t(`quality.kind.${run[2]}`) });
+    qCanvas.style.cursor = s ? 'pointer' : '';
+  });
+  // a stretch that is not green is the host's (slider, filter, what to do there); anywhere else the slider moves
+  qCanvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    const s = stretchAt(S.q, timeAt(e, qCanvas));
+    if (s && o.onStretch) { e.preventDefault(); o.onStretch(s); return; }
+    setTime(timeAt(e, qCanvas));
+  });
+  // the 3D row's state of camera row `name` at an instant: [t0, t1, 4 | 5, tracklet] or null
+  function camQuality(name, instant) {
+    const qc = S.q && S.q.cameras.find((c) => c.camera === name);
+    return qc ? runAt(qc.runs, instant) : null;
   }
   function drawRows() {
     const D = S.data;
@@ -145,21 +262,26 @@ export function sightTool(o) {
     const T = total();
     for (const canvas of rows.querySelectorAll('canvas')) {
       const cam = S.data.cameras[Number(canvas.dataset.camera)];
-      const w = Math.max(1, Math.round(canvas.clientWidth * devicePixelRatio));
-      const hgt = Math.max(1, Math.round(canvas.clientHeight * devicePixelRatio));
-      if (canvas.width !== w) canvas.width = w;
-      if (canvas.height !== hgt) canvas.height = hgt;
-      const g = canvas.getContext('2d');
-      g.clearRect(0, 0, w, hgt);
+      const [g, w, hgt] = sized(canvas);
       for (const [a, b, code] of cam.runs) {
         const x0 = (a / T) * w;
         const x1 = Math.max(x0 + 1, ((b + 1) / T) * w);
         g.fillStyle = col[STATES[code]];
         g.fillRect(x0, code === 0 ? hgt * 0.35 : 0, x1 - x0, code === 0 ? hgt * 0.3 : hgt);
       }
+      // the 3D row's camera states over them: "seen, doesn't match" full height, "not used here" faint, lower half
+      const qc = S.q && !S.qstate && S.q.cameras.find((c) => c.camera === cam.camera);
+      for (const [a, b, code] of qc ? qc.runs : []) {
+        const x0 = (a / T) * w;
+        const x1 = Math.max(x0 + 1, ((b + 1) / T) * w);
+        g.fillStyle = code === 4 ? col.cam4 : col.cam5;
+        g.fillRect(x0, code === 4 ? 0 : hgt * 0.5, x1 - x0, code === 4 ? hgt : hgt * 0.5);
+      }
     }
   }
   function tip(cam, instant) {
+    const q = !S.qstate && camQuality(cam.camera, instant);
+    if (q) return t('quality.cam_tip', { camera: cam.camera, time: clock(instant), state: t(`quality.cam.${q[2]}`), tracklet: String(q[3]) });
     const st = stateAt(cam, instant);
     return st ? t('sight.row_tip', { camera: cam.camera, time: clock(instant), state: t(`sight.legend.${st}`) }) : t('sight.row_tip_none', { camera: cam.camera, time: clock(instant) });
   }
@@ -183,10 +305,14 @@ export function sightTool(o) {
     });
   }
   let frame = 0;
-  function setTime(v) {
+  // the person's move (slider, arrows, a press on the rows): the host is told (o.onTime: the time filter follows it)
+  function setTime(v, theirs = true) {
     S.time = Math.max(0, Math.min(total(), Math.round(v)));
     if (!frame) frame = requestAnimationFrame(() => { frame = 0; show(); });
+    if (theirs && o.onTime) o.onTime(S.time);
   }
+  // the page moving the slider (a stretch clicked): not the person's move
+  S.setTime = (v) => setTime(v, false);
   slider.addEventListener('input', () => setTime(Number(slider.value)));
   slider.addEventListener('keydown', (e) => {
     // a second at a time with Shift, ten with Page keys (the arrows step one instant natively)
@@ -209,6 +335,7 @@ export function sightTool(o) {
   // elements, so the canvases and the slider keep what they show); the line spans the stack's time column
   S.place = (stack) => { stack.append(S.lanes, S.cursor); };
   new ResizeObserver(() => paintRows()).observe(rows);
+  new ResizeObserver(() => paintQuality()).observe(qCanvas);
 
   // ---------------------------------------------------------------- the floor view
   let view = null; // {minX, maxY, w, h} of the drawn floor, metres

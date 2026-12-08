@@ -53,6 +53,15 @@ export function step(list, i, dir) {
   return i >= 0 && j >= 0 && j < list.length ? j : -1;
 }
 
+// From a stretch that is not one of the gaps (the 3D row's "only 2 cameras" / "one camera only", which the panel also
+// opens on): the first gap after it (dir > 0) or the last one before it (-1: none that way). Previous / next from
+// there move along the gap list as above.
+export function around(list, span, dir) {
+  if (dir > 0) return list.findIndex((g) => g.t0 >= span.t1);
+  for (let i = list.length - 1; i >= 0; i -= 1) if (list[i].t1 <= span.t0) return i;
+  return -1;
+}
+
 // the latest of a series of requests: take() before asking, current(token) when the answer arrives - an answer for a
 // request that is no longer the latest (another gap chosen meanwhile, the panel closed, a newer read) is dropped
 export function latest() {

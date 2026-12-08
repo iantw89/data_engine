@@ -387,6 +387,9 @@ that reads it.
   | Restart or crash | shards loaded and checked per row by key; torn shards removed | memory only: computed again (from the memo) | the page reloads |
   | Another thread or process | the memo's own lock around it; the background thread holds no State lock while computing | content-keyed: whichever thread computes first, the value is the same | another tab: the change bus |
 
+  The page keeps no copy of its own beyond the last reply (its `key`); the tracklet list's time filter is page state,
+  not derived state (off on every new page; kept, and re-counted, across a commit, an undo and the change bus).
+
 - **Derived data on disk** (`cache/`: the triangulation memo, the server's detection rays) records the inputs outside
   the state it was computed with: the folder's fingerprint, the cameras' digest per shard. Each entry is checked at
   every read against the detection's current content. Shards are written whole and renamed, never changed in place.
@@ -469,7 +472,10 @@ share "settled". A human statement that a person is done is not built (an open d
 - The 3D row's thresholds are measured on one 5-minute clip of one site (golden), with no held-out set. Its "only 2
   cameras" rule (shown only where another camera has the place in view and does not see the person) is unchecked on a
   two-camera scene such as felix. It cannot see a swap all cameras make together, nor judge a camera when the others
-  give no 3D.
+  give no 3D. The page part (row, filter, "What might be missing here?" with other people's tracklets) has been checked
+  by tests and `node --check` only, never on screen; the held-tracklet list offers only what the two-view measurement
+  finds consistent, so a missing view the geometry cannot measure (rays too parallel, under `APART_MIN_SECONDS`) is not
+  offered.
 - The differential cache test does not simulate detection changes, calibration changes or restarts with the on-disk
   caches. Only targeted tests cover those events.
 - The imported recordings have never had the machine rules re-run. Their old-engine links surface through normal

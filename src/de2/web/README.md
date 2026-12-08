@@ -15,7 +15,7 @@ Do not add files to `static/` that are not part of the application. `static/*` i
 | Recordings | Choosing a recording | Ready recordings, each opening on its People page; for admins also recordings in preparation with stage and progress ("Not ready yet"); for admins and managers, who labels each one, with a choice to change it | A labeler sees only their recording |
 | People (**People** / **Personas**, the first tab; where a recording opens) | The whole recording at a glance: the main workflow | One lane per identity over time, largest first, thumbnails chosen for clarity and consistency, a marker for open questions, the counts of what is left (possible matches, open questions, possible switches inside, gaps; never a "done" badge); the Unassigned list with suggested groups | Join two people; order by open questions; bigger thumbnails at the person's image size |
 | Suggested (**Suggested** / **Sugerencias**, the second tab; `/r/{dataset}/suggested`, the earlier `/r/{dataset}/work` redirecting to it with its query) | The machine's questions, one at a time | One prompt at a time, the answer buttons at the bottom, Recent answers at the side; a short box "How Suggested works" on this browser's first visit to the page, and from "How does this work?" | Stays on a prompt until it is settled; "Next question" waits for an open follow-up; never an endless "getting ready". Every act that replaces the prompt shown (Skip, Not sure, Still not sure, Next question, the prompt an undo brings back; button or key) goes through one gate: while the prompt holds an unsaved edit (an edit bar's, or a compare's card marks before Done), its holder asks the unsaved-edit question (Keep it · Discard it; for card marks inside the sticky answer bar, which then shows only the question) and the act runs only after Discard; leaving the page with card marks asks too. On a compare with marks, the answer bar says Not sure and Skip are about the whole question and ask about the marks first; a prompt settled meanwhile (by a change made elsewhere) waits with "Next question" instead of moving on under it. A **person run** (`/suggested?person=N`, from "N open questions" on People or a question on a Person page) serves only that person's open questions, says so at the top ("Open questions about Person N: k left · Back to Person N"), and returns to the person's page when none are left; when it set something aside it first offers "Look again at the k set aside". Any other way into Suggested is the usual queue; the run ends, said, when the person's number no longer exists. A **review run** (`/suggested?aside=1`, `&person=N` for one person; from Look again, the head's "Set aside by you: N", or the end of a person run) goes through what this user set aside, what came back first; "Still not sure" and Skip move on, and it ends back where it started. A prompt says when this user set it aside before, and why it is asked again when it came back ([set-aside questions](../README.md#set-aside-questions)) |
-| Person | One identity in depth | Its tracks, each expandable into tracklets per camera, with images; the timeline with one row per camera under the Tracks row, a time slider and a floor plan ([camera rows and floor plan](#camera-rows-and-floor-plan)); "What is left for this person"; rename; same person as… | The full tracklet tool; "What is left" appears when ready and never blocks the page. It lists the open items the machine can see ([what is left](../README.md#what-is-left-for-a-person)), each kind as "<kind>: none" when nothing is listed, never a tick or a "done". It lists what was set aside under the check each item keeps open (pairs under Complete, purity and change prompts under Pure, is-this-a-person prompts and notes on their own lines), with Look again; a note has Show and Remove note; a manager sees others' items and may mark a pair two or more people were not sure about "Nobody can tell" (and Ask again) |
+| Person | One identity in depth | Its tracks, each expandable into tracklets per camera, with images; the timeline with the 3D row and one row per camera under the Tracks row, a time slider and a floor plan ([camera rows and floor plan](#camera-rows-and-floor-plan)); "What is left for this person"; rename; same person as… | The full tracklet tool; "What is left" appears when ready and never blocks the page. It lists the open items the machine can see ([what is left](../README.md#what-is-left-for-a-person)), each kind as "<kind>: none" when nothing is listed, never a tick or a "done". It lists what was set aside under the check each item keeps open (pairs under Complete, purity and change prompts under Pure, is-this-a-person prompts and notes on their own lines), with Look again; a note has Show and Remove note; a manager sees others' items and may mark a pair two or more people were not sure about "Nobody can tell" (and Ask again) |
 | Log | The record | Every statement with who, when, what it changed, and undo | Opening a person from here uses a dialog, the one place a dialog hosts a viewer |
 | Guide (**Guide** / **Guía** in the header of every page, for every role; `/guide`, or `/r/{dataset}/guide` beside a recording's tabs) | How a labeler works: the labelers' guide | The guide in the interface's language (Spanish: `guia.md`, English: `guide.en.md`; the other one, said, when only that exists), a table of contents from its headings, a Print button | Read from `<data root>/_guide` at each request (`guide.py`, filled by `guide-publish`, [operations](../../../docs/operations.md#the-labelers-guide)), so a corrected guide shows without a release; "The guide is not available yet" without it. Rendered on the server to safe HTML (raw HTML escaped; only http, https, mailto or relative links; images only from `_guide/images`). Static reading: it reads nothing of a recording (no progress in the header), opens no tool, takes no lock; image keys do nothing there, `?` and K C L work, Z (Ctrl+Z) says where answers are undone, as on every page without Recent answers |
 | Help | The four words, and the way to the guide | A link to the Guide at the top, the glossary, the keyboard | How to work is the guide's, not Help's |
@@ -353,6 +353,29 @@ On the Person page, under the Tracks row of the timeline, each camera has a row 
 - The rows are asked for again after every save or undo, keeping the slider's time; a reply with the same content is a
   short "same". A labeler sees the same rows.
 
+**The 3D row** (`tools/sight.js`, rules in `tools/qrow.js`, server `de2/quality.py`, `GET edit/quality?identity=&have=`;
+[REDESIGN 12.5.3](../../../docs/REDESIGN.md)) sits between the Tracks row and the camera rows and shares their legend.
+It says how well the cameras agree at each moment, never whether the person is right:
+
+| Colour | Means | What to do |
+|---|---|---|
+| Green | The cameras agree | Nothing to look at here |
+| Pale yellow | Only 2 cameras: a third camera has the place in view and no detection of the person | Click: "What might be missing here?" |
+| Magenta | One camera doesn't match: that camera's tracklet does not match the others (also magenta on its camera row) | Click: the tracklet is selected; open it |
+| Red, hatched | The cameras don't meet: two cameras, no 3D | Look at both tracklets |
+| Thin grey | One camera only: no 3D | Click: "What might be missing here?" |
+
+- A camera row's faint magenta is "seen, not used here": a brief mismatch of a tracklet that otherwise matches; the
+  export already leaves it out. Never listed.
+- While the server works the row out it says "Working out the 3D row… k of n moments"; after a change the old row is
+  faded until the new one arrives.
+- A click on a stretch that is not green moves the slider there and filters the tracklet list to it (the chip says so;
+  "Show all ✕" ends it). "Only at this moment", under the slider's time, makes the list follow the slider. "Look at
+  these first" turns the filter off and says so. A selected tracklet outside the filter stays listed and marked.
+- The gap panel opened from a too-few-cameras stretch also lists other people's tracklets measured at the person's
+  place, each with "Take it from <holder>", which shows the usual preview (what changes, what it opposes) first.
+- "What is left" lists "Where a camera doesn't match" with camera, tracklet and times (this page only; no totals).
+
 ### Keys
 
 One key map with one listener (`tools/keys.js`, `tools/keyroute.js`). Keys are routed by the image under the pointer and
@@ -410,7 +433,8 @@ chain view, split session, edit bar, prompt, viewer, page.
 | `api_state.py`, `api_edit.py`, `api_admin.py`, `api_publish.py` | Reads (People, Log, the State's version); the edit path and prompts; reconcile, recalibration, same-time; done and publishing |
 | `static/pages/*.js` | One module per page (`publish.js` is the Admin → Publish section) |
 | `static/tools/*.js` | The shared tools, key map and preview |
-| `static/tools/sight.js` | The Person page's camera rows, time slider and floor plan |
+| `static/tools/sight.js` | The Person page's 3D row, camera rows, time slider and floor plan |
+| `static/tools/qrow.js` | The rules of the 3D row's clicks and the tracklet list's time filter (no DOM; tested in node) |
 | `static/i18n.json` | Every string, English and Spanish |
 | `guide.py`, `static/pages/guide.js` | The Guide page: reading `<data root>/_guide`, the Markdown renderer, the image route, `guide-publish`'s copy. The guide's text is in `docs/labeler_guide/`, never in `static/` |
 

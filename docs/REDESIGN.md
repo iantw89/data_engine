@@ -701,6 +701,54 @@ document's "Measured before building, 2026-12-08". Built (server):
   the practice clip (CPU): 0.5-1.4 ms per instant cold (a 3,000-instant person 1.6-3.8 s), a verdict on 48 detections
   recomputes 48 rows in 0.1 s, warm 3 ms.
 
+Built (page; `static/tools/sight.js` draws, `qrow.js` holds the rules, `viewer.js` the filter, `identity.js` wires,
+`pages/person.js` lists; `tests_de2/test_quality_page.py`):
+
+* **One timeline, one legend.** The "3D" row sits between the Tracks row and the camera rows, on their time scale:
+  green *the cameras agree*, pale yellow *only 2 cameras*, magenta *one camera doesn't match*, red hatched *the cameras
+  don't meet: no 3D*, thin grey *one camera only: no 3D* (magenta, not the design's orange: orange is already the
+  camera rows' "in view, not seen"). A camera row adds *seen, doesn't match* (magenta, full height) and, faint, *seen,
+  not used here*; hovering names the tracklet. The legend is the camera rows' one line, extended. The row's label and
+  tooltip say: it shows how well the cameras agree, not whether the person is right. The green label is "the cameras
+  agree", not the design's "3 or more": by decision 2 two cameras without a missed third are green too.
+* **Waiting is said.** Until the reply is ready the row says "Working out the 3D row… k of n moments" (read again every
+  1.5 s); after a change the old row is drawn faded and the camera rows drop its states until the new one arrives -
+  never an old row shown as current, never an unexplained blank. No geometry: no row (the camera rows already say why).
+* **A click on a stretch that is not green** (on green it only moves the slider): the slider to its start (not a
+  slider move of the person's: the filter does not turn into "this moment"), the tracklet list filtered to its span
+  with a line saying what is there; *a camera doesn't match* also selects that camera's tracklet (revealed, the edit
+  bar ready for it); *only 2 cameras* / *one camera only* offer "What might be missing here?": the gap panel on that
+  stretch (not one of the gaps: its head names the kind and times, previous / next go to the gaps before and after it,
+  `gaps.js around`). There the panel also lists **other people's tracklets measured at the person's place**
+  (`GET edit/gap ... &held=1`, `looks.held_candidates`): sizeable people's tracklets in a camera where this person has
+  nothing then (the gap rule's clash) that `Geometry.measure` - the State's check - finds consistent with the person in
+  a camera pair and never apart, best residual first. Each card shows the tracklet in the stretch and the holder at
+  other moments; "Take it from <holder>: this is <name>" is the edit bar's `belongs` (not the holder as the card shows
+  them, and this person), previewed by preview.js with what it changes and what it opposes, then committed.
+* **"What is left"** on the Person page lists "Where a camera doesn't match": one line per action stretch (camera,
+  tracklet, times; a click is the same as on the row). Never a share or total, nothing on the People page, not part of
+  `de2.done`: the publish acknowledgement is unchanged (the design's option to count it there is left to the owner).
+* **The time filter** of the tracklet list (`viewer.js`), one explicit state: off | an instant (follows the slider) |
+  a span. A chip says it while on ("Tracklets at 1:39 · 6 of 81 · Show all ✕", or "Nothing left in 0:44–1:04"), with
+  the stretch's line and action; "Only at this moment" beside the slider toggles it. A selected tracklet outside it
+  stays listed and marked ("selected, outside this moment"; the chip counts them): a selection is never dropped
+  silently. States (`qrow.js nextFilter`, tested):
+
+  | event \ state | off | instant | span |
+  |---|---|---|---|
+  | slider moved (by the person) | nothing filtered | follows (redrawn once the slider rests 120 ms) | becomes the instant |
+  | "Only at this moment" | -> instant | -> off | -> off |
+  | chip "Show all ✕" | - | -> off | -> off |
+  | a stretch clicked (row or "What is left") | -> span, slider to its start | -> span | -> the new span |
+  | "Look at these first" opened or stepped | stays off | -> off, "Showing all (to review the suspects)" | same |
+  | a selected tracklet outside it | - | listed, marked | listed, marked |
+  | commit / undo / change bus | - | kept, re-counted ("No tracklet at 1:39 now") | kept ("Nothing left in …") |
+  | gap panel opened (on a gap or a stretch) | unchanged | unchanged | unchanged |
+  | navigate away and back | off (page state is not kept) | off | off |
+* **Prepared before it is opened:** when the row arrives the strips of the first mismatching tracklets are made
+  (`V.hintStrips`, scope `quality`), as for "Look at these first". No key: the free letters near the slider are taken
+  (`I` is "More"); the toggle and the chip are buttons.
+
 ### 12.6 What the two imported recordings hold
 
 golden @refix and felix 12-23 were imported from the retired engine (19.3); nothing is imported any more. Their

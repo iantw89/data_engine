@@ -7,6 +7,9 @@
 //   as they scroll into view; very short tracklets (under one second) are coalesced in one row;
 // * "Look at these first": the tracklets that agree least with the rest of the person (GET edit/agreement);
 // * per tracklet: "Over time" (T) and "More" (I: earlier answers, the machine's reasons, ids for an admin);
+// * a time filter the host may set (V.setFilter: off | an instant | a span, the Person page's slider and 3D row): only
+//   the tracklets whose time meets it are listed, a chip says so ("Tracklets at 1:39 · 6 of 81 · Show all ✕"), a
+//   selected tracklet outside it stays listed and marked, and a review of "Look at these first" turns it off, saying so;
 // * what the person will probably open next is hinted to the server after every draw (V.likely, prefetch.js): the
 //   "Look at these first" tracklets' rows and their strips (the split tool's and "Over time"'s first view), then the
 //   filmstrips of the folded tracks, then the first rows of the folded lanes - so they show at once when opened.
@@ -106,6 +109,10 @@ export function createViewer(data, opts = {}) {
     // what an open prompt asks about (Work sets it from the server's prompt after every commit): highlighted, never a
     // one-line row; not the selection, so a commit's clearing of the selection never takes it away
     subject: new Set(),
+    // the time filter (docs/REDESIGN.md 12.5.3; only a host that owns a time slider sets it - the Person page):
+    // null (off) | {mode: 'instant', t} | {mode: 'span', t0, t1, why?, action?: {label, run}}; always said in a chip
+    // while on. filterNote: why it was turned off ('review'), said until the filter changes again
+    filter: null, filterNote: null, outside: new Set(),
   };
   const byId = (id) => V.rows.find((r) => r.id === id);
   V.byId = byId;
@@ -234,6 +241,37 @@ export function createViewer(data, opts = {}) {
   V.loadAgreement = loadAgreement;
   const flaggedSet = () => new Set(V.flagged.map((f) => f.tracklet));
 
+  // ---------------------------------------------------------------- the time filter
+  // A row is in the filter when its time meets the instant / span. A selected row outside it stays listed and marked
+  // ("selected, outside this moment"): a selection is never dropped silently. Rows without time are outside any filter.
+  const inFilter = (r) => {
+    const f = V.filter;
+    if (!f) return true;
+    if (r.t0 < 0) return false;
+    const [a, b] = f.mode === 'instant' ? [f.t, f.t] : [f.t0, f.t1];
+    return r.t0 <= b && r.t1 >= a;
+  };
+  V.inFilter = inFilter;
+  V.setFilter = (f) => { V.filter = f; V.filterNote = null; render(); V.onFilterChange && V.onFilterChange(V); };
+  // off, saying why (a review of the suspects); nothing to say when it was already off
+  V.filterOff = (note) => { if (!V.filter) return; V.filter = null; V.filterNote = note || null; render(); V.onFilterChange && V.onFilterChange(V); };
+  function filterChip() {
+    const f = V.filter;
+    if (!f) return V.filterNote ? h('div', { class: 'filter-chip note', role: 'status' }, t(`filter.${V.filterNote}`)) : null;
+    const n = V.rows.filter(inFilter).length;
+    const where = f.mode === 'instant' ? { time: clock(f.t) } : { from: clock(f.t0), to: clock(f.t1) };
+    const text = n ? t(f.mode === 'instant' ? 'filter.at' : 'filter.in', { ...where, shown: n, total: V.rows.length })
+      : t(f.mode === 'instant' ? 'filter.none_at' : 'filter.none_span', where);
+    return h('div', { class: 'filter-chip', role: 'group', 'aria-label': t('filter.label') },
+      f.why ? h('span', { class: 'filter-why' }, say(f.why)) : null,
+      h('span', { class: 'filter-text', 'aria-live': 'polite' }, text,
+        V.outside.size ? ` · ${t(f.mode === 'instant' ? 'filter.outside_count' : 'filter.outside_count_span', { count: V.outside.size })}` : ''),
+      f.action ? h('button', { type: 'button', class: 'button small', onclick: () => f.action.run() }, f.action.label) : null,
+      h('button', { type: 'button', class: 'linkish filter-off', onclick: () => V.setFilter(null) }, t('filter.show_all'), ' ✕'));
+  }
+  const outsideTag = (r) => (V.outside.has(r.id)
+    ? h('span', { class: 'filter-out-tag' }, t(V.filter && V.filter.mode === 'span' ? 'filter.outside_span' : 'filter.outside')) : null);
+
   // ---------------------------------------------------------------- rendering
   function render() {
     const fl = flaggedSet();
@@ -241,7 +279,9 @@ export function createViewer(data, opts = {}) {
     // focus: what the page points at is shown whole and everything else one line - a pre-selection (purity, look-alikes)
     // or, where the page asks it (a split prompt: V.focusOnSubject), the prompt's subject
     V.focusMode = Boolean((V.marks && [...V.marks.values()].some((m) => m === 'pre')) || (V.focusOnSubject && V.subject.size));
-    for (const tr of tracks()) list.append(trackSection(tr, fl));
+    const rows = V.filter ? V.rows.filter((r) => inFilter(r) || V.sel.has(r.id)) : V.rows;
+    V.outside = new Set(V.filter ? rows.filter((r) => !inFilter(r)).map((r) => r.id) : []);
+    for (const tr of V.filter ? tracksOf(rows) : tracks()) list.append(trackSection(tr, fl));
     const head = opts.compact ? null : h('div', { class: 'tl-toolbar' },
       h('h2', {}, t('tools.tl.title'), ' ', h('span', { class: 'muted' }, `(${V.rows.length})`)),
       h('span', { class: 'muted small-text' }, t('tools.tl.hint')),
@@ -250,7 +290,7 @@ export function createViewer(data, opts = {}) {
         h('button', { type: 'button', class: 'linkish', onclick: () => { V.open.clear(); V.openCam.clear(); render(); } }, t('tools.tl.fold_all'))));
     const place = V.el.isConnected ? notePlace() : null; // a redraw keeps the reader's place (kit.keepPlace)
     const nav = V.review.view();
-    fill(V.el, head, V.topSlot, V.flagged.length ? lookFirst() : null, nav ? h('div', { class: 'review-anchor' }, nav) : null, list);
+    fill(V.el, head, filterChip(), V.topSlot, V.flagged.length ? lookFirst() : null, nav ? h('div', { class: 'review-anchor' }, nav) : null, list);
     paintSelection();
     opts.onRender && opts.onRender(V);
     if (place) restorePlace(place);
@@ -494,11 +534,11 @@ export function createViewer(data, opts = {}) {
       h('input', { type: 'checkbox', tabindex: '-1', 'aria-hidden': 'true' }),
       h('button', { type: 'button', class: 'fold-btn', 'aria-expanded': 'false', title: t('tools.tl.unfold'),
         onclick: (e) => { e.stopPropagation(); V.expanded.add(r.id); render(); } }, '▸'),
-      h('span', {}, span(r.t0, r.t1)), h('span', { class: 'muted' }, `${r.camera} · ${count('dets', r.n)}`));
+      h('span', {}, span(r.t0, r.t1)), h('span', { class: 'muted' }, `${r.camera} · ${count('dets', r.n)}`), outsideTag(r));
       node.addEventListener('click', (e) => clickRow(r.id, e));
       return node;
     }
-    const node = h('div', { class: `trk-row${small ? ' small' : ''}${mark ? ` sug-${mark}` : ''}`, role: 'checkbox', tabindex: V.focus === r.id ? '0' : '-1', 'data-row': String(r.id),
+    const node = h('div', { class: `trk-row${small ? ' small' : ''}${mark ? ` sug-${mark}` : ''}${V.outside.has(r.id) ? ' filter-out' : ''}`, role: 'checkbox', tabindex: V.focus === r.id ? '0' : '-1', 'data-row': String(r.id),
       'aria-checked': 'false', 'aria-label': `${r.camera} ${span(r.t0, r.t1)}, ${count('dets', r.n)}` },
     h('input', { type: 'checkbox', tabindex: '-1', 'aria-hidden': 'true' }),
     h('div', { class: 'tl-meta' },
@@ -509,6 +549,7 @@ export function createViewer(data, opts = {}) {
       r.one ? h('span', { class: 'tl-badge' }, '✓ ', t('tools.tl.one_person')) : null,
       h('span', { class: 'subject-tag' }, '? ', t('tools.tl.subject')),
       mark ? h('span', { class: `sug-tag ${mark}` }, t(`tools.sug.tag.${mark}`)) : null,
+      outsideTag(r),
       h('span', { class: 'row-tools' },
         h('button', { type: 'button', class: 'linkish', onclick: (e) => { e.stopPropagation(); toggleLook(r.id); } }, t('tools.tl.over_time'), kbd('T')),
         h('button', { type: 'button', class: 'linkish', onclick: (e) => { e.stopPropagation(); toggleMore(r.id); } }, V.more.has(r.id) ? t('tools.less') : t('tools.more'), kbd('I')))),

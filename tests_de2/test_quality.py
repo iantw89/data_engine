@@ -214,6 +214,43 @@ def test_the_memo_folder_drops_other_versions_and_other_calibrations(tmp_path):
         s.geometry.close()
 
 
+def test_what_might_be_missing_offers_a_view_another_person_holds_and_taking_it_is_previewed(tmp_path, monkeypatch):
+    """A too-few-views stretch: the view that is missing is a tracklet ANOTHER (sizeable) person holds. The gap panel's
+    `held` list offers it - measured at this person's place by the one geometric check - and nothing measured
+    elsewhere; taking it is the edit bar's `belongs`, whose preview says what it opposes, and after the commit the
+    person's 3D row has the camera back."""
+    from de2 import edits, looks
+    monkeypatch.setattr(config, "PEOPLE_MIN_CLEAR", 20)
+    s = build_scene(tmp_path, extra=[("p1c3", 3, 1, 0, 59, 0)])
+    try:
+        st, d = s.state, s.dets
+        p1, p2 = ident(s, "p1c0"), ident(s, "p2c0")
+        # p1's own cam-3 view held by p2 (a wrong join a person forced)
+        st.say_same([d["p2c0"][0]], [d["p1c3"][0]], author="t", force=True)
+        assert st.identity_of(s.tracklets["p1c3"]) == ident(s, "p2c0")
+        got = looks.gap_candidates(st, p1, 0, 59, held=True)
+        held = got["held"]
+        assert [x["tracklet"] for x in held] == [s.tracklets["p1c3"]]  # p0's cam-3 view (elsewhere) is not offered
+        assert held[0]["identity"] == st.identity_of(s.tracklets["p1c3"]) and held[0]["camera"] == "cam3"
+        assert "held" not in looks.gap_candidates(st, p1, 0, 59)  # a gap (no track) asks for fragments only
+        # "take it from <holder>": not the holder as the card shows them, and this person (the edit bar's belongs)
+        h0 = held[0]
+        assert h0["card"] and not set(h0["card"]) & set(d["p1c3"])
+        body = {"level": "tracklet", "action": "belongs", "targets": [h0["tracklet"]],
+                "seen": {str(h0["tracklet"]): h0["images"]}, "identity": h0["identity"], "card": h0["card"],
+                "rest": h0["card"], "other": {"identity": p1, "tracklets": None, "seen": [d["p1c0"][0]]}}
+        pv = edits.preview(st, body, "u")
+        # it opposes the forced join: the preview names that earlier answer, nothing is assumed
+        assert any(a["kind"] == "statement" for a in pv["against"]), pv["against"]
+        edits.commit(st, {**body, "accept": pv["accept"]}, "u")
+        assert st.identity_of(s.tracklets["p1c3"]) == st.identity_of(s.tracklets["p1c0"])
+        assert st.identity_of(s.tracklets["p2c0"]) == p2
+        row = ready(st, st.identity_of(s.tracklets["p1c0"]))
+        assert (per_instant(row["kinds"]) == quality.AGREE).all()
+    finally:
+        s.geometry.close()
+
+
 # --------------------------------------------------------------------------- the route
 def test_the_route_computes_in_the_background_and_404s_a_gone_person(tmp_path):
     data = tmp_path / "data"

@@ -7,6 +7,11 @@
 // (identity same_as, with preview), "Not the same" records it (apart). The panel moves between the person's gaps
 // (previous / next, Shift+N / N; the rules in tools/gaps.js): it opens at the longest gap, moves in time order, and the
 // next gap that way is read ahead (prefetch.js remember / recall, its card images hinted).
+// The 3D row (sight.js, GET edit/quality; docs/REDESIGN.md 12.5.3): a click on a stretch that is not green moves the
+// slider to it and filters the tracklet list to it (the viewer's time filter, rules in qrow.js; a toggle beside the
+// slider makes the filter follow the slider); "a camera doesn't match" selects that tracklet; too few cameras offers
+// "What might be missing here?": the gap panel on that stretch, which then also lists other people's tracklets
+// measured at the person's place ("Take it from <holder>", the edit bar's belongs, previewed).
 // identityTool(V, {onMerged}) -> {el, startSame, startRename, openGap, refresh()}; fragmentCard(f, opts) is shared
 // with the People page's Unassigned list (its "More images" expansion; its name opens the Person page in a new tab).
 import { afterChanged, clock, commit, count, ctx, fill, get, h, kbd, looksRows, nameOf, preview, say, span, t, thumbImg } from './kit.js';
@@ -16,15 +21,50 @@ import { againstView, asked, enterBinding, previewButtons } from './preview.js';
 import { trackClass } from './viewer.js';
 import { layer } from './keys.js';
 import { sightTool } from './sight.js';
-import { defaultGap, gapList, latest, reselect, step } from './gaps.js';
+import { around, defaultGap, gapList, latest, reselect, step } from './gaps.js';
+import { nextFilter } from './qrow.js';
 import { cancel as cancelHint, hint, recall, remember, remembered } from '../prefetch.js';
 
 export function identityTool(V, o = {}) {
   const T = { reps: [], looks: [], pending: null, renaming: false, el: h('section', { class: 'id-tool', 'aria-label': nameOf(V.person) }) };
   const person = () => V.person;
-  // the camera rows, slider and floor view: kept across repaints (their canvases, slider and drawing stay)
-  const S = sightTool({ person: () => person().id });
+  // the time filter of the tracklet list (viewer.js; the rules: qrow.js nextFilter): its toggle sits beside the slider
+  const filterBtn = h('button', { type: 'button', class: 'button small filter-toggle', 'aria-pressed': 'false',
+    onclick: () => applyFilter({ type: 'toggle', t: S.time ?? 0 }) }, t('filter.toggle'));
+  // the 3D row, camera rows, slider and floor view: kept across repaints (their canvases, slider and drawing stay)
+  const S = sightTool({ person: () => person().id, slideTools: filterBtn, onTime: followTime, onStretch: openStretch,
+    onQuality: qualityChanged });
   T.sight = S;
+  V.onFilterChange = () => filterBtn.setAttribute('aria-pressed', String(Boolean(V.filter && V.filter.mode === 'instant')));
+  function applyFilter(ev) { V.setFilter(nextFilter(V.filter, ev)); }
+  // the slider moved by the person: a filter that is on follows it (an instant; a span becomes the instant), redrawn
+  // once the slider rests a moment (the list can be thousands of rows)
+  let follow = 0;
+  function followTime() {
+    if (!V.filter) return;
+    clearTimeout(follow);
+    follow = setTimeout(() => { if (V.filter) applyFilter({ type: 'slider', t: S.time }); }, 120);
+  }
+  // a stretch of the 3D row clicked (or listed under "What is left"): the slider to its start, the list filtered to it
+  // with a line saying what is there; "a camera doesn't match" also selects that camera's tracklet (the edit bar is
+  // ready for it); too few cameras offers "What might be missing here?" (the gap panel on that stretch)
+  function openStretch(s) {
+    clearTimeout(follow);
+    S.setTime(s.t0);
+    const why = s.kind === 'mismatch' ? { code: 'filter.why.mismatch', values: { camera: s.camera, tracklet: String(s.tracklet) } }
+      : { code: `filter.why.${s.kind === 'one' ? 'single' : s.kind}`, values: {} }; // (.one is a plural form's key)
+    const action = s.kind === 'two' || s.kind === 'one' ? { label: t('filter.missing'), run: () => openStretchGap(s) } : null;
+    applyFilter({ type: 'stretch', t0: s.t0, t1: s.t1, why, action });
+    if (s.kind === 'mismatch' && V.byId(s.tracklet)) V.reveal(s.tracklet, true);
+  }
+  T.openStretch = openStretch;
+  // a new 3D row: the strips of the tracklets that do not match made ahead (the split tool opens on them), and the
+  // host told (the Person page's "What is left" lists those stretches)
+  function qualityChanged() {
+    const q = S.q;
+    if (q && !S.qstate) V.hintStrips([...new Set(q.stretches.filter((x) => x.kind === 'mismatch').map((x) => x.tracklet))].slice(0, 4), 'quality');
+    if (o.onQuality) o.onQuality(S);
+  }
 
   async function loadReps() {
     try {
@@ -59,7 +99,13 @@ export function identityTool(V, o = {}) {
   }
   // after a commit or an undo (or a change made elsewhere): everything read again (the timeline follows the viewer's
   // new data); the gap panel follows the gap it was on (gaps.js reselect) and asks for its suggestions again
-  T.refresh = () => { loadReps(); S.refresh(); if (G.open) { const L = gaps(); select(L, G.cur ? reselect(L, G.cur) : defaultGap(L, total())); } };
+  // (the panel open on a 3D-row stretch stays on that stretch and reads it again)
+  T.refresh = () => {
+    loadReps(); S.refresh();
+    if (!G.open) return;
+    if (G.cur && G.cur.kind) { loadGap(); return; }
+    const L = gaps(); select(L, G.cur ? reselect(L, G.cur) : defaultGap(L, total()));
+  };
   // the State moved (kit.afterChanged: an answer anywhere on the page, an undo, another person, a machine job): a
   // pending "same person as" is previewed again, the person chosen and the picks kept; being saved, it is left alone
   const offAfter = afterChanged(() => {
@@ -173,9 +219,24 @@ export function identityTool(V, o = {}) {
   const G = { open: false, cur: null, data: null, loading: false, error: false, sel: new Map(), looks: { open: new Set(), data: new Map() },
     pv: null, bar: null, dir: 1, el: h('section', { class: 'gap-panel' }) };
   const loads = latest();
-  const gapRest = (g) => `/edit/gap?identity=${person().id}&t0=${g.t0}&t1=${g.t1}`;
+  // a 3D-row stretch (g.kind 'two' | 'one': the person is seen, by too few cameras) also asks for other people's
+  // tracklets measured at the person's place (held=1)
+  const gapRest = (g) => `/edit/gap?identity=${person().id}&t0=${g.t0}&t1=${g.t1}${g.kind ? '&held=1' : ''}`;
   const readKey = (g) => `gap:${ctx.recording}:${gapRest(g)}`;
-  const at = (L) => (G.cur ? L.findIndex((x) => x.t0 === G.cur.t0 && x.t1 === G.cur.t1) : -1);
+  const at = (L) => (G.cur && !G.cur.kind ? L.findIndex((x) => x.t0 === G.cur.t0 && x.t1 === G.cur.t1) : -1);
+  // the gap previous / next lead to (from a stretch: the nearest gap that way, gaps.js around)
+  const nextGap = (L, dir) => (G.cur && G.cur.kind ? around(L, G.cur, dir) : step(L, at(L), dir));
+  // the panel on a 3D-row stretch: what is seen then, other people's tracklets included; the time filter is unchanged
+  function openStretchGap(s) {
+    const same = Boolean(G.cur && G.cur.kind && G.cur.t0 === s.t0 && G.cur.t1 === s.t1);
+    G.open = true;
+    G.cur = { t0: s.t0, t1: s.t1, kind: s.kind };
+    if (!same) { G.data = null; G.sel = new Map(); G.pv = null; }
+    G.el.setAttribute('aria-label', t('tools.gap.stretch_title', { kind: t(`quality.kind.${s.kind === 'two' ? 2 : 5}`), from: clock(s.t0), to: clock(s.t1) }));
+    loadGap();
+    paint();
+    G.el.scrollIntoView({ block: 'nearest' });
+  }
   const length = (g) => { const s = Math.round((g.t1 - g.t0) / ctx.hz); return s < 90 ? t('tools.gap.secs', { s }) : t('tools.gap.mins', { m: Math.round(s / 60) }); };
   // g: a gap from the timeline or from "What is left" (its bounds are matched to the list: the gap overlapping it most);
   // null: the panel's starting gap (gaps.js defaultGap)
@@ -197,7 +258,7 @@ export function identityTool(V, o = {}) {
   }
   function moveGap(dir) {
     const L = gaps();
-    const j = step(L, at(L), dir);
+    const j = nextGap(L, dir);
     if (j < 0) return false;
     G.dir = dir;
     select(L, j);
@@ -236,7 +297,7 @@ export function identityTool(V, o = {}) {
   // handed to loadGap once within 15 s and never across a change (prefetch.js), and its card images made
   function prepareNext() {
     const L = gaps();
-    const j = step(L, at(L), G.dir);
+    const j = nextGap(L, G.dir);
     if (j < 0) return;
     const key = readKey(L[j]);
     if (remembered(key)) return;
@@ -255,16 +316,20 @@ export function identityTool(V, o = {}) {
     const P = person();
     const L = gaps();
     const i = at(L);
+    const stretch = Boolean(G.cur && G.cur.kind);
+    const title = !G.cur ? t('tools.gap.no_gaps')
+      : stretch ? t('tools.gap.stretch', { kind: t(`quality.kind.${G.cur.kind === 'two' ? 2 : 5}`), from: clock(G.cur.t0), to: clock(G.cur.t1), length: length(G.cur) })
+        : t('tools.gap.of', { i: i + 1, n: L.length, from: clock(G.cur.t0), to: clock(G.cur.t1), length: length(G.cur) });
     const head = h('div', { class: 'gap-head' },
-      h('button', { type: 'button', class: 'button small gap-prev', disabled: i <= 0, 'aria-label': t('tools.gap.key_previous'), onclick: () => moveGap(-1) }, '◀', kbd('Shift+N')),
-      h('h3', {}, G.cur ? t('tools.gap.of', { i: i + 1, n: L.length, from: clock(G.cur.t0), to: clock(G.cur.t1), length: length(G.cur) }) : t('tools.gap.no_gaps')),
-      h('button', { type: 'button', class: 'button small gap-next', disabled: i < 0 || i >= L.length - 1, 'aria-label': t('tools.gap.key_next'), onclick: () => moveGap(1) }, kbd('N'), '▶'),
+      h('button', { type: 'button', class: 'button small gap-prev', disabled: nextGap(L, -1) < 0, 'aria-label': t('tools.gap.key_previous'), onclick: () => moveGap(-1) }, '◀', kbd('Shift+N')),
+      h('h3', {}, title),
+      h('button', { type: 'button', class: 'button small gap-next', disabled: nextGap(L, 1) < 0, 'aria-label': t('tools.gap.key_next'), onclick: () => moveGap(1) }, kbd('N'), '▶'),
       h('button', { type: 'button', class: 'linkish', onclick: () => closeGap() }, t('crop.close')));
-    const order = G.cur && L.length > 1 ? h('p', { class: 'muted small-text gap-order' }, t('tools.gap.order')) : null;
+    const order = G.cur && L.length > 1 ? h('p', { class: 'muted small-text gap-order' }, t(stretch ? 'tools.gap.order_stretch' : 'tools.gap.order')) : null;
     if (!G.cur) { fill(G.el, head, h('p', { class: 'muted' }, t('tools.gap.none_left'))); return; }
     if (G.error) { fill(G.el, head, order, h('p', { class: 'error' }, t('error.internal'))); return; }
     const data = G.data;
-    if (!data) { fill(G.el, head, order, h('p', { class: 'muted', role: 'status' }, t('tools.gap.loading', { from: clock(G.cur.t0), to: clock(G.cur.t1) }))); return; }
+    if (!data) { fill(G.el, head, order, h('p', { class: 'muted', role: 'status' }, t(stretch ? 'tools.gap.loading_held' : 'tools.gap.loading', { from: clock(G.cur.t0), to: clock(G.cur.t1) }))); return; }
     for (const id of [...G.sel.keys()]) if (!data.candidates.some((x) => x.identity === id)) G.sel.delete(id);
     G.bar = h('div', { class: 'gap-bar' });
     fill(G.el, head, order,
@@ -278,8 +343,42 @@ export function identityTool(V, o = {}) {
           h('button', { type: 'button', class: 'button small primary', onclick: (e) => { e.stopPropagation(); joinFragment(f, card); } }, t('tools.gap.is', { name: nameOf(P) })),
           h('button', { type: 'button', class: 'button small', onclick: (e) => { e.stopPropagation(); notSame(f, card); } }, t('tools.gap.not_same')),
         ],
-      }))) : h('p', { class: 'muted' }, t('tools.gap.none')));
+      }))) : h('p', { class: 'muted' }, t('tools.gap.none')),
+      data.held ? heldList(data.held) : null);
     drawGapBar();
+  }
+  // other people's tracklets measured at this person's place (a 3D-row stretch only): each with the holder as the card
+  // shows them elsewhere - "Take it from <holder>: this is <name>" says both, through the edit bar's preview
+  function heldList(list) {
+    const P = person();
+    if (!list.length) return h('p', { class: 'muted held-none' }, t('tools.gap.held_none', { name: nameOf(P) }));
+    return h('div', { class: 'held-list' }, h('h4', {}, t('tools.gap.held_title', { name: nameOf(P) })), list.map((x) => {
+      const holder = nameOf({ identity: x.identity, label: x.label });
+      const card = h('div', { class: 'frag-card held-card', 'data-tracklet': String(x.tracklet) });
+      card.append(
+        h('div', { class: 'frag-head' }, h('strong', {}, `${x.camera} · ${span(x.t0, x.t1)}`),
+          h('span', { class: 'muted small-text' }, `${count('dets', x.n)} · ${t('tools.gap.held_by', { holder })}`)),
+        h('div', { class: 'frag-crops' }, x.images.map((d) => imageCell(d, 'small'))),
+        x.card.length ? h('div', { class: 'held-holder' }, h('span', { class: 'muted small-text' }, t('tools.gap.holder_card', { holder })),
+          x.card.map((d) => imageCell(d, 'small'))) : null,
+        h('p', { class: 'frag-why' }, x.reasons.map((r) => say(r)).join(' · ')),
+        h('div', { class: 'frag-actions' }, h('button', { type: 'button', class: 'button small primary', onclick: () => takeHeld(x, card) },
+          t('tools.gap.take', { holder, name: nameOf(P) }))));
+      return card;
+    }));
+  }
+  // the edit bar's "belongs" (edits.py): not the holder as their card shows them, and this person - previewed first
+  function takeHeld(x, card) {
+    const slot = card.querySelector('.frag-pv') || card.appendChild(h('div', { class: 'frag-pv' }));
+    const cur = G.cur;
+    const body = { level: 'tracklet', action: 'belongs', targets: [x.tracklet], seen: { [x.tracklet]: x.images }, identity: x.identity,
+      card: x.card, rest: x.card, other: { identity: person().id, tracklets: null, seen: T.reps.slice(0, 3) } };
+    previewInto(slot, body, (reply) => {
+      if (G.cur !== cur || !G.data) return;
+      G.data.held = (G.data.held || []).filter((y) => y.tracklet !== x.tracklet);
+      drawGap();
+      o.onMerged && o.onMerged(reply, null);
+    });
   }
   function gapMarks() {
     for (const c of G.el.querySelectorAll('.frag-card[data-identity]')) {
@@ -353,6 +452,10 @@ export function identityTool(V, o = {}) {
     const cur = G.cur;
     const body = { level: 'identity', action: 'same_as', targets: [f.identity], seen: fragSeen(card).slice(0, 8),
       other: { identity: person().id, tracklets: null, seen: T.reps.slice(0, 3) } };
+    previewInto(slot, body, (reply) => gapAnswered(cur, new Set([f.identity]), reply));
+  }
+  // one edit previewed in a card's slot (what it changes, what it opposes, the choices: preview.js), then committed
+  function previewInto(slot, body, done) {
     const memo = {};
     async function draw(give) {
       fill(slot, h('p', { class: 'muted' }, t('tools.thinking')));
@@ -362,7 +465,7 @@ export function identityTool(V, o = {}) {
       fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ view: v,
         onCommit: async () => {
           const reply = await commit(asked({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay }, memo));
-          if (reply.answer) gapAnswered(cur, new Set([f.identity]), reply);
+          if (reply.answer) done(reply);
         },
         onCancel: () => fill(slot) })));
     }
@@ -377,7 +480,7 @@ export function identityTool(V, o = {}) {
   }
   // previous / next gap while the panel is open (its element carries the layer: the keys live only with it). The same
   // pair as the People page's next / previous box; at an end the key says why
-  const gapEnd = (dir) => { const L = gaps(); const i = at(L); return !G.cur ? t('tools.gap.no_gaps') : step(L, i, dir) < 0 ? t(dir > 0 ? 'tools.gap.at_last' : 'tools.gap.at_first') : null; };
+  const gapEnd = (dir) => { const L = gaps(); return !G.cur ? t('tools.gap.no_gaps') : nextGap(L, dir) < 0 ? t(dir > 0 ? 'tools.gap.at_last' : 'tools.gap.at_first') : null; };
   layer({ scope: 'page', el: G.el, keys: [
     { keys: ['N'], label: 'tools.gap.key_next', why: () => gapEnd(1), at: () => G.el.querySelector('.gap-next'), run: () => moveGap(1) },
     { keys: ['Shift+N'], label: 'tools.gap.key_previous', why: () => gapEnd(-1), at: () => G.el.querySelector('.gap-prev'), run: () => moveGap(-1) },

@@ -25,6 +25,7 @@ export function createReviewNav(V) {
   const open = () => (N.ids || []).filter((id) => V.flagged.some((f) => f.tracklet === id));
 
   N.start = (id) => {
+    V.filterOff('review'); // a review of the suspects shows every tracklet, and says so (viewer.js time filter)
     const flagged = V.flagged.map((f) => f.tracklet);
     // keep the order of the list as it was when the review started (a reload of the list does not reshuffle it)
     N.ids = N.ids ? [...N.ids, ...flagged.filter((x) => !N.ids.includes(x))] : flagged;
@@ -46,6 +47,7 @@ export function createReviewNav(V) {
     }
     N.at = all[i];
     N.pv = null;
+    V.filterOff('review');
     V.reveal(N.at, true);
   }
 

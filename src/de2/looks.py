@@ -27,7 +27,11 @@ sorted by detection id); nothing here writes.
 * ``gap_candidates(st, identity, t0, t1)`` - fragments (identities below ``config.PEOPLE_MIN_CLEAR``) seen during a gap
   of a person, ranked by fit: appearance, continuity (seen in the camera where the person was last seen just before,
   or first seen just after) and the person's cameras; never one seen at the same time in the same camera as the person
-  (two objects) nor one a person said is not this one.
+  (two objects) nor one a person said is not this one. With ``held=True`` (a stretch the Person page's 3D row shows
+  with too few cameras, docs/REDESIGN.md 12.5.3) it also lists ``held``: tracklets OTHER sizeable people hold there,
+  in a camera where this person has nothing then (the same clash rule), that the one geometric measurement
+  (``Geometry.measure``, the State's check) finds consistent with this person and never apart - seen at the person's
+  place. Taking one is the edit bar's ``belongs`` (its preview says what it changes and what it opposes).
 * ``unassigned(st, ...)`` - every identity below the size threshold, filtered, sorted and paged.
 * ``part_suggestions(st, tracklet, at, identity)`` - for a split: which parts look alike (the same label suggested) and
   who each label likely is (this person, another person, or nobody known), from appearance and, where measured, 3D.
@@ -561,8 +565,78 @@ def _intervals_by_camera(st: State, tracklets) -> dict:
 
 
 def gap_candidates(st: State, identity: int, t0: int, t1: int, limit: int = config.LOOK_GAP_LIMIT,
-                   admin: bool = False) -> dict:
-    """Fragments seen during [t0, t1] that may be this person, best first (see the module docstring)."""
+                   admin: bool = False, held: bool = False) -> dict:
+    """Fragments seen during [t0, t1] that may be this person, best first; with ``held``, also other people's
+    tracklets measured at this person's place (see the module docstring)."""
+    out = _fragment_candidates(st, identity, t0, t1, limit, admin)
+    if held:
+        out["held"] = held_candidates(st, identity, t0, t1, limit, admin)
+    return out
+
+
+def held_candidates(st: State, identity: int, t0: int, t1: int, limit: int = config.LOOK_GAP_LIMIT,
+                    admin: bool = False) -> list:
+    """Tracklets of other sizeable people seen during [t0, t1] in a camera where this person has no tracklet then (the
+    gap rule's clash: LOOK_GAP_CLASH instants), that ``Geometry.measure`` (the State's check, on the two groups' common
+    instants) finds consistent with this person in some camera pair and never apart. Best first: the lowest median
+    two-view residual. [] without geometry. Each: {tracklet, identity, label, camera, t0, t1, n, images: [det] (the
+    tracklet within the stretch), card: [det] (the holder elsewhere: what "not <holder>" is said against), reasons}."""
+    from .geometry3d import Geometry, _overlapping_part
+    g = Geometry.maybe(st)
+    if g is None:
+        return []
+    pad = int(config.LOOK_GAP_PAD_S * config.SYNC_HZ)
+    with st.lock:
+        me = st.identity_summary(int(identity))
+        my_tls = list(st.tracklets_of(me["id"]))
+        mine_by_cam = _intervals_by_camera(st, my_tls)
+        pool = []
+        for r in st.identities(0):
+            if r["id"] == me["id"] or r["n_clear"] < config.PEOPLE_MIN_CLEAR or r["t0"] > t1 or r["t1"] < t0:
+                continue
+            for tl in st.tracklets_of(r["id"]):
+                s = st.tracklet_summary(tl)
+                if s["t0"] < 0 or s["t0"] > t1 or s["t1"] < t0:
+                    continue
+                if any(min(s["t1"], b1) - max(s["t0"], b0) >= config.LOOK_GAP_CLASH
+                       for b0, b1 in mine_by_cam.get(s["camera"], ())):
+                    continue
+                pool.append((r, s))
+    scored = []
+    for r, s in pool:
+        mine = _overlapping_part(g, my_tls, (s["t0"] - pad, s["t1"] + pad))
+        if not mine:
+            continue
+        m = g.measure(mine, [s["id"]])
+        two = m["parts"].get("two_view") or {}
+        if m["verdict"] == "apart" or two.get("verdict") != "consistent":
+            continue
+        best = min(p["median_u"] for p in two["pairs"].values() if p["verdict"] == "consistent")
+        scored.append((best, r, s))
+    scored.sort(key=lambda x: (x[0], x[2]["id"]))
+    out = []
+    for best, r, s in scored[:limit]:
+        with st.lock:
+            d = _usable(st, np.asarray(st.dets_of(s["id"]), np.int64))
+            tt = st.det["t"][d]
+            inside = d[(tt >= t0) & (tt <= t1)]
+            d = inside if len(inside) else d
+            images = [int(d[i]) for i in np.unique(np.linspace(0, len(d) - 1, min(4, len(d))).round().astype(int))] \
+                if len(d) else []
+            others = np.concatenate([np.asarray(st.dets_of(x), np.int64) for x in st.tracklets_of(r["id"])
+                                     if x != s["id"]] or [np.zeros(0, np.int64)])
+        # the holder as the card shows them: what "not <holder>" is said against (edits._person_side)
+        card = [int(x) for x in _medoid_thumbs(st, others, 3)] if len(others) else []
+        item = {"tracklet": int(s["id"]), "identity": int(r["id"]), "label": r["label"], "camera": s["camera"],
+                "t0": int(s["t0"]), "t1": int(s["t1"]), "n": int(s["n"]), "images": images, "card": card,
+                "reasons": [{"code": "look.why.at_place", "values": {}}]}
+        if admin:
+            item["details"] = {"median_u": best}
+        out.append(item)
+    return out
+
+
+def _fragment_candidates(st: State, identity: int, t0: int, t1: int, limit: int, admin: bool) -> dict:
     pad = int(config.LOOK_GAP_PAD_S * config.SYNC_HZ)
     near = config.LOOK_GAP_NEAR_S * config.SYNC_HZ
     with st.lock:
