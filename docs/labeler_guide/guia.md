@@ -53,7 +53,7 @@ La herramienta usa cuatro palabras. Aparecen en toda la pantalla:
 | **Un tracklet que cambia de persona** a mitad de camino (la cámara saltó a otra persona que pasaba cerca). | **Separarlo** en el momento del cambio: **Separar…** (3), sección 5b. |
 | **Un tracklet que no es una persona** (un reflejo, un cartel, una máquina). | Seleccione el tracklet y pulse **No es una persona** (2). |
 | **Un tracklet con detecciones mezcladas**: unas imágenes de esta persona y otras de alguien más. | Un rato seguido de otra persona: **Separar…** (3). Una imagen suelta de otra persona: veredicto **O**. Un recuadro que abarca a dos personas a la vez: veredicto **M**. |
-| **Una pose mala**: la persona correcta, pero el esqueleto está mal puesto. | Veredicto **B** en esa imagen. La imagen sigue con su persona y no se usa para la posición. |
+| **Una pose mala**: la persona correcta, pero el esqueleto está visiblemente mal puesto. | Veredicto **B** en esa imagen. La imagen sigue con su persona y no se usa para la posición. Una pose solo tapada o cortada no es **B**. |
 
 Los veredictos de imagen (letras **F P M B U O**) se dan con el puntero sobre la imagen y la letra; la tabla está en
 la sección 8. **No es una persona** sobre un tracklet seleccionado responde por todo el tracklet.
@@ -99,7 +99,7 @@ a pulsar **C** para quitarla) y **L** activa una lupa.
 
 ## 4. Los pasos, en orden
 
-Los pasos 1 a 3 se hacen en **Personas** y en la página de cada persona.
+Los pasos 1 a 4 se hacen en **Personas** y en la página de cada persona.
 
 ### Paso 1. Unir en Personas a las que son claramente la misma persona
 
@@ -197,6 +197,11 @@ ejemplo «Mira estos primero: 3 tracklets coinciden menos con el resto»), reví
 
 Si una persona no tiene **Mira estos primero**, no hay nada que revisar en ella.
 
+**El filtro de tiempo** ayuda en los pasos 2 a 4. Bajo la hora de la página de una persona, **Solo en este
+momento** deja en la lista solo los tracklets del momento del deslizador («Tracklets a las … · x de y»);
+**Mostrar todos** quita el filtro. Un tracklet seleccionado que queda fuera dice «seleccionado, fuera de este
+momento». Al abrir **Mira estos primero** se ven todos otra vez («Mostrando todos (para revisar sospechosos)»).
+
 ![«Mira estos primero» y la barra «Sospechoso 1 de N»](images/mira_estos_primero.png)
 
 **Repita los pasos 1 y 2** hasta que cada fila de **Personas (N)** sea una persona real distinta de las demás. Las
@@ -219,10 +224,46 @@ en el más largo.
 3. Pare cuando los huecos que quedan sean de pocos segundos y los trozos que se muestran no sean esta persona. Al
    final verá «Este es el último hueco.».
 
-### Paso 4. Lo que encuentre por el camino
+### Paso 4. En cada persona grande: la fila 3D
 
-Mientras hace los pasos 1 a 3, marque lo que vea: un tracklet que no es una persona, imágenes mezcladas, poses
-malas (la tabla de la sección 2). No busque estos errores imagen por imagen: márquelos cuando los encuentre.
+Después de los pasos 1 a 3, abra cada persona grande. En la línea de tiempo de arriba, entre **Tracks (clic) y
+huecos** y las filas de las cámaras, está la fila **3D**: «Cuánto coinciden las cámaras en cada momento. No dice si
+la persona está bien.» Si dice «Calculando la fila 3D…», espere. Trabaje **solo** en estos dos colores:
+
+**Magenta, «una cámara no coincide».**
+
+1. Haga clic en el tramo magenta. El deslizador va a su principio, la lista de tracklets queda filtrada a ese tramo
+   y el tracklet de esa cámara queda seleccionado. Encima de la lista se lee, por ejemplo, «golden-0: el tracklet
+   36 no coincide con las otras cámaras aquí. Tracklets en 0:15–0:40 · 6 de 19».
+2. Mire ese tracklet: ¿es esta persona? Si lo es, déjelo. Si es otra persona todo el rato: **No es esta persona**
+   (1). Si cambia de persona: **Separar…** (3). Si no es una persona: **No es una persona** (2). Si solo algunas
+   imágenes están mal: el veredicto en cada una.
+3. **Mostrar todos ✕** quita el filtro. En **Qué falta para esta persona**, la lista **Donde una cámara no
+   coincide** («golden-0, tracklet 36: 0:15–0:40») recoge estos tramos para que no se salte ninguno.
+
+**Amarillo pálido, «solo 2 cámaras»**, y solo si el tramo es largo.
+
+1. Haga clic en el tramo. Encima de la lista se lee «Solo 2 cámaras aquí: otra cámara tiene el lugar a la vista y
+   ninguna detección de la persona.» Pulse **¿Qué podría faltar aquí?**.
+2. Se abre el tramo («solo 2 cámaras · 0:19–0:25 (6 s)») con los trozos sin asignar de entonces: **Es Persona N** o
+   **No es la misma**, como en el paso 3.
+3. Debajo, **Tracklets de otras personas vistos en el lugar de Persona N entonces**: cada tarjeta dice «ahora en
+   Persona M» y tiene **Quitárselo a Persona M: es Persona N**. Estas propuestas son flojas: pueden salir varias y
+   estar equivocadas. Púlselo solo si las imágenes muestran que es esta persona (la regla de «La
+   misma»). Lea la vista previa («1 tracklet pasa de Persona M a Persona N…»); si trae un aviso, siga «Los avisos
+   al unir». Si duda: **Cancelar**.
+
+**Lo que no pide nada:**
+
+- **verde**, «las cámaras coinciden». Pero el verde solo dice que las cámaras coinciden, no que la persona esté
+  bien: si todas siguen juntas a la persona equivocada, también sale verde. Por eso los pasos 1 y 2 siguen siendo
+  necesarios;
+- en la fila de una cámara, el tenue **«visto, no se usa aquí»**: la persona está tapada o cortada en esa cámara y
+  las otras bastan; la herramienta ya deja fuera esa cámara. Habrá muchos: no los persiga, y no marque **B** en
+  esas poses tapadas o cortadas.
+
+Durante todos los pasos, marque lo que vea por el camino: un tracklet que no es una persona, imágenes mezcladas,
+poses visiblemente mal puestas (la tabla de la sección 2). No busque estos errores imagen por imagen.
 
 ### Paso 5. Opcional: Sugerencias y Sin asignar
 
@@ -318,7 +359,11 @@ como terminado. Terminó cuando:
 1. **cada persona real es una sola fila** en **Personas**, y lo que queda por unir está en **Sin asignar** (pasos 1
    y 2);
 2. revisó **Mira estos primero** de cada persona (paso 2);
-3. rellenó los huecos largos de cada persona (paso 3).
+3. rellenó los huecos largos de cada persona (paso 3);
+4. revisó en la fila **3D** de cada persona grande los tramos magenta y los amarillos largos (paso 4).
+
+La fila **3D** es una medida, no una marca de terminado. La lista **Donde una cámara no coincide** es un dato para
+mirar, no una nota.
 
 El paso 5 es opcional: **Sugerencias** seguirá teniendo preguntas; no espere a que se vacíe.
 
@@ -361,7 +406,7 @@ canal de Slack, con la persona («Persona 12»), la hora y, si puede, una captur
 ## 8. Referencia rápida
 
 **El orden:** 1. unir en Personas · 2. Mira estos primero en cada persona (repita 1 y 2) · 3. huecos ·
-4. marcar lo que encuentre · 5. opcional: Sugerencias y Sin asignar.
+4. la fila 3D de cada persona grande · 5. opcional: Sugerencias y Sin asignar.
 
 **Las teclas que conviene aprender primero** (**?** muestra todas las que sirven donde está)
 
@@ -380,14 +425,20 @@ canal de Slack, con la persona («Persona 12»), la hora y, si puede, una captur
 | **Z** | Deshacer su última respuesta (donde se ve **Respuestas recientes**) |
 | **C / L** | Imagen completa de la cámara · lupa |
 
+**La fila 3D** (página de una persona): **las cámaras coinciden** (verde, nada que hacer) · **solo 2 cámaras**
+(amarillo pálido: si es largo, **¿Qué podría faltar aquí?**) · **una cámara no coincide** (magenta: clic y revise el
+tracklet) · **las cámaras no se cruzan: sin 3D** (rojo rayado) · **una sola cámara: sin 3D** (gris). En las filas de
+las cámaras: **visto, no coincide** (magenta) · **visto, no se usa aquí** (tenue: nada que hacer). Filtro: **Solo en
+este momento** · **Mostrar todos**.
+
 **Los veredictos de imagen** (puntero sobre la imagen y la letra; la esquina ⚑ abre el mismo menú). Úselos cuando
-encuentre una imagen así (paso 4) o una pregunta se los pida.
+encuentre una imagen así o una pregunta se los pida.
 
 | Tecla | Veredicto | Cuándo | Ejemplo |
 |---|---|---|---|
 | **F** | Está bien | La imagen está bien (quita un veredicto anterior). | Una persona tapada en parte por una columna, pero es ella: **F**, no **U**. |
 | **P** | No es una persona | Reflejo, cartel, máquina. | Un recuadro vacío o un esqueleto sobre una máquina sin nadie. |
 | **M** | Dos personas en una pose | El recuadro mezcla a dos personas. | Dos personas juntas en un mismo recuadro, con un solo esqueleto. |
-| **B** | Pose incorrecta | La persona correcta, pero el esqueleto está mal puesto. | Los brazos del esqueleto sobre la barra, no sobre la persona. |
+| **B** | Pose incorrecta | La persona correcta, pero el esqueleto está visiblemente mal puesto (no solo tapado o cortado). | Los brazos del esqueleto sobre la barra, no sobre la persona. |
 | **U** | Imagen inservible | Muy borrosa, pequeña o tapada para juzgar. | Solo se ve un brazo detrás de una columna. |
 | **O** | Es otra persona… | Esta imagen es de otra persona que la del resto del tracklet. | |

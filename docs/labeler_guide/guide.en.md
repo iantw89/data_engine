@@ -53,7 +53,7 @@ The tool uses four words. They appear all over the screen:
 | **A tracklet that changes person** half way (the camera jumped to another person passing close by). | **Split it** at the moment of the change: **Separar…** (split, 3), section 5b. |
 | **A tracklet that is not a person** (a reflection, a poster, a machine). | Select the tracklet and press **No es una persona** (not a person, 2). |
 | **A tracklet with mixed detections**: some images of this person and some of someone else. | A continuous stretch of someone else: **Separar…** (3). A single image of someone else: verdict **O**. A box that covers two people at once: verdict **M**. |
-| **A bad pose**: the right person, but the skeleton is wrong. | Verdict **B** on that image. The image stays with its person and is not used for the position. |
+| **A bad pose**: the right person, but the skeleton is visibly wrong. | Verdict **B** on that image. The image stays with its person and is not used for the position. A pose that is only hidden or cut off is not **B**. |
 
 Image verdicts (letters **F P M B U O**) are given with the pointer on the image and the letter; the table is in
 section 8. **No es una persona** on a selected tracklet answers for the whole tracklet.
@@ -102,7 +102,7 @@ untick it the same way). **Cerrar** (close) goes back. On an image, **C** shows 
 
 ## 4. The steps, in order
 
-Steps 1 to 3 happen in **Personas** and on each person's page.
+Steps 1 to 4 happen in **Personas** and on each person's page.
 
 ### Step 1. Join, in Personas, the rows that are clearly the same person
 
@@ -208,6 +208,12 @@ well), review them:
 
 If a person has no **Mira estos primero**, there is nothing to check in it.
 
+**The time filter** helps in steps 2 to 4. Under the time on a person's page, **Solo en este momento** (only at
+this moment) keeps in the list only the tracklets at the slider's moment («Tracklets a las … · x de y»,
+tracklets at … · x of y); **Mostrar todos** (show all) removes the filter. A selected tracklet left outside says
+«seleccionado, fuera de este momento» (selected, outside this moment). Opening **Mira estos primero** shows them all
+again («Mostrando todos (para revisar sospechosos)», showing all, to review the suspects).
+
 ![«Mira estos primero» and the «Sospechoso 1 de N» bar](images/mira_estos_primero.png)
 
 **Repeat steps 1 and 2** until every row in **Personas (N)** is a real person different from the others.
@@ -231,10 +237,50 @@ time order, and it opens on the longest.
 3. Stop when the gaps left are a few seconds long and the pieces shown are not this person. At the end you see
    «Este es el último hueco.» (this is the last gap).
 
-### Step 4. What you come across on the way
+### Step 4. In each large person: the 3D row
 
-While doing steps 1 to 3, mark what you see: a tracklet that is not a person, mixed images, bad poses (the table in
-section 2). Do not hunt for these image by image: mark them when you meet them.
+After steps 1 to 3, open each large person. In the timeline at the top, between **Tracks (clic) y huecos** (tracks,
+click, and gaps) and the camera rows, is the **3D** row: «Cuánto coinciden las cámaras en cada momento. No dice si
+la persona está bien.» (how well the cameras agree at each moment; it does not say whether the person is right). If
+it says «Calculando la fila 3D…» (working out the 3D row), wait. Work **only** on these two colours:
+
+**Magenta, «una cámara no coincide»** (one camera doesn't match).
+
+1. Click the magenta stretch. The slider goes to its start, the tracklet list is filtered to that stretch and that
+   camera's tracklet is selected. Above the list it reads, for example, «golden-0: el tracklet 36 no coincide con
+   las otras cámaras aquí. Tracklets en 0:15–0:40 · 6 de 19» (tracklet 36 doesn't match the other cameras here).
+2. Look at that tracklet: is it this person? If so, leave it. If it is someone else the whole time: **No es esta
+   persona** (1). If it changes person: **Separar…** (3). If it is not a person: **No es una persona** (2). If only
+   some images are wrong: the verdict on each.
+3. **Mostrar todos ✕** removes the filter. In **Qué falta para esta persona**, the list **Donde una cámara no
+   coincide** (where a camera doesn't match; «golden-0, tracklet 36: 0:15–0:40») gathers these stretches so that you
+   miss none.
+
+**Pale yellow, «solo 2 cámaras»** (only 2 cameras), and only if the stretch is long.
+
+1. Click the stretch. Above the list it reads «Solo 2 cámaras aquí: otra cámara tiene el lugar a la vista y ninguna
+   detección de la persona.» (only 2 cameras here: another camera has the place in view and no detection of the
+   person). Press **¿Qué podría faltar aquí?** (what might be missing here?).
+2. The stretch opens («solo 2 cámaras · 0:19–0:25 (6 s)») with the unassigned pieces seen then: **Es Persona N** or
+   **No es la misma**, as in step 3.
+3. Below, **Tracklets de otras personas vistos en el lugar de Persona N entonces** (tracklets of other people seen at
+   Persona N's place then): each card says «ahora en Persona M» (now in Persona M) and has **Quitárselo a Persona M:
+   es Persona N** (take it from Persona M: this is Persona N). These proposals are loose: several may come up and be
+   wrong. Press it only if the images show it is this person (the «La misma» rule). Read the preview («1 tracklet
+   pasa de Persona M a Persona N…», 1 tracklet moves from Persona M to Persona N); if it brings a warning, follow
+   «Warnings when joining». If in doubt: **Cancelar**.
+
+**What needs nothing:**
+
+- **green**, «las cámaras coinciden» (the cameras agree). But green only says the cameras agree, not that the
+  person is right: if all of them follow the wrong person together, it is green too. That is why steps 1 and 2 are
+  still needed;
+- on a camera row, the faint **«visto, no se usa aquí»** (seen, not used here): the person is hidden or cut off in
+  that camera and the others are enough; the tool already leaves that camera out. There will be many: do not chase
+  them, and do not mark **B** on those hidden or cut-off poses.
+
+Through all the steps, mark what you come across: a tracklet that is not a person, mixed images, visibly wrong
+skeletons (the table in section 2). Do not hunt for these image by image.
 
 ### Step 5. Optional: Sugerencias and Sin asignar
 
@@ -336,7 +382,11 @@ are finished when:
 1. **every real person is a single row** in **Personas**, and what is left to join is in **Sin asignar** (steps 1
    and 2);
 2. you have reviewed each person's **Mira estos primero** (step 2);
-3. you have filled each person's long gaps (step 3).
+3. you have filled each person's long gaps (step 3);
+4. you have checked, in each large person's **3D** row, the magenta stretches and the long yellow ones (step 4).
+
+The **3D** row is a measurement, not a finished mark. The list **Donde una cámara no coincide** is a fact to look
+at, not a score.
 
 Step 5 is optional: **Sugerencias** will still have questions; do not wait for it to empty.
 
@@ -378,8 +428,8 @@ Ian in the Slack channel, with the person («Persona 12»), the time and, if you
 
 ## 8. Quick reference
 
-**The order:** 1. join in Personas · 2. Mira estos primero in each person (repeat 1 and 2) · 3. gaps · 4. mark what
-you come across · 5. optional: Sugerencias and Sin asignar.
+**The order:** 1. join in Personas · 2. Mira estos primero in each person (repeat 1 and 2) · 3. gaps · 4. the 3D row of
+each large person · 5. optional: Sugerencias and Sin asignar.
 
 **The keys worth learning first** (**?** shows all the keys that work where you are)
 
@@ -398,14 +448,21 @@ you come across · 5. optional: Sugerencias and Sin asignar.
 | **Z** | Undo your last answer (where **Respuestas recientes** is shown) |
 | **C / L** | Camera's full image · magnifier |
 
+**The 3D row** (a person's page): **las cámaras coinciden** (green, the cameras agree: nothing to do) · **solo 2
+cámaras** (pale yellow, only 2 cameras: if long, **¿Qué podría faltar aquí?**) · **una cámara no coincide**
+(magenta, one camera doesn't match: click and check the tracklet) · **las cámaras no se cruzan: sin 3D** (red
+hatched, the cameras don't meet: no 3D) · **una sola cámara: sin 3D** (grey, one camera only: no 3D). On the camera
+rows: **visto, no coincide** (magenta, seen, doesn't match) · **visto, no se usa aquí** (faint, seen, not used here:
+nothing to do). Filter: **Solo en este momento** · **Mostrar todos**.
+
 **Image verdicts** (pointer on the image and the letter; the ⚑ corner opens the same menu). Use them when you come
-across such an image (step 4) or a question asks for them.
+across such an image or a question asks for them.
 
 | Key | Verdict | When | Example |
 |---|---|---|---|
 | **F** | Está bien (fine) | The image is fine (clears an earlier verdict). | A person partly hidden by a pillar, but it is them: **F**, not **U**. |
 | **P** | No es una persona (not a person) | Reflection, poster, machine. | An empty box, or a skeleton on a machine with nobody on it. |
 | **M** | Dos personas en una pose (two people in one pose) | The box mixes two people. | Two people together in one box, with one skeleton. |
-| **B** | Pose incorrecta (wrong pose) | The right person, but the skeleton is wrong. | The skeleton's arms on the bar, not on the person. |
+| **B** | Pose incorrecta (wrong pose) | The right person, but the skeleton is visibly wrong (not just hidden or cut off). | The skeleton's arms on the bar, not on the person. |
 | **U** | Imagen inservible (unusable) | Too blurred, small or hidden to judge. | Only an arm visible behind a pillar. |
 | **O** | Es otra persona… (another person) | This image is of a different person from the rest of the tracklet. | |
