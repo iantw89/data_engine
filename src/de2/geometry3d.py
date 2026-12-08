@@ -140,8 +140,12 @@ class _Memo:
         self.n = 0
 
     @property
-    def xyz(self) -> np.ndarray:  # the positions memo's joints (tests read them)
+    def xyz(self) -> np.ndarray:  # the positions memo's joints (tests and the grouping stage's memo export read them)
         return self.data[0]
+
+    @property
+    def views(self) -> np.ndarray:  # the positions memo's camera counts (grouping/__init__.py's memo export)
+        return self.data[1]
 
     def _keys(self, rows: np.ndarray) -> list:
         rows = np.ascontiguousarray(rows, np.int64)
