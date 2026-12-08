@@ -1,6 +1,6 @@
 # Guide: one person for every real person
 
-Version 3 · for the practice recording · English copy for Ian. The Spanish `guia.md` is the master; screen text
+Version 4 · for the practice recording · English copy for Ian. The Spanish `guia.md` is the master; screen text
 is quoted in Spanish (as the labelers see it), with the English meaning after it.
 
 What to do in a recording, in what order, and how to know you are finished. Read it through once before starting
@@ -47,9 +47,7 @@ Mistakes always take one of three forms:
 **The machine has already made a first attempt, and it is quite good.** The large people are already nearly right.
 Your work is to **review and correct**, starting with what the tool flags as doubtful.
 
-**Your answers take effect at once and can be undone.** Nothing needs saving at the end. The **Historial**
-(history) tab shows all your answers, each with **Deshacer** (undo). Where the **Respuestas recientes** (recent
-answers) column is shown, it also has **Deshacer**, and the **Z** key undoes the last one.
+**Your answers take effect at once and can be undone** (section 7). Nothing needs saving at the end.
 
 **Before you confirm, the tool shows what will change** (a one-line preview). Always read it.
 
@@ -75,9 +73,15 @@ and **Trabajo** count questions and pieces differently. Do not try to reconcile 
 ![The Personas page](images/personas.png)
 
 Top right, **Imágenes** (images) changes the image size: use **grandes** (large) if you cannot make out the
-clothes well. On any image: **K** shows or hides the skeleton, **C** shows the camera's full image (to see who is
-nearby; press **C** again to remove it, because it stays on in the following pages) and **L** turns on a
-magnifier.
+clothes well.
+
+**Whom does the image follow?** Each image is centred on the person it is about. If there are several people and
+you are in doubt, **click the image**: it opens large; tick **Mostrar la pose** (show the pose). The green skeleton
+is drawn on that person, and from then on in every image strip too (it stays on when you come back to the page;
+untick it the same way). **Cerrar** (close) goes back. On an image, **C** shows the camera's full image (press
+**C** again to remove it) and **L** turns on a magnifier.
+
+![The image opened large with «Mostrar la pose» ticked: the green skeleton is on the person it follows](images/mostrar_pose.png)
 
 ---
 
@@ -103,8 +107,7 @@ a short time):
    J), choose Persona M, read the preview and confirm.
 4. Go back with **← Todas las personas** (all people) and move to the next small row.
 
-A row that is joined disappears from the list (its images go to the other person). A row that is a different real
-person, there only briefly, stays as its own row: that is fine.
+A row that is joined disappears from the list. A real person who was there only briefly stays as their own row.
 
 ### Step 2. The large people: one pass, time-boxed
 
@@ -118,7 +121,7 @@ The 13 large people are already nearly right. Give each **about 5 minutes at mos
      (see «Where do they go?» in section 5);
    - if it starts as this person and then is someone else: **Separar…** (split, 3), and follow section 5b;
    - if you are not sure: do nothing and move to the next with **▶**.
-3. Move to the next large person.
+3. Move to the next large person. If one has no **Mira estos primero**, there is nothing to check in it.
 
 ![«Mira estos primero» and the «Sospechoso 1 de N» bar](images/mira_estos_primero.png)
 
@@ -130,8 +133,9 @@ about people you already reviewed, even ones marked **terminada** (finished). Th
 
 ### Step 3. Trabajo and Sin asignar
 
-**Trabajo: 30 minutes at most.** Answer the questions one by one. Trabajo almost never empties: each answer makes
-the tool check again and sometimes ask something new. After 30 minutes stop, even if questions remain.
+**Trabajo: about 30 minutes.** Answer the questions one by one. Trabajo almost never empties: each answer makes the
+tool check again and ask something new. Use the whole time even if several in a row are hard (that is what
+**Mostrar la pose** is for), and after 30 minutes stop, even if questions remain.
 
 **Sin asignar** (a tab of **Personas**): each box is a piece that belongs to nobody. Under some the tool shows
 **Sugerida: Persona N** (suggested), with **sugerencia fuerte**, **media** or **débil** (strong, medium, weak).
@@ -180,11 +184,9 @@ does not have), even at different times. Clothing of a similar colour decides no
 
 Examples:
 
-- **Yes:** a woman with glasses and a grey shirt sitting on a bench leaves one camera's view; a second later
-  another camera shows a woman with glasses and a grey shirt on that same bench. Clothes, place and time fit, and
-  they are never seen at once: **La misma**.
-- **Don't know:** two pieces in a black shirt and shorts, but one is at the machines at the back and the other at
-  the door, a minute apart. The clothes match; place and time say nothing: **No lo sé**.
+- **La misma:** a woman with glasses and a grey shirt leaves one camera's view on a bench, and a second later
+  another camera shows her on that same bench.
+- **No lo sé:** two pieces in a black shirt, one at the machines at the back and one at the door, a minute later.
 - **Not the same:** a man at the start of the recording and a woman with a ponytail at the end. They are never
   seen at once, but they are clearly two people.
 
@@ -199,7 +201,9 @@ Examples:
 
 (Does this golden-5 tracklet change person? Look near 2:49.5.) The tracklet opens as a strip of images, zoomed to
 that moment. **The moment shown is only a hint:** the change may be elsewhere. Press **Todo el carril** (the whole
-lane) and go along the whole strip before answering; **🔍 N en medio** zooms in between two images.
+lane) and go along the whole strip before answering; **🔍 N en medio** zooms in between two images. If several
+people are together, use **Mostrar la pose** (section 3) to see which one the tracklet follows before saying **No
+lo sé**.
 
 - If it is the same person the whole time: **Sin cambios: una sola persona todo el tiempo** (no change, Y).
 - If it changes person: press **✂ Empieza aquí** (starts here) on the first image of the other person. Below
@@ -276,9 +280,10 @@ have taken out the tracklet that is not that person.
 **The date text or a pillar hides the person:** press **C** and look at another camera at the same moment.
 
 **Where do they go?** When you take a tracklet out, the tool asks whom it belongs to, with suggested people. Choose
-one only if you are sure; otherwise **Todavía no lo sé (dejar sin asignar)**. What you leave unanswered stays
-unassigned, and that is fine. In the list, wait until it stops moving before you click: the cards change place as
-it loads.
+one only if you are sure; otherwise **Todavía no lo sé (dejar sin asignar)**: it stays unassigned, that is fine,
+and you need not find its owner. In the list, wait until it stops moving before you click. If **Qué pasa con los
+demás** (what happens to the others: other parts the machine had joined to that person through what you take
+out) appears next, leave the default option.
 
 ---
 
@@ -293,9 +298,6 @@ You are finished when:
 
 Trabajo will still have questions: do not wait for it to empty. The **terminada** label and the line «… de las
 detecciones claras resueltas» are the tool's own; you do not need to reach 100 %.
-
-**How long it takes:** count on **about 4 to 5 hours** for the practice the first time. Take your time: quality
-matters more than speed.
 
 When you finish, or if you are stuck, **tell Ian in the Slack channel**.
 
@@ -318,16 +320,14 @@ When you finish, or if you are stuck, **tell Ian in the Slack channel**.
 - go ahead if the preview says **Esto contradice una respuesta anterior** (this contradicts an earlier answer) or
   **Estas respuestas no pueden ser todas ciertas** (these answers cannot all be true) and you don't know which is
   wrong: press **Cancelar**, answer **No lo sé** and note the person and time;
-- change the options under **Qué pasa con los demás** (what happens to the others) if they appear: leave the
-  **default**.
 
 **If you made a mistake:**
 - **A recent answer:** **Deshacer** in **Respuestas recientes**, or **Z** for the last.
 - **An older answer:** in **Historial**, choose your own e-mail under **Quién** (who): only your answers remain,
   newest first, each with its images (camera and time) and **Deshacer**. They do not show the person's number:
   recognise them by the images and the time.
-- **A mixed person** (for example a man and a woman in the same row): you do not need to find the answer. Open
-  their page, expand the cameras under **Tracklets**, tick each tracklet of the other person and press **No es esta
+- **A mixed person** (for example a man and a woman in the same row), or a wrong tracklet you notice outside any
+  question: you do not need to find any answer. Open their page, expand the cameras under **Tracklets**, tick each tracklet of the other person and press **No es esta
   persona** (1), as in section 5.
 
 **Grey images:** they take a few seconds; wait. **Questions** or **Puede estar trabado** (may be stuck): write to
@@ -354,7 +354,7 @@ set aside.
 | **Enter** | Confirm, after reading the preview |
 | **Esc** | Cancel, close |
 | **Z** | Undo your last answer (where **Respuestas recientes** is shown) |
-| **K / C / L** | Skeleton · camera's full image · magnifier |
+| **C / L** | Camera's full image · magnifier |
 
 **Image verdicts** (pointer on the image and the letter; the ⚑ corner opens the same menu). Use them only when a
 question asks for them or when an image is clearly not a person or mixes two.

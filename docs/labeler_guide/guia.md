@@ -1,6 +1,6 @@
 # Guía: una persona por cada persona real
 
-Versión 3 · para la grabación de práctica
+Versión 4 · para la grabación de práctica
 
 Qué hacer en una grabación, en qué orden y cómo saber que terminó. Léala entera una vez antes de empezar (unos 15
 minutos); la tiene siempre en la pestaña **Guía**. Al final hay una referencia rápida.
@@ -46,9 +46,7 @@ Los errores siempre tienen una de estas tres formas:
 **La máquina ya hizo un primer intento, y es bastante bueno.** Las personas grandes ya están casi bien. Su trabajo
 es **revisar y corregir**, empezando por lo que la herramienta le señala como dudoso.
 
-**Sus respuestas valen al instante y se pueden deshacer.** No hay que guardar nada al final. La pestaña
-**Historial** muestra todas sus respuestas, cada una con **Deshacer**. Donde aparece la columna **Respuestas
-recientes**, también tiene **Deshacer** y la tecla **Z** deshace la última.
+**Sus respuestas valen al instante y se pueden deshacer** (sección 7). No hay que guardar nada al final.
 
 **Antes de confirmar, la herramienta le muestra qué va a cambiar** (una línea de vista previa). Léala siempre.
 
@@ -74,9 +72,14 @@ recientes**, también tiene **Deshacer** y la tecla **Z** deshace la última.
 ![La página Personas](images/personas.png)
 
 Arriba a la derecha, **Imágenes** cambia el tamaño de las imágenes: use **grandes** si no distingue bien la ropa.
-En cualquier imagen: **K** muestra u oculta el esqueleto, **C** muestra la imagen completa de la cámara (para ver
-quién está cerca; vuelva a pulsar **C** para quitarla, porque se queda puesta en las páginas siguientes) y **L**
-activa una lupa.
+
+**¿A quién sigue la imagen?** Cada imagen está centrada en la persona de la que trata. Si hay varias personas y
+duda, **haga clic en la imagen**: se abre en grande; marque **Mostrar la pose**. El esqueleto verde queda dibujado
+sobre esa persona, y desde entonces también en todas las tiras de imágenes (sigue puesto al volver a la página;
+desmárquelo igual). **Cerrar** vuelve atrás. En una imagen, **C** muestra la imagen completa de la cámara (vuelva
+a pulsar **C** para quitarla) y **L** activa una lupa.
+
+![La imagen en grande con «Mostrar la pose» marcado: el esqueleto verde está sobre la persona que sigue](images/mostrar_pose.png)
 
 ---
 
@@ -99,8 +102,7 @@ En **Personas**, elija el orden **Con preguntas abiertas primero**. Cada fila co
    vuelva y pulse **Es la misma persona que…** (J), elija a Persona M, lea la vista previa y confirme.
 4. Vuelva con **← Todas las personas** y pase a la fila pequeña siguiente.
 
-Una fila que se une desaparece de la lista (sus imágenes pasan a la otra persona). Una fila que es una persona real
-distinta, que estuvo poco rato, se queda como su propia fila: está bien.
+Una fila que se une desaparece de la lista. Una persona real que estuvo poco rato se queda como su propia fila.
 
 ### Paso 2. Las personas grandes: una sola pasada, con tiempo limitado
 
@@ -114,7 +116,7 @@ Las 13 personas grandes ya están casi bien. Dedique a cada una **unos 5 minutos
      sección 5);
    - si empieza siendo esta persona y luego es otra: **Separar…** (3), y siga la sección 5b;
    - si no está seguro: no haga nada y pase al siguiente con **▶**.
-3. Pase a la siguiente persona grande.
+3. Pase a la siguiente persona grande. Si una no tiene **Mira estos primero**, no hay nada que revisar en ella.
 
 ![«Mira estos primero» y la barra «Sospechoso 1 de N»](images/mira_estos_primero.png)
 
@@ -126,9 +128,9 @@ hacer nuevas preguntas sobre personas que ya revisó, aunque digan **terminada**
 
 ### Paso 3. Trabajo y Sin asignar
 
-**Trabajo: 30 minutos como máximo.** Responda las preguntas una a una. Trabajo casi nunca se vacía: cada
-respuesta hace que la herramienta vuelva a comprobar y a veces pregunte algo nuevo. A los 30 minutos pare, aunque
-siga habiendo preguntas.
+**Trabajo: unos 30 minutos.** Responda las preguntas una a una. Trabajo casi nunca se vacía: cada respuesta hace
+que la herramienta vuelva a comprobar y pregunte algo nuevo. Úselos enteros aunque varias seguidas sean difíciles
+(para eso está **Mostrar la pose**), y a los 30 minutos pare, aunque queden preguntas.
 
 **Sin asignar** (pestaña de **Personas**): cada recuadro es un trozo que no pertenece a nadie. Debajo de algunos
 aparece **Sugerida: Persona N**, con **sugerencia fuerte**, **media** o **débil**. Responda solo las de
@@ -175,11 +177,9 @@ aunque aparezcan a horas distintas. Una ropa de color parecido no decide nada, n
 
 Ejemplos:
 
-- **Sí:** una mujer con gafas y camiseta gris sentada en un banco deja de verse en una cámara; un segundo después,
-  otra cámara muestra a una mujer con gafas y camiseta gris en ese mismo banco. Ropa, lugar y hora encajan, y
-  nunca se ven a la vez: **La misma**.
-- **No lo sé:** dos trozos con camiseta negra y pantalón corto, pero uno está en las máquinas del fondo y el otro
-  en la puerta, con un minuto entre los dos. La ropa coincide, el lugar y la hora no dicen nada: **No lo sé**.
+- **La misma:** una mujer con gafas y camiseta gris deja de verse en un banco en una cámara y un segundo después
+  otra cámara la muestra en ese mismo banco.
+- **No lo sé:** dos trozos con camiseta negra, uno en las máquinas del fondo y otro en la puerta, un minuto después.
 - **No es la misma:** un hombre al principio de la grabación y una mujer con coleta al final. Nunca se ven a la
   vez, pero son claramente dos personas.
 
@@ -194,7 +194,8 @@ Ejemplos:
 
 El tracklet se abre como una tira de imágenes, acercada a ese momento. **El momento indicado es solo una pista:**
 el cambio puede estar en otro sitio. Pulse **Todo el carril** y recorra la tira entera antes de responder; **🔍 N
-en medio** acerca la vista entre dos imágenes.
+en medio** acerca la vista entre dos imágenes. Si hay varias personas juntas, use **Mostrar la pose** (sección 3)
+para ver a cuál sigue el tracklet antes de decir **No lo sé**.
 
 - Si es la misma persona todo el rato: **Sin cambios: una sola persona todo el tiempo** (Y).
 - Si cambia de persona: pulse **✂ Empieza aquí** en la primera imagen de la otra persona. Abajo aparece **2 partes:
@@ -266,9 +267,10 @@ hasta haber sacado el tracklet que no es de esa persona.
 **La fecha o una columna tapa a la persona:** pulse **C** y mire otra cámara en el mismo momento.
 
 **¿A dónde van?** Cuando saca un tracklet, la herramienta pregunta a quién pertenece, con personas sugeridas. Elija
-una solo si está seguro; si no, **Todavía no lo sé (dejar sin asignar)**. Lo que no responda queda sin asignar, y
-eso está bien. En la lista, espere a que deje de moverse antes de hacer clic: al cargar, las tarjetas cambian de
-sitio.
+una solo si está seguro; si no, **Todavía no lo sé (dejar sin asignar)**: queda sin asignar, eso está bien y no
+hace falta buscarle dueño. En la lista, espere a que deje de moverse antes de hacer clic. Si después aparece **Qué
+pasa con los demás** (otras partes que la máquina había unido a esa persona a través de lo que saca), deje la
+opción que viene por defecto.
 
 ---
 
@@ -283,9 +285,6 @@ Terminó cuando:
 
 Trabajo seguirá teniendo preguntas: no espere a que se vacíe. La etiqueta **terminada** y la línea «… de las
 detecciones claras resueltas» las pone la herramienta; no hace falta llegar al 100 %.
-
-**Cuánto tarda:** cuente con **unas 4 a 5 horas** para la práctica la primera vez. Vaya con calma: la calidad
-importa más que la velocidad.
 
 Cuando termine, o si se queda atascado, **avise a Ian en el canal de Slack**.
 
@@ -309,15 +308,14 @@ Cuando termine, o si se queda atascado, **avise a Ian en el canal de Slack**.
 - siga adelante si la vista previa dice **Esto contradice una respuesta anterior** o **Estas respuestas no pueden
   ser todas ciertas** y no sabe cuál está mal: pulse **Cancelar**, responda **No lo sé** y anote la persona y la
   hora;
-- cambie las opciones de **Qué pasa con los demás** si aparecen: deje lo que viene **por defecto**.
 
 **Si se equivocó:**
 - **Una respuesta reciente:** **Deshacer** en **Respuestas recientes**, o **Z** para la última.
 - **Una respuesta antigua:** en **Historial**, elija en **Quién** su propio correo: quedan solo sus respuestas,
   de la más reciente a la más antigua, cada una con sus imágenes (cámara y hora) y **Deshacer**. No muestran el
   número de la persona: reconózcalas por las imágenes y la hora.
-- **Una persona mezclada** (por ejemplo, un hombre y una mujer en la misma fila): no hace falta encontrar la
-  respuesta. Abra su página, despliegue las cámaras en **Tracklets**, marque la casilla de cada tracklet de la otra
+- **Una persona mezclada** (por ejemplo, un hombre y una mujer en la misma fila), o un tracklet equivocado que vea
+  fuera de una pregunta: no hace falta encontrar ninguna respuesta. Abra su página, despliegue las cámaras en **Tracklets**, marque la casilla de cada tracklet de la otra
   persona y pulse **No es esta persona** (1), como en la sección 5.
 
 **Imágenes grises:** tardan unos segundos; espere. **Preguntas** o **Puede estar trabado**: escriba a Ian en el
@@ -344,7 +342,7 @@ canal de Slack, con la persona («Persona 12»), la hora y, si puede, una captur
 | **Enter** | Confirmar, después de leer la vista previa |
 | **Esc** | Cancelar, cerrar |
 | **Z** | Deshacer su última respuesta (donde se ve **Respuestas recientes**) |
-| **K / C / L** | Esqueleto · imagen completa de la cámara · lupa |
+| **C / L** | Imagen completa de la cámara · lupa |
 
 **Los veredictos de imagen** (puntero sobre la imagen y la letra; la esquina ⚑ abre el mismo menú). Úselos solo
 cuando una pregunta se los pida o cuando una imagen claramente no es una persona o mezcla a dos.
