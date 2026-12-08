@@ -704,11 +704,14 @@ document's "Measured before building, 2026-12-08". Built (server):
 Built (page; `static/tools/sight.js` draws, `qrow.js` holds the rules, `viewer.js` the filter, `identity.js` wires,
 `pages/person.js` lists; `tests_de2/test_quality_page.py`):
 
-* **One timeline, one legend.** The "3D" row sits between the Tracks row and the camera rows, on their time scale:
+* **One timeline, three groups, a legend under each kind of row.** The "3D" row sits between the Tracks row and
+  the camera rows, on their time scale:
   green *the cameras agree*, pale yellow *only 2 cameras*, magenta *one camera doesn't match*, red hatched *the cameras
   don't meet: no 3D*, thin grey *one camera only: no 3D* (magenta, not the design's orange: orange is already the
   camera rows' "in view, not seen"). A camera row adds *seen, doesn't match* (magenta, full height) and, faint, *seen,
-  not used here*; hovering names the tracklet. The legend is the camera rows' one line, extended. The row's label and
+  not used here*; hovering names the tracklet. The Tracks row, the 3D row and the camera rows are three groups with space between
+  them. The 3D row's five kinds are explained right under it (shown and hidden with the row); the camera rows' legend,
+  under them, holds the camera states, with the two the 3D row adds. The row's label and
   tooltip say: it shows how well the cameras agree, not whether the person is right. The green label is "the cameras
   agree", not the design's "3 or more": by decision 2 two cameras without a missed third are green too.
 * **Waiting is said.** Until the reply is ready the row says "Working out the 3D row… k of n moments" (read again every

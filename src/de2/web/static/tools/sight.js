@@ -13,15 +13,16 @@
 //   agree / only 2 cameras (a third has the place in view and no detection) / one camera doesn't match / the cameras
 //   don't meet (no 3D) / one camera only (no 3D). It shows how well the cameras agree, never whether the person is
 //   right. A camera row also shows "seen, doesn't match" (that camera's tracklet does not match the others: it needs
-//   looking at) and, faint, "seen, not used here" (a brief mismatch of a tracklet that otherwise matches). One legend
-//   for both. While the server works it out the row says so ("Working out the 3D row… k of n moments", read again
+//   looking at) and, faint, "seen, not used here" (a brief mismatch of a tracklet that otherwise matches). Two
+//   legends: the 3D row's kinds right under the 3D row (shown with it), the camera states under the camera rows. The
+//   Tracks row, the 3D row with its legend and the camera rows are three groups with space between them. While the server works it out the row says so ("Working out the 3D row… k of n moments", read again
 //   every QUALITY_POLL_MS); an old row is drawn faded meanwhile, never as if current. A click on a stretch that is not
 //   green is the host's (o.onStretch); elsewhere it moves the slider.
 // The server computes everything (GET edit/sight, de2.sight); this page only draws it. It is read after the page and
 // again after every commit or undo (refresh: `have` = the key of what is shown, so an unchanged person costs nothing);
 // a reply that is no longer the newest call is dropped. The slider's time is the page's: kept across refreshes.
 // sightTool({person: () => identity, onTime(t) (the person moved the slider), onStretch(stretch), onQuality(S),
-// slideTools (an element beside the slider)}) -> {lanes (persistent: rows + slider), legend, cursor (the line), floor
+// slideTools (an element beside the slider)}) -> {lanes (persistent: rows + slider), legend (the camera rows'), cursor (the line), floor
 // (the floor view), refresh(), place(stack), setTime(t) (moves the slider; not the person's move), time, q (the last
 // ready 3D reply), qstate (null | {computing, done, total} | {unavailable} | {error})}.
 import { clock, ctx, fill, get, h, t } from './kit.js';
@@ -92,18 +93,19 @@ export function sightTool(o) {
   const slider = h('input', { type: 'range', class: 'sight-slider', min: '0', max: String(total()), step: '1', value: '0', 'aria-label': t('sight.slider') });
   const readout = h('span', { class: 'tlane-label sight-time' }, t('sight.slider'));
   const sw = (cls, text) => h('span', {}, h('i', { class: `sight-sw ${cls}`, 'aria-hidden': 'true' }), text);
-  // one legend: the camera states (with the two the 3D row adds), then the 3D row's kinds
+  // two legends, each under the rows it explains: the camera states (with the two the 3D row adds) under the camera
+  // rows, the 3D row's kinds under the 3D row
   const legend = h('div', { class: 'sight-legend small-text' },
     ['seen', 'out', 'missed', 'unknown'].map((k) => sw(`sight-${k}`, t(`sight.legend.${k}`))),
-    sw('q-cam-4', t('quality.cam.4')), sw('q-cam-5', t('quality.cam.5')),
-    h('strong', { class: 'q-legend-head', title: t('quality.row_title') }, t('quality.legend')),
+    sw('q-cam-4', t('quality.cam.4')), sw('q-cam-5', t('quality.cam.5')));
+  const qLegend = h('div', { class: 'sight-legend q-legend small-text', hidden: true },
     [1, 2, 3, 4, 5].map((k) => sw(`q-kind-${k}`, t(`quality.kind.${k}`))));
   // the 3D row: its lane (label, canvas) and the line saying it is being worked out
   const qCanvas = h('canvas', { class: 'sight-row q-row', role: 'img', 'aria-label': t('quality.row_title') });
   const qLane = h('div', { class: 'tlane sight-lane q-lane', hidden: true },
     h('span', { class: 'tlane-label', title: t('quality.row_title') }, t('quality.row')), qCanvas);
   const qNote = h('p', { class: 'muted small-text q-note', role: 'status', hidden: true });
-  S.lanes = h('div', { class: 'sight-lanes' }, status, qLane, qNote, rows,
+  S.lanes = h('div', { class: 'sight-lanes' }, status, h('div', { class: 'q-group' }, qLane, qNote, qLegend), rows,
     h('div', { class: 'tlane sight-slide' }, readout, slider, o.slideTools || null));
   S.legend = legend;
   S.cursor = h('div', { class: 'sight-cursor', 'aria-hidden': 'true', hidden: true });
@@ -142,6 +144,7 @@ export function sightTool(o) {
   function showQuality() {
     const st = S.qstate;
     qLane.hidden = !S.q && !(st && st.computing);
+    qLegend.hidden = qLane.hidden;
     qLane.classList.toggle('stale', Boolean(st)); // an old row while a new one is worked out: faded, never as current
     qNote.hidden = !st || Boolean(st.unavailable);
     if (st && st.computing) fill(qNote, st.total ? t('quality.computing', { done: st.done, total: st.total }) : t('quality.computing_start'));

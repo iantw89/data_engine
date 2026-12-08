@@ -354,7 +354,8 @@ On the Person page, under the Tracks row of the timeline, each camera has a row 
   short "same". A labeler sees the same rows.
 
 **The 3D row** (`tools/sight.js`, rules in `tools/qrow.js`, server `de2/quality.py`, `GET edit/quality?identity=&have=`;
-[REDESIGN 12.5.3](../../../docs/REDESIGN.md)) sits between the Tracks row and the camera rows and shares their legend.
+[REDESIGN 12.5.3](../../../docs/REDESIGN.md)) sits between the Tracks row and the camera rows, set apart from
+both by a space, with its own legend right under it (the camera rows' legend, under them, holds only the camera states).
 It says how well the cameras agree at each moment, never whether the person is right:
 
 | Colour | Means | What to do |

@@ -829,7 +829,6 @@
   "sight.no_position": {"en": "no 3D position within {s} s", "es": "sin posición 3D en {s} s"},
   "quality.row": {"en": "3D", "es": "3D"},
   "quality.row_title": {"en": "How well the cameras agree at each moment. It does not say whether the person is right.", "es": "Cuánto coinciden las cámaras en cada momento. No dice si la persona está bien."},
-  "quality.legend": {"en": "3D:", "es": "3D:"},
   "quality.kind.1": {"en": "the cameras agree", "es": "las cámaras coinciden"},
   "quality.kind.2": {"en": "only 2 cameras", "es": "solo 2 cámaras"},
   "quality.kind.3": {"en": "one camera doesn't match", "es": "una cámara no coincide"},

@@ -82,7 +82,8 @@ main:has(> .tools) { max-width: 92rem; }
 .q-row { cursor: default; }
 .q-lane.stale .q-row { opacity: .35; }
 .q-note { margin: .1rem 0 0 9rem; }
-.q-legend-head { margin-left: .4rem; color: var(--ink); font-weight: 600; }
+/* three groups with space between them: the Tracks row, the 3D row with its legend, the camera rows */
+.q-group:has(> :not([hidden])), .sight-rows:not(:empty) { margin-top: .7rem; }
 .sight-sw.q-kind-1 { background: var(--q-kind-1); } .sight-sw.q-kind-2 { background: var(--q-kind-2); } .sight-sw.q-kind-3 { background: var(--q-kind-3); }
 .sight-sw.q-kind-4 { background: repeating-linear-gradient(135deg, var(--q-kind-4) 0 3px, #fff 3px 4px); } .sight-sw.q-kind-5 { background: var(--q-kind-5); height: .2rem; }
 .sight-sw.q-cam-4 { background: var(--q-cam-4); } .sight-sw.q-cam-5 { background: var(--q-cam-5); height: .3rem; align-self: flex-end; }
