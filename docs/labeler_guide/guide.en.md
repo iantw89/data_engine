@@ -258,36 +258,26 @@ with the button **Es la misma persona de todos modos** (same person anyway). Wha
   person by appearance (light, posture, from behind). Look at the images again: if the three conditions for «La
   misma» hold (section 5a), you may press the button. Otherwise **Cancelar**.
 - **«Una cámara muestra a las dos a la vez, como dos personas, en N momentos»** (one camera shows both at once, as
-  two people, at N moments): **never press the button**; see below.
+  two people, at N moments): see below.
 - **Any other warning** (for example «las vistas de golden-5 y golden-6 no coinciden…», the golden-5 and golden-6
   views do not agree): **Cancelar** and **No lo sé**.
 
-**The «a la vez, en N momentos» warning** means **one of the two rows holds something that is not that person**.
-If you confirm, the tool afterwards cuts another part of the person off and asks again. Press **Cancelar** and look
-at the two example images:
-  - if both show **different people**, they are not the same person: do not join them;
-  - if one image **shows nobody** (only the date, a pillar) **or shows someone else**, that tracklet is the
-    problem. Take it out first, then join the two rows:
-    1. The warning names the camera and time («Las dos se ven en golden-2 a las 1:03», both seen in golden-2 at
-       1:03). Open the page of each of the two rows and, under **Tracklets**, expand (**▸**) that camera's lane.
-    2. Find the tracklet that covers that time and whose images do not show the person. Click its checkbox. At
-       the bottom appears **1 tracklet seleccionado** with **No es esta persona** (1), **No es una persona** (2)
-       and **Separar…** (3).
-    3. Press **No es esta persona** (1). Under **¿A dónde va?**, press **Todavía no lo sé (dejar sin asignar)**.
-       Read the preview («1 tracklet sale de Persona N…», 1 tracklet leaves Persona N) and press **Hacerlo** (do
-       it, Enter).
-    4. Join again with **Es la misma persona que…** (J). Sometimes this is not needed: the tool joins them by
-       itself as soon as the tracklet is out, and one of the two rows disappears.
-  - if you cannot find that tracklet, do not join them and tell Ian in the Slack channel.
+**The «a la vez, en N momentos» warning** almost always means that one of the two rows holds a tracklet that is
+not that person. Below it come two images («golden-2 a las 1:03: a la izquierda, Persona 151…; a la derecha,
+Persona 13…», on the left / on the right) and the tracklet the tool believes is wrong («Lo más probable es que ese
+tracklet no sea de Persona 151», most likely that tracklet is not Persona 151). Look at the two images:
 
-The same rule holds for the question **«La cámara golden-2 mostró a dos personas en los mismos momentos (…) así que
-la máquina quitó los N enlaces que las unían. ¿Es la misma persona que Persona M?»** (camera golden-2 showed two
-people at the same moments, so the machine removed the N links joining them): do not answer **La misma** until you
-have taken out the tracklet that is not that person.
+- if that tracklet's image **does not show that person** (an empty box, the date, a pillar or someone else): press
+  **Quitar ese tracklet y unir** (take that tracklet out and join, Enter). The second preview says «2 cambios como
+  una sola respuesta…» (2 changes as one answer): first that tracklet becomes unassigned, then the two are joined.
+  Read it and press **Hacerlo** (Enter). It is one answer: **Deshacer** undoes both;
+- press **Es la misma persona de todos modos** only if you are sure both images show **the same person seen
+  twice**: everything stays together and the tool does not ask about those moments again;
+- if it is not clear to you, or the tool says it is not clear which one is wrong: **Cancelar** and **No lo sé**.
 
-![The «22 momentos» warning: the first image shows only the date and a pillar](images/aviso_momentos.png)
-
-![That golden-2 tracklet, selected, with the buttons to take it out](images/tracklet_sin_persona.png)
+If the same situation comes as a question in Trabajo («La cámara golden-2 mostró a dos personas en los mismos
+momentos (…) ¿Es la misma persona que Persona M?»), do not answer **La misma** before taking the wrong tracklet out
+(section 7, «A mixed person»).
 
 **The date text or a pillar hides the person:** press **C** and look at another camera at the same moment.
 
@@ -327,7 +317,7 @@ When you finish, or if you are stuck, **tell Ian in the Slack channel**.
 **Never:**
 - say **La misma**, **Son todos…**, **Es Persona N** or **Está bien: es…** if you are not sure;
 - join two people only because they dress the same;
-- press **Es la misma persona de todos modos** on the «a la vez, en N momentos» warning (section 5);
+- press **Es la misma persona de todos modos** without being sure (section 5);
 - confirm without reading the preview. If it says far more detections change than you expected, cancel;
 - go ahead if the preview says **Esto contradice una respuesta anterior** (this contradicts an earlier answer) or
   **Estas respuestas no pueden ser todas ciertas** (these answers cannot all be true) and you don't know which is

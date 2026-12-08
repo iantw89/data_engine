@@ -242,35 +242,26 @@ Lo que hay que hacer depende del aviso:
 - **«Se ven distintos (parecido …)»**: la máquina no reconoce a la persona por su aspecto (luz, postura, de
   espaldas). Mire otra vez las imágenes: si se cumplen las tres condiciones de «La misma» (sección 5a), puede
   pulsar el botón. Si no, **Cancelar**.
-- **«Una cámara muestra a las dos a la vez, como dos personas, en N momentos»**: **nunca pulse el botón**; vea
-  abajo.
+- **«Una cámara muestra a las dos a la vez, como dos personas, en N momentos»**: vea abajo.
 - **Cualquier otro aviso** (por ejemplo «las vistas de golden-5 y golden-6 no coinciden…»): **Cancelar** y **No
   lo sé**.
 
-**El aviso «a la vez, en N momentos»** significa que **una de las dos filas tiene dentro algo que no es esa
-persona**. Si lo confirma, la herramienta quita después otra parte de la persona y vuelve a preguntar. Pulse
-**Cancelar** y mire las dos imágenes de ejemplo:
-  - si las dos muestran **personas distintas**, no son la misma persona: no las una;
-  - si una imagen **no muestra a nadie** (solo la fecha, una columna) **o muestra a otra persona**, ese tracklet
-    es el problema. Sáquelo primero y luego una las dos filas:
-    1. El aviso dice la cámara y la hora («Las dos se ven en golden-2 a las 1:03»). Abra la página de cada una de
-       las dos filas y, en **Tracklets**, despliegue (**▸**) la fila de esa cámara.
-    2. Busque el tracklet que incluye esa hora y cuyas imágenes no muestran a la persona. Haga clic en su
-       casilla. Abajo aparece **1 tracklet seleccionado** con **No es esta persona** (1), **No es una persona** (2)
-       y **Separar…** (3).
-    3. Pulse **No es esta persona** (1). En **¿A dónde va?**, pulse **Todavía no lo sé (dejar sin asignar)**. Lea
-       la vista previa («1 tracklet sale de Persona N…») y pulse **Hacerlo** (Enter).
-    4. Vuelva a unir con **Es la misma persona que…** (J). A veces no hace falta: la herramienta las une sola en
-       cuanto sale el tracklet, y una de las dos filas desaparece.
-  - si no encuentra ese tracklet, no las una y avise a Ian en el canal de Slack.
+**El aviso «a la vez, en N momentos»** significa casi siempre que una de las dos filas tiene dentro un tracklet
+que no es de esa persona. Debajo, dos imágenes («golden-2 a las 1:03: a la izquierda, Persona 151…; a la derecha,
+Persona 13…») y el tracklet que la herramienta cree equivocado («Lo más probable es que ese tracklet no sea de
+Persona 151»). Mire las dos imágenes:
 
-La misma regla vale para la pregunta **«La cámara golden-2 mostró a dos personas en los mismos momentos (…) así
-que la máquina quitó los N enlaces que las unían. ¿Es la misma persona que Persona M?»**: no responda **La misma**
-hasta haber sacado el tracklet que no es de esa persona.
+- si la imagen de ese tracklet **no muestra a esa persona** (un recuadro vacío, la fecha, una columna u otra
+  persona): pulse **Quitar ese tracklet y unir** (Enter). La segunda vista previa dice «2 cambios como una sola
+  respuesta…»: primero ese tracklet queda sin asignar y después se unen las dos. Léala y pulse **Hacerlo**
+  (Enter). Es una sola respuesta: **Deshacer** devuelve las dos cosas;
+- pulse **Es la misma persona de todos modos** solo si está seguro de que las dos imágenes muestran a **la misma
+  persona vista dos veces**: todo queda junto y la herramienta no vuelve a preguntar por esos momentos;
+- si no lo ve claro, o la herramienta dice que no está claro cuál es el error: **Cancelar** y **No lo sé**.
 
-![El aviso «en 22 momentos»: la primera imagen solo muestra la fecha y una columna](images/aviso_momentos.png)
-
-![Ese tracklet de golden-2, seleccionado, con los botones para sacarlo](images/tracklet_sin_persona.png)
+Si la misma situación llega como pregunta en Trabajo («La cámara golden-2 mostró a dos personas en los mismos
+momentos (…) ¿Es la misma persona que Persona M?»), no responda **La misma** sin haber sacado antes el tracklet
+equivocado (sección 7, «Una persona mezclada»).
 
 **La fecha o una columna tapa a la persona:** pulse **C** y mire otra cámara en el mismo momento.
 
@@ -311,7 +302,7 @@ Cuando termine, o si se queda atascado, **avise a Ian en el canal de Slack**.
 **Nunca:**
 - diga **La misma**, **Son todos…**, **Es Persona N** o **Está bien: es…** si no está seguro;
 - una a dos personas solo porque visten igual;
-- pulse **Es la misma persona de todos modos** ante el aviso «a la vez, en N momentos» (sección 5);
+- pulse **Es la misma persona de todos modos** sin estar seguro (sección 5);
 - confirme sin leer la vista previa. Si dice que cambian muchas más detecciones de las que esperaba, cancele;
 - siga adelante si la vista previa dice **Esto contradice una respuesta anterior** o **Estas respuestas no pueden
   ser todas ciertas** y no sabe cuál está mal: pulse **Cancelar**, responda **No lo sé** y anote la persona y la
