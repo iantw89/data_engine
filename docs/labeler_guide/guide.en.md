@@ -174,7 +174,7 @@ hold:
 
 1. **The look matches.** Body and head always: build, height, hair, skin, tattoos, man or woman. Clothing (shirt,
    trousers, shoes, cap) only between images **close in time**: the end of one part and the start of the other,
-   or two parts a few minutes apart. With a long time between them, the person may have taken off a sweatshirt,
+   or two parts less than a minute apart. With a long time between them, the person may have taken off a sweatshirt,
    changed their shirt or put on a cap: there, different clothing does not contradict it, and the same clothing
    proves little.
 2. **Place and time fit**: one part ends where and when the other starts, or both show the same spot or the same
@@ -192,8 +192,8 @@ Examples:
 
 - **La misma:** a woman with glasses and a grey shirt leaves one camera's view on a bench, and a second later
   another camera shows her on that same bench.
-- **La misma:** a tall bald man with a tattoo on his arm, in a red sweatshirt until 1:00 and in a T-shirt from
-  3:00, in the same area. With two minutes in between the clothes may have changed; body, head and tattoo match.
+- **La misma:** a tall bald man with a tattoo on his arm, in a red sweatshirt until 0:40 and in a T-shirt from
+  4:10, in the same area. With more than three minutes in between the clothes may have changed; body, head and tattoo match.
 - **No lo sé:** two pieces in a black shirt, one at the machines at the back and one at the door, a minute later.
 - **No es la misma:** a man at the start of the recording and a woman with a ponytail at the end.
 

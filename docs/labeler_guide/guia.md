@@ -166,7 +166,7 @@ la pregunta.
 
 1. **El aspecto coincide.** El cuerpo y la cabeza siempre: complexión, altura, pelo, piel, tatuajes, hombre o
    mujer. La ropa (camiseta, pantalón, calzado, gorra) solo entre imágenes **cercanas en el tiempo**: el final de
-   una parte y el principio de la otra, o dos partes con pocos minutos entre ellas. Con mucho tiempo entre ellas,
+   una parte y el principio de la otra, o dos partes con menos de un minuto entre ellas. Con mucho tiempo entre ellas,
    la persona pudo quitarse una sudadera, cambiarse de camiseta o ponerse una gorra: ahí una ropa distinta no lo
    contradice, y una ropa igual prueba poco.
 2. **El lugar y la hora encajan**: una parte termina donde y cuando empieza la otra, o las dos muestran el mismo
@@ -183,8 +183,8 @@ Ejemplos:
 
 - **La misma:** una mujer con gafas y camiseta gris deja de verse en un banco en una cámara y un segundo después
   otra cámara la muestra en ese mismo banco.
-- **La misma:** un hombre alto y calvo con un tatuaje en el brazo, de sudadera roja hasta 1:00 y en camiseta desde
-  3:00, en la misma zona. Con dos minutos entre medias la ropa pudo cambiar; cuerpo, cabeza y tatuaje coinciden.
+- **La misma:** un hombre alto y calvo con un tatuaje en el brazo, de sudadera roja hasta 0:40 y en camiseta desde
+  4:10, en la misma zona. Con más de tres minutos entre medias la ropa pudo cambiar; cuerpo, cabeza y tatuaje coinciden.
 - **No lo sé:** dos trozos con camiseta negra, uno en las máquinas del fondo y otro en la puerta, un minuto después.
 - **No es la misma:** un hombre al principio de la grabación y una mujer con coleta al final.
 
