@@ -517,7 +517,7 @@ detections changing identity (count), machine links cut or re-activated, and wha
 | machine links only | what splits off or joins | machine links cut (min cut) / a machine `different` gives way |
 | ONE earlier human statement about the same two objects | a warning with that statement, who, when, the images it saw. If the two statements saw DIFFERENT detections of one tracklet: "both may be right: the tracklet changes person between them", with the split offered first | with `accept`, the earlier statement is SUPERSEDED whole (status `superseded`, `superseded_by`); it stays in the log and comes back when the answer is undone |
 | SEVERAL earlier human statements that only together contradict it (a chain: A=B, B!=C, now A=C) | the chain: its tracklets and links, each link a statement | BLOCKS until the person names which link gives way (or splits a tracklet of the chain); that choice is part of the same answer |
-| measured geometry (seen apart, two poses of one camera) | a warning with an instant where both are visible | with `accept`: same anyway |
+| measured geometry (seen apart, two poses of one camera) | a warning with an instant where both are visible | with `accept`: same anyway (a button clicked on purpose, never Enter: 14.5) |
 
 Consequences: the status `conflict`, `retry`, the automatic retries of held statements and the stand-alone
 conflict question are REMOVED. A statement is `applied`, `noop`, `superseded` or `retracted`. Undo of an answer
@@ -1678,7 +1678,18 @@ offer (the warning still names the pairs) when the warning measured tracklets th
 answer itself cuts them: a split), when every set would take out a named tracklet, or when a person would be left with
 nothing. Size alone is not the signal: in the traced case the wrong box had 201 detections and the person's own
 tracklet 100; the confirmation decided it (347: two camera pairs consistent, two apart; 354: four consistent, none
-apart - one case, not a measured rate). "Same person anyway" stays as the secondary button and holds (14.1 Accepted).
+apart - one case, not a measured rate). "Same person anyway" stays as a secondary button and holds (14.1 Accepted).
+
+**Enter never confirms over a warning** (owner 2026-12-08, on 1 then Enter joining two different people one camera
+showed at once, with no tracklet to take out: "I accept removing the 'Enter' as default"). One rule, `preview.enterOf`
+(pages whose Enter is their own: the edit bar, the split session, the whole-track split, the Suggested compare's Done)
+with `previewButtons` / `enterBinding` (pages that press the preview's `.pv-commit`: the People bar, the identity
+tool, the Suggested purity prompt), for every preview whose `against` has a warning the accept `geometry` passes (a
+same-time conflict with or without offers, other measured geometry, `looks_different`): its override is `.pv-anyway`,
+never `.pv-commit`, never primary, no Enter hint, enabled; Enter does the clear take-out if there is one, else says
+the missing pick if one is missing, else says "Enter does not confirm over a warning. If you are sure, click
+“{button}”" (`tools.pv.enter_warned`, the override's own label) and does nothing. Not a warning, and unchanged: an
+earlier human answer's "Proceed: my new answer replaces it" (the person's later answer supersedes, 12.2).
 
 The person (one pending join whose preview has the warning):
 
@@ -1686,7 +1697,8 @@ The person (one pending join whose preview has the warning):
 |---|---|---|
 | warning shown, offer clear | "Take that tracklet out and join" / Enter | the choice is kept with the pending edit (`memo.takeOut`); the preview is asked again for the batch and shows "First that is taken out (left unassigned), then the two people are joined:" with both sentences, and "Don't take anything out" |
 | warning shown, offer not clear | a "Take out the one in P and join" button | as above, for that person's tracklets |
-| warning shown | "Same person anyway" | commit with accept: joined; every pair the warning was about accepted; never cut, never asked |
+| warning shown | "Same person anyway" (a click) | commit with accept: joined; every pair the warning was about accepted; never cut, never asked |
+| warning shown, offer not clear or no offer | Enter | nothing recorded; in place: "Enter does not confirm over a warning. If you are sure, click “Same person anyway”" |
 | warning shown | Cancel / Esc / navigate away | nothing recorded |
 | batch preview | Commit / Enter | ONE answer: not_this (left unassigned) + the join; the follow-up asks "where do these go?" for the tracklet as for any "Not this person" |
 | batch preview | "Don't take anything out" | back to the plain join's preview (the warning again) |

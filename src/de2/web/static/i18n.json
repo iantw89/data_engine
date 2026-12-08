@@ -722,6 +722,7 @@
   "tools.pv.take_out_unclear": {"en": "Both tracklets are about the same size, so it is not clear which one is the mistake: look at the images and choose.", "es": "Los dos tracklets tienen un tamaño parecido, así que no está claro cuál es el error: mira las imágenes y elige."},
   "tools.pv.take_out_what": {"en": "Taking it out leaves that tracklet unassigned (the same as “Not this person”, then “I don’t know yet”); then the two people are joined. One answer: Undo puts both back.", "es": "Quitarlo deja ese tracklet sin asignar (lo mismo que «No es esta persona» y después «Todavía no lo sé»); después se unen las dos personas. Es una sola respuesta: Deshacer devuelve las dos cosas."},
   "tools.pv.anyway_hint": {"en": "“Same person anyway” only if you are sure: everything stays together, and these overlaps are not asked about again.", "es": "«Es la misma persona de todos modos» solo si estás seguro: todo queda junto y estos solapamientos no se vuelven a preguntar."},
+  "tools.pv.enter_warned": {"en": "Enter does not confirm over a warning. If you are sure, click “{button}”.", "es": "Enter no confirma cuando hay un aviso. Si estás seguro, haz clic en «{button}»."},
   "tools.pv.take_out_btn": {"en": "Take that tracklet out and join", "es": "Quitar ese tracklet y unir"},
   "tools.pv.take_out_btn_many": {"en": "Take those {count} tracklets out and join", "es": "Quitar esos {count} tracklets y unir"},
   "tools.pv.take_out_btn_of": {"en": "Take out the one in {name} and join", "es": "Quitar el de {name} y unir"},

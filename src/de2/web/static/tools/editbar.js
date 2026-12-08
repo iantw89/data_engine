@@ -13,7 +13,7 @@ import { action, afterChanged, commit, count, fill, get, guardLeave, h, kbd, nam
 import { trackletOf } from './detection.js';
 import { suggestRows } from './suggest.js';
 import { keptChooser, choiceName } from './chooser.js';
-import { againstView, asked, mainTakeOut, previewButtons } from './preview.js';
+import { againstView, asked, enterOf, previewButtons } from './preview.js';
 import { openSession } from './session.js';
 import { trackSplitView } from './tracksplit.js';
 import { followUp } from './followup.js';
@@ -411,11 +411,11 @@ export function createEditBar(V, o = {}) {
       onTick: (tl) => { if (!V.byId(tl)) return; V.selectMany([tl]); V.reveal(tl, false); },
     });
     const scale = rows.length > 12 ? h('p', { class: 'muted small-text' }, t('tools.pv.scale', { tracks: count('tracks', new Set(rows.map((r) => r.track)).size), cameras: count('cameras', new Set(rows.map((r) => r.camera)).size) })) : null;
-    const main = mainTakeOut(v.takeOut); // Enter takes the suspect tracklet out first when that is the clear choice
-    p.commitNow = main ? () => v.takeOut.choose(main) : v.ready ? () => doCommit(p, body, pv, v) : null;
-    p.why = v.ready ? null : v.pickText || t('tools.pv.pick_first');
+    const enter = enterOf(v, () => doCommit(p, body, pv, v)); // the one rule for Enter (never a warning's override)
+    p.commitNow = enter.run;
+    p.why = enter.why;
     box.append(...[h('p', { class: 'pv-will' }, say(pv.sentence)), scale, v.el].filter(Boolean), previewButtons({
-      ready: v.ready, commitText: v.commitText, splitFirst: v.splitFirst, pickText: v.pickText, takeOut: v.takeOut,
+      view: v, splitFirst: v.splitFirst,
       onCommit: () => doCommit(p, body, pv, v), onCancel: cancel,
       onSplitFirst: (offer) => bar.openSession(offer.tracklet, { zoomAt: (offer.between || [])[1] ?? (offer.between || [])[0] ?? null }),
     }));

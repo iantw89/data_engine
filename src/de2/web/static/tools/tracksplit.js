@@ -8,7 +8,7 @@
 import { clock, commit, count, ctx, fill, get, h, preview, say, t, thumbImg } from './kit.js';
 import { imageCell } from './detection.js';
 import { keptChooser, choiceName } from './chooser.js';
-import { againstView, asked, mainTakeOut, previewButtons } from './preview.js';
+import { againstView, asked, enterOf, previewButtons } from './preview.js';
 // ------------------------------------------------------------------ a whole track cut at one moment
 export function trackSplitView(o) {
   const tr = o.track;
@@ -137,10 +137,10 @@ export function trackSplitView(o) {
         if (reply && reply.error) { root.commitNow = null; root.why = t(reply.error.code, reply.error.values); fill(pvBox, h('div', { class: 'pv' }, h('p', { class: 'error' }, t(reply.error.code, reply.error.values)))); return; }
         if (reply) o.onDone && o.onDone(reply);
       };
-    root.why = v.ready ? null : v.pickText || t('tools.pv.pick_first');
-    const main = mainTakeOut(v.takeOut); // Enter takes the suspect tracklet out first when that is the clear choice
-    root.commitNow = main ? () => v.takeOut.choose(main) : v.ready ? onCommit : null;
-    box.append(v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText, takeOut: v.takeOut, onCancel: o.onCancel, onCommit }));
+    const enter = enterOf(v, onCommit); // the one rule for Enter (never a warning's override)
+    root.why = enter.why;
+    root.commitNow = enter.run;
+    box.append(v.el, previewButtons({ view: v, onCancel: o.onCancel, onCommit }));
     fill(pvBox, box);
   }
   root.append(

@@ -24,7 +24,7 @@
 import { clock, commit, count, ctx, fill, get, guardLeave, h, kbd, nameOf, placeAt, preview, say, scrollNote, span, t, thumbImg } from './kit.js';
 import { imageCell, verdictOf } from './detection.js';
 import { closeChooser, keptChooser, choiceName } from './chooser.js';
-import { againstView, asked, mainTakeOut, previewButtons } from './preview.js';
+import { againstView, asked, enterOf, previewButtons } from './preview.js';
 import { layer } from './keys.js';
 import { sessions } from './registry.js';
 
@@ -537,10 +537,11 @@ export function openSession(o) {
     box.querySelector('.pv-will').append(' ', h('span', { class: 'pv-server' }, say(got.preview.sentence)));
     const v = againstView(got.preview, S.memo, { takeOut: true, onChange: drawPreview });
     S.ready = v.ready && !unanswered();
-    S.why = !v.ready ? v.pickText || t('tools.pv.pick_first') : unanswered() ? t('keys.why.unanswered') : null;
-    const main = mainTakeOut(v.takeOut); // Enter takes the suspect tracklet out first when that is the clear choice
-    S.commitNow = main ? () => v.takeOut.choose(main) : () => doCommit(body, got.preview, v);
-    box.append(v.el, previewButtons({ ready: S.ready, commitText: v.commitText, pickText: v.pickText, takeOut: v.takeOut, onCommit: () => doCommit(body, got.preview, v), onCancel: () => o.onCancel && o.onCancel(S) }));
+    // the one rule for Enter (never a warning's override); a part whose person is not said yet first
+    const enter = enterOf({ ...v, ready: S.ready, pickText: !v.ready ? v.pickText : t('keys.why.unanswered') }, () => doCommit(body, got.preview, v));
+    S.commitNow = enter.run;
+    S.why = enter.why;
+    box.append(v.el, previewButtons({ view: v, ready: S.ready, onCommit: () => doCommit(body, got.preview, v), onCancel: () => o.onCancel && o.onCancel(S) }));
     box.querySelector('.pv-buttons').append(h('button', { type: 'button', class: 'button', onclick: () => { S.marks = []; S.paint = [0]; S.offer = null; S.touched = true; redraw(); } }, t('tools.sp.clear_marks')));
     fill(pvBox, box);
   }
@@ -616,7 +617,7 @@ export function openSession(o) {
     } },
     // Enter confirms; while it cannot, it says why where the preview is (S.why: the state the preview shows)
     { keys: ['Enter'], label: 'help.keys.enter', at: () => pvBox.querySelector('.pv-buttons') || pvBox,
-      why: () => (S.ready && S.commitNow && !S.busy ? null : S.busy ? t('keys.why.saving') : S.why || t('keys.why.loading')),
+      why: () => (S.commitNow && !S.busy ? null : S.busy ? t('keys.why.saving') : S.why || t('keys.why.loading')),
       run: () => { S.commitNow(); return true; } },
     { keys: ['Escape'], label: 'help.keys.esc', run: () => { o.onCancel && o.onCancel(S); return true; } },
   ] });

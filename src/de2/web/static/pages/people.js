@@ -26,7 +26,7 @@ import { imageCell } from '../tools/detection.js';
 import { recall } from '../prefetch.js';
 import { personUrl, prepare } from '../tools/linkhints.js';
 import { keptChooser, choiceName } from '../tools/chooser.js';
-import { againstView, asked, previewButtons } from '../tools/preview.js';
+import { againstView, asked, enterBinding, previewButtons } from '../tools/preview.js';
 import { cardImages, fragmentCard } from '../tools/identity.js';
 import { compareImages, groupFrame, personChoice, suggestionBlock } from '../tools/groups.js';
 import { host, viewerWithBar } from '../tools/someone.js';
@@ -649,7 +649,7 @@ export async function render(main, context) {
       const box = h('div', { class: 'pv', 'aria-live': 'polite' });
       if (got.error) { box.append(h('p', { class: 'error' }, t(got.error.code, got.error.values))); fill(slot, box); return; }
       const v = againstView(got.preview, p.memo, { takeOut: true, onChange: () => { p.server = undefined; drawBar(); } });
-      box.append(h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText, takeOut: v.takeOut,
+      box.append(h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ view: v,
         onCommit: async () => {
           p.saving = true; // (the change bus runs before the reply comes back: this bar's own answer is not re-asked)
           const reply = await commit(asked({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay }, p.memo));
@@ -733,10 +733,8 @@ export async function render(main, context) {
   // the lists' bar keys (keys.js, scope bar: one key map for every page)
   layer({ scope: 'bar', el: root, when: () => Boolean(view.pending || view.selected.size || view.fragSel.size), keys: [
     { keys: ['Escape'], label: 'help.keys.esc', run: () => { if (view.pending) { view.pending = null; drawBar(); } else clearSel(); return true; } },
-    // Enter does the bar's pending edit; a disabled one says why (the text the disabled button itself shows)
-    { keys: ['Enter'], label: 'help.keys.enter', on: () => Boolean(bar.querySelector('.pv-commit')), at: () => bar.querySelector('.pv-commit'),
-      why: () => { const go = bar.querySelector('.pv-commit'); return go && go.disabled ? go.textContent.trim() || t('keys.why.loading') : null; },
-      run: () => { bar.querySelector('.pv-commit').click(); return true; } },
+    // Enter does the bar's pending edit as the preview's buttons say (preview.enterBinding: never a warning's override)
+    enterBinding(() => bar),
     { keys: ['1', '2'], label: 'help.keys.list_acts', run: (e) => { const b = bar.querySelectorAll('.acts .button')[Number(e.key) - 1]; if (!b || b.disabled) return false; b.click(); return true; } },
   ] });
   // an unsaved edit and a new one asked for (12.7 rule 2): Enter keeps it, D discards it (keys.js scope question)

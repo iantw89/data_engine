@@ -177,8 +177,15 @@ else selected is dropped.
   and join"** (Enter): the next preview is of one answer, "Not this person" for that tracklet (left unassigned) and the
   join, and lists both; "Don't take anything out" goes back. When it is not clear which tracklet is the mistake, a
   button per person ("Take out the one in Persona 13 and join") and neither is the main one. **"Same person anyway"**
-  stays, as the secondary button. The choice is kept with the pending edit and sent through `preview.asked` with every
+  stays, as a secondary button. The choice is kept with the pending edit and sent through `preview.asked` with every
   preview and the commit; it belongs to the request it was offered for (another selection or other marks drop it).
+- **Enter never confirms over a warning** (`preview.enterOf`, `previewButtons`, `enterBinding`: the one rule for every
+  preview, from every way in above and the Suggested compare's Done, its same-time "Same" and the review bar). The
+  override of any warning (a same-time conflict, other measured geometry, "they look different", all the one accept
+  `geometry`) is never on Enter, never the primary button and shows no Enter hint; it stays a button the person clicks.
+  Enter does: the clear take-out when one is offered; else, while a pick is missing, that sentence; else, under a
+  warning, it says in place "Enter does not confirm over a warning. If you are sure, click “Same person anyway”" (the
+  button's own label) and does nothing else; with no warning, the commit.
 - "Not this person" asks **where they go** with the one **person chooser**: suggested people first with thumbnails, a
   new person, or "I don't know yet".
 - **The person chooser** (`tools/chooser.js`) is the same everywhere a person is picked: "Same person as…", "Where
@@ -368,7 +375,7 @@ chain view, split session, edit bar, prompt, viewer, page.
 | S, G, Shift+G | Chain view | Next link · open it · this one is wrong |
 | N / Shift+N | Person page, the gap panel open | Next / previous gap |
 | I / N | Publish list, row under the pointer | Export this person / do not export |
-| Enter · Esc | Open tool | Its primary action · back one level |
+| Enter · Esc | Open tool | Its primary action (never the override of a warning) · back one level |
 | Z (also Ctrl+Z, routed as Z) | Where Recent answers is on the page | Undo the newest answer; anywhere else it says where answers are undone |
 | ? | Anywhere | The key sheet |
 
@@ -412,6 +419,8 @@ chain view, split session, edit bar, prompt, viewer, page.
 - "Not a person" stretches can over-reach onto a seated real person.
 - The "Where do these go?" card does not offer taking a tracklet out first: a placement that meets a same-time
   conflict is refused there with the warning's sentence, and the person opens the person to answer it.
+- When an earlier answer saw other images of a tracklet, "Both may be right: split it first" is the primary button but
+  Enter presses "Proceed: my new answer replaces it" (the Enter rule covers warnings only, not earlier answers).
 - A take-out chosen in a pending edit whose tracklets then change elsewhere is refused as stale; the person cancels and
   asks again.
 - Splitting several tracklets of one lane together was removed with the single split session; whole-track split

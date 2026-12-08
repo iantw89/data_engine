@@ -108,7 +108,7 @@ export function createReviewNav(V) {
     else if (N.pv && N.pv.got) {
       const v = againstView(N.pv.got, {}, { onChange: () => {} });
       panel = h('div', { class: 'rn-pv', 'data-scroll': 'rn-pv' }, h('p', { class: 'pv-will' }, say(N.pv.got.sentence)), v.el,
-        previewButtons({ ready: v.ready, pickText: v.pickText,
+        previewButtons({ view: v,
           onCommit: () => N.pv.save(v.accept.length ? v.accept : false), onCancel: () => { N.pv = null; V.render(); } }));
     }
     fill(N.el,

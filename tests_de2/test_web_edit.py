@@ -791,8 +791,8 @@ def test_every_split_host_starts_unanswered_and_enter_says_why():
     assert "choice: null" in ts and "kind: 'unknown' }, choosing" not in ts
     draw = ts.split("async function drawPreview() {")[1].split("const body = request();")[0]
     assert "if (!st.choice)" in draw and "chooseFirst: root.why" in draw and "preview(" not in draw
-    # Enter: the clear take-out offer first (preview.js mainTakeOut), else confirm, and only when ready
-    assert "root.commitNow = main ? () => v.takeOut.choose(main) : v.ready ? onCommit : null" in ts
+    # Enter: the one rule (preview.js enterOf: the clear take-out, never a warning's override, only when ready)
+    assert "enterOf(v, onCommit)" in ts and "root.commitNow = enter.run" in ts
     tsched = ts.split("function schedulePreview() {")[1].split("\n  }\n")[0]
     assert "root.commitNow = null" in tsched
     bar = (tools / "editbar.js").read_text(encoding="utf-8")

@@ -12,7 +12,7 @@
 import { afterChanged, clock, commit, count, ctx, fill, get, h, kbd, looksRows, nameOf, preview, say, span, t, thumbImg } from './kit.js';
 import { imageCell } from './detection.js';
 import { keptChooser } from './chooser.js';
-import { againstView, asked, previewButtons } from './preview.js';
+import { againstView, asked, enterBinding, previewButtons } from './preview.js';
 import { trackClass } from './viewer.js';
 import { layer } from './keys.js';
 import { sightTool } from './sight.js';
@@ -147,7 +147,7 @@ export function identityTool(V, o = {}) {
       const out = h('div', { class: 'pv', 'aria-live': 'polite' });
       if (got.error) { out.append(h('p', { class: 'error' }, t(got.error.code, got.error.values))); box.replaceWith(out); return; }
       const v = againstView(got.preview, p.memo, { takeOut: true, onChange: () => { p.server = undefined; paint(); } });
-      out.append(h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText, takeOut: v.takeOut,
+      out.append(h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ view: v,
         onCommit: async () => {
           p.saving = true; // (the change bus runs before the reply comes back: this answer is not previewed again)
           const reply = await commit(asked({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay }, p.memo));
@@ -330,7 +330,7 @@ export function identityTool(V, o = {}) {
       if (G.pv !== p) return;
       if (got.error) { fill(slot, h('p', { class: 'error' }, t(got.error.code, got.error.values))); return; }
       const v = againstView(got.preview, p.memo, { takeOut: true, onChange: () => { G.pv = { memo: p.memo }; drawGapBar(); } });
-      fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText, takeOut: v.takeOut,
+      fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ view: v,
         onCommit: async () => {
           const reply = await commit(asked({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay }, p.memo));
           if (reply.refused || reply.error) { fill(slot, h('p', { class: 'error' }, reply.error ? t(reply.error.code, reply.error.values) : say(reply.refused.sentence))); return; }
@@ -359,7 +359,7 @@ export function identityTool(V, o = {}) {
       const got = await preview(asked({ ...body, accept: false, give_way: give || [] }, memo));
       if (got.error) { fill(slot, h('p', { class: 'error' }, t(got.error.code, got.error.values))); return; }
       const v = againstView(got.preview, memo, { takeOut: true, onChange: () => draw([...memo.picks]) });
-      fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText, takeOut: v.takeOut,
+      fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ view: v,
         onCommit: async () => {
           const reply = await commit(asked({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay }, memo));
           if (reply.answer) gapAnswered(cur, new Set([f.identity]), reply);
@@ -387,10 +387,8 @@ export function identityTool(V, o = {}) {
     { keys: ['J'], label: 'edit.identity.same_as', run: () => { startSame(); return true; } },
     { keys: ['R'], label: 'edit.identity.rename', run: () => { startRename(); return true; } },
     { keys: ['Escape'], label: 'help.keys.esc', run: () => T.cancel() },
-    // Enter does the panel's pending edit; a disabled one says why (the text the disabled button itself shows)
-    { keys: ['Enter'], label: 'help.keys.enter', on: () => Boolean(T.el.querySelector('.id-panel .pv-commit')), at: () => T.el.querySelector('.id-panel .pv-commit'),
-      why: () => { const go = T.el.querySelector('.id-panel .pv-commit'); return go && go.disabled ? go.textContent.trim() || t('keys.why.loading') : null; },
-      run: () => { T.el.querySelector('.id-panel .pv-commit').click(); return true; } },
+    // Enter does the panel's pending edit as the preview's buttons say (preview.enterBinding: never a warning's override)
+    enterBinding(() => T.el.querySelector('.id-panel')),
   ] });
   paint();
   loadReps();

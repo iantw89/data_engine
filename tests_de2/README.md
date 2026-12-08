@@ -58,6 +58,9 @@ Tests enforce the principle, not the instance. Examples:
 - on Suggested, every act that replaces the prompt (Skip, Not sure, Next question, an undo's prompt) goes through one gate
   that asks about an unsaved edit first (an edit bar's, or a compare's card marks before Done); the recording in view is the router's alone, Z undoes only where Recent
   answers is on the page, and Ctrl+Z is routed as Z (`test_web_edit.py`, `test_keys_route.py`);
+- no override of a warning ("Same person anyway" over a same-time conflict, other geometry, "they look different") is
+  bound to Enter or the primary button, from every way in: preview.js itself run in node on every warning kind, and the
+  page sources checked to decide Enter through the one rule (`test_enter_never_overrides.py`);
 - no data path of data_management in de2 or the old-engine code it runs (`test_dm_boundary.py`);
 - the real label store is never opened, and a confirmed publication cannot be undone (`test_publish.py`,
   `test_export*.py`);

@@ -15,7 +15,8 @@
 //   is in, the two images at one shared instant) and offers taking the suspect tracklet(s) out first: with
 //   {takeOut: true} (the caller sends its body through `asked`) out.takeOut = {offers, clear, choose}; choosing stores
 //   the offer in memo.takeOut and asks again (onChange): the next preview is of ONE answer, "Not this person" for those
-//   tracklets (left unassigned) and then the join, and says both. "Same person anyway" stays, as the secondary button.
+//   tracklets (left unassigned) and then the join, and says both. "Same person anyway" stays, as a secondary button
+//   that is never on Enter (enterOf below; out.warned marks every warning: geometry, same-time, looks_different).
 // * looks_different (two groups that look unlike are joined): a warning with the similarity and images, never blocking.
 // * an earlier answer recorded several times (statements EQUIVALENT to each other, 12.9) is ONE answer: "given 2
 //   times", each author and time listed; they give way together.
@@ -47,7 +48,7 @@ export function asked(body, memo) {
 export function againstView(pv, memo, { onChange, onSplitFirst, onNode, onTick, takeOut = false } = {}) {
   memo.picks = memo.picks || new Set();
   const box = h('div', { class: 'server-pv' });
-  const out = { el: box, ready: !pv.blocked, accept: [...(pv.accept || [])], giveWay: [...memo.picks], commitText: null, splitFirst: null, pickText: null, takeOut: null };
+  const out = { el: box, ready: !pv.blocked, accept: [...(pv.accept || [])], giveWay: [...memo.picks], commitText: null, splitFirst: null, pickText: null, takeOut: null, warned: false };
   if (memo.takeOut) { // the person chose to take the tracklet(s) out first: this preview is of both, said in order
     box.append(h('div', { class: 'pv-takeout-chosen', role: 'note' },
       memo.takeOut.sentences.map((x) => h('p', {}, say(x))),
@@ -146,6 +147,7 @@ export function againstView(pv, memo, { onChange, onSplitFirst, onNode, onTick, 
       box.append(v.el);
     } else if (item.kind === 'geometry' && (item.pairs || []).length) {
       // a join's same-time conflict (14.5): which tracklets cause it, and taking the suspect out first
+      out.warned = true;
       out.commitText = out.commitText || t('tools.pv.same_anyway');
       const offers = (item.take_out && item.take_out.offers) || [];
       const clear = Boolean(item.take_out && item.take_out.clear);
@@ -172,6 +174,7 @@ export function againstView(pv, memo, { onChange, onSplitFirst, onNode, onTick, 
         offers.length ? h('p', { class: 'muted small-text' }, t('tools.pv.take_out_what')) : null,
         h('p', { class: 'muted small-text' }, t('tools.pv.anyway_hint'))));
     } else if (item.kind === 'geometry') {
+      out.warned = true;
       out.commitText = out.commitText || t('tools.pv.same_anyway');
       box.append(h('div', { class: 'warn-box', role: 'note' },
         h('h4', {}, '⚠ ', say(item.sentence)),
@@ -182,6 +185,7 @@ export function againstView(pv, memo, { onChange, onSplitFirst, onNode, onTick, 
     } else if (item.kind === 'looks_different') {
       // joining two groups that look unlike (the grouping's appearance check): a warning like the geometry one,
       // never a blocker; images of both sides when the server sends them
+      out.warned = true;
       out.commitText = out.commitText || t('tools.pv.same_anyway');
       const sides = [item.seen_a || [], item.seen_b || []];
       box.append(h('div', { class: 'warn-box', role: 'note' },
@@ -327,10 +331,33 @@ function othersView(oth, items, memo, { onChange, onTick, chainOf }) {
   return { el: sec, choices, commitText: oth.follow ? t('edit.others.do_it', { follow: oth.follow }) : null };
 }
 
-// the take-out a page's Enter does instead of the commit: the one clear offer (else null: the commit, as always)
+// the take-out a page's Enter does instead of the commit: the one clear offer (else null)
 export function mainTakeOut(takeOut) { return takeOut && takeOut.clear && takeOut.offers.length === 1 ? takeOut.offers[0] : null; }
-// one button per take-out offer: the clear one is the main button (primary, .pv-commit: the pages' Enter presses the first
-// .pv-commit); with two offers (not clear which tracklet is wrong) each names its person and neither is the main one
+
+// WHAT ENTER DOES under a preview: one rule for every page and every way in (docs/REDESIGN.md 14.5, owner 2026-12-08:
+// "I accept removing the 'Enter' as default"). The override of a warning (a same-time conflict, any other measured
+// geometry, "they look different": `warned`, all accepted by the one accept 'geometry') is never on Enter and never the
+// main button: it stays a button the person clicks. So: the clear take-out when one is offered; else, while a choice is
+// missing, its sentence; else, under a warning, a sentence naming the button to click; else the commit.
+// enterOf(view, commit) -> {run: function | null, why: sentence | null} (pages whose Enter is their own: commitNow / why).
+export function enterOf(v, commit) {
+  const main = mainTakeOut(v.takeOut);
+  if (main) return { run: () => v.takeOut.choose(main), why: null };
+  if (!v.ready) return { run: null, why: v.pickText || t('tools.pv.pick_first') };
+  if (v.warned) return { run: null, why: t('tools.pv.enter_warned', { button: v.commitText || t('tools.pv.same_anyway') }) };
+  return { run: commit, why: null };
+}
+// the Enter binding of a page that presses its preview's buttons (`box()`: the element holding them): the .pv-commit
+// previewButtons marks, else the sentence previewButtons left on .pv-buttons (data-enter-why) - never the override
+export function enterBinding(box, label = 'help.keys.enter') {
+  const go = () => box()?.querySelector('.pv-commit') || null;
+  const held = () => box()?.querySelector('.pv-buttons[data-enter-why]') || null;
+  return { keys: ['Enter'], label, on: () => Boolean(go() || held()), at: () => go() || held(),
+    why: () => { const b = go(); if (b) return b.disabled ? b.textContent.trim() || t('keys.why.loading') : null; return held().dataset.enterWhy; },
+    run: () => { go().click(); return true; } };
+}
+// one button per take-out offer: the clear one is the main button (primary, .pv-commit: Enter); with two offers (not
+// clear which tracklet is wrong) each names its person and neither is the main one (Enter then says enterOf's why)
 function takeOutList(takeOut) {
   const main = mainTakeOut(takeOut);
   const label = (o) => (takeOut.offers.length > 1 ? t('tools.pv.take_out_btn_of', { name: (o.sentence.values || {}).identity_name || '' })
@@ -341,18 +368,25 @@ function takeOutList(takeOut) {
 // the same buttons on their own (a page whose commit is its own button: the Work compare's Done)
 export function takeOutButtons(takeOut) { return h('div', { class: 'pv-buttons' }, takeOutList(takeOut)); }
 
-// the buttons under a preview: [Split it first | Take it out and join] Commit [Cancel]
-// (pickText: which choice is still missing - againstView's, naming the conflict when there are several). takeOut
-// (againstView's): one button per offer, before the commit; a clear offer is the main one and holds Enter (the pages'
-// Enter presses the first .pv-commit), the commit ("Same person anyway") becoming the secondary, deliberate action.
-export function previewButtons({ ready, commitText, splitFirst, onCommit, onCancel, onSplitFirst, chooseFirst, pickText, takeOut }) {
+// the buttons under a preview: [Split it first | Take it out and join] Commit [Cancel]. `view`: againstView's result
+// (ready, commitText, pickText, takeOut, warned come from it; a caller may override ready / commitText / pickText).
+// Enter (enterOf): the commit is .pv-commit, primary and shows the Enter hint only when Enter does it. Under a warning
+// it is `.pv-anyway`: secondary, no hint, clicked on purpose; .pv-buttons then carries Enter's sentence (data-enter-why).
+export function previewButtons({ view = {}, onCommit, onCancel, onSplitFirst, chooseFirst, splitFirst, ...given }) {
+  const o = { ready: view.ready, commitText: view.commitText, pickText: view.pickText, takeOut: view.takeOut, warned: view.warned, ...given };
+  const { ready, commitText, pickText, takeOut, warned } = o;
   const main = mainTakeOut(takeOut);
-  const commit = h('button', { type: 'button', class: `button pv-commit${splitFirst || takeOut ? '' : ' primary'}`, disabled: !ready || Boolean(chooseFirst),
-    onclick: onCommit }, chooseFirst || (!ready ? pickText || t('tools.pv.pick_first') : commitText || t('tools.do_it')), ready && !chooseFirst && !main ? kbd('Enter') : null);
-  return h('div', { class: 'pv-buttons' },
+  const enter = chooseFirst ? { run: null, why: chooseFirst } : enterOf(o, onCommit);
+  const anyway = Boolean(warned) && !main; // the commit overrides a warning: never Enter's target
+  const isMain = !splitFirst && !takeOut && !warned;
+  const commit = h('button', { type: 'button', class: `button ${warned ? 'pv-anyway' : 'pv-commit'}${isMain ? ' primary' : ''}`,
+    disabled: !ready || Boolean(chooseFirst), onclick: onCommit },
+  chooseFirst || (!ready ? pickText || t('tools.pv.pick_first') : commitText || t('tools.do_it')), enter.run === onCommit && enter.run ? kbd('Enter') : null);
+  const box = h('div', { class: 'pv-buttons' },
     splitFirst ? h('button', { type: 'button', class: 'button primary', onclick: () => onSplitFirst(splitFirst) }, t('tools.pv.split_first')) : null,
     takeOut ? takeOutList(takeOut) : null,
     commit,
     onCancel ? h('button', { type: 'button', class: 'button', onclick: onCancel }, t('tools.cancel'), kbd('Esc')) : null);
+  if (anyway) box.dataset.enterWhy = enter.why; // no .pv-commit here: Enter says this (a missing pick, or the button to click)
+  return box;
 }
-

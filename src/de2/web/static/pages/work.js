@@ -25,7 +25,7 @@ import {
 import { actOnImage, imageCell } from '../tools/detection.js';
 import { firstImages, trackClass } from '../tools/viewer.js';
 import { host, viewerWithBar } from '../tools/someone.js';
-import { againstView, asked, mainTakeOut, previewButtons, takeOutButtons } from '../tools/preview.js';
+import { againstView, asked, enterBinding, enterOf, previewButtons, takeOutButtons } from '../tools/preview.js';
 import { helpSheet, layer } from '../tools/keys.js';
 import { noteRecent, showRecent } from '../tools/answers.js';
 import { sessionFor } from '../tools/registry.js';
@@ -483,7 +483,8 @@ export async function render(main, context) {
     const st = { answers: new Map(), open: new Map(), focus: 0, memo: {}, pv: null, body: null, question: null, qkeys: null,
       qbox: h('div', { class: 'bar-question warn-box', role: 'alertdialog', 'aria-label': t('tools.bar.question') }) };
     const view = { viewers: () => [...st.open.values()].filter(Boolean) };
-    const doneBtn = h('button', { type: 'button', class: 'button big primary', onclick: () => doCompare() }, t('tools.work.done'), kbd('Enter'));
+    const doneKbd = kbd('Enter');
+    const doneBtn = h('button', { type: 'button', class: 'button big primary', onclick: () => doCompare() }, t('tools.work.done'), doneKbd);
     const restBtn = h('button', { type: 'button', class: 'button', onclick: () => restNot() }, kbd('⇧X'), '');
     async function openViewer(id) {
       if (st.open.get(id)) return st.open.get(id);
@@ -608,8 +609,9 @@ export async function render(main, context) {
       // the button names what the CURRENT preview will do: back to "Done" until this preview says otherwise (a warning's
       // "Same person anyway" must not outlive the marks that raised it)
       doneBtn.firstChild.textContent = t('tools.work.done');
-      st.takeOutMain = null;
+      st.enter = null;
       doneBtn.classList.add('primary');
+      doneKbd.hidden = false;
       if (!reqs.length) {
         off(t('tools.work.mark_first', { count: p.targets.candidates.length }));
         fill(slot, h('p', { class: 'muted small-text' }, st.why));
@@ -630,9 +632,11 @@ export async function render(main, context) {
       const v = againstView(got.preview, st.memo, { takeOut: true, onChange: () => { st.pv = null; drawPreview(slot); } });
       // the take-out offers (14.5) sit with the preview; the Done button stays the commit ("Same person anyway")
       fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, v.takeOut ? takeOutButtons(v.takeOut) : null));
-      const main = mainTakeOut(v.takeOut); // Enter takes the suspect tracklet out first when that is the clear choice
-      st.takeOutMain = main ? () => v.takeOut.choose(main) : null;
-      doneBtn.classList.toggle('primary', !main);
+      // the one rule for Enter (preview.enterOf): the clear take-out, else never Done while it overrides a warning
+      // ("Same person anyway": secondary, no Enter hint, clicked on purpose)
+      st.enter = enterOf(v, doCompare);
+      doneBtn.classList.toggle('primary', !v.warned);
+      doneKbd.hidden = Boolean(v.warned);
       if (v.ready) { doneBtn.disabled = false; st.why = null; doneBtn.title = ''; } else off(v.pickText || t('tools.pv.pick_first'));
       st.body = asked({ ...body2, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay }, st.memo);
       if (v.commitText) doneBtn.firstChild.textContent = v.commitText;
@@ -685,8 +689,9 @@ export async function render(main, context) {
         return true;
       } },
       { keys: ['Shift+X'], label: 'tools.work.k_rest', run: () => { restNot(); return true; } },
-      { keys: ['Enter'], label: 'tools.work.k_done', at: () => doneBtn, why: () => (doneBtn.disabled ? st.why || t('keys.why.loading') : null),
-        run: () => { if (st.takeOutMain) st.takeOutMain(); else doCompare(); return true; } },
+      { keys: ['Enter'], label: 'tools.work.k_done', at: () => doneBtn,
+        why: () => (doneBtn.disabled ? st.why || t('keys.why.loading') : st.enter && !st.enter.run ? st.enter.why : null),
+        run: () => { if (st.enter) st.enter.run(); else doCompare(); return true; } },
     ];
     await paint();
     return view;
@@ -849,7 +854,7 @@ export async function render(main, context) {
       const unlike = similar !== null && similar !== undefined && !(got.preview.against || []).some((x) => x.kind === 'looks_different')
         ? h('div', { class: 'against geometry' }, h('p', { class: 'warn' }, '⚠ ', t('tools.pv.looks_different', { similar }))) : null;
       fill(pv, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), unlike, v.el,
-        previewButtons({ ready: v.ready, pickText: v.pickText, onCommit: async () => {
+        previewButtons({ view: v, onCommit: async () => {
           const reply = await commit({ ...req, accept: got.preview.accept.length ? got.preview.accept : false });
           if (reply.error) fill(pv, h('p', { class: 'error' }, t(reply.error.code, reply.error.values)));
           else fill(pv);
@@ -871,7 +876,7 @@ export async function render(main, context) {
         if (got.error) { fill(pv, h('p', { class: 'error' }, t(got.error.code, got.error.values))); return; }
         const v = againstView(got.preview, memo, { onChange: () => show() });
         fill(pv, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el,
-          previewButtons({ ready: v.ready, pickText: v.pickText, commitText: v.commitText, onCommit: async () => {
+          previewButtons({ view: v, onCommit: async () => {
             const reply = await commit({ ...req, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay,
               ...(v.others ? { others: v.others, others_exact: true } : {}) });
             if (reply.error) fill(pv, h('p', { class: 'error' }, t(reply.error.code, reply.error.values)));
@@ -914,9 +919,7 @@ export async function render(main, context) {
         { keys: ['Y'], label: sameTime ? 'tools.work.same' : 'tools.work.k_all_them', at: () => allBtn,
         why: () => (chosen().length ? null : t('keys.why.select_suspects')), run: () => { allThem(); return true; } },
       // its preview's "Do it" (a disabled one says why: the text the button shows)
-      { keys: ['Enter'], label: 'help.keys.enter', on: () => Boolean(pv.querySelector('.pv-commit')), at: () => pv.querySelector('.pv-commit'),
-        why: () => { const go = pv.querySelector('.pv-commit'); return go.disabled ? go.textContent.trim() : null; },
-        run: () => { pv.querySelector('.pv-commit').click(); return true; } }],
+      enterBinding(() => pv)],
     };
   }
 

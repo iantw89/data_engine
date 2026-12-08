@@ -516,5 +516,5 @@ def test_every_join_preview_that_offers_the_take_out_sends_it_with_its_preview_a
         pages += 1
         assert re.search(r"import \{[^}]*\basked\b", src), f.name
         assert len(re.findall(r"\b(?:preview|commit)\(asked\(", src)) + src.count("st.body = asked(") >= 2 * calls, f.name
-        assert "takeOut: v.takeOut" in src or "takeOutButtons(v.takeOut)" in src, f.name
+        assert "view: v" in src or "takeOutButtons(v.takeOut)" in src, f.name  # (previewButtons takes takeOut from v)
     assert pages >= 6  # people, work, editbar, identity, session, tracksplit
