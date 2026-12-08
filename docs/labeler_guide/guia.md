@@ -93,12 +93,17 @@ En **Personas**, elija el orden **Con preguntas abiertas primero**. Cada fila co
 **N preguntas abiertas**. Empiece por la primera fila pequeña (pocas cámaras, un rato corto):
 
 1. Haga clic en su nombre. En su página, el recuadro **Qué falta para esta persona** lista sus preguntas
-   («N preguntas abiertas sobre esta persona»).
+   («N preguntas abiertas sobre esta persona») y unos datos: **Posibles coincidencias**, **Posibles cambios
+   dentro**, **Sin verse más de 30 s** y **Se ve m:ss–m:ss de 5:00**. Son ayudas: la herramienta no decide cuándo
+   una persona está terminada; eso lo dice la sección 6.
+
+![El recuadro «Qué falta para esta persona»](images/que_falta.png)
+
 2. Haga clic en la pregunta **«¿Cuáles de estas N son la misma persona que Persona M?»** y respóndala con la regla
    de la sección 5a. Si hay varias, empiece por la primera: el orden no importa, y al responder una las demás a
    menudo desaparecen solas. Trabajo le hace solo las preguntas de esta persona («Preguntas abiertas sobre Persona N:
    quedan k») y al final lo devuelve a su página (**Volver a Persona N**).
-3. Si **Completa** dice **Podría ser Persona M**, pulse **Abrir** para verla. Si cumple la regla de la sección 5a,
+3. Si bajo **Posibles coincidencias** dice **Podría ser Persona M**, pulse **Abrir** para verla. Si cumple la regla de la sección 5a,
    vuelva y pulse **Es la misma persona que…** (J), elija a Persona M, lea la vista previa y confirme.
 4. Vuelva con **← Todas las personas** y pase a la fila pequeña siguiente.
 
@@ -121,10 +126,7 @@ Las 13 personas grandes ya están casi bien. Dedique a cada una **unos 5 minutos
 ![«Mira estos primero» y la barra «Sospechoso 1 de N»](images/mira_estos_primero.png)
 
 **No persiga las preguntas que vuelven.** Después de sus respuestas la herramienta vuelve a comprobar y puede
-hacer nuevas preguntas sobre personas que ya revisó, aunque digan **terminada**. Es normal: llegan a Trabajo
-(paso 3).
-
-![Una persona «terminada» que todavía tiene preguntas abiertas](images/persona_terminada_con_preguntas.png)
+hacer nuevas preguntas sobre personas que ya revisó. Es normal: llegan a Trabajo (paso 3).
 
 ### Paso 3. Trabajo y Sin asignar
 
@@ -203,15 +205,14 @@ para ver a cuál sigue el tracklet antes de decir **No lo sé**.
 
 - Si es la misma persona todo el rato: **Sin cambios: una sola persona todo el tiempo** (Y).
 - Si cambia de persona: pulse **✂ Empieza aquí** en la primera imagen de la otra persona. Abajo aparece **2 partes:
-  ¿quién es cada una?**, y ninguna parte trae persona elegida: cada una dice **¿quién? (sin decir)** y muestra la
-  sugerencia de la herramienta con su motivo (**Sugerencia: …**). La sugerencia puede equivocarse: para cada parte,
-  mire sus imágenes y pulse la sugerencia solo si ve que es así; si no, pulse **¿quién?** y elija usted a la persona,
-  o **Todavía no lo sé (dejar sin asignar)**. Mientras falte alguna parte, el botón de confirmar está apagado y dice
-  por qué, e Intro no confirma. Lea la vista previa y confirme. Si hay otra persona al principio **y** al final,
-  pulse **✂ Empieza aquí** en los dos cambios: salen **3 partes**.
+  ¿quién es cada una?**. Cada parte dice **¿quién? (sin decir)**, con la **Sugerencia: …** de la herramienta y su
+  motivo. La sugerencia puede equivocarse: mire las imágenes de cada parte y pulse la sugerencia solo si ve que es
+  así; si no, pulse **¿quién?** y elija usted. Mientras falte una parte, el botón de confirmar está apagado y dice
+  «Primero di quién es cada parte». Lea la vista previa y confirme. Si hay otra persona al principio **y** al
+  final, pulse **✂ Empieza aquí** en los dos cambios: salen **3 partes**.
 - Si después aparece **¿A dónde va esto?**, elija solo si está seguro; si no, déjelo: esa parte queda sin asignar.
 
-![Pregunta «¿Este tracklet cambia de persona?» con la tira de imágenes](images/pregunta_cambia.png)
+![Una separación con dos partes, cada una «¿quién? (sin decir)» con su sugerencia](images/pregunta_cambia.png)
 
 ### c) «¿Es una persona? golden-6, 408 detecciones.»
 
@@ -226,11 +227,12 @@ Los sospechosos aparecen ya seleccionados, con imágenes del resto de Persona M 
 persona: deje seleccionado solo ese y pulse **No es esta persona** (1). Si todos son Persona M: **Son todos
 Persona M** (Y).
 
-### e) «No aparece de … a …: ¿a quién se vio entonces?»
+### e) Los huecos: «¿Qué podría faltar?»
 
-En la página de una persona, un hueco en su línea de tiempo abre esta lista de trozos sin asignar vistos en ese
-rato, con **Es Persona N**, **No es la misma**, **Son Persona N** y **Ninguna es Persona N**. Si duda de un trozo,
-no lo marque (aquí no hay «No estoy seguro»); si solo el final está mal, no lo acepte y avise.
+En la página de una persona, **¿Qué podría faltar?** abre **Hueco i de n · m:ss–m:ss**: los ratos en que no se la
+ve, con los trozos sin asignar vistos entonces, cada uno con **Es Persona N** y **No es la misma**. Recorra los
+huecos con **N** (▶) hasta «Este es el último hueco.»; **Mayús+N** (◀) vuelve. Si duda de un trozo, no lo marque
+(aquí no hay «No estoy seguro»); si solo su final está mal, no lo acepte y avise.
 
 ### Los avisos con «Es la misma persona de todos modos»
 
@@ -274,7 +276,7 @@ hasta haber sacado el tracklet que no es de esa persona.
 
 **¿A dónde van?** Cuando saca un tracklet, la herramienta pregunta a quién pertenece, con personas sugeridas. Elija
 una solo si está seguro; si no, **Todavía no lo sé (dejar sin asignar)**: queda sin asignar, eso está bien y no
-hace falta buscarle dueño. En la lista, espere a que deje de moverse antes de hacer clic. Si después aparece **Qué
+hace falta buscarle dueño. Si la lista dice «Pensando…», espere un momento. Si después aparece **Qué
 pasa con los demás** (otras partes que la máquina había unido a esa persona a través de lo que saca), deje la
 opción que viene por defecto.
 
@@ -289,8 +291,8 @@ Terminó cuando:
 3. dedicó sus 30 minutos a **Trabajo** y respondió las sugerencias fuertes de **Sin asignar** (paso 3);
 4. pasó una vez por **Apartadas por ti** (paso 4).
 
-Trabajo seguirá teniendo preguntas: no espere a que se vacíe. La etiqueta **terminada** y la línea «… de las
-detecciones claras resueltas» las pone la herramienta; no hace falta llegar al 100 %.
+Trabajo seguirá teniendo preguntas: no espere a que se vacíe. La herramienta no marca a nadie como terminado:
+estos cuatro puntos son lo único que cuenta.
 
 Cuando termine, o si se queda atascado, **avise a Ian en el canal de Slack**.
 

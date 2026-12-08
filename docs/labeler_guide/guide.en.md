@@ -97,13 +97,19 @@ questions shows a **N preguntas abiertas** (N open questions) button. Start with
 a short time):
 
 1. Click its name. On its page, the **Qué falta para esta persona** (what this person still needs) box lists its
-   questions («N preguntas abiertas sobre esta persona»).
+   questions («N preguntas abiertas sobre esta persona») and some facts: **Posibles coincidencias** (possible
+   matches), **Posibles cambios dentro** (possible changes inside), **Sin verse más de 30 s** (unseen for more than
+   30 s) and **Se ve m:ss–m:ss de 5:00** (seen from … to … of 5:00). They are aids: the tool does not decide when a
+   person is finished; section 6 does.
+
+![The «Qué falta para esta persona» box](images/que_falta.png)
+
 2. Click the question **«¿Cuáles de estas N son la misma persona que Persona M?»** (which of these N are the same
    person as Persona M?) and answer it with the rule in section 5a. If there are several, start with the first:
    the order does not matter, and answering one often makes the others disappear by themselves. Work asks only
    this person's questions («Preguntas abiertas sobre Persona N: quedan k», k left) and at the end returns you to
    their page (**Volver a Persona N**).
-3. If **Completa** (complete) says **Podría ser Persona M** (could be Persona M), press **Abrir** (open) to see
+3. If under **Posibles coincidencias** it says **Podría ser Persona M** (could be Persona M), press **Abrir** (open) to see
    them. If they meet the rule in section 5a, come back, press **Es la misma persona que…** (same person as…, key
    J), choose Persona M, read the preview and confirm.
 4. Go back with **← Todas las personas** (all people) and move to the next small row.
@@ -127,10 +133,7 @@ The 13 large people are already nearly right. Give each **about 5 minutes at mos
 ![«Mira estos primero» and the «Sospechoso 1 de N» bar](images/mira_estos_primero.png)
 
 **Do not chase questions that come back.** After your answers the tool checks again and may ask new questions
-about people you already reviewed, even ones marked **terminada** (finished). That is normal: they go to Trabajo
-(step 3).
-
-![A «terminada» person that still has open questions](images/persona_terminada_con_preguntas.png)
+about people you already reviewed. That is normal: they go to Trabajo (step 3).
 
 ### Step 3. Trabajo and Sin asignar
 
@@ -214,17 +217,16 @@ lo sé**.
 
 - If it is the same person the whole time: **Sin cambios: una sola persona todo el tiempo** (no change, Y).
 - If it changes person: press **✂ Empieza aquí** (starts here) on the first image of the other person. Below
-  appears **2 partes: ¿quién es cada una?** (2 parts: who is each?), and no part has a person chosen: each says
-  **¿quién? (sin decir)** (who? not said yet) and shows the tool's suggestion with its reason (**Sugerencia: …**,
-  suggestion). The suggestion can be wrong: for each part, look at its images and press the suggestion only if you
-  see it is so; otherwise press **¿quién?** (who?) and choose the person yourself, or **Todavía no lo sé (dejar sin
-  asignar)** (don't know yet, leave unassigned). While a part is missing, the confirm button is off and says why, and
-  Enter does not confirm. Read the preview and confirm. If someone else is there at the start **and** at the end,
-  press **✂ Empieza aquí** at both changes: you get **3 partes**.
+  appears **2 partes: ¿quién es cada una?** (2 parts: who is each?). Each part says **¿quién? (sin decir)** (who?
+  not said yet), with the tool's **Sugerencia: …** (suggestion) and its reason. The suggestion can be wrong: look at
+  each part's images and press the suggestion only if you see it is so; otherwise press **¿quién?** and choose
+  yourself. While a part is missing, the confirm button is off and says «Primero di quién es cada parte» (first say
+  who each part is). Read the preview and confirm. If someone else is there at the start **and** at the end, press
+  **✂ Empieza aquí** at both changes: you get **3 partes**.
 - If **¿A dónde va esto?** (where does this go?) appears afterwards, choose only if you are sure; otherwise leave
   it: that part stays unassigned.
 
-![Question «¿Este tracklet cambia de persona?» with the image strip](images/pregunta_cambia.png)
+![A split with two parts, each «¿quién? (sin decir)» with its suggestion](images/pregunta_cambia.png)
 
 ### c) «¿Es una persona? golden-6, 408 detecciones.»
 
@@ -239,12 +241,13 @@ poster, a machine.
 rest of Persona M to compare. If one is someone else: leave only that one selected and press **No es esta
 persona** (1). If they are all Persona M: **Son todos Persona M** (Y).
 
-### e) «No aparece de … a …: ¿a quién se vio entonces?»
+### e) The gaps: «¿Qué podría faltar?»
 
-(Not seen from … to …: who was seen then?) On a person's page, a gap in their timeline opens this list of
-unassigned pieces seen in that stretch, with **Es Persona N**, **No es la misma**, **Son Persona N** and **Ninguna
-es Persona N**. If you doubt a piece, do not mark it (there is no «No estoy seguro» here); if only its end is
-wrong, do not accept it and tell Ian.
+On a person's page, **¿Qué podría faltar?** (what might be missing?) opens **Hueco i de n · m:ss–m:ss** (gap i of
+n): the stretches where they are not seen, with the unassigned pieces seen then, each with **Es Persona N** and
+**No es la misma**. Go through the gaps with **N** (▶) until «Este es el último hueco.» (this is the last gap);
+**Shift+N** (◀) goes back. If you doubt a piece, do not mark it (there is no «No estoy seguro» here); if only its
+end is wrong, do not accept it and tell Ian.
 
 ### The warnings with «Es la misma persona de todos modos»
 
@@ -290,7 +293,7 @@ have taken out the tracklet that is not that person.
 
 **Where do they go?** When you take a tracklet out, the tool asks whom it belongs to, with suggested people. Choose
 one only if you are sure; otherwise **Todavía no lo sé (dejar sin asignar)**: it stays unassigned, that is fine,
-and you need not find its owner. In the list, wait until it stops moving before you click. If **Qué pasa con los
+and you need not find its owner. If the list says «Pensando…» (thinking), wait a moment. If **Qué pasa con los
 demás** (what happens to the others: other parts the machine had joined to that person through what you take
 out) appears next, leave the default option.
 
@@ -305,8 +308,8 @@ You are finished when:
 3. you have spent your 30 minutes in **Trabajo** and answered the strong suggestions in **Sin asignar** (step 3);
 4. you have gone once through **Apartadas por ti** (step 4).
 
-Trabajo will still have questions: do not wait for it to empty. The **terminada** label and the line «… de las
-detecciones claras resueltas» are the tool's own; you do not need to reach 100 %.
+Trabajo will still have questions: do not wait for it to empty. The tool marks nobody as finished: these four points
+are all that counts.
 
 When you finish, or if you are stuck, **tell Ian in the Slack channel**.
 
