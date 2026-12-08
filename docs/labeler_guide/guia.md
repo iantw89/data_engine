@@ -20,7 +20,8 @@ Los dos errores posibles no pesan lo mismo:
   aprenda de ella. Evitarlo es lo más importante de su trabajo.
 - **Una persona real partida en dos solo está incompleta.** Es un defecto menor.
 
-Por eso, ante la duda, **no junte nada**: es mejor dejar dos partes separadas que unir a dos personas distintas.
+Por eso una solo cuando se cumple la regla de la sección 5a; si no se cumple, no junte: es mejor dejar dos partes
+separadas que unir a dos personas distintas.
 Al final recibe comentarios sobre qué persona, en qué momento y qué estaba mal.
 
 ---
@@ -50,8 +51,7 @@ es **revisar y corregir**, empezando por lo que la herramienta le señala como d
 
 **Antes de confirmar, la herramienta le muestra qué va a cambiar** (una línea de vista previa). Léala siempre.
 
-**Los números no cuadran entre páginas, y no hace falta:** la lista de **Personas**, la página de cada persona y
-**Trabajo** cuentan preguntas y trozos de forma distinta. No intente que coincidan.
+**Los números no cuadran** entre **Personas**, la página de cada persona y **Trabajo**: no intente que coincidan.
 
 ---
 
@@ -164,30 +164,34 @@ la pregunta.
 
 **La regla para decir «La misma».** Casi nunca se ve la cara. Diga **La misma** solo si se cumplen **las tres**:
 
-1. **La ropa y la complexión coinciden**: camiseta, pantalón, calzado, pelo, lo que lleva en las manos.
+1. **El aspecto coincide.** El cuerpo y la cabeza siempre: complexión, altura, pelo, piel, tatuajes, hombre o
+   mujer. La ropa (camiseta, pantalón, calzado, gorra) solo entre imágenes **cercanas en el tiempo**: el final de
+   una parte y el principio de la otra, o dos partes con pocos minutos entre ellas. Con mucho tiempo entre ellas,
+   la persona pudo quitarse una sudadera, cambiarse de camiseta o ponerse una gorra: ahí una ropa distinta no lo
+   contradice, y una ropa igual prueba poco.
 2. **El lugar y la hora encajan**: una parte termina donde y cuando empieza la otra, o las dos muestran el mismo
    sitio o la misma máquina.
 3. **Nada lo contradice**: no se ven **separadas, a la vez**, como dos personas.
 
-Si falta una sola, responda **No lo sé**. La ropa sola no basta.
+Si falta una sola, responda **No lo sé**. La ropa sola nunca basta.
 
-**La regla para decir «No es la misma».** Basta **una** de estas: se ven **separadas a la vez**, o se ve que es
-**otra persona** (hombre y mujer, otro pelo, otra complexión, otro color de piel, tatuajes que la otra no tiene),
-aunque aparezcan a horas distintas. Una ropa de color parecido no decide nada, ni para unir ni para separar.
+**La regla para decir «No es la misma».** Basta **una** de estas: se ven **separadas a la vez**; se ve que es
+**otra persona** por el cuerpo o la cabeza (hombre y mujer, otro pelo, otra complexión, otro color de piel, tatuajes
+que la otra no tiene), a cualquier hora; o, en dos momentos **cercanos**, la ropa es claramente distinta.
 
 Ejemplos:
 
 - **La misma:** una mujer con gafas y camiseta gris deja de verse en un banco en una cámara y un segundo después
   otra cámara la muestra en ese mismo banco.
+- **La misma:** un hombre alto y calvo con un tatuaje en el brazo, de sudadera roja hasta 1:00 y en camiseta desde
+  3:00, en la misma zona. Con dos minutos entre medias la ropa pudo cambiar; cuerpo, cabeza y tatuaje coinciden.
 - **No lo sé:** dos trozos con camiseta negra, uno en las máquinas del fondo y otro en la puerta, un minuto después.
-- **No es la misma:** un hombre al principio de la grabación y una mujer con coleta al final. Nunca se ven a la
-  vez, pero son claramente dos personas.
+- **No es la misma:** un hombre al principio de la grabación y una mujer con coleta al final.
 
 **Preguntas que también llegan así:**
 
 - **«Persona N parecía ser dos aspectos unidos por un solo enlace, así que la máquina los separó. ¿Es la misma
-  persona que Persona M?»** La máquina partió una persona en dos porque una mitad se veía distinta de la otra.
-  Responda con la misma regla.
+  persona que Persona M?»** Una mitad se veía distinta (por ejemplo, se quitó una sudadera). Misma regla.
 - **Una fila que parece mezclada:** no la una a nadie; arréglela primero (sección 7, «Una persona mezclada»).
 
 ### b) «¿Este tracklet de golden-5 cambia de persona? Mira cerca de 2:49.5.»
@@ -302,7 +306,7 @@ Cuando termine, o si se queda atascado, **avise a Ian en el canal de Slack**.
 
 **Nunca:**
 - diga **La misma**, **Son todos…**, **Es Persona N** o **Está bien: es…** si no está seguro;
-- una a dos personas solo porque visten parecido;
+- una a dos personas solo porque visten igual;
 - pulse **Es la misma persona de todos modos** ante el aviso «a la vez, en N momentos» (sección 5);
 - confirme sin leer la vista previa. Si dice que cambian muchas más detecciones de las que esperaba, cancele;
 - siga adelante si la vista previa dice **Esto contradice una respuesta anterior** o **Estas respuestas no pueden

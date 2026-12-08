@@ -21,7 +21,8 @@ The two possible mistakes do not weigh the same:
   Avoiding it is the most important part of your work.
 - **One real person split in two is only incomplete.** It is a minor defect.
 
-So, when in doubt, **join nothing**: two separate parts are better than two different people joined. At the end
+So join only when the rule in section 5a holds; if it does not, do not join: two separate parts are better than
+two different people joined. At the end
 you get feedback on which person, at what moment, and what was wrong.
 
 ---
@@ -51,8 +52,8 @@ Your work is to **review and correct**, starting with what the tool flags as dou
 
 **Before you confirm, the tool shows what will change** (a one-line preview). Always read it.
 
-**The numbers do not add up between pages, and they do not need to:** the **Personas** list, each person's page
-and **Trabajo** count questions and pieces differently. Do not try to reconcile them.
+**The numbers do not add up** between **Personas**, each person's page and **Trabajo**: do not try to reconcile
+them.
 
 ---
 
@@ -171,30 +172,36 @@ the one at the bottom: the bottom one sets the whole question aside.
 **The rule for saying «La misma».** The face is almost never visible. Say **La misma** only when **all three**
 hold:
 
-1. **Clothing and build match**: shirt, trousers, shoes, hair, what they carry.
+1. **The look matches.** Body and head always: build, height, hair, skin, tattoos, man or woman. Clothing (shirt,
+   trousers, shoes, cap) only between images **close in time**: the end of one part and the start of the other,
+   or two parts a few minutes apart. With a long time between them, the person may have taken off a sweatshirt,
+   changed their shirt or put on a cap: there, different clothing does not contradict it, and the same clothing
+   proves little.
 2. **Place and time fit**: one part ends where and when the other starts, or both show the same spot or the same
    machine.
 3. **Nothing contradicts it**: they are not seen **apart at the same moment**, as two people.
 
-If any one is missing, answer **No lo sé**. Clothing alone is not enough.
+If any one is missing, answer **No lo sé**. Clothing alone is never enough.
 
-**The rule for saying «No es la misma».** **One** of these is enough: they are seen **apart at the same moment**,
-or it is visibly **someone else** (a man and a woman, other hair, other build, other skin colour, tattoos the other
-does not have), even at different times. Clothing of a similar colour decides nothing, either way.
+**The rule for saying «No es la misma».** **One** of these is enough: they are seen **apart at the same moment**;
+it is visibly **someone else** by body or head (a man and a woman, other hair, other build, other skin colour,
+tattoos the other does not have), at any time; or, at two moments **close in time**, the clothing is clearly
+different.
 
 Examples:
 
 - **La misma:** a woman with glasses and a grey shirt leaves one camera's view on a bench, and a second later
   another camera shows her on that same bench.
+- **La misma:** a tall bald man with a tattoo on his arm, in a red sweatshirt until 1:00 and in a T-shirt from
+  3:00, in the same area. With two minutes in between the clothes may have changed; body, head and tattoo match.
 - **No lo sé:** two pieces in a black shirt, one at the machines at the back and one at the door, a minute later.
-- **Not the same:** a man at the start of the recording and a woman with a ponytail at the end. They are never
-  seen at once, but they are clearly two people.
+- **No es la misma:** a man at the start of the recording and a woman with a ponytail at the end.
 
 **Questions that also arrive this way:**
 
 - **«Persona N parecía ser dos aspectos unidos por un solo enlace, así que la máquina los separó. ¿Es la misma
   persona que Persona M?»** (seemed to be two looks held together by one link, so the machine split them). The
-  machine split a person in two because one half looked different from the other. Answer with the same rule.
+  One half looked different (for example, they took off a sweatshirt). Same rule.
 - **A row that looks mixed:** do not join it to anyone; repair it first (section 7, «A mixed person»).
 
 ### b) «¿Este tracklet de golden-5 cambia de persona? Mira cerca de 2:49.5.»
@@ -314,7 +321,7 @@ When you finish, or if you are stuck, **tell Ian in the Slack channel**.
 
 **Never:**
 - say **La misma**, **Son todos…**, **Es Persona N** or **Está bien: es…** if you are not sure;
-- join two people only because they dress alike;
+- join two people only because they dress the same;
 - press **Es la misma persona de todos modos** on the «a la vez, en N momentos» warning (section 5);
 - confirm without reading the preview. If it says far more detections change than you expected, cancel;
 - go ahead if the preview says **Esto contradice una respuesta anterior** (this contradicts an earlier answer) or
