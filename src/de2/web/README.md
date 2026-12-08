@@ -165,6 +165,15 @@ else selected is dropped.
   here:"; [a move's statement](../README.md#what-a-person-can-say-and-the-one-edit-path)); the preview waits for them.
   The edit bar stays under the last row the person selected themself: rows a suggestion ticks elsewhere in the list
   (look-alikes) never carry it out of view.
+- **A join's same-time warning** (`tools/preview.js`, every preview that joins two people: the Person page's "Same
+  person as…" and its gap and fragment joins, the People page's bar, the Work compare's "Same", the edit bar, the split
+  session and the whole-track split) names each pair of tracklets that causes it: the two images at one shared instant
+  side by side, the camera, the time and which person each tracklet is in. Its main button is **"Take that tracklet out
+  and join"** (Enter): the next preview is of one answer, "Not this person" for that tracklet (left unassigned) and the
+  join, and lists both; "Don't take anything out" goes back. When it is not clear which tracklet is the mistake, a
+  button per person ("Take out the one in Persona 13 and join") and neither is the main one. **"Same person anyway"**
+  stays, as the secondary button. The choice is kept with the pending edit and sent through `preview.asked` with every
+  preview and the commit; it belongs to the request it was offered for (another selection or other marks drop it).
 - "Not this person" asks **where they go** with the one **person chooser**: suggested people first with thumbnails, a
   new person, or "I don't know yet".
 - **The person chooser** (`tools/chooser.js`) is the same everywhere a person is picked: "Same person as…", "Where
@@ -396,6 +405,10 @@ chain view, split session, edit bar, prompt, viewer, page.
 ## Known issues
 
 - "Not a person" stretches can over-reach onto a seated real person.
+- The "Where do these go?" card does not offer taking a tracklet out first: a placement that meets a same-time
+  conflict is refused there with the warning's sentence, and the person opens the person to answer it.
+- A take-out chosen in a pending edit whose tracklets then change elsewhere is refused as stale; the person cancels and
+  asks again.
 - Splitting several tracklets of one lane together was removed with the single split session; whole-track split
   remains.
 - The Publish button does not say beside it why it is disabled (roadmap).

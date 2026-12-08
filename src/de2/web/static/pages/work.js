@@ -24,7 +24,7 @@ import {
 import { actOnImage, imageCell } from '../tools/detection.js';
 import { firstImages, trackClass } from '../tools/viewer.js';
 import { host, viewerWithBar } from '../tools/someone.js';
-import { againstView, previewButtons } from '../tools/preview.js';
+import { againstView, asked, mainTakeOut, previewButtons, takeOutButtons } from '../tools/preview.js';
 import { helpSheet, layer } from '../tools/keys.js';
 import { noteRecent, showRecent } from '../tools/answers.js';
 import { sessionFor } from '../tools/registry.js';
@@ -607,6 +607,8 @@ export async function render(main, context) {
       // the button names what the CURRENT preview will do: back to "Done" until this preview says otherwise (a warning's
       // "Same person anyway" must not outlive the marks that raised it)
       doneBtn.firstChild.textContent = t('tools.work.done');
+      st.takeOutMain = null;
+      doneBtn.classList.add('primary');
       if (!reqs.length) {
         off(t('tools.work.mark_first', { count: p.targets.candidates.length }));
         fill(slot, h('p', { class: 'muted small-text' }, st.why));
@@ -617,17 +619,21 @@ export async function render(main, context) {
         off(t('keys.why.loading'));
         fill(slot, h('p', { class: 'muted small-text' }, t('tools.thinking')));
         const call = (st.pvCall = (st.pvCall || 0) + 1);
-        const got0 = await preview({ ...body2, accept: false, give_way: [...(st.memo.picks || [])] });
+        const got0 = await preview(asked({ ...body2, accept: false, give_way: [...(st.memo.picks || [])] }, st.memo));
         if (call !== st.pvCall) return; // the marks changed meanwhile: a newer preview is drawn
         st.pv = got0;
       }
       const got = st.pv;
       if (!slot.isConnected) return;
       if (got.error) { off(t(got.error.code, got.error.values)); fill(slot, h('p', { class: 'error' }, st.why)); return; }
-      const v = againstView(got.preview, st.memo, { onChange: () => { st.pv = null; drawPreview(slot); } });
-      fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el));
+      const v = againstView(got.preview, st.memo, { takeOut: true, onChange: () => { st.pv = null; drawPreview(slot); } });
+      // the take-out offers (14.5) sit with the preview; the Done button stays the commit ("Same person anyway")
+      fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, v.takeOut ? takeOutButtons(v.takeOut) : null));
+      const main = mainTakeOut(v.takeOut); // Enter takes the suspect tracklet out first when that is the clear choice
+      st.takeOutMain = main ? () => v.takeOut.choose(main) : null;
+      doneBtn.classList.toggle('primary', !main);
       if (v.ready) { doneBtn.disabled = false; st.why = null; doneBtn.title = ''; } else off(v.pickText || t('tools.pv.pick_first'));
-      st.body = { ...body2, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay };
+      st.body = asked({ ...body2, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay }, st.memo);
       if (v.commitText) doneBtn.firstChild.textContent = v.commitText;
     }
     async function doCompare() {
@@ -679,7 +685,7 @@ export async function render(main, context) {
       } },
       { keys: ['Shift+X'], label: 'tools.work.k_rest', run: () => { restNot(); return true; } },
       { keys: ['Enter'], label: 'tools.work.k_done', at: () => doneBtn, why: () => (doneBtn.disabled ? st.why || t('keys.why.loading') : null),
-        run: () => { doCompare(); return true; } },
+        run: () => { if (st.takeOutMain) st.takeOutMain(); else doCompare(); return true; } },
     ];
     await paint();
     return view;

@@ -75,7 +75,10 @@ any of them may be sent in ``give_way`` / ``accept``; ``basis.others``: the evid
 tracklets[(i+1) % n]; the last one is the closing ``different``, back to tracklets[0]; every tracklet is described as
 it is inside the answer - ``cut_from``: a part the answer itself cuts off that tracklet; ``strip``: the tracklet that
 holds its detections now, for a strip of it; ``basis``: what the link was based on, see "the chain's evidence"),
-``{kind: 'geometry', check, sentence, t, camera, dets: [{det, camera, t}], gives_way}``, ``{kind: 'looks_different',
+``{kind: 'geometry', check, sentence, t, camera, dets: [{det, camera, t}], gives_way}`` (a join's same-time conflict
+adds ``pairs: [{camera, t, instants, a, b}]`` - each side {tracklet, identity, name, camera, t0, t1, n, det, image} -
+and ``take_out: null | {clear, offers: [{tracklets, dets, requests, sentence, card}]}``: docs/REDESIGN.md 14.3),
+``{kind: 'looks_different',
 check, sentence, similar, seen_a: [{det, camera, t}], seen_b, gives_way}`` (the grouping's appearance check on a join:
 a warning that ``accept`` passes like the geometry ones),
 ``{kind: 'other_author', evidence, author}``, ``{kind: 'flipped', times}``.
@@ -1340,13 +1343,145 @@ def _against(st, item, user, plan, reqs=()) -> dict | None:
         if (detail.get("pairs") or 0) > 1:  # the same-time accept covers every overlap between the two parts (14.3)
             code, values = "edit.geometry.two_poses_sides", dict(values, pairs=detail["pairs"],
                                                                  cameras=detail.get("cameras") or 1)
-        return {"kind": "geometry", "check": item.get("check"),
-                "sentence": {"code": code, "values": values},
-                "t": detail.get("t"), "camera": camera, "dets": dets_info(st, pair),
-                "gives_way": bool(item.get("gives_way"))}
+        out = {"kind": "geometry", "check": item.get("check"),
+               "sentence": {"code": code, "values": values},
+               "t": detail.get("t"), "camera": camera, "dets": dets_info(st, pair),
+               "gives_way": bool(item.get("gives_way"))}
+        if detail.get("across"):  # a same-time conflict of a join: which tracklets cause it, and taking them out first
+            out.update(_take_out(st, detail["across"], reqs))
+        return out
     if kind == "other_author":
         return {"kind": "other_author", "evidence": int(item["evidence"]), "author": item.get("author")}
     return None
+
+
+def _named_tracklets(st, reqs) -> set:
+    """The tracklets an answer's requests name (targets of a tracklet request, every detection shown as a side of it):
+    a take-out never takes them out."""
+    out = set()
+    for r in reqs:
+        dets = list(r.get("seen") or []) + list((r.get("other") or {}).get("seen") or [])
+        dets += [d for q in r.get("parts") or [] for d in q.get("seen") or []]
+        if r["level"] == "tracklet":
+            out |= {int(t) for t in r["targets"]}
+        elif r["level"] == "detection":
+            dets += list(r["targets"])
+        out |= {int(st.tracklet_of[d]) for d in dets if 0 <= int(d) < st.n_det}
+    return out
+
+
+def _take_out(st, across, reqs) -> dict:
+    """docs/REDESIGN.md 14.5: the pairs a join's same-time warning is about, each as its two tracklets (camera, time,
+    the person each is in now, the two images at one overlapping instant), and ``take_out``: the tracklets to take out
+    of their person first (sametime.take_out_choice), each offer as ready requests - "Not this person" for those
+    tracklets against their person's card images, left unassigned, exactly the statements that tool makes - which the
+    page puts before its own requests in ONE answer. None when the tracklets the warning measured are not the ones the
+    recording has now (the answer itself cuts them: a split), when the choice would take out a tracklet the answer
+    names, or when a person would be left with nothing. Which tracklets: ``sametime.take_out_choice`` with the ones
+    other cameras of their own person confirm (``_confirmed``) taken out last."""
+    from . import sametime
+    shown, weight, ok = [], {}, True
+    with st.lock:
+        def side(t, d, n):
+            nonlocal ok
+            if not (0 <= d < st.n_det) or int(st.tracklet_of[d]) != t or not st.has_tracklet(t) \
+                    or len(st.dets_of(t)) != n:
+                ok = False  # measured inside the answer on a tracklet the recording does not have as such
+                return {"tracklet": t, "identity": None, "det": d}
+            s = st.tracklet_summary(t)
+            weight[t] = int(s["n"])  # the detections that would change person
+            return {"tracklet": t, "identity": st.identity_of(t), "camera": st.cameras[int(st.det["cam"][d])],
+                    "t0": s["t0"],
+                    "t1": s["t1"], "n": int(s["n"]), "det": d}
+        for q in across:
+            (ta, tb), (da, db), (na, nb) = q["tracklets"], q["example"], q.get("n") or (-1, -1)
+            shown.append({"camera": q["camera"], "t": q["t"], "instants": q["instants"],
+                          "a": side(int(ta), int(da), na), "b": side(int(tb), int(db), nb)})
+        fixed = _named_tracklets(st, reqs)
+    for q in shown:
+        for k in ("a", "b"):
+            q[k]["image"] = (dets_info(st, [q[k]["det"]]) or [None])[0]
+    out = {"pairs": shown, "take_out": None}
+    if not ok:
+        return out
+    got = sametime.take_out_choice(across, weight, fixed, _confirmed(st, weight, fixed))
+    if got is None:
+        return out
+    offers = []
+    for pick in [got["tracklets"]] + ([] if got["clear"] or not got["other"] else [got["other"]["tracklets"]]):
+        offer = _take_out_offer(st, shown, pick)
+        if offer is None:
+            return out
+        offers.append(offer)
+    out["take_out"] = {"clear": got["clear"], "offers": offers}
+    return out
+
+
+def _confirmed(st, tracklets, fixed) -> set:
+    """The tracklets that other cameras of their own person place at the same position at those moments
+    (``Geometry.measure`` against the rest of the person: two-view verdict ``consistent`` and no camera pair
+    ``apart``). A wrong box (no person in it, or someone else) is rarely confirmed so; a tracklet of the person usually
+    is when other cameras see them. Measured on one case only (golden practice, 2026-12-08: the wrong tracklet 347 had
+    two camera pairs consistent and two apart, the person's own 354 four consistent and none apart)."""
+    from . import geometry3d
+    with st.lock:
+        g = geometry3d.Geometry.maybe(st)
+        todo = [(t, [x for x in st.tracklets_of(st.identity_of(t)) if x != t])
+                for t in tracklets if t not in fixed and st.identity_of(t) is not None]
+    out = set()
+    for t, rest in todo:
+        if g is None or not rest:
+            continue
+        tv = (g.measure(rest, [t]).get("parts") or {}).get("two_view") or {}
+        if tv.get("verdict") == "consistent" and not any(
+                (x or {}).get("verdict") == "apart" for x in (tv.get("pairs") or {}).values()):
+            out.add(int(t))
+    return out
+
+
+def _take_out_offer(st, shown, pick) -> dict | None:
+    """One take-out: per person the tracklets to take out, as a "Not this person" request (seen: the image of each
+    tracklet the warning shows; card: a few images of the person's other tracklets, shown with the offer)."""
+    det_of, facing = {}, {}  # each tracklet's image, and the person seen at the same time as it (the pair's other end)
+    for q in shown:
+        for k, o in (("a", "b"), ("b", "a")):
+            det_of.setdefault(q[k]["tracklet"], q[k]["det"])
+            facing.setdefault(q[k]["tracklet"], q[o]["identity"])
+    by_person: dict = defaultdict(list)
+    with st.lock:
+        for t in pick:
+            by_person[st.identity_of(int(t))].append(int(t))
+        if None in by_person:
+            return None
+        requests, tracklets, dets = [], [], 0
+        for ident, ts in sorted(by_person.items()):
+            rest = sorted((t for t in st.tracklets_of(ident) if t not in ts),
+                          key=lambda t: (-int(st.tracklet_summary(t)["n"]), t))[:3]
+            card = [d for t in rest for d in _samples(st, t, 2)][:config.EDIT_CARD_MAX]
+            if not card:
+                return None  # nothing of the person would be left to say "not this person" against
+            requests.append({"level": "tracklet", "action": "not_this", "targets": ts,
+                             "seen": {str(t): [det_of[t]] for t in ts}, "identity": ident, "card": card,
+                             "rest": card})
+            for t in ts:
+                s = st.tracklet_summary(t)
+                dets += int(s["n"])
+                tracklets.append({"tracklet": t, "identity": ident, "camera": st.cameras[int(st.det["cam"][det_of[t]])],
+                                  "t0": s["t0"],
+                                  "t1": s["t1"], "n": int(s["n"]), "image": det_of[t]})
+    one = tracklets[0]
+    target = facing.get(one["tracklet"])
+    if len(tracklets) == 1:
+        sentence = {"code": "edit.geometry.take_out_one",
+                    "values": {"identity": one["identity"], "target": target, "camera": one["camera"],
+                               "from": clock(one["t0"]), "to": clock(one["t1"]), "dets": one["n"]}}
+    elif len(by_person) == 1:
+        sentence = {"code": "edit.geometry.take_out_many",
+                    "values": {"count": len(tracklets), "identity": one["identity"], "target": target, "dets": dets}}
+    else:  # tracklets of both people (several overlaps, each best removed on its own side)
+        sentence = {"code": "edit.geometry.take_out_both", "values": {"count": len(tracklets), "dets": dets}}
+    return {"tracklets": tracklets, "dets": dets, "requests": requests, "sentence": sentence,
+            "card": dets_info(st, requests[0]["card"][:3])}
 
 
 def _split_parts(st, act) -> dict | None:
@@ -1601,6 +1736,13 @@ def present(st, plan: dict | None, reqs: list[dict], user: str, admin: bool = Fa
             accept.append(int(item["evidence"]))
         elif item["kind"] == "geometry":
             accept.append("geometry")
+    for x in against:  # the pairs and the take-out offers name people like every sentence does
+        for q in x.get("pairs") or []:
+            for k in ("a", "b"):
+                i = q[k].get("identity")
+                q[k]["name"] = None if i is None else person_name(st, i, lang, labels.get(i))
+        for o in ((x.get("take_out") or {}).get("offers") or []):
+            o["sentence"] = _named(st, o["sentence"], lang, labels)
     if (plan.get("flipped") or 0) >= 2:
         against.append({"kind": "flipped", "times": int(plan["flipped"])})
     notes = []

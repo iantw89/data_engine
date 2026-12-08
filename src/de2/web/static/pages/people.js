@@ -26,7 +26,7 @@ import { imageCell } from '../tools/detection.js';
 import { recall } from '../prefetch.js';
 import { personUrl, prepare } from '../tools/linkhints.js';
 import { keptChooser, choiceName } from '../tools/chooser.js';
-import { againstView, previewButtons } from '../tools/preview.js';
+import { againstView, asked, previewButtons } from '../tools/preview.js';
 import { cardImages, fragmentCard } from '../tools/identity.js';
 import { compareImages, groupFrame, personChoice, suggestionBlock } from '../tools/groups.js';
 import { host, viewerWithBar } from '../tools/someone.js';
@@ -641,18 +641,18 @@ export async function render(main, context) {
       if (p.server === undefined) {
         p.server = null;
         const startedAt = performance.now();
-        p.server = await preview({ ...body, accept: false, give_way: [...(p.memo.picks || [])] });
+        p.server = await preview(asked({ ...body, accept: false, give_way: [...(p.memo.picks || [])] }, p.memo));
         p.ms = Math.round(performance.now() - startedAt);
       }
       if (view.pending !== p || !p.server) return;
       const got = p.server;
       const box = h('div', { class: 'pv', 'aria-live': 'polite' });
       if (got.error) { box.append(h('p', { class: 'error' }, t(got.error.code, got.error.values))); fill(slot, box); return; }
-      const v = againstView(got.preview, p.memo, { onChange: () => { p.server = undefined; drawBar(); } });
-      box.append(h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText,
+      const v = againstView(got.preview, p.memo, { takeOut: true, onChange: () => { p.server = undefined; drawBar(); } });
+      box.append(h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText, takeOut: v.takeOut,
         onCommit: async () => {
           p.saving = true; // (the change bus runs before the reply comes back: this bar's own answer is not re-asked)
-          const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay });
+          const reply = await commit(asked({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay }, p.memo));
           p.saving = false;
           if (reply.refused) { p.server = { preview: reply.refused }; drawBar(); return; }
           if (reply.error) { p.server = { error: reply.error }; drawBar(); return; }

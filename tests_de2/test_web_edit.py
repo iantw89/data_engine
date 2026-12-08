@@ -761,7 +761,7 @@ def test_the_split_session_pre_chooses_no_label():
     choices = re.findall(r"choice:\s*([^,}\s]+)", code)
     assert set(choices) <= {"null", "c"}, choices  # labels pushed unanswered; `c` only inside choose() and the suggestion
     assert code.count("S.labels[li] = { choice: c }") == 1 and not re.search(r"S\.labels\[[^\]]+\]\s*=(?!=)", code.replace("S.labels[li] = { choice: c }", ""))
-    calls = [code[max(0, m.start() - 300):m.start()] for m in re.finditer(r"\bchoose\(", code) if not code[m.start() - 9:m.start()].endswith("function ")]
+    calls = [code[max(0, m.start() - 300):m.start()] for m in re.finditer(r"(?<!\.)\bchoose\(", code) if not code[m.start() - 9:m.start()].endswith("function ")]
     assert calls and all("onclick" in c or "onPick" in c for c in calls), calls
     assert "suggestionFor(" in code and "s.kind === 'stays'" in code  # the server's stays is shown, as any suggestion
     unans = code.split("const unanswered = () =>")[1].split("\n")[0]
@@ -791,7 +791,8 @@ def test_every_split_host_starts_unanswered_and_enter_says_why():
     assert "choice: null" in ts and "kind: 'unknown' }, choosing" not in ts
     draw = ts.split("async function drawPreview() {")[1].split("const body = request();")[0]
     assert "if (!st.choice)" in draw and "chooseFirst: root.why" in draw and "preview(" not in draw
-    assert "root.commitNow = v.ready ? onCommit : null" in ts
+    # Enter: the clear take-out offer first (preview.js mainTakeOut), else confirm, and only when ready
+    assert "root.commitNow = main ? () => v.takeOut.choose(main) : v.ready ? onCommit : null" in ts
     tsched = ts.split("function schedulePreview() {")[1].split("\n  }\n")[0]
     assert "root.commitNow = null" in tsched
     bar = (tools / "editbar.js").read_text(encoding="utf-8")

@@ -137,7 +137,7 @@ named is refused as stale: reload.
 | Machine links only | What splits off or joins | Machine links give way |
 | One earlier human statement | That statement: who, when, the images it saw. If the two saw different images of one tracklet: "both may be right, the tracklet changes person between them", with the split offered first | With acceptance, the earlier one is superseded whole and comes back on undo |
 | Several human statements that only together contradict it (a chain) | The chain, link by link | Blocks until the person names the link that gives way, or splits a tracklet of the chain. A chain that includes machine links does not block: a machine link gives way by default |
-| Measured geometry (seen apart, two poses in one camera, cameras disagreeing) | A warning with the instant and both images | Never blocks |
+| Measured geometry (seen apart, two poses in one camera, cameras disagreeing) | A warning with the instant and both images. A join's same-time conflict names each pair of tracklets that causes it (camera, time, which person each is in, both images) and offers first to take the suspect tracklet(s) out and then join, as one answer ([REDESIGN 14.3](../../docs/REDESIGN.md)) | Never blocks. "Same person anyway" (the accept) holds: every pair the warning was about is recorded and never cut or asked again |
 | Appearance (the two groups look different) | A warning with example images | Never blocks; only a person's join meets it |
 | Another person's earlier statement | Listed | Applied, and listed for review |
 
@@ -269,8 +269,17 @@ rebuilt: [lessons](../../docs/design.md#lessons-and-dead-ends).
 least 5 instants with a median hip gap over 1.0 body heights are two people.
 - Where such a pair sits inside one person and only machine links join the two sides, one minimum cut over those links
   separates them. It runs after every answer and from Admin → Reconcile (plan, then apply).
-- Where a human path joins the sides, nothing is cut. The person gets one purity prompt ("Same" / "Not the same"), and
-  an accepted conflict is recorded and not asked again.
+- Where a human path joins the sides, nothing is cut. The person gets one purity prompt ("Same" / "Not the same").
+- An accepted conflict ("Same person anyway" on a join, "Same" on the purity prompt) is recorded for every pair the
+  warning was about and takes no part in the rule afterwards: it holds nothing, is never cut and never asked again
+  (`sametime._classify` is the one place that honours it). Undoing the answer un-accepts it.
+- A person's join that meets a conflict is offered, first, to take the suspect tracklet(s) out and then join: "Not
+  this person" for them, left unassigned, and the join, as ONE answer (one undo). Which tracklets: those that remove
+  every overlap with the fewest tracklets confirmed by other cameras of their own person, then the fewest detections;
+  when that is not clear both choices are offered and none is recommended (`sametime.take_out_choice`,
+  [REDESIGN 14.3](../../docs/REDESIGN.md)).
+- The per-tracklet check runs before the groups' measurement on every merge (`geometry3d.register`): when both would
+  fire, the warning is the one that names tracklets.
 
 **Reconcile** (`reconcile.py`, `python -m de2 reconcile`, Admin → Reconcile). A deliberate, locked recomputation of
 the machine's rules with all human statements fixed. It returns a plan to inspect and accept: links to add, links to

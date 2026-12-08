@@ -72,6 +72,13 @@ MAX_REPROJECTION_PX = 12.0
 POSE_TOLERANCE = 0.05
 POSE_MIN_JOINTS = 4
 VIEW_APART_HEIGHTS = 1.0
+# The join preview's "take that tracklet out first" (sametime.take_out_choice): among the choices of tracklets that
+# remove every same-time overlap with the fewest tracklets other cameras of their own person confirm, the one with the
+# fewest detections is the main action only when every other such choice moves at least this many times as many
+# detections; otherwise both choices are offered side by side and neither is recommended. Owner's design 2026-12-08
+# (proposal A); not measured: a choice of what "clearly smaller" means (the traced case, golden practice 151 + 13, is
+# decided by the confirmation, not by size: the wrong tracklet has 201 detections, the right one 100).
+SAME_TIME_TAKE_OUT_CLEAR = 2.0
 # attach (the old projection_attach vote, solve/recover.py): an instant is comparable with >= ATTACH_MIN_JOINTS
 # body joints both measured in 3D and found in the detection, and matches when >= ATTACH_AGREE_SHARE of them
 # project within max(ATTACH_PIXEL_FLOOR, ATTACH_DIAGONAL_SHARE x box diagonal) (1280-scale px). An identity's

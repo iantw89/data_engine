@@ -1,6 +1,6 @@
 // The preview line and what stands against an edit (docs/REDESIGN.md 12.2), drawn from the server's preview
 // (POST edit/preview, or the fresh preview a refused commit carries). One function for every tool:
-// againstView(pv, memo, {onChange, onSplitFirst, onNode}) -> {el, ready, accept, giveWay, commitText, splitFirst}
+// againstView(pv, memo, {onChange, onSplitFirst, onNode, takeOut}) -> {el, ready, accept, giveWay, commitText, splitFirst, takeOut}
 // * nothing: "Nothing stands against it";
 // * machine links: said plainly (they give way by themselves);
 // * ONE earlier answer: a warning near the selection with who, when and the images it saw; "Proceed: my new answer
@@ -10,7 +10,12 @@
 // * a chain of people's answers: it blocks until a link is picked (and the page asks again when one pick is not
 //   enough: the next preview shows the chain that is left); a chain held through machine links never blocks - the
 //   chain view itself (each link judgeable, each tracklet inspectable) is chainview.js;
-// * measured geometry: a warning with an instant and camera where both are visible; accept = same anyway.
+// * measured geometry: a warning with an instant and camera where both are visible; accept = same anyway. A join's
+//   same-time warning (docs/REDESIGN.md 14.5) names each pair of tracklets that causes it (camera, time, the person each
+//   is in, the two images at one shared instant) and offers taking the suspect tracklet(s) out first: with
+//   {takeOut: true} (the caller sends its body through `asked`) out.takeOut = {offers, clear, choose}; choosing stores
+//   the offer in memo.takeOut and asks again (onChange): the next preview is of ONE answer, "Not this person" for those
+//   tracklets (left unassigned) and then the join, and says both. "Same person anyway" stays, as the secondary button.
 // * looks_different (two groups that look unlike are joined): a warning with the similarity and images, never blocking.
 // * an earlier answer recorded several times (statements EQUIVALENT to each other, 12.9) is ONE answer: "given 2
 //   times", each author and time listed; they give way together.
@@ -21,10 +26,35 @@ import { clock, get, h, kbd, say, t, when } from './kit.js';
 import { imageCell } from './detection.js';
 import { chainView } from './chainview.js';
 
-export function againstView(pv, memo, { onChange, onSplitFirst, onNode, onTick } = {}) {
+// the request a page sends, with the take-out the person chose in this pending edit put first (ONE answer: a batch, the
+// top-level fields kept at the top). Every caller of againstView with {takeOut: true} sends preview and commit through it.
+// The choice belongs to the request it was offered for: the first request sent after the choice binds it; a different
+// request (other marks, another target) drops it - it is never put before an edit it was not offered for.
+const TOP = ['accept', 'give_way', 'cause', 'prompt', 'version', 'others', 'others_exact', 'others_seen', 'compare'];
+export function asked(body, memo) {
+  const take = memo && memo.takeOut;
+  if (!take || !body) return body;
+  const top = {};
+  const one = {};
+  for (const [k, v] of Object.entries(body)) (TOP.includes(k) ? top : one)[k] = v;
+  const reqs = body.requests || [one];
+  const key = JSON.stringify(reqs);
+  if (take.key === undefined) take.key = key;
+  else if (take.key !== key) { memo.takeOut = null; return body; }
+  return { ...top, requests: [...take.requests, ...reqs] };
+}
+
+export function againstView(pv, memo, { onChange, onSplitFirst, onNode, onTick, takeOut = false } = {}) {
   memo.picks = memo.picks || new Set();
   const box = h('div', { class: 'server-pv' });
-  const out = { el: box, ready: !pv.blocked, accept: [...(pv.accept || [])], giveWay: [...memo.picks], commitText: null, splitFirst: null, pickText: null };
+  const out = { el: box, ready: !pv.blocked, accept: [...(pv.accept || [])], giveWay: [...memo.picks], commitText: null, splitFirst: null, pickText: null, takeOut: null };
+  if (memo.takeOut) { // the person chose to take the tracklet(s) out first: this preview is of both, said in order
+    box.append(h('div', { class: 'pv-takeout-chosen', role: 'note' },
+      memo.takeOut.sentences.map((x) => h('p', {}, say(x))),
+      h('p', {}, t('tools.pv.take_out_chosen')),
+      (pv.parts || []).length ? h('ol', { class: 'small-text' }, pv.parts.map((x) => h('li', {}, say(x)))) : null,
+      h('button', { type: 'button', class: 'linkish', onclick: () => { memo.takeOut = null; onChange && onChange(); } }, t('tools.pv.take_out_cancel'))));
+  }
   const repeated = (item) => { // "given 2 times: Nov 25 6:55 PM · Nov 25 7:31 PM" (with each author when they differ)
     const eq = item.equivalent || [];
     if (eq.length < 2) return null;
@@ -114,6 +144,33 @@ export function againstView(pv, memo, { onChange, onSplitFirst, onNode, onTick }
         if (!out.pickText) out.pickText = chains.length > 1 ? t('tools.pv.pick_first_n', { k: place.k, n: place.n }) : t('tools.pv.pick_first');
       }
       box.append(v.el);
+    } else if (item.kind === 'geometry' && (item.pairs || []).length) {
+      // a join's same-time conflict (14.5): which tracklets cause it, and taking the suspect out first
+      out.commitText = out.commitText || t('tools.pv.same_anyway');
+      const offers = (item.take_out && item.take_out.offers) || [];
+      const clear = Boolean(item.take_out && item.take_out.clear);
+      if (takeOut && offers.length) out.takeOut = { offers, clear, choose: (o) => { // a further take-out on the preview that already takes some out adds to it (same pending edit)
+        const was = memo.takeOut;
+        memo.takeOut = was ? { ...was, requests: [...was.requests, ...o.requests], sentences: [...was.sentences, o.sentence] }
+          : { requests: o.requests, sentences: [o.sentence] };
+        onChange && onChange();
+      } };
+      const pairs = item.pairs.slice(0, 3);
+      box.append(h('div', { class: 'warn-box', role: 'note' },
+        h('h4', {}, '⚠ ', say(item.sentence)),
+        pairs.map((q) => h('figure', { class: 'pv-pair' },
+          h('div', { class: 'crops' }, [q.a, q.b].map((x, k, both) => (x.image ? imageCell(x.image.det, 'small', { also: both[1 - k].det }) : null))),
+          h('figcaption', { class: 'small-text' }, t('tools.pv.take_out_pair', { camera: q.camera, time: clock(q.t),
+            a_name: q.a.name || '–', a_from: clock(q.a.t0 ?? -1), a_to: clock(q.a.t1 ?? -1),
+            b_name: q.b.name || '–', b_from: clock(q.b.t0 ?? -1), b_to: clock(q.b.t1 ?? -1) })))),
+        item.pairs.length > pairs.length ? h('p', { class: 'muted small-text' }, t('tools.pv.take_out_more', { count: item.pairs.length - pairs.length })) : null,
+        offers.map((o) => h('div', { class: 'pv-takeout' },
+          h('p', {}, say(o.sentence)),
+          (o.card || []).length ? h('figure', {}, h('div', { class: 'crops' }, o.card.map((d) => imageCell(d.det, 'small'))),
+            h('figcaption', { class: 'muted small-text' }, t('tools.pv.take_out_card', { name: (o.sentence.values || {}).identity_name || '' }))) : null)),
+        offers.length && !clear ? h('p', {}, t('tools.pv.take_out_unclear')) : null,
+        offers.length ? h('p', { class: 'muted small-text' }, t('tools.pv.take_out_what')) : null,
+        h('p', { class: 'muted small-text' }, t('tools.pv.anyway_hint'))));
     } else if (item.kind === 'geometry') {
       out.commitText = out.commitText || t('tools.pv.same_anyway');
       box.append(h('div', { class: 'warn-box', role: 'note' },
@@ -270,13 +327,31 @@ function othersView(oth, items, memo, { onChange, onTick, chainOf }) {
   return { el: sec, choices, commitText: oth.follow ? t('edit.others.do_it', { follow: oth.follow }) : null };
 }
 
-// the buttons under a preview: [Split it first] Commit [Cancel]
-// (pickText: which choice is still missing - againstView's, naming the conflict when there are several)
-export function previewButtons({ ready, commitText, splitFirst, onCommit, onCancel, onSplitFirst, chooseFirst, pickText }) {
-  const commit = h('button', { type: 'button', class: `button pv-commit${splitFirst ? '' : ' primary'}`, disabled: !ready || Boolean(chooseFirst),
-    onclick: onCommit }, chooseFirst || (!ready ? pickText || t('tools.pv.pick_first') : commitText || t('tools.do_it')), ready && !chooseFirst ? kbd('Enter') : null);
+// the take-out a page's Enter does instead of the commit: the one clear offer (else null: the commit, as always)
+export function mainTakeOut(takeOut) { return takeOut && takeOut.clear && takeOut.offers.length === 1 ? takeOut.offers[0] : null; }
+// one button per take-out offer: the clear one is the main button (primary, .pv-commit: the pages' Enter presses the first
+// .pv-commit); with two offers (not clear which tracklet is wrong) each names its person and neither is the main one
+function takeOutList(takeOut) {
+  const main = mainTakeOut(takeOut);
+  const label = (o) => (takeOut.offers.length > 1 ? t('tools.pv.take_out_btn_of', { name: (o.sentence.values || {}).identity_name || '' })
+    : o.tracklets.length > 1 ? t('tools.pv.take_out_btn_many', { count: o.tracklets.length }) : t('tools.pv.take_out_btn'));
+  return takeOut.offers.map((o) => h('button', { type: 'button', class: `button pv-takeout-btn${o === main ? ' primary pv-commit' : ''}`,
+    onclick: () => takeOut.choose(o) }, label(o), o === main ? kbd('Enter') : null));
+}
+// the same buttons on their own (a page whose commit is its own button: the Work compare's Done)
+export function takeOutButtons(takeOut) { return h('div', { class: 'pv-buttons' }, takeOutList(takeOut)); }
+
+// the buttons under a preview: [Split it first | Take it out and join] Commit [Cancel]
+// (pickText: which choice is still missing - againstView's, naming the conflict when there are several). takeOut
+// (againstView's): one button per offer, before the commit; a clear offer is the main one and holds Enter (the pages'
+// Enter presses the first .pv-commit), the commit ("Same person anyway") becoming the secondary, deliberate action.
+export function previewButtons({ ready, commitText, splitFirst, onCommit, onCancel, onSplitFirst, chooseFirst, pickText, takeOut }) {
+  const main = mainTakeOut(takeOut);
+  const commit = h('button', { type: 'button', class: `button pv-commit${splitFirst || takeOut ? '' : ' primary'}`, disabled: !ready || Boolean(chooseFirst),
+    onclick: onCommit }, chooseFirst || (!ready ? pickText || t('tools.pv.pick_first') : commitText || t('tools.do_it')), ready && !chooseFirst && !main ? kbd('Enter') : null);
   return h('div', { class: 'pv-buttons' },
     splitFirst ? h('button', { type: 'button', class: 'button primary', onclick: () => onSplitFirst(splitFirst) }, t('tools.pv.split_first')) : null,
+    takeOut ? takeOutList(takeOut) : null,
     commit,
     onCancel ? h('button', { type: 'button', class: 'button', onclick: onCancel }, t('tools.cancel'), kbd('Esc')) : null);
 }

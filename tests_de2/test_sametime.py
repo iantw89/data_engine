@@ -104,7 +104,7 @@ def test_a_human_join_across_the_measurement_needs_the_accept_and_records_it(sc)
     i = ident(sc, "dup")
     assert i == ident(sc, "p1c0")
     s = sametime.status(st, i)
-    assert s["status"] == "held" and s["accepted"] == 1 and s["held"] == []  # never asked again
+    assert s["status"] == "clear" and s["accepted"] == 1 and s["held"] == []  # never asked again: it holds nothing
     assert done.of_identity(st, i)["checks"]["pure"]["suspicions"] == []
     assert not [p for p in questions.prompt_options(st, "ana") if p.get("reason") == "same_time"]
     # undo: the join and its accept go; the machine links never held them, so nothing is left to cut
@@ -396,3 +396,125 @@ def test_who_keeps_the_number_a_comparison_versus_a_move(sc, compare):
     else:
         assert ident(sc, "dup") == i and ident(sc, "p1c0") != i  # the rest shown as the person keeps it
     st.verify()
+
+
+# --------------------------------------------------------------------------- a join across a wrong tracklet (14.5)
+# The traced case (golden practice, Persona 151 + Persona 13, 2026-12-08): person X = 'p1x' (person 1 seen by camera 3,
+# its own person) plus 'dup', a wrong tracklet the machine linked to it, seen by camera 0 at the same instants as
+# p1c0 400 px away. Joining X to person 1 meets the same-time warning about dup / p1c0.
+@pytest.fixture
+def wrong(tmp_path, monkeypatch):
+    monkeypatch.setattr(done, "_candidates", lambda st, identity: [])
+    monkeypatch.setattr(edits.FollowUps, "background", False)
+    questions.Engine.background = False
+    s = build_scene(tmp_path, extra=[DUP, ("p1x", 3, 1, 0, 59, 0)])
+    s.state.add_machine_edges("import:assoc", [(s.dets["dup"][0], s.dets["p1x"][0], 0.9)], checks=False)
+    assert ident(s, "dup") == ident(s, "p1x") != ident(s, "p1c0")
+    yield s
+    s.geometry.close()
+    s.state.close()
+
+
+def _join_x(sc):
+    return {"level": "identity", "action": "same_as", "targets": [ident(sc, "p1x")], "seen": _seen(sc, "p1x"),
+            "other": {"identity": ident(sc, "p1c0"), "seen": _seen(sc, "p1c0")}}
+
+
+def test_the_join_warning_names_the_tracklet_and_offers_taking_it_out(wrong):
+    st, sc = wrong.state, wrong
+    pv = edits.preview(st, _join_x(sc), "ana")
+    geo = [x for x in pv["against"] if x["kind"] == "geometry"]
+    assert len(geo) == 1
+    g = geo[0]
+    assert len(g["pairs"]) == 1
+    q = g["pairs"][0]
+    assert {q["a"]["tracklet"], q["b"]["tracklet"]} == {sc.tracklets["dup"], sc.tracklets["p1c0"]}
+    assert q["a"]["image"]["t"] == q["b"]["image"]["t"] and q["a"]["image"]["camera"] == q["b"]["image"]["camera"]
+    # dup and p1c0 are the same size, but p1c0 holds the image the person joined with: only dup can go
+    off = g["take_out"]
+    assert off is not None and off["clear"] and len(off["offers"]) == 1
+    o = off["offers"][0]
+    assert [x["tracklet"] for x in o["tracklets"]] == [sc.tracklets["dup"]] and o["dets"] == len(sc.dets["dup"])
+    r = o["requests"][0]
+    assert r["action"] == "not_this" and r["identity"] == ident(sc, "dup") and r["targets"] == [sc.tracklets["dup"]]
+    assert o["sentence"]["values"]["identity_name"] and o["card"]
+
+
+def _take_out_dup(sc, pv):
+    g = [x for x in pv["against"] if x["kind"] == "geometry"][0]
+    o = next(o for o in g["take_out"]["offers"] if o["tracklets"][0]["tracklet"] == sc.tracklets["dup"])
+    return {"requests": o["requests"] + [_join_x(sc)]}
+
+
+def test_take_out_first_leaves_exactly_the_named_tracklet_unassigned_and_joins_the_rest(wrong):
+    st, sc = wrong.state, wrong
+    body = _take_out_dup(sc, edits.preview(st, _join_x(sc), "ana"))
+    pv = edits.preview(st, body, "ana")
+    assert not [x for x in pv["against"] if x["kind"] == "geometry"]  # nothing of the conflict is left
+    assert len(pv["parts"]) == 2  # the preview says both things
+    out = edits.commit(st, body, "ana")
+    sametime.enforce(st, None)
+    assert ident(sc, "p1x") == ident(sc, "p1c0") == ident(sc, "p1c1")
+    alone = st.identity_of(sc.tracklets["dup"])  # left unassigned: on its own
+    assert alone != ident(sc, "p1c0") and st.tracklets_of(alone) == [sc.tracklets["dup"]]
+    assert not st.answer_accepts()  # nothing was accepted: there was nothing to accept
+    # undo: both go, as one answer - dup is back with p1x, and they are apart from person 1 again
+    edits.undo(st, out["answer"], "ana")
+    assert ident(sc, "dup") == ident(sc, "p1x") != ident(sc, "p1c0")
+
+
+def test_same_anyway_holds_every_pair_the_warning_showed_and_is_never_cut(wrong):
+    st, sc = wrong.state, wrong
+    req = _join_x(sc)
+    with pytest.raises(NeedsAccept):
+        edits.commit(st, req, "ana")
+    out = edits.commit(st, dict(req, accept=["geometry"]), "ana")
+    i = ident(sc, "p1c0")
+    members = set(st.tracklets_of(i))
+    assert {sc.tracklets[x] for x in ("dup", "p1x", "p1c0", "p1c1", "p1c2")} <= members
+    assert len(st.answer_accepts()) == 1
+    s = sametime.status(st, i)
+    assert s["status"] == "clear" and s["accepted"] == 1
+    # the rule after the answer (it ran inline) and any later pass cut nothing and ask nothing
+    v = st.version()
+    rep = sametime.enforce(st, None)
+    assert rep["withdrawn"] == [] and st.version() == v and set(st.tracklets_of(i)) == members
+    assert not [p for p in questions.prompt_options(st, "ana") if p.get("reason") == "same_time"]
+    assert done.of_identity(st, i)["checks"]["pure"]["ok"]
+    edits.undo(st, out["answer"], "ana")
+    assert ident(sc, "dup") == ident(sc, "p1x") != ident(sc, "p1c0") and not st.answer_accepts()
+
+
+def test_take_out_choice_is_the_fewest_detections_covering_every_pair():
+    across = [{"tracklets": [1, 10]}, {"tracklets": [2, 10]}, {"tracklets": [3, 11]}]
+    got = sametime.take_out_choice(across, {1: 50, 2: 50, 3: 5, 10: 40, 11: 400})
+    assert got["tracklets"] == [3, 10] and got["dets"] == 45 and got["clear"]  # next: {1, 2, 3} = 105
+    tie = sametime.take_out_choice([{"tracklets": [1, 2]}], {1: 30, 2: 40})
+    assert tie["tracklets"] == [1] and not tie["clear"] and tie["other"]["tracklets"] == [2]
+    assert sametime.take_out_choice([{"tracklets": [1, 2]}], {1: 30, 2: 40}, fixed=[1])["tracklets"] == [2]
+    assert sametime.take_out_choice([{"tracklets": [1, 2]}], {1: 3, 2: 4}, fixed=[1, 2]) is None
+    # a tracklet other cameras of its own person confirm is taken out last, whatever its size (the traced case: the
+    # wrong box had 201 detections, the person's own tracklet 100)
+    got = sametime.take_out_choice([{"tracklets": [347, 354]}], {347: 201, 354: 100}, confirmed=[354])
+    assert got["tracklets"] == [347] and got["clear"]
+    got = sametime.take_out_choice([{"tracklets": [1, 2]}], {1: 30, 2: 400}, confirmed=[1, 2])
+    assert got["tracklets"] == [1] and got["clear"]  # both confirmed: size decides
+
+
+def test_every_join_preview_that_offers_the_take_out_sends_it_with_its_preview_and_commit():
+    """Every way in behaves the same (AGENTS.md): a page that lets againstView offer the take-out ({takeOut: true})
+    sends its preview AND its commit through preview.asked, so the choice is in both, and shows the buttons."""
+    import re
+    from pathlib import Path
+    static = Path(sametime.__file__).parent / "web" / "static"
+    pages = 0
+    for f in sorted(static.rglob("*.js")):
+        src = f.read_text(encoding="utf-8")
+        calls = len(re.findall(r"againstView\([^;]*takeOut: true", src))
+        if not calls:
+            continue
+        pages += 1
+        assert re.search(r"import \{[^}]*\basked\b", src), f.name
+        assert len(re.findall(r"\b(?:preview|commit)\(asked\(", src)) + src.count("st.body = asked(") >= 2 * calls, f.name
+        assert "takeOut: v.takeOut" in src or "takeOutButtons(v.takeOut)" in src, f.name
+    assert pages >= 6  # people, work, editbar, identity, session, tracksplit

@@ -12,7 +12,7 @@
 import { afterChanged, clock, commit, count, ctx, fill, get, h, kbd, looksRows, nameOf, preview, say, span, t, thumbImg } from './kit.js';
 import { imageCell } from './detection.js';
 import { keptChooser } from './chooser.js';
-import { againstView, previewButtons } from './preview.js';
+import { againstView, asked, previewButtons } from './preview.js';
 import { trackClass } from './viewer.js';
 import { layer } from './keys.js';
 import { sightTool } from './sight.js';
@@ -141,16 +141,16 @@ export function identityTool(V, o = {}) {
       t('tools.id.same_line', { name: nameOf(P), target: nameOf(p.target) })), h('p', { class: 'muted' }, t('tools.thinking')));
     (async () => {
       const body = sameRequest(p);
-      if (p.server === undefined) { p.server = null; p.server = await preview({ ...body, accept: false, give_way: [...(p.memo.picks || [])] }); }
+      if (p.server === undefined) { p.server = null; p.server = await preview(asked({ ...body, accept: false, give_way: [...(p.memo.picks || [])] }, p.memo)); }
       if (T.pending !== p) return;
       const got = p.server;
       const out = h('div', { class: 'pv', 'aria-live': 'polite' });
       if (got.error) { out.append(h('p', { class: 'error' }, t(got.error.code, got.error.values))); box.replaceWith(out); return; }
-      const v = againstView(got.preview, p.memo, { onChange: () => { p.server = undefined; paint(); } });
-      out.append(h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText,
+      const v = againstView(got.preview, p.memo, { takeOut: true, onChange: () => { p.server = undefined; paint(); } });
+      out.append(h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText, takeOut: v.takeOut,
         onCommit: async () => {
           p.saving = true; // (the change bus runs before the reply comes back: this answer is not previewed again)
-          const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay });
+          const reply = await commit(asked({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay }, p.memo));
           p.saving = false;
           if (reply.refused) { p.server = { preview: reply.refused }; paint(); return; }
           if (reply.error) { p.server = { error: reply.error }; paint(); return; }
@@ -326,13 +326,13 @@ export function identityTool(V, o = {}) {
     const body = gapRequests('same_as');
     const ids = new Set(G.sel.keys());
     (async () => {
-      const got = await preview({ ...body, accept: false, give_way: [...(p.memo.picks || [])] });
+      const got = await preview(asked({ ...body, accept: false, give_way: [...(p.memo.picks || [])] }, p.memo));
       if (G.pv !== p) return;
       if (got.error) { fill(slot, h('p', { class: 'error' }, t(got.error.code, got.error.values))); return; }
-      const v = againstView(got.preview, p.memo, { onChange: () => { G.pv = { memo: p.memo }; drawGapBar(); } });
-      fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText,
+      const v = againstView(got.preview, p.memo, { takeOut: true, onChange: () => { G.pv = { memo: p.memo }; drawGapBar(); } });
+      fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText, takeOut: v.takeOut,
         onCommit: async () => {
-          const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay });
+          const reply = await commit(asked({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay }, p.memo));
           if (reply.refused || reply.error) { fill(slot, h('p', { class: 'error' }, reply.error ? t(reply.error.code, reply.error.values) : say(reply.refused.sentence))); return; }
           if (reply.answer) gapAnswered(cur, ids, reply);
         },
@@ -356,12 +356,12 @@ export function identityTool(V, o = {}) {
     const memo = {};
     async function draw(give) {
       fill(slot, h('p', { class: 'muted' }, t('tools.thinking')));
-      const got = await preview({ ...body, accept: false, give_way: give || [] });
+      const got = await preview(asked({ ...body, accept: false, give_way: give || [] }, memo));
       if (got.error) { fill(slot, h('p', { class: 'error' }, t(got.error.code, got.error.values))); return; }
-      const v = againstView(got.preview, memo, { onChange: () => draw([...memo.picks]) });
-      fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText,
+      const v = againstView(got.preview, memo, { takeOut: true, onChange: () => draw([...memo.picks]) });
+      fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText, takeOut: v.takeOut,
         onCommit: async () => {
-          const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay });
+          const reply = await commit(asked({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay }, memo));
           if (reply.answer) gapAnswered(cur, new Set([f.identity]), reply);
         },
         onCancel: () => fill(slot) })));

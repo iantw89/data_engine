@@ -1476,9 +1476,12 @@ def _enough_vectors(state: State, tracklets) -> bool:
 
 
 def register() -> None:
-    State.register_check(check)
-    from . import sametime  # the same-time rule: one camera, two poses at once, per tracklet pair (REDESIGN 14)
+    # the same-time rule first: one camera, two poses at once, per tracklet pair (REDESIGN 14) - the same view test as
+    # the groups' one below, finer: when it fires its warning names the tracklets (and a join can take them out first,
+    # 14.5); the groups' measurement (3D, and the view test over whole groups) answers when no tracklet pair does
+    from . import sametime
     State.register_check(sametime.check)
+    State.register_check(check)
     sametime.register()
     from .grouping.decide import looks_different  # appearance: a warning to a person's join, never a machine refusal
     looks_different.quiet_unless = _enough_vectors

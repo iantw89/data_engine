@@ -17,9 +17,10 @@ R1 - a machine link may not hold a conflict pair together. For one identity (``s
   over the machine links separates the colours (``state.min_separation``: human links infinite, machine links by score,
   the side moving fewer detections) - R2. It is finite by construction, and after it no pair lies inside an identity
   (every pair has one end on each side of the cut).
-A pair covered by an answer that accepted crossing it (``State.answer_accepts``: R4 / R5 "it stands") is still a pair:
-it holds its identity as ``held`` (its answer's links join it) but is never asked again and does not make a person
-impure.
+A pair covered by an answer that accepted crossing it (``State.answer_accepts``: R4 / R5 "it stands"; ``standing``
+records every pair the warning was about) is still counted (``accepted``) but takes no part in the status: it holds
+nothing, is never cut, never asked again and does not make a person impure (``_classify``, the one place). An identity
+whose pairs are all accepted is ``clear``.
 
 R2 - the cut is withdrawn as ONE machine un-link (``State.retract_edges``, source ``machine:same_time``) whose context
 records the measurement (camera, instants, heights, example detections of the strongest pair, how many pairs). R3 - when
@@ -165,10 +166,52 @@ def check(state: State, tracklets_a, tracklets_b) -> dict | None:
     got = pairs_among(state, g, sorted(a | {int(t) for t in tracklets_b}), across=a)
     if not got:
         return None
-    p = got[0]
-    x, y = p["example"] if p["tracklets"][0] in a else p["example"][::-1]
-    return {"kind": "two_poses", "detail": {"instants": p["instants"], "heights": p["heights"], "camera": p["camera"],
-                                            "t": p["t"], "example": {"a": [x], "b": [y]}, "pair": True}}
+    across = []  # every pair the merge would put together, side a first (the warning names them: take_out)
+    for q in got:
+        flip = q["tracklets"][0] not in a
+        ta, tb = q["tracklets"][::-1] if flip else q["tracklets"]
+        da, db = q["example"][::-1] if flip else q["example"]
+        across.append({"tracklets": [int(ta), int(tb)], "camera": q["camera"], "instants": q["instants"],
+                       "t": q["t"], "example": [int(da), int(db)],
+                       "n": [len(state.dets_of(int(ta))), len(state.dets_of(int(tb)))]})
+    p = across[0]
+    x, y = p["example"]
+    return {"kind": "two_poses", "detail": {"instants": p["instants"], "heights": got[0]["heights"],
+                                            "camera": p["camera"], "t": p["t"], "example": {"a": [x], "b": [y]},
+                                            "pair": True, "across": across}}
+
+
+def take_out_choice(across, weight: dict, fixed=(), confirmed=(), limit: int = 14) -> dict | None:
+    """Pure: which tracklets to take out of their person first so that a join meets none of its conflict pairs
+    (``across``: ``check``'s pairs, [{tracklets: [a, b], ...}]). A choice is a set of tracklets with an end of every
+    pair (a vertex cover of the pairs; exhaustive over at most ``limit`` tracklets). The best one takes out the fewest
+    tracklets ``confirmed`` - placed by other cameras of their own person at those moments (edits._confirmed:
+    ``Geometry.measure``'s two-view verdict ``consistent``, no camera pair ``apart``) - and then the fewest
+    detections (``weight``: tracklet -> detections). ``fixed``: tracklets the answer itself names (never taken out).
+    It is ``clear`` when every other choice takes out more confirmed tracklets, or as many and at least
+    ``config.SAME_TIME_TAKE_OUT_CLEAR`` times the detections.
+    Returns ``{tracklets, dets, clear, other}`` (``other``: the next best real alternative {tracklets, dets} or None),
+    or None (no choice without a named tracklet, or too many tracklets to choose among)."""
+    edges = [tuple(int(x) for x in p["tracklets"]) for p in across]
+    nodes = sorted({t for e in edges for t in e} - {int(x) for x in fixed})
+    if not edges or len(nodes) > limit or any(a not in nodes and b not in nodes for a, b in edges):
+        return None
+    w = {t: int(weight.get(t, 0)) for t in nodes}
+    sure = {int(x) for x in confirmed}
+    sets = []
+    for mask in range(1, 1 << len(nodes)):
+        pick = {nodes[k] for k in range(len(nodes)) if mask >> k & 1}
+        if all(a in pick or b in pick for a, b in edges):
+            sets.append((len(pick & sure), sum(w[t] for t in pick), len(pick), sorted(pick)))
+    if not sets:
+        return None
+    sets.sort()
+    best = sets[0]
+    # the next best set that is not the best one with more added (a real alternative: other tracklets)
+    other = next((x for x in sets[1:] if not set(best[3]) <= set(x[3])), None)
+    clear = other is None or other[0] > best[0] or other[1] >= config.SAME_TIME_TAKE_OUT_CLEAR * max(best[1], 1)
+    return {"tracklets": best[3], "dets": best[1], "clear": bool(clear), "confirmed": best[0],
+            "other": None if other is None else {"tracklets": other[3], "dets": other[1]}}
 
 
 # --------------------------------------------------------------------------- accepted crossings (R4 / R5 "it stands")
@@ -198,12 +241,13 @@ def _accepted(st: State, acc: set) -> set:
 
 
 # --------------------------------------------------------------------------- classification of one identity
-def _components(nodes, links) -> dict:
+def _components(nodes, links, every: bool = False) -> dict:
+    """{tracklet: component} over the human links (``every``: over every link given)."""
     uf = UnionFind()
     for t in nodes:
         uf.add(t)
     for u, v, _i, src, _s, _e in links:
-        if src == "human":
+        if every or src == "human":
             uf.union(u, v)
     return {t: uf.find(t) for t in nodes}
 
@@ -264,22 +308,25 @@ def _classify(identity, pairs, nodes, links, weight, acc_tl) -> dict:
            "held": [], "waiting": 0, "odd": None, "cut": None, "accepted": 0}
     if not pairs:
         return out
+    # THE one place an accepted crossing is honoured (R4 / R5 "it stands"): an accepted pair is still counted, but it
+    # takes no part in the decision - it holds nothing, is cut by nothing and is asked about by nothing
     open_ = [p for p in pairs if tuple(p["tracklets"]) not in acc_tl]
     out["accepted"] = len(pairs) - len(open_)
+    if not open_:
+        return out
+    pairs = open_
     comp = _components(nodes, links)
     held = [p for p in pairs if comp[p["tracklets"][0]] == comp[p["tracklets"][1]]]
     if held:
         groups: dict = {}
         for p in held:
-            if tuple(p["tracklets"]) in acc_tl:
-                continue
             key = tuple(_statement_path(links, *p["tracklets"]))
             groups.setdefault(key, []).append(p)
         out["status"] = "held"
         out["held"] = [{"statements": list(k), "pairs": len(v), "strongest": v[0]}
                        for k, v in sorted(groups.items(), key=lambda kv: -kv[1][0]["instants"])]
         heldset = {tuple(p["tracklets"]) for p in held}
-        out["waiting"] = sum(1 for p in open_ if tuple(p["tracklets"]) not in heldset)
+        out["waiting"] = sum(1 for p in pairs if tuple(p["tracklets"]) not in heldset)
         return out
     adj_t: dict = defaultdict(list)
     adj_c: dict = defaultdict(list)
@@ -293,7 +340,7 @@ def _classify(identity, pairs, nodes, links, weight, acc_tl) -> dict:
     col, comps, odd_c = _colour(adj_c)
     if odd_t or odd_c:
         out["status"] = "odd"
-        out["odd"] = next((p for p in pairs if tuple(p["tracklets"]) not in acc_tl), pairs[0])
+        out["odd"] = pairs[0]
         return out
     # two sides over the human-link components; each colour component oriented to the cheaper cut (greedy, largest
     # first - the audit's orientation)
@@ -402,11 +449,14 @@ def status(st: State, identity: int, cut: bool = True) -> dict:
 
 
 def _classify_status_only(identity, pairs, nodes, links, acc_tl) -> dict:
+    open_ = [p for p in pairs if tuple(p["tracklets"]) not in acc_tl]
+    if not open_:  # every pair accepted: _classify's answer, without any cut
+        return _classify(identity, pairs, nodes, links, {}, acc_tl)
     comp = _components(nodes, links)
-    if any(comp[p["tracklets"][0]] == comp[p["tracklets"][1]] for p in pairs):
+    if any(comp[p["tracklets"][0]] == comp[p["tracklets"][1]] for p in open_):
         return _classify(identity, pairs, nodes, links, {}, acc_tl)  # held: no cut computed
     adj_t, adj_c = defaultdict(list), defaultdict(list)
-    for p in pairs:
+    for p in open_:
         a, b = p["tracklets"]
         adj_t[a].append(b)
         adj_t[b].append(a)
@@ -414,7 +464,6 @@ def _classify_status_only(identity, pairs, nodes, links, acc_tl) -> dict:
         adj_c[comp[b]].append(comp[a])
     if _colour(adj_t)[2] or _colour(adj_c)[2]:
         return _classify(identity, pairs, nodes, links, {}, acc_tl)
-    open_ = [p for p in pairs if tuple(p["tracklets"]) not in acc_tl]
     return {"identity": int(identity), "status": "cut", "pairs": len(pairs), "strongest": pairs[0], "held": [],
             "waiting": 0, "odd": None, "cut": None, "accepted": len(pairs) - len(open_)}
 
@@ -479,9 +528,11 @@ def open_pairs(st: State, identity: int) -> list[dict]:
 
 # --------------------------------------------------------------------------- R4: an answer's links across a conflict
 def standing(state: State, ctx) -> dict | None:
-    """State.standing: the conflict pairs an answer's own human `same` links cross - pairs whose two tracklets the
-    human links of their identity join after the answer, which were not joined before it or have an end among the
-    tracklets the answer names. The strongest is the ONE geometry item; all are what an accept records."""
+    """State.standing: the conflict pairs an answer's own human `same` links cross - pairs the answer brings together
+    (their two tracklets are in one identity only through the answer's own links: a join of two people, whose check
+    warned) or whose two tracklets the human links of their identity join after the answer, which were not joined
+    before it or have an end among the tracklets the answer names. The strongest is the ONE geometry item; every pair of
+    those identities is what an accept records (``_classify`` then leaves them out of every decision)."""
     g = state.derived.peek("geometry")
     if g is None:
         return None
@@ -507,13 +558,15 @@ def standing(state: State, ctx) -> dict | None:
             continue
         nodes, links, _w = state.identity_links(i)
         after = _components(nodes, links)
-        before = _components(nodes, [x for x in links if not (x[3] == "human" and x[5] in own)])
+        without = [x for x in links if not (x[3] == "human" and x[5] in own)]
+        before = _components(nodes, without)
+        apart = _components(nodes, without, every=True)  # the parts the answer's own links join into one identity
         mine = []
         for p in pairs:
             a, b = p["tracklets"]
-            if after[a] != after[b] or (a, b) in acc:
+            if (a, b) in acc:
                 continue
-            if before[a] != before[b] or a in named or b in named:
+            if apart[a] != apart[b] or (after[a] == after[b] and (before[a] != before[b] or a in named or b in named)):
                 mine.append(p)
         if not mine:
             continue

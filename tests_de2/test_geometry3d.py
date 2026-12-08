@@ -225,11 +225,12 @@ def test_seen_apart_and_registered_check(sc):
     assert c and c["kind"] == "seen_apart" and c["detail"]["instants"] == 30 and c["detail"]["distance_m"] > 1.0
     assert g.seen_apart(p0[:1], p0[1:]) is None  # halves of one person
     assert g.seen_apart(p0, st.tracklets_of(ident(sc, "p2c0"))) is None  # never at the same time
-    # the State runs it before merging
+    # the State runs the checks before merging: here one camera also shows a tracklet of each at the same instants,
+    # so the same-time rule's per-tracklet check answers first (it names the tracklets: docs/REDESIGN.md 14.5)
     o = st.say_same([sc.dets["p0c0"][0]], [sc.dets["p1c0"][0]], author="t")
-    assert o.status == "conflict" and o.conflict["kind"] == "seen_apart"
+    assert o.status == "conflict" and o.conflict["kind"] == "two_poses" and o.conflict["detail"]["across"]
     o = st.add_machine_edges("x", [(sc.dets["p0c0"][0], sc.dets["p1c0"][0], 0.5)])
-    assert o.changes["skipped"][0][3] == "seen_apart"
+    assert o.changes["skipped"][0][3] == "two_poses"
     o = st.say_same([sc.dets["p0c0"][0]], [sc.dets["p1c0"][0]], author="t", force=True)
     assert o.status == "applied"
     st.verify()

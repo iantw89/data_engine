@@ -24,7 +24,7 @@
 import { clock, commit, count, ctx, fill, get, guardLeave, h, kbd, nameOf, placeAt, preview, say, scrollNote, span, t, thumbImg } from './kit.js';
 import { imageCell, verdictOf } from './detection.js';
 import { closeChooser, keptChooser, choiceName } from './chooser.js';
-import { againstView, previewButtons } from './preview.js';
+import { againstView, asked, mainTakeOut, previewButtons } from './preview.js';
 import { layer } from './keys.js';
 import { sessions } from './registry.js';
 
@@ -524,7 +524,7 @@ export function openSession(o) {
       return;
     }
     fill(pvBox, h('div', { class: 'pv' }, problem, head, h('ul', { class: 'goes' }, lines.map((x) => h('li', {}, x))), h('p', { class: 'muted' }, t('tools.thinking'))));
-    const got = await preview({ ...body, accept: false, others: (S.memo && S.memo.others) || {}, others_seen: (S.memo && S.memo.othersSeen) || [] });
+    const got = await preview(asked({ ...body, accept: false, others: (S.memo && S.memo.others) || {}, others_seen: (S.memo && S.memo.othersSeen) || [] }, S.memo));
     if (call !== pvCall || S.closed) return;
     const box = h('div', { class: 'pv', 'aria-live': 'polite' }, problem, head, h('ul', { class: 'goes' }, lines.map((x) => h('li', {}, x))));
     if (got.error) {
@@ -535,19 +535,20 @@ export function openSession(o) {
       return;
     }
     box.querySelector('.pv-will').append(' ', h('span', { class: 'pv-server' }, say(got.preview.sentence)));
-    const v = againstView(got.preview, S.memo, { onChange: drawPreview });
+    const v = againstView(got.preview, S.memo, { takeOut: true, onChange: drawPreview });
     S.ready = v.ready && !unanswered();
     S.why = !v.ready ? v.pickText || t('tools.pv.pick_first') : unanswered() ? t('keys.why.unanswered') : null;
-    S.commitNow = () => doCommit(body, got.preview, v);
-    box.append(v.el, previewButtons({ ready: S.ready, commitText: v.commitText, pickText: v.pickText, onCommit: S.commitNow, onCancel: () => o.onCancel && o.onCancel(S) }));
+    const main = mainTakeOut(v.takeOut); // Enter takes the suspect tracklet out first when that is the clear choice
+    S.commitNow = main ? () => v.takeOut.choose(main) : () => doCommit(body, got.preview, v);
+    box.append(v.el, previewButtons({ ready: S.ready, commitText: v.commitText, pickText: v.pickText, takeOut: v.takeOut, onCommit: () => doCommit(body, got.preview, v), onCancel: () => o.onCancel && o.onCancel(S) }));
     box.querySelector('.pv-buttons').append(h('button', { type: 'button', class: 'button', onclick: () => { S.marks = []; S.paint = [0]; S.offer = null; S.touched = true; redraw(); } }, t('tools.sp.clear_marks')));
     fill(pvBox, box);
   }
   async function doCommit(body, pv, v) {
     if (S.busy) return;
     S.busy = true;
-    const reply = await commit({ ...body, accept: pv.accept.length ? pv.accept : false, give_way: v.giveWay,
-      ...(v.others ? { others: v.others, others_exact: true, others_seen: v.othersSeen || [] } : {}) });
+    const reply = await commit(asked({ ...body, accept: pv.accept.length ? pv.accept : false, give_way: v.giveWay,
+      ...(v.others ? { others: v.others, others_exact: true, others_seen: v.othersSeen || [] } : {}) }, S.memo));
     S.busy = false;
     if (reply && reply.refused) { drawPreview(); return; }
     if (reply && reply.error) { S.problem = reply.error; drawPreview(); return; }

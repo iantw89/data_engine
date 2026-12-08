@@ -1572,8 +1572,10 @@ only through the existing prompt kinds, actions, views and keys.
   `result.answer.accepted_conflicts_z` (per pair the two detections of its strongest instant, as an ordered int64 list,
   zlib + base64 - `state.pack_ints`; `accepted_conflicts_n` the count). A pair is accepted while such an answer is in
   force and its two tracklets hold those detections (`State.answer_accepts`); undoing the answer un-accepts them. Pairs
-  that arise later (new detections, a later join) are new measurements and are asked anew. An accepted pair is still a
-  pair (it holds its identity as `held`) but is never asked again and does not make the person impure. An imported
+  that arise later (new detections, a later join) are new measurements and are asked anew. An accepted pair is still
+  counted (`accepted`) but takes no part in the status: it holds nothing, is never cut, never asked again and does not
+  make the person impure - `_classify` decides on the unaccepted pairs only (the one place; an identity whose pairs are
+  all accepted is `clear`). An imported
   statement records no accept (it never saw the measurement). The geometry item says the claim: "One camera shows both
   at once, as two people, at N moments; between these two parts there are P such overlaps in K cameras. One person
   anyway? Your answer covers all of them." (`edit.geometry.two_poses_sides`).
@@ -1605,10 +1607,12 @@ unassigned and reaches the person through the Unassigned view and candidates as 
 
 Enforcement point (decided after reading): the measurement is a State CHECK and a State STANDING rule, the repair a
 pass outside the State's lock.
-* `sametime.check` is registered beside `seen_apart` (`State.checks`): every merge of two groups meets it - every
-  machine merge through `add_machine_edges(checks=True)` (grouping, attach, follow-up, recover, reconcile's adds) is
-  refused at the source when it would put a pair in one identity, and a person's join meets it as the existing geometry
-  warning (12.2).
+* `sametime.check` is registered beside `seen_apart` (`State.checks`), BEFORE it: every merge of two groups meets it -
+  every machine merge through `add_machine_edges(checks=True)` (grouping, attach, follow-up, recover, reconcile's adds)
+  is refused at the source when it would put a pair in one identity, and a person's join meets it as the existing
+  geometry warning (12.2), carrying every pair the merge would put together (`detail.across`: side a first, the two
+  tracklets, camera, instant, both detections, each tracklet's size). Being first, its warning (the one that names
+  tracklets) is the one shown when the groups' 3D measurement would also fire.
 * `sametime.standing` is registered as `State.standing` (new, beside checks / warnings): an answer's OWN human `same`
   links meet it once, after all its actions, whichever identities they are in (14.3, R4).
 * The repair (`enforce`) runs after every operation that can leave machine links holding a pair: the import (over every
@@ -1635,9 +1639,12 @@ pass outside the State's lock.
 
 ### 14.3 A person's answer across a measured conflict (R4)
 
-`State._standing_check` after an answer's actions: the pairs the answer's own human links CROSS are those whose two
-tracklets its identity's human links join after the answer and either did not before it or have an end among the
-tracklets the answer links. Any such pair -> ONE geometry item (`check: two_poses`, the strongest pair: camera, instant,
+`State._standing_check` after an answer's actions: the pairs the answer's own human links CROSS are those it brings
+together - their two tracklets are in one identity only through the answer's own links (a join of two people) - and
+those whose two tracklets its identity's human links join after the answer and either did not before it or have an end
+among the tracklets the answer links. (Only the second kind was counted before 2026-12-08: a join of two people whose
+pair was not joined by human links recorded no accept, and the pass after it cut the join apart - the golden practice
+case, Persona 151 + 13.) Any such pair -> ONE geometry item (`check: two_poses`, the strongest pair: camera, instant,
 both detections - the preview shows them with each image's room view highlighting the other box) unless the answer
 already shows a geometry item (a join of two identities): once per answer. Without `accept` 'geometry' the answer is
 blocked (`NeedsAccept`), with it the answer records what it crossed (14.1 Accepted). It applies to every in-identity
@@ -1650,6 +1657,52 @@ someone else: see What is left for this person" (`edit.note.rest_apart`); if eve
 linked (`edit.rest_all_apart`). The pair a same-time purity prompt asks about is not a sample: its "rest" image is the
 measured other tracklet itself and a "they are all" across it meets the accept. A `not_belong` asserts nothing within a
 side and crosses no measurement: its rest is unchanged.
+
+**Taking the suspect out first** (owner's decision 2026-12-08, proposal A: "proposal A sounds good, but we should still
+allow people to manually accept despite the conflict if they really need to"). A join's geometry item with
+`detail.across` lists every pair (`edits._take_out`: `pairs`, each side with its tracklet, person, camera, span, the
+image at the pair's instant) and `take_out`: which tracklets to take out of their person first, as ready requests -
+"Not this person" (`not_this`) for them against their person's card images (a few images of its largest other
+tracklets, shown with the offer), left unassigned: exactly the statements that tool and "I don't know yet" record; no
+new kind of statement. The page puts them before its own requests in ONE answer (`{requests: [...]}`, 12.1): one
+preview that says both (`parts`), one commit, one undo. The choice (`sametime.take_out_choice`, exhaustive over at most
+14 tracklets): a set with an end of every pair that takes out (1) the fewest tracklets confirmed by other cameras of
+their own person at those moments (`edits._confirmed`: `Geometry.measure` against the rest of the person, two-view
+verdict `consistent` and no camera pair `apart`), then (2) the fewest detections; never a tracklet the answer names
+(the images the person joined with). `clear` when every other set takes out more confirmed tracklets, or as many and
+at least `SAME_TIME_TAKE_OUT_CLEAR` (2) times the detections: then it is the main button and Enter. Not clear: both
+sets are offered, each naming its person, neither recommended, with "it is not clear which one is the mistake". No
+offer (the warning still names the pairs) when the warning measured tracklets the recording does not have as such (the
+answer itself cuts them: a split), when every set would take out a named tracklet, or when a person would be left with
+nothing. Size alone is not the signal: in the traced case the wrong box had 201 detections and the person's own
+tracklet 100; the confirmation decided it (347: two camera pairs consistent, two apart; 354: four consistent, none
+apart - one case, not a measured rate). "Same person anyway" stays as the secondary button and holds (14.1 Accepted).
+
+The person (one pending join whose preview has the warning):
+
+| state | event | outcome |
+|---|---|---|
+| warning shown, offer clear | "Take that tracklet out and join" / Enter | the choice is kept with the pending edit (`memo.takeOut`); the preview is asked again for the batch and shows "First that is taken out (left unassigned), then the two people are joined:" with both sentences, and "Don't take anything out" |
+| warning shown, offer not clear | a "Take out the one in P and join" button | as above, for that person's tracklets |
+| warning shown | "Same person anyway" | commit with accept: joined; every pair the warning was about accepted; never cut, never asked |
+| warning shown | Cancel / Esc / navigate away | nothing recorded |
+| batch preview | Commit / Enter | ONE answer: not_this (left unassigned) + the join; the follow-up asks "where do these go?" for the tracklet as for any "Not this person" |
+| batch preview | "Don't take anything out" | back to the plain join's preview (the warning again) |
+| batch preview, another conflict remains | a further take-out | added to the same choice (both taken out, one answer) |
+| any | another selection, other marks, another target | the choice belongs to the request it was offered for: dropped (`preview.asked` compares the requests) |
+| any | the recording changes (change bus) | the preview is asked again with the choice; tracklets that changed -> stale, said in place; cancel and ask again |
+| committed batch | Undo | the whole answer: the tracklet back in its person, the two people apart again, as before the answer |
+| committed "same anyway" | Undo | the join and its accept go; the pass after it cuts only what machine links alone still hold |
+
+The system (copies of the same-time pairs):
+
+| copy | read by | events | how it stays exact |
+|---|---|---|---|
+| `sametime.pair` (content cache) | every check, status, the warning | detection / flag change | keyed by both tracklets' detections + OUT bits + det_epoch |
+| `sametime.pairs`, `sametime.status`, `sametime.components` (identity caches) | the pass, prompts, done | any answer, undo, pass, detection change | valid while the identity is not in `changed_since` |
+| `sametime.accepts` (epoch cache) | `_classify`, `open_pairs`, `pair_of` | an answer with accept, its undo, a redo | epoch cache; read fresh inside an attempt; a redo records exactly what the answer recorded |
+| `detail.across` / `pairs` / `take_out` in a preview | the page | anything | a preview is valid for one request at one version (12.1); a commit re-runs the check inside its attempt; stale tracklets are refused |
+| `memo.takeOut` (the page) | `preview.asked` | the request changes; the change bus | dropped when the request differs; re-previewed on every change; the server checks the requests as any |
 
 ### 14.4 What the person sees: existing kinds only (R3, R5, R7)
 
@@ -1717,7 +1770,7 @@ side and crosses no measurement: its rest is unchanged.
 |---|---|---|
 | import: machine links hold a pair, no answer joins it | import | pass: one un-link per person (measurement), comparison if both parts >= 50 clear, a small part unassigned |
 | import: an imported answer joins the pair | import | held: nothing cut; one purity prompt (same_time) naming that answer |
-| two people A, B | a person joins them, a pair across | geometry item (strongest pair); accept -> joined, accepted (never asked); without -> not recorded (NeedsAccept) |
+| two people A, B | a person joins them, a pair across | geometry item naming every pair and offering the take-out; take out -> one answer: those tracklets unassigned, the rest joined; accept ("same anyway") -> joined, every pair accepted (never cut, never asked); without -> not recorded (NeedsAccept) |
 | one person, a pair held by machine links only | any edit touching it | pass after the commit: cut, as at import |
 | one person | "they are all" / painted "stays" naming a tracklet of a pair (no rest image apart) | geometry item -> accept -> recorded + accepted; else blocked |
 | one person | "they are all" / painted "stays", some rest images apart | those rest images left out, the note; the link made to the others |

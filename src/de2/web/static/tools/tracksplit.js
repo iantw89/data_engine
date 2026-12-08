@@ -8,7 +8,7 @@
 import { clock, commit, count, ctx, fill, get, h, preview, say, t, thumbImg } from './kit.js';
 import { imageCell } from './detection.js';
 import { keptChooser, choiceName } from './chooser.js';
-import { againstView, previewButtons } from './preview.js';
+import { againstView, asked, mainTakeOut, previewButtons } from './preview.js';
 // ------------------------------------------------------------------ a whole track cut at one moment
 export function trackSplitView(o) {
   const tr = o.track;
@@ -116,7 +116,7 @@ export function trackSplitView(o) {
     root.why = t('keys.why.loading');
     const body = request();
     fill(pvBox, h('div', { class: 'pv' }, h('p', { class: 'muted' }, t('tools.thinking'))));
-    const got = await preview(body);
+    const got = await preview(asked(body, st.memo));
     if (JSON.stringify(body) !== JSON.stringify(request())) return;
     const box = h('div', { class: 'pv', 'aria-live': 'polite' });
     if (got.error) {
@@ -126,20 +126,21 @@ export function trackSplitView(o) {
       return;
     }
     box.append(h('p', { class: 'pv-will' }, say(got.preview.sentence)));
-    const v = againstView(got.preview, st.memo, { onChange: drawPreview });
+    const v = againstView(got.preview, st.memo, { takeOut: true, onChange: drawPreview });
     const onCommit = async () => {
         if (root.busy) return;
         root.busy = true; // (being saved: the edit bar leaves it alone while the change bus runs)
-        const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay,
-          ...(v.others ? { others: v.others, others_exact: true, others_seen: v.othersSeen || [] } : {}) });
+        const reply = await commit(asked({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay,
+          ...(v.others ? { others: v.others, others_exact: true, others_seen: v.othersSeen || [] } : {}) }, st.memo));
         root.busy = false;
         if (reply && reply.refused) { drawPreview(); return; }
         if (reply && reply.error) { root.commitNow = null; root.why = t(reply.error.code, reply.error.values); fill(pvBox, h('div', { class: 'pv' }, h('p', { class: 'error' }, t(reply.error.code, reply.error.values)))); return; }
         if (reply) o.onDone && o.onDone(reply);
       };
     root.why = v.ready ? null : v.pickText || t('tools.pv.pick_first');
-    root.commitNow = v.ready ? onCommit : null;
-    box.append(v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText, onCancel: o.onCancel, onCommit }));
+    const main = mainTakeOut(v.takeOut); // Enter takes the suspect tracklet out first when that is the clear choice
+    root.commitNow = main ? () => v.takeOut.choose(main) : v.ready ? onCommit : null;
+    box.append(v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText, takeOut: v.takeOut, onCancel: o.onCancel, onCommit }));
     fill(pvBox, box);
   }
   root.append(

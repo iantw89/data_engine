@@ -13,7 +13,7 @@ import { action, afterChanged, commit, count, fill, get, guardLeave, h, kbd, nam
 import { trackletOf } from './detection.js';
 import { suggestRows } from './suggest.js';
 import { keptChooser, choiceName } from './chooser.js';
-import { againstView, previewButtons } from './preview.js';
+import { againstView, asked, mainTakeOut, previewButtons } from './preview.js';
 import { openSession } from './session.js';
 import { trackSplitView } from './tracksplit.js';
 import { followUp } from './followup.js';
@@ -388,7 +388,7 @@ export function createEditBar(V, o = {}) {
       if (p.server === undefined || p.fetchKey !== key) {
         p.server = null;
         p.fetchKey = key;
-        p.fetching = preview({ ...body, accept: false }).then((got) => { if (p.fetchKey === key) { p.server = got; p.serverKey = key; } return got; });
+        p.fetching = preview(asked({ ...body, accept: false }, p.memo)).then((got) => { if (p.fetchKey === key) { p.server = got; p.serverKey = key; } return got; });
       }
       await p.fetching;
       if (bar.pending !== p || !slot.isConnected || p.fetchKey !== key) return;
@@ -404,16 +404,18 @@ export function createEditBar(V, o = {}) {
     }
     const pv = got.preview;
     const v = againstView(pv, p.memo, {
+      takeOut: true,
       onChange: (how) => { if (how && how.local) { fillPreview(slot, p, rows); return; } p.server = undefined; refresh(p, rows, slot); },
       onNode: (tl) => tl && bar.openSession(tl.tracklet, {}),
       // a row ticked inside a group of the others: that tracklet joins the selection (the edit follows it)
       onTick: (tl) => { if (!V.byId(tl)) return; V.selectMany([tl]); V.reveal(tl, false); },
     });
     const scale = rows.length > 12 ? h('p', { class: 'muted small-text' }, t('tools.pv.scale', { tracks: count('tracks', new Set(rows.map((r) => r.track)).size), cameras: count('cameras', new Set(rows.map((r) => r.camera)).size) })) : null;
-    p.commitNow = v.ready ? () => doCommit(p, body, pv, v) : null;
+    const main = mainTakeOut(v.takeOut); // Enter takes the suspect tracklet out first when that is the clear choice
+    p.commitNow = main ? () => v.takeOut.choose(main) : v.ready ? () => doCommit(p, body, pv, v) : null;
     p.why = v.ready ? null : v.pickText || t('tools.pv.pick_first');
     box.append(...[h('p', { class: 'pv-will' }, say(pv.sentence)), scale, v.el].filter(Boolean), previewButtons({
-      ready: v.ready, commitText: v.commitText, splitFirst: v.splitFirst, pickText: v.pickText,
+      ready: v.ready, commitText: v.commitText, splitFirst: v.splitFirst, pickText: v.pickText, takeOut: v.takeOut,
       onCommit: () => doCommit(p, body, pv, v), onCancel: cancel,
       onSplitFirst: (offer) => bar.openSession(offer.tracklet, { zoomAt: (offer.between || [])[1] ?? (offer.between || [])[0] ?? null }),
     }));
@@ -423,7 +425,7 @@ export function createEditBar(V, o = {}) {
     const body = request(p, rows);
     if (!body) return;
     const key = keyOf(body);
-    const got = await preview({ ...body, accept: false, give_way: [...(p.memo.picks || [])] });
+    const got = await preview(asked({ ...body, accept: false, give_way: [...(p.memo.picks || [])] }, p.memo));
     if (key !== keyOf(body)) return; // the State moved meanwhile: the bar asks again (afterChanged)
     p.server = got;
     p.serverKey = key;
@@ -432,8 +434,8 @@ export function createEditBar(V, o = {}) {
   async function doCommit(p, body, pv, v) {
     if (p.busy) return;
     p.busy = true;
-    const reply = await commit({ ...body, accept: pv.accept.length ? pv.accept : false, give_way: v.giveWay,
-      ...(v.others ? { others: v.others, others_exact: true, others_seen: v.othersSeen || [] } : {}) });
+    const reply = await commit(asked({ ...body, accept: pv.accept.length ? pv.accept : false, give_way: v.giveWay,
+      ...(v.others ? { others: v.others, others_exact: true, others_seen: v.othersSeen || [] } : {}) }, p.memo));
     p.busy = false;
     if (reply.refused) { p.server = { preview: reply.refused }; p.serverKey = keyOf(body); render(); return; }
     if (reply.error) { p.server = { error: reply.error }; p.serverKey = keyOf(body); render(); return; }
