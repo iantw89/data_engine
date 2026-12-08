@@ -19,7 +19,12 @@
 //   false leave the key to the next binding / scope.
 // * on(): whether a binding applies at all on this page right now (a key that does nothing here is neither routed nor
 //   listed in the "?" sheet). A layer's keys may be a function (a view whose keys change with what it shows).
-export const SCOPES = ['question', 'chooser', 'image', 'chain', 'session', 'bar', 'prompt', 'viewer', 'page', 'global'];
+// * Ctrl+Z (Cmd+Z) is Z: the same key, routed the same way through the same scopes (undo has one entry point: where Z
+//   is unavailable Ctrl+Z says the same why; in a text field both are the field's). Every other key with Ctrl, Cmd or
+//   Alt is the browser's: the key map does not route it (routed(e) false).
+export const undoChord = (e) => (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key || '').toLowerCase() === 'z';
+export const routed = (e) => !(e.ctrlKey || e.metaKey || e.altKey) || undoChord(e);
+export const SCOPES =['question', 'chooser', 'image', 'chain', 'session', 'bar', 'prompt', 'viewer', 'page', 'global'];
 
 export const keyName = (e) => (e.key && e.key.length === 1 ? e.key.toUpperCase() : e.key);
 
@@ -65,6 +70,7 @@ function rank(L, pointer, target) {
 // keyboardFocus: whether the focused control got its focus by keyboard}.
 // -> {kind: 'ran' | 'explain' | 'native' | 'swallow' | 'none', binding, layer, scope, why}
 export function route(e, env) {
+  if (!routed(e)) return { kind: 'none' };
   const ctl = activating(e) ? control(env.target) : null;
   if (ctl && env.keyboardFocus) return { kind: 'native' };
   if (stepping(e) && slider(env.target)) return { kind: 'native' };

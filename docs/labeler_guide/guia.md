@@ -243,8 +243,9 @@ Cuando termine, avise en el canal de Slack del equipo.
 **Nunca adivine.** Cada respuesta suya se trata como un hecho visto por una persona.
 
 - **No está seguro → No lo sé** (4; Q en una tarjeta). No se registra nada; la pregunta queda apartada.
-- **Todavía no lo miró bien → Saltar** (N). Vuelve más adelante. Ojo: Saltar descarta las marcas que hizo en esa
-  pregunta.
+- **Todavía no lo miró bien → Saltar** (N). Vuelve más adelante. Ojo: Saltar descarta las marcas de las tarjetas
+  que no confirmó con **Listo**. Si tiene una separación empezada u otro cambio sin confirmar, Saltar y No lo sé
+  preguntan antes: **Conservarlo y terminarlo** o **Descartarlo**.
 - **¿A dónde va?** y no lo sabe → **Todavía no lo sé (dejar sin asignar)**.
 
 **Nunca:**

@@ -9,7 +9,7 @@
 //   GET publish/compare?tag= -> {reference, previous};  POST publish/confirm {tag, typed, acknowledged, calibration}
 import { api, h, recordingPath } from '../api.js';
 import { language, t } from '../i18n.js';
-import { kbd, setContext, thumbImg } from '../tools/kit.js';
+import { kbd, thumbImg } from '../tools/kit.js';
 import { layer } from '../tools/keys.js';
 import { adminSections, sectionNav } from './admin.js';
 
@@ -83,7 +83,6 @@ function whyText(row) {
 }
 
 export async function render(main, context) {
-  setContext({ recording: context.recording, admin: true, user: context.user, prompt: null });
   // Publish is a section of Admin: the same section buttons as on the Admin page
   const { available } = await adminSections(context);
   if (available.includes('publish')) main.append(sectionNav(context.recording, 'publish', available));

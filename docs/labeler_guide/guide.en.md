@@ -251,8 +251,9 @@ When you are finished, say so in the team's Slack channel.
 **Never guess.** Every answer you give is treated as a fact a person saw.
 
 - **Not sure → No lo sé** (4; Q on a card). Nothing is recorded; the question is set aside.
-- **Not looked at properly yet → Saltar** (N). It comes back later. Note: Saltar discards the marks you made in
-  that question.
+- **Not looked at properly yet → Saltar** (N). It comes back later. Note: Saltar discards the card marks you did
+  not confirm with **Listo** (done). If you have a split started or another change not confirmed yet, Saltar and No
+  lo sé ask first: **Conservarlo y terminarlo** (keep it and finish it) or **Descartarlo** (discard it).
 - **¿A dónde va?** and you don't know → **Todavía no lo sé (dejar sin asignar)**.
 
 **Never:**

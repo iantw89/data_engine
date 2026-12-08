@@ -747,6 +747,19 @@ opens in a dialog asks before closing over an unsaved edit (`modal`'s `dirty`, a
 that edit on close (`bar.discard`). Before 2026-12-03 a session removed without `close()` - a dialog closed, a host
 redrawn - kept asking "leave and lose it?" on every navigation until a reload.
 
+**An act that replaces the prompt asks the same question (2026-12-07).** Found while testing the labelers' guide:
+Skip (button or N) and the clicked "Not sure" posted `prompt/skip` / `prompt/unsure` and loaded the next prompt at
+once, never consulting the edit bar, so a started split vanished without a word (key 4 was safe only because the
+session's digits take it); the session's guard was read only by navigation and `beforeunload`. Now Work has ONE gate
+(`work.js` `replacing`) for every act of the person that replaces the prompt shown: Skip, Not sure / Still not sure,
+Next question, and the prompt an undo brings back. While a viewer's edit bar holds an unsaved edit (`bar.unsaved()`),
+that bar asks the one unsaved-edit question with the act as what discarding starts (`bar.ask`: "You have <it>.
+Discarding it starts: <skipping this question>." Enter keep · D discard); the act runs only after Discard, through
+the gate again; nothing is posted before. A prompt settled by a change made elsewhere while an edit is held does not
+move on: it shows "Next question", which goes through the gate. Kept, an undo's prompt is not shown (it comes back
+in the queue by the usual rule). A compare's card marks are not a pending edit and are not asked about
+([known issue](../src/de2/web/README.md#known-issues)).
+
 **A pending edit follows the State (2026-12-07).** The owner's report: on People, a "same person" preview showed a
 conflict; the person split the offending tracklet in that person's Closer viewer, and the bar still showed the conflict
 that was gone. Every holder of a pending edit (the edit bar, the People page's bar, the identity tool, the split
@@ -818,7 +831,8 @@ Final table:
 | ↑ ↓ ← → Space A W E T I | viewer under the pointer | move · fold / unfold (also one-line rows) · select · all · track · lane · over time · more |
 | J R | Person page | same person as… · rename |
 | S / Shift+S, G, Shift+G, Esc | a chain view (12.8) | next / previous link · open / close it · this one is wrong · back one level |
-| Z / Ctrl+Z · ? | anywhere | undo the newest answer · this sheet |
+| Z (Ctrl+Z is routed as Z) | where Recent answers is on the page | undo the newest answer; anywhere else it says where answers are undone (listed in the sheet only where it undoes) |
+| ? | anywhere | this sheet |
 
 The X / N collision is resolved: X is "not the same" everywhere (compare card = identity `apart`); the identity
 catalogue's "not sure" moved from N to Q; N is Skip only. The same keys do the same on Work and Person.
@@ -826,7 +840,13 @@ catalogue's "not sure" moved from N to Q; N is Skip only. The same keys do the s
 **Rule 5 - results never cover the work.** "Recent answers" (`answers.js`): a column on the right (15rem; folds to a
 strip, folded by default under 1100 px; on a narrow screen opened it overlays), the last 8 answers of this person on
 this recording, newest first, one sentence each (the commit's result; from another tab what its statements said), Undo
-beside each; Z undoes the newest still in force. For each answer in force the panel asks `GET edit/undo-preview`
+beside each; Z undoes the newest still in force. Z works only where this panel is on the page, for the recording in
+view (2026-12-07: before, Ctrl+Z ran the binding directly past the key map, and Help, Users, Recordings and Admin kept
+the recording of the last page opened, so Z there undid an answer the person could not see, and on the Guide Ctrl+Z
+asked `/api/r/null/edit/undo`). Now the router sets the recording in view from the address for every page (null on
+pages with none, and on the Guide), no page sets it; Ctrl+Z goes through the same routing as Z (`keyroute.routed`);
+the one Z binding (`answers.js`) says where answers are undone wherever the panel is not on the page; the key map is
+loaded on every page by the shell. For each answer in force the panel asks `GET edit/undo-preview`
 (`State.undo_preview`: the undo's steps, rolled back): "Cannot be undone now: <why>" (a later answer was given in reply
 to it, a part it cut changed again, ...) with the button disabled, or what else it brings back. Skip / not sure are
 noted there without Undo. The follow-up "Where do these go?" is in the flow of the page, under the edit it belongs to
@@ -884,13 +904,13 @@ State table (what the person sees; every pending edit lives in one edit bar):
 | state \ event | select / Space | image verdict key | someone else | starts here / paint | confirm (Enter) | cancel (Esc) | undo (Z) | skip / not sure | navigate away | another prompt arrives | Stale |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | no pending edit | selection; bar shows actions | neighbours check: stretch -> split session opens with it painted; none -> committed at once | short tracklet: "not this person" pending; long: split session with the mark | - | - | clears selection | newest answer undone; its prompt back if open again | recorded, next prompt | leaves | not shown until this one is settled / skipped | - |
-| pending selection edit (not this person / not a person) | the edit follows the selection (joins) | image of another tracklet: committed at once (or a session asks first when the pending holds a destination) | same tracklet: joins; another: asked keep / discard | - | preview -> commit | edit dropped (asked first if a destination is chosen) | as above, pending kept | as above | asked "leave and lose it?" when it holds content | - | the preview says the page is stale; nothing saved |
-| split session open | another selection: asked keep / discard (untouched: just closes) | image of its tracklet: painted in the session; other tracklet: as "no pending edit" (a new session there asks first) | its tracklet: a mark | parts repainted, preview redrawn | one answer | asked "discard?" when touched | as above, session kept | as above | asked | - | "This tracklet changed since …" + Read it again (marks kept if the tracklet is the same) |
+| pending selection edit (not this person / not a person) | the edit follows the selection (joins) | image of another tracklet: committed at once (or a session asks first when the pending holds a destination) | same tracklet: joins; another: asked keep / discard | - | preview -> commit | edit dropped (asked first if a destination is chosen) | as above, pending kept; an undo that brings another prompt back asks keep / discard first when a destination is chosen | with a destination chosen: asked keep / discard, posted only after Discard; without: recorded, next prompt | asked "leave and lose it?" when it holds content | - | the preview says the page is stale; nothing saved |
+| split session open | another selection: asked keep / discard (untouched: just closes) | image of its tracklet: painted in the session; other tracklet: as "no pending edit" (a new session there asks first) | its tracklet: a mark | parts repainted, preview redrawn | one answer | asked "discard?" when touched | as above, session kept; an undo that brings another prompt back asks keep / discard first when touched | touched: asked keep / discard (Skip, Not sure by click, Next question), posted only after Discard; untouched: recorded, next prompt | asked | - | "This tracklet changed since …" + Read it again (marks kept if the tracklet is the same) |
 | chooser open | - | acts on the image | as above | - | (pick first) | chooser closed | as above | as above | as above | - | - |
 | preview shown | edit follows selection | as above | as above | redrawn | commit | dropped | as above | as above | as above | - | refused in place |
 | committing | (waits) | (queued in the session) | - | - | - | - | - | - | - | - | refused, kept |
 | follow-up open | as no pending edit | as no pending edit | as no pending edit | - | "Do it" per group | per group "Change" closes | its answer undone: the card goes | prompt settled: "Next question" waits for it | the card goes with the page (the groups stay unassigned, the machine and later prompts take them) | - | the card says the server's refusal |
-| prompt settled | - | - | - | - | Enter = next question | - | re-opens it when its condition holds again | - | - | the next one is shown | - |
+| prompt settled | - | - | - | - | Enter = next question (asks keep / discard first while an edit bar holds an unsaved edit) | - | re-opens it when its condition holds again | - | - | the next one is shown (not while an unsaved edit is held: "Next question" waits) | - |
 | prompt still open | refreshed in place after every commit / undo | | | | | | | | | | |
 
 The flipped-answer note ("gone back and forth N times") and its counting rule are unchanged. A split session's paints

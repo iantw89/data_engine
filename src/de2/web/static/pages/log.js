@@ -6,7 +6,7 @@
 import { api, h, recordingPath } from '../api.js';
 import { t } from '../i18n.js';
 import { fill, logRow } from '../common.js';
-import { keepPlace, loadCatalogue, onChanged, setContext } from '../tools/kit.js';
+import { keepPlace, loadCatalogue, onChanged } from '../tools/kit.js';
 import { imageCell } from '../tools/detection.js';
 import { showRecent } from '../tools/answers.js';
 
@@ -16,7 +16,6 @@ const KINDS = ['member', 'verdict', 'tracklet_cut', 'one_object', 'label', 'undo
 export async function render(main, context) {
   const view = { offset: 0, author: '', kind: '' };
   // the images are the tools' image cells: verdict letters and "Someone else" (the person's viewer in a dialog)
-  setContext({ recording: context.recording, admin: context.dev || (context.user && context.user.role === 'admin'), user: context.user, prompt: null });
   await loadCatalogue().catch(() => null);
   showRecent();
   const root = h('div', { class: 'log-page' });

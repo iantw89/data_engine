@@ -625,3 +625,70 @@ def test_one_key_map_and_one_split_session():
     assert not (STATIC / "tools" / "split.js").exists() and "export function openSession" in js["session.js"]
     assert sum("openSession(" in s for s in js.values()) >= 3
     assert "openSession" not in js["someone.js"].split("async function inDialog")[1]
+
+
+def _static_js() -> dict:
+    return {p.name: p.read_text(encoding="utf-8") for p in list((STATIC / "pages").glob("*.js")) + list((STATIC / "tools").glob("*.js"))}
+
+
+def test_every_act_that_replaces_the_prompt_asks_about_an_unsaved_edit_first():
+    """Rule 2 on Work: an act of the person that replaces the prompt shown (Skip, Not sure / Still not sure, Next
+    question, the prompt an undo brings back) goes through ONE gate (work.js `replacing`): while a viewer's edit bar holds
+    an unsaved edit (a touched split session, a "not this person" with a destination chosen) that bar asks the one
+    unsaved-edit question (bar.ask: Keep it / Discard it) with the act as its continuation, and nothing is posted before
+    Discard. Before, Skip and the clicked Not sure posted and reloaded at once, silently dropping a started split."""
+    js = _static_js()
+    work = js["work.js"]
+    # the server calls that set a prompt aside, each in one function, reached only through the gate
+    for route, fn in (("/prompt/skip", "postSkip"), ("/prompt/unsure", "postUnsure")):
+        assert work.count(f"post('{route}'") == 1, route
+        body = work.split(f"async function {fn}(")[1].split("\n  }\n")[0]
+        assert f"post('{route}'" in body, fn
+        uses = [m.start() for m in re.finditer(rf"\b{fn}\b", work)]
+        assert len(uses) == 2, (fn, uses)  # its definition and its one use: the gate's continuation
+        assert re.search(rf"replacing\([^)]*{fn}\)", work), fn
+    assert re.search(r"const nextQuestion = \(\) => replacing\(", work)
+    # every button and key of those acts calls the gated names, never load() / the posts directly
+    assert "onclick: () => skip()" in work and "onclick: () => notSure()" in work and "onclick: () => nextQuestion()" in work
+    assert "run: () => { nextQuestion(); return true; }" in work and "run: () => { skip(); return true; }" in work
+    assert "run: () => { notSure(); return true; }" in work
+    # a settle seen while an unsaved edit is held never moves on under it (the settled line's Next question asks)
+    assert "|| Boolean(heldBy())" in work.split("function settled(")[1].split("\n  }\n")[0]
+    # the undo that brings another prompt back asks too
+    assert "replacing('tools.bar.act_back', back)" in work
+    # the edit bar: ask() poses the one question; the act runs only from Discard, after the pending edit is dropped
+    bar = js["editbar.js"]
+    ask = bar.split("bar.ask = (act) => {")[1].split("\n  };\n")[0]
+    assert "dirty(bar.pending)" in ask and "action: 'act'" in ask and ".run(" not in ask
+    discard = bar.split("function discard() {")[1].split("\n  }\n")[0]
+    assert discard.index("drop(q.p)") < discard.index("q.next.run()")
+    assert "q.next.run" not in bar.split("function keep()")[1].split("\n")[0]
+    for key in ("tools.bar.act_skip", "tools.bar.act_unsure", "tools.bar.act_still_unsure", "tools.bar.act_next", "tools.bar.act_back"):
+        assert key in CATALOG and key in work, key
+
+
+def test_the_recording_in_view_is_the_routers_and_z_undoes_only_where_recent_answers_is():
+    """One entry point for the recording a page is about: the router sets kit's ctx.recording from the address for
+    every page (null when none, and on the Guide, which reads nothing of one); no page sets it, so no page keeps the
+    recording of the page before it. Z (and Ctrl+Z, routed as Z: test_keys_route.py) undoes only while the Recent
+    answers panel is on the page; elsewhere it says where answers are undone. Before, Help / Users / Recordings / Admin
+    kept the last recording and Z undid its newest answer unseen; on the Guide Ctrl+Z asked /api/r/null/edit/undo."""
+    js = _static_js()
+    app = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert re.search(r"setContext\(\{ recording: entry\.reads === false \? null : recording", app)
+    assert "setContext({ recording: null" in app.split("page.not_found")[0].rsplit("for (const entry", 1)[1]
+    assert "import './tools/answers.js';" in app  # the key map (and Z's why) on every page from the first one
+    for name, text in js.items():
+        assert not re.search(r"setContext\(\{[^}]*\brecording\s*:", text), name
+        assert not re.search(r"ctx\.recording\s*=[^=]", text), name
+    # one Z binding, the Recent answers panel's; no page's own Z layer
+    z = [n for n, s in js.items() if re.search(r"keys: \['Z'\]", s)]
+    assert z == ["answers.js"], z
+    ans = js["answers.js"]
+    binding = ans.split("global({ keys: ['Z']")[1].split("} });")[0]
+    assert "panelShown()" in binding and "why:" in binding and "tools.recent.undo_where" in binding
+    assert "P.el.isConnected" in ans.split("const panelShown")[1].split("\n")[0]
+    # Ctrl+Z has no path of its own
+    assert "ctrlKey" not in js["keys.js"] and "routed(e)" in js["keys.js"]
+    assert "guide.no_undo" not in CATALOG and "tools.recent.undo_where" in CATALOG
+    assert "layer(" not in js["guide.js"] and "setContext" not in js["guide.js"]

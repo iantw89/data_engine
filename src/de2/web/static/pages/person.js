@@ -19,7 +19,6 @@ export async function render(main, context) {
   if (detach) detach();
   const id = Number(context.params[1]);
   const started = performance.now();
-  setContext({ recording: context.recording, admin: context.dev || (context.user && context.user.role === 'admin'), user: context.user, prompt: null });
   const root = h('div', { class: 'tools person-page' }, h('p', { class: 'muted' }, t('app.loading')));
   main.append(root);
   let data;

@@ -13,11 +13,11 @@ Do not add files to `static/` that are not part of the application. `static/*` i
 | Page | For | Shows | Requirements |
 |---|---|---|---|
 | Recordings | Choosing a recording | Ready recordings; for admins also recordings in preparation with stage and progress ("Not ready yet"); for admins and managers, who labels each one, with a choice to change it | A labeler sees only their recording |
-| Work | The guided queue | One prompt at a time, the answer buttons at the bottom, Recent answers at the side | Stays on a prompt until it is settled; "Next question" waits for an open follow-up; never an endless "getting ready". A **person run** (`/work?person=N`, from "N open questions" on People or a question on a Person page) serves only that person's open questions, says so at the top ("Open questions about Person N: k left · Back to Person N"), and returns to the person's page when none are left; when it set something aside it first offers "Look again at the k set aside". Any other way into Work is the usual queue; the run ends, said, when the person's number no longer exists. A **review run** (`/work?aside=1`, `&person=N` for one person; from Look again, the head's "Set aside by you: N", or the end of a person run) goes through what this user set aside, what came back first; "Still not sure" and Skip move on, and it ends back where it started. A prompt says when this user set it aside before, and why it is asked again when it came back ([set-aside questions](../README.md#set-aside-questions)) |
+| Work | The guided queue | One prompt at a time, the answer buttons at the bottom, Recent answers at the side | Stays on a prompt until it is settled; "Next question" waits for an open follow-up; never an endless "getting ready". Every act that replaces the prompt shown (Skip, Not sure, Still not sure, Next question, the prompt an undo brings back; button or key) goes through one gate: while an edit bar of the prompt holds an unsaved edit, that bar asks the unsaved-edit question (Keep it · Discard it) and the act runs only after Discard; a prompt settled meanwhile (by a change made elsewhere) waits with "Next question" instead of moving on under it. A **person run** (`/work?person=N`, from "N open questions" on People or a question on a Person page) serves only that person's open questions, says so at the top ("Open questions about Person N: k left · Back to Person N"), and returns to the person's page when none are left; when it set something aside it first offers "Look again at the k set aside". Any other way into Work is the usual queue; the run ends, said, when the person's number no longer exists. A **review run** (`/work?aside=1`, `&person=N` for one person; from Look again, the head's "Set aside by you: N", or the end of a person run) goes through what this user set aside, what came back first; "Still not sure" and Skip move on, and it ends back where it started. A prompt says when this user set it aside before, and why it is asked again when it came back ([set-aside questions](../README.md#set-aside-questions)) |
 | People | The whole recording at a glance | One lane per identity over time, largest first, thumbnails chosen for clarity and consistency, a marker for open questions; the Unassigned list with suggested groups | Join two people; order by open questions; bigger thumbnails at the person's image size |
 | Person | One identity in depth | Its tracks, each expandable into tracklets per camera, with images; the timeline with one row per camera under the Tracks row, a time slider and a floor plan ([camera rows and floor plan](#camera-rows-and-floor-plan)); "What is left for this person"; rename; same person as… | The full tracklet tool; "What is left" appears when ready and never blocks the page. It lists what was set aside under the check each item keeps open (pairs under Complete, purity and change prompts under Pure, is-this-a-person prompts and notes on their own lines), with Look again; a note has Show and Remove note; a manager sees others' items and may mark a pair two or more people were not sure about "Nobody can tell" (and Ask again) |
 | Log | The record | Every statement with who, when, what it changed, and undo | Opening a person from here uses a dialog, the one place a dialog hosts a viewer |
-| Guide (**Guide** / **Guía** in the header of every page, for every role; `/guide`, or `/r/{dataset}/guide` beside a recording's tabs) | How a labeler works: the labelers' guide | The guide in the interface's language (Spanish: `guia.md`, English: `guide.en.md`; the other one, said, when only that exists), a table of contents from its headings, a Print button | Read from `<data root>/_guide` at each request (`guide.py`, filled by `guide-publish`, [operations](../../../docs/operations.md#the-labelers-guide)), so a corrected guide shows without a release; "The guide is not available yet" without it. Rendered on the server to safe HTML (raw HTML escaped; only http, https, mailto or relative links; images only from `_guide/images`). Static reading: it reads nothing of a recording (no progress in the header), opens no tool, takes no lock; image keys do nothing there, `?` and K C L work, Z says nothing is undone from the guide |
+| Guide (**Guide** / **Guía** in the header of every page, for every role; `/guide`, or `/r/{dataset}/guide` beside a recording's tabs) | How a labeler works: the labelers' guide | The guide in the interface's language (Spanish: `guia.md`, English: `guide.en.md`; the other one, said, when only that exists), a table of contents from its headings, a Print button | Read from `<data root>/_guide` at each request (`guide.py`, filled by `guide-publish`, [operations](../../../docs/operations.md#the-labelers-guide)), so a corrected guide shows without a release; "The guide is not available yet" without it. Rendered on the server to safe HTML (raw HTML escaped; only http, https, mailto or relative links; images only from `_guide/images`). Static reading: it reads nothing of a recording (no progress in the header), opens no tool, takes no lock; image keys do nothing there, `?` and K C L work, Z (Ctrl+Z) says where answers are undone, as on every page without Recent answers |
 | Help | The four words, and the way to the guide | A link to the Guide at the top, the glossary, the keyboard | How to work is the guide's, not Help's |
 | Users (admin only; the **Users** button beside the name in the header, on every page) | The accounts | Every account with its role and recording; add a manager or labeler by e-mail, switch between the two, remove | Admins are listed but cannot be changed here; removing signs the person out at once |
 | Admin (admin only) | Preparing and finishing a recording | Sections: **Pipeline** (stages and progress), **Alignment** (confirm a generation stretch by stretch, or correct it), **Calibration** (a pipeline recording's camera decisions; for an imported recording, its version and "Active differs", switch by version), **Reconcile** (plan, then apply; the same-time rule over every person), **Publish** ([publishing](../../../docs/publishing.md)) | Every plan is shown before it is applied, and applied exactly as shown |
@@ -30,6 +30,9 @@ Do not add files to `static/` that are not part of the application. `static/*` i
 - One image-size setting applies everywhere.
 - Scroll position and focus are preserved across every redraw.
 - Leaving a page with an unsaved edit asks first.
+- The recording a page is about is set by the router from the page's address, for every page (none on Recordings,
+  Users, `/help` and the Guide); no page sets it or keeps the one of the page before (`app.js` → `kit.js` `ctx`).
+- The key map is loaded on every page from the first one (`app.js`).
 
 ## Accounts and signing in
 
@@ -197,7 +200,8 @@ one line, as a pre-selection does ([one-line folds](../../../docs/REDESIGN.md)).
   cut. The "after" bars show one lane with a hatched gap.
 - **"Someone else"** on an image is a mark in the session.
 - No assumption about which part keeps the original person: the person says who each part is.
-- One confirm is ONE answer with one undo. Cancelling a touched session asks first.
+- One confirm is ONE answer with one undo. Cancelling a touched session asks first, and so does every act on Work
+  that replaces the prompt (Skip, Not sure, Next question: the Work row above).
 - Leaving the page with a touched session (or a "not this person" with a destination chosen) asks first. A session or
   edit bar no longer on the page holds nothing and asks nothing. The person's viewer that "Someone else" opens in a
   dialog asks before it closes over an unsaved edit, and lets the edit go when it closes.
@@ -248,7 +252,8 @@ A chain asks which earlier answer is wrong, so every link must be judgeable and 
 ### Recent answers
 
 A column at the side, never over the work: the last 8 answers of this person on this recording, one sentence each, with
-Undo beside each. An answer that cannot be undone now says why. The follow-up "Where do these go?" sits in the flow of
+Undo beside each; Z undoes the newest one still in force, and only where this panel is on the page (Work, People,
+Person, Log), so what Z undoes is always listed in front of the person. An answer that cannot be undone now says why. The follow-up "Where do these go?" sits in the flow of
 the page, under the edit it belongs to; while it is computed it says which stage it is on and for how long, not just
 "Thinking…".
 
@@ -312,7 +317,8 @@ chain view, split session, edit bar, prompt, viewer, page.
 | S, G, Shift+G | Chain view | Next link · open it · this one is wrong |
 | I / N | Publish list, row under the pointer | Export this person / do not export |
 | Enter · Esc | Open tool | Its primary action · back one level |
-| Z · ? | Anywhere | Undo the newest answer · the key sheet |
+| Z (also Ctrl+Z, routed as Z) | Where Recent answers is on the page | Undo the newest answer; anywhere else it says where answers are undone |
+| ? | Anywhere | The key sheet |
 
 - Focus left by a mouse click, a redraw or a closing dialog never captures Enter or Space. Only a control reached with
   Tab is pressed by them.
@@ -355,7 +361,6 @@ chain view, split session, edit bar, prompt, viewer, page.
 - Splitting several tracklets of one lane together was removed with the single split session; whole-track split
   remains.
 - The Publish button does not say beside it why it is disabled (roadmap).
-- Ctrl+Z goes straight to the global undo (`keys.js`), past the Guide page's "nothing is undone from the guide": there it
-  fails with "unknown recording" (the page holds no recording). On Help, Users and Recordings, Z and Ctrl+Z undo the
-  newest answer of the last recording opened in the tab without showing it (read from the code, not tried).
+- A compare prompt's card marks (Same / Not the same / Not sure before Done) are not a pending edit: Skip, Not sure and
+  leaving the page drop them without asking.
 </content>

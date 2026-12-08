@@ -4,6 +4,10 @@ import { LANGUAGES, browserLanguage, language, loadCatalog, setLanguage, t, tran
 import { api, h } from './api.js';
 import { IMAGE_SIZES, imageSize, setImageSize } from './crop.js';
 import { closeAll } from './popup.js';
+import { setContext } from './tools/kit.js';
+// THE key map on every page from the first one (keys.js: ? K C L; answers.js: Z, which undoes only where Recent answers
+// is on the page and elsewhere says where answers are undone - never nothing, never an answer not shown)
+import './tools/answers.js';
 import './report.js'; // browser-side errors: reported to the server and said truthfully (never "the server")
 import './tools/linkhints.js'; // a person's page prepared while the pointer rests on a link to it (prefetch.js)
 
@@ -13,7 +17,7 @@ const page = (name) => () => import(`./pages/${name}.js`);
 const ROUTES = [
   { pattern: /^\/$/, load: page('recordings') },
   { pattern: /^\/help$/, load: page('help') },
-  { pattern: /^\/guide$/, load: page('guide') },
+  { pattern: /^\/guide$/, load: page('guide'), reads: false },
   { pattern: /^\/users$/, load: page('users') },
   { pattern: /^\/r\/([^/]+)\/?$/, redirect: (recording) => `/r/${recording}/work` },
   { pattern: /^\/r\/([^/]+)\/work$/, load: page('work'), tab: 'work' },
@@ -23,8 +27,9 @@ const ROUTES = [
   { pattern: /^\/r\/([^/]+)\/admin$/, load: page('admin'), tab: 'admin' },
   { pattern: /^\/r\/([^/]+)\/publish$/, load: page('publish'), tab: 'admin' },
   { pattern: /^\/r\/([^/]+)\/help$/, load: page('help'), tab: 'help' },
-  { pattern: /^\/r\/([^/]+)\/guide$/, load: page('guide'), tab: 'guide' },
+  { pattern: /^\/r\/([^/]+)\/guide$/, load: page('guide'), tab: 'guide', reads: false },
 ];
+// reads: false - a page that reads nothing of the recording in its address (the Guide): no recording in view
 const TABS = ['work', 'people', 'log', 'guide', 'help'];
 
 // a tool holding an unsaved edit asks before the page changes (tools/kit.js guardLeave)
@@ -62,12 +67,12 @@ function sizeSwitch() {
   return h('label', { class: 'language' }, h('span', { class: 'muted small-text' }, t('size.label')), select);
 }
 
-function header(recording, tab) {
+function header(recording, tab, reads = true) {
   const user = context.user;
   const left = [h('a', { class: 'brand', href: '/' }, t('app.name'))];
   // Progress: filled in from the recording's summary (api_state.progress); not on the Guide, which reads nothing of
   // the recording
-  const progress = recording && tab !== 'guide';
+  const progress = recording && reads;
   if (recording) {
     left.push(h('span', { class: 'recording-name' }, recording));
     if (progress) left.push(h('span', { class: 'progress', id: 'progress', hidden: true, 'aria-label': t('header.progress') }));
@@ -120,13 +125,19 @@ export async function route() {
     const params = match.slice(1).map(decodeURIComponent);
     if (entry.redirect) return navigate(entry.redirect(match[1]), { replace: true });
     const recording = path.startsWith('/r/') ? params[0] : null;
-    header(recording, entry.tab);
+    // THE recording in view, for every page, from its address (null when none, or on a page that reads nothing of it):
+    // what the tools act on (kit.js ctx: Z undoes only there, the change bus's watcher asks only there). No page sets
+    // it, so no page keeps the recording of the page before it.
+    setContext({ recording: entry.reads === false ? null : recording, prompt: null, user: context.user,
+      admin: context.dev || Boolean(context.user && context.user.role === 'admin') });
+    header(recording, entry.tab, entry.reads !== false);
     const module = await entry.load();
     main.replaceChildren();
     document.title = recording ? `${recording} - ${t('app.name')}` : t('app.name');
     await module.render(main, { ...context, recording, params, navigate });
     return undefined;
   }
+  setContext({ recording: null, prompt: null });
   header(null, null);
   main.replaceChildren(h('p', {}, t('page.not_found')));
   return undefined;

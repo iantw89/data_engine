@@ -1,7 +1,7 @@
 // "Recent answers" (docs/REDESIGN.md 12.7, rule 5: results never cover the work): a narrow panel on the right of every
 // page of a recording - the last few answers of this person on this recording, newest first, one plain sentence each
 // (the result sentence the commit returned; for an answer given in another tab, what its statements said), with Undo
-// beside each. Z undoes the newest one still in force. Before an older answer is undone the panel asks the server
+// beside each. Z undoes the newest one still in force, only while the panel is on the page. Before an older answer is undone the panel asks the server
 // what Undo would do (GET edit/undo-preview, State.undo_preview): a row says when Undo is not possible and why, or
 // what else it brings back, instead of hiding its button. The panel folds to a slim strip (on narrow screens it starts
 // folded); skip / not sure are noted there too (no Undo: they state nothing).
@@ -127,8 +127,13 @@ async function undoRow(row) {
     paint();
   }
 }
-// Z: the newest answer still in force
-global({ keys: ['Z'], label: 'help.keys.undo', run: () => {
+// Z (and Ctrl+Z, routed as Z: keyroute.js): the newest answer still in force - ONLY where this panel is on the page,
+// for the recording in view (ctx.recording, set by the router from the address), so the answer Z undoes is one the
+// person can see listed. Anywhere else (Recordings, Help, Users, Admin, the Guide) it says where answers are undone,
+// undoes nothing, and is not listed in the "?" sheet (its label is null there).
+const panelShown = () => Boolean(ctx.recording && P.el && P.el.isConnected && P.key === storeKey());
+global({ keys: ['Z'], get label() { return panelShown() ? 'help.keys.undo' : null; },
+  why: () => (panelShown() ? null : t('tools.recent.undo_where')), run: () => {
   const row = P.list.find((x) => x.answer && x.in_force);
   if (!row) { toast(t('tools.nothing_to_undo')); return true; }
   undoRow(row);

@@ -13,7 +13,8 @@
 //   Within one scope the layer whose element holds the pointer wins, then the one holding the focus, then the one
 //   used last. So while a split session is open its digits win over the prompt's: "4" there picks a paint, never
 //   "Not sure".
-// * Global keys: Z / Ctrl+Z undo the newest answer (answers.js), ? this sheet, K C L the crops' views (crop.js).
+// * Global keys: Z undoes the newest answer where Recent answers is on the page (answers.js; Ctrl+Z is routed as Z,
+//   keyroute.js), ? this sheet, K C L the crops' views (crop.js). The shell loads the key map on every page (app.js).
 // * The decision itself (which binding takes a key, Enter / Space on a focused control, a binding that explains why it
 //   is unavailable, what the sheet lists) is keyroute.js's, checked without a browser. Enter / Space on a control:
 //   pressed by the browser only when the control was reached by keyboard (Tab); focus a click left behind never
@@ -23,7 +24,7 @@ import { ctx, h, keepView, keyboardFocused, noteTab, t, toast, typing } from './
 import { actOnImage, openMenuAt, stepImage, targetImage } from './detection.js';
 import { modal } from '../popup.js';
 import { lensOn, roomAll, setLens, setRoomAll, setSkeleton, skeletonOn } from '../crop.js';
-import { SCOPES, route, sheet } from './keyroute.js';
+import { SCOPES, route, routed, sheet } from './keyroute.js';
 
 const layers = new Set();
 let pointer = null; // the element under the pointer (looked up again at each key)
@@ -87,13 +88,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Tab') noteTab(); // (how the next focus is reached: by keyboard)
   if (e.defaultPrevented) return;
   if (e.target.closest && e.target.closest('.v-menu')) return; // an open image menu takes its own letters
-  const k = (e.key || '').toLowerCase();
-  if ((e.ctrlKey || e.metaKey) && !e.altKey && k === 'z' && !typing(e.target)) {
-    const g = globals.find((b) => b.keys.includes('Z'));
-    if (g) { e.preventDefault(); g.run(e); }
-    return;
-  }
-  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!routed(e)) return; // (Ctrl+Z is Z, routed like it below; other chords are the browser's)
   if (whyLine && e.key !== 'Shift') { whyLine.remove(); whyLine = null; }
   pointer = lastXY.x >= 0 ? document.elementFromPoint(lastXY.x, lastXY.y) : null;
   const target = e.target && e.target !== document.body && e.target !== document.documentElement ? e.target : null;

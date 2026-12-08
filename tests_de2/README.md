@@ -54,6 +54,9 @@ Tests enforce the principle, not the instance. Examples:
 - the Person page's camera rows follow their definitions, a camera's far range stops where its own floor points stop,
   and a person's rows are exact after an answer, an undo, a detection change and a calibration change
   (`test_sight.py`);
+- on Work, every act that replaces the prompt (Skip, Not sure, Next question, an undo's prompt) goes through one gate
+  that asks about an unsaved edit first; the recording in view is the router's alone, Z undoes only where Recent
+  answers is on the page, and Ctrl+Z is routed as Z (`test_web_edit.py`, `test_keys_route.py`);
 - no data path of data_management in de2 or the old-engine code it runs (`test_dm_boundary.py`);
 - the real label store is never opened, and a confirmed publication cannot be undone (`test_publish.py`,
   `test_export*.py`);

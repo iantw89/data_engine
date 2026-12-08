@@ -15,7 +15,9 @@ import { describe, failureBox, noteSaved, report, reportContext } from '../repor
 export { h, t, toast, describe, failureBox, report };
 
 
-export const ctx = { recording: '', hz: 10, admin: false, user: null, catalogue: null, seconds: 0, prompt: null };
+// ctx.recording: the recording in view - set by the router (app.js) from the page's address for every page, null when
+// the page has none (Recordings, Users, /help, the Guide, which reads nothing of one); no page sets it
+export const ctx = { recording: null, hz: 10, admin: false, user: null, catalogue: null, seconds: 0, prompt: null };
 
 export function setContext(values) { Object.assign(ctx, values); }
 // what a browser-side error report names besides the route (report.js)

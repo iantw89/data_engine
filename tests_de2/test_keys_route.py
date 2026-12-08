@@ -37,7 +37,7 @@ const out = cases.map((c) => {
   const env = { layers, image: (c.image || []).map(binding('image')), globals: (c.globals || []).map(binding('global')), pointer: el(c.pointer),
     target: el(c.target), keyboardFocus: Boolean(c.keyboardFocus), inInput: Boolean(c.inInput), dialog: null };
   if (c.sheet) return sheet(env);
-  const r = route({ key: c.key, shiftKey: Boolean(c.shift) }, env);
+  const r = route({ key: c.key, shiftKey: Boolean(c.shift), ctrlKey: Boolean(c.ctrl), metaKey: Boolean(c.meta), altKey: Boolean(c.alt) }, env);
   return { kind: r.kind, scope: r.scope || null, why: r.why || null, ran };
 });
 console.log(JSON.stringify(out));
@@ -163,6 +163,26 @@ def test_typing_in_a_field_keeps_the_letters_but_the_chooser_reads_its_digits():
                        {"name": "p", "scope": "prompt", "el": "p", "keys": [{"keys": ["N"]}]}]}
     out = run([case(page, key="1", inInput=True), case(page, key="n", inInput=True)])
     assert out[0]["ran"] == ["ch:1"] and out[1]["kind"] == "none"
+
+
+def test_ctrl_z_is_z_routed_the_same_way_and_other_chords_are_the_browsers():
+    """Undo has one entry point: Ctrl+Z (Cmd+Z) goes through the same scopes as Z, so where Z says why it is
+    unavailable (no Recent answers on the page) Ctrl+Z says the same, a layer that takes Z takes Ctrl+Z, and in a text
+    field or a dialog both are left alone. Before, keys.js ran the global Z binding directly for Ctrl+Z."""
+    undo_here = {"globals": [{"keys": ["Z"], "label": "undo"}]}
+    undo_not_here = {"globals": [{"keys": ["Z"], "why": "Nothing is undone here"}]}
+    layer_z = {"layers": [{"name": "p", "scope": "page", "el": "p", "keys": [{"keys": ["Z"]}]}], **undo_here}
+    out = run([case(undo_here, key="z", ctrl=True), case(undo_here, key="z", meta=True),
+               case(undo_not_here, key="z", ctrl=True), case(undo_not_here, key="z"),
+               case(layer_z, key="z", ctrl=True),
+               case(undo_here, key="z", ctrl=True, inInput=True),
+               case(undo_here, key="z", ctrl=True, shift=True), case(undo_here, key="z", ctrl=True, alt=True),
+               case({"layers": [{"name": "p", "scope": "page", "el": "p", "keys": [{"keys": ["X"]}, {"keys": ["Enter"]}]}]}, key="x", ctrl=True),
+               case({"layers": [{"name": "p", "scope": "page", "el": "p", "keys": [{"keys": ["Enter"]}]}]}, key="Enter", ctrl=True)])
+    assert out[0]["ran"] == ["global:Z"] and out[1]["ran"] == ["global:Z"]
+    assert out[2] == out[3] == {"kind": "explain", "scope": "global", "why": "Nothing is undone here", "ran": []}
+    assert out[4]["ran"] == ["p:Z"]
+    assert [o["kind"] for o in out[5:]] == ["none"] * 5 and not any(o["ran"] for o in out[5:])
 
 
 def test_the_help_sheet_lists_only_keys_that_work_now():

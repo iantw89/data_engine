@@ -3,19 +3,16 @@
 // raw HTML escaped, only http/https/mailto or relative links, images only from the guide's own images folder) and
 // reads it from <data root>/_guide at each request, so a corrected guide shows without a release.
 // API: GET /api/guide?lang= -> {available, lang, title, html, toc: [{level, id, text}]}.
-// Static reading: it reads nothing of a recording (not even the header's progress, app.js), opens no tool and takes
-// no lock. Of the keys, the image keys find no image here and do nothing; ? (the key sheet), K C L still work; Z says
-// that nothing is undone from here (answers are undone where they are listed, on the pages of the recording).
+// Static reading: it reads nothing of a recording (the router gives it no recording, app.js: no progress in the
+// header, no change-bus watcher), opens no tool and takes no lock. Of the keys, the image keys find no image here and
+// do nothing; ? (the key sheet), K C L still work; Z says where answers are undone, as on every page without Recent
+// answers (answers.js).
 import { api, h } from '../api.js';
 import { language, t } from '../i18n.js';
-import { layer } from '../tools/keys.js';
-import { setContext } from '../tools/kit.js';
 
 export async function render(main) {
-  setContext({ recording: null, prompt: null }); // no recording here: the change bus's watcher does not ask (kit.js)
   const box = h('div', { class: 'guide' });
   main.append(box);
-  layer({ scope: 'page', el: box, keys: [{ keys: ['Z'], label: null, why: () => t('guide.no_undo') }] });
   const answer = await api(`/api/guide?lang=${encodeURIComponent(language())}`);
   if (!answer.available) {
     box.className = ''; // one column: no contents to show beside it

@@ -306,7 +306,9 @@ rank first among comparisons. One reference is kept until it is built, so the pe
   change prompt, that is any statement on that tracklet made with the suspected point in view (a cut, one person, a
   painted stretch, not a person), or one side of the point being flagged out.
 - Undo re-opens whatever it had settled by the same rule. No "answered" bookkeeping exists.
-- Skip and Not sure are explicit acts, remembered per user ([set-aside questions](#set-aside-questions)).
+- Skip and Not sure are explicit acts, remembered per user ([set-aside questions](#set-aside-questions)). While the
+  page holds an unsaved edit they ask first, like every act that replaces the prompt
+  ([Work](web/README.md#pages)).
 
 ### Set-aside questions
 

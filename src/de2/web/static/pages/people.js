@@ -45,7 +45,6 @@ export function progressText(progress) {
 
 export async function render(main, context) {
   if (detach) detach();
-  setContext({ recording: context.recording, admin: context.dev || (context.user && context.user.role === 'admin'), user: context.user, prompt: null });
   await loadCatalogue();
   const params = new URLSearchParams(location.search);
   const view = { tab: params.get('view') === 'unassigned' ? 'unassigned' : 'people', sort: 'size', shown: PAGE, selected: new Map(),

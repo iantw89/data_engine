@@ -46,7 +46,6 @@ function subjectOf(p) {
 
 export async function render(main, context) {
   if (detach) detach();
-  setContext({ recording: context.recording, admin: context.dev || (context.user && context.user.role === 'admin'), user: context.user, prompt: null });
   const root = h('div', { class: 'tools work-page' }, h('p', { class: 'muted' }, t('app.loading')));
   main.append(root);
   const params = new URLSearchParams(location.search);
@@ -362,10 +361,12 @@ export async function render(main, context) {
     // the answer just given has a follow-up (its card is put under the edit right after this check), or an earlier one
     // is still open
     const coming = Boolean(reply && (reply.follow_up_pending || (reply.follow_up || []).length));
-    const open = coming || (W.view && W.view.viewers ? W.view.viewers() : []).some((V) => V.bar && V.bar.openFollowUps().length);
+    // (settled by a change made elsewhere while this page holds an unsaved edit: never moved on under it, the person
+    // goes on with Next question, which asks about it first)
+    const open = coming || viewers().some((V) => V.bar && V.bar.openFollowUps().length) || Boolean(heldBy());
     if (!open) { load(null, { saved: Boolean(reply) }); return; }
     fill(banner, h('div', { class: 'settled-line' }, h('span', {}, '✓ ', t('tools.work.settled'), ' ', why ? h('span', { class: 'muted' }, t(why)) : null),
-      h('button', { type: 'button', class: 'button primary', onclick: () => load(null, { saved: true }) }, t('tools.work.next'), kbd('Enter'))));
+      h('button', { type: 'button', class: 'button primary', onclick: () => nextQuestion() }, t('tools.work.next'), kbd('Enter'))));
     banner.scrollIntoView({ block: 'nearest' });
   }
   const off = onChanged(async (info) => {
@@ -374,9 +375,17 @@ export async function render(main, context) {
     if (info && info.undo) {
       const again = info.undo.prompt;
       if (again && (!W.prompt || again !== W.prompt.id)) { // the undone answer's prompt: back, if its question is open again
-        let got = null;
-        try { got = await get(`/prompt/status?id=${encodeURIComponent(again)}`, { quiet: true }); } catch (_) { got = null; }
-        if (got && !got.settled && got.prompt) { await show(got.prompt); return; }
+        const back = async () => {
+          let got = null;
+          try { got = await get(`/prompt/status?id=${encodeURIComponent(again)}`, { quiet: true }); } catch (_) { got = null; }
+          if (!got || got.settled || !got.prompt) return false;
+          await show(got.prompt);
+          return true;
+        };
+        // (while this page holds an unsaved edit, asked first: kept, the prompt shown stays and the undone one comes
+        // back in the queue; discarded, it is shown if its question is still open then)
+        if (heldBy()) replacing('tools.bar.act_back', back);
+        else if (await back()) return;
       }
       if (W.settled) { W.settled = null; fill(banner); }
     }
@@ -386,8 +395,27 @@ export async function render(main, context) {
     checking = null;
   });
 
+  // ---------------------------------------------------------------- ONE gate: an act that replaces the prompt shown
+  // Skip, Not sure / Still not sure, Next question and a prompt an undo brings back replace what the page shows - from
+  // a button, a key or the settled line alike. While a viewer of the prompt holds an unsaved edit (a touched split
+  // session, a "not this person" with a destination chosen: editbar's unsaved()), that viewer's edit bar asks first,
+  // with the one unsaved-edit question ("You have <it>. Discarding it starts: <the act>." Keep it · Discard it); the act
+  // runs only after Discard, through this gate again (another viewer may hold one too). Nothing is posted before.
+  // -> true when the act ran now.
+  const viewers = () => (W.view && W.view.viewers ? W.view.viewers() : []);
+  const heldBy = () => viewers().find((V) => V.bar && V.bar.unsaved());
+  async function replacing(text, act) {
+    const V = heldBy();
+    if (V && V.bar.ask({ text: t(text), run: () => replacing(text, act) })) return false;
+    await act();
+    return true;
+  }
+  const notSure = () => replacing(A ? 'tools.bar.act_still_unsure' : 'tools.bar.act_unsure', postUnsure);
+  const skip = () => replacing('tools.bar.act_skip', postSkip);
+  const nextQuestion = () => replacing('tools.bar.act_next', () => load(null, { saved: true }));
+
   // ---------------------------------------------------------------- shared parts
-  async function notSure() {
+  async function postUnsure() {
     W.justSaved = false;
     const reply = await post('/prompt/unsure', { prompt: W.prompt.id }, { quiet: true }).catch((err) => { toast(t(describe(err).code, err.values || {}), 'error'); return null; });
     if (!reply) return;
@@ -396,7 +424,7 @@ export async function render(main, context) {
     noteRecent({ code: 'tools.work.noted_unsure', values: { sentence: say(W.prompt.sentence) } });
     await load(A ? null : reply);
   }
-  async function skip() {
+  async function postSkip() {
     W.justSaved = false;
     if (W.prompt.kind === 'detection') { await load(); return; }
     const reply = await post('/prompt/skip', { prompt: W.prompt.id }, { quiet: true }).catch(() => null);
@@ -411,7 +439,7 @@ export async function render(main, context) {
     setTimeout(drawAbout, 0); // once the bar is on the page
     return h('div', { class: 'answer-bar' }, h('div', { class: 'answer-open', 'aria-live': 'polite' }), about, ...extra,
       unsure ? h('button', { type: 'button', class: 'button', onclick: () => notSure() }, kbd('4'), A ? t('aside.still_not_sure') : t('edit.tracklet.not_sure')) : null,
-      h('button', { type: 'button', class: 'button', onclick: skip }, kbd('N'), t('tools.work.skip')));
+      h('button', { type: 'button', class: 'button', onclick: () => skip() }, kbd('N'), t('tools.work.skip')));
   }
   // the question, and why it is asked again: it came back (`returned`), or this user set it aside before (`said`)
   function sentence(p) {
@@ -860,7 +888,7 @@ export async function render(main, context) {
   // "Next question"; otherwise the open view's own keys (each view's `keys`, a list or a function of what it shows,
   // Enter = its primary answer, explaining itself when unavailable), then Not sure (4; Q outside a compare) and Skip (N).
   const promptKeys = () => {
-    if (W.settled) return [{ keys: ['Enter'], label: 'tools.work.next', run: () => { load(null, { saved: true }); return true; } }];
+    if (W.settled) return [{ keys: ['Enter'], label: 'tools.work.next', run: () => { nextQuestion(); return true; } }];
     if (!W.prompt) return [];
     const own = W.view ? (typeof W.view.keys === 'function' ? W.view.keys() : W.view.keys || []) : [];
     const whole = W.prompt.kind !== 'detection'

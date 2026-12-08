@@ -8,7 +8,7 @@
 // "not this person"); on another target the person is asked, inline, to keep it or discard it (Enter keep · D discard).
 // createEditBar(V, {prompt, onCommitted, resultNote, note}) -> bar (note() -> an element shown at the bar's top or null): bar.render(), bar.choose(action), bar.cancel(),
 // bar.openSession(tracklet, opts), bar.someoneElse(info, det), bar.pending, bar.selectionChanged(previous),
-// bar.unsaved(), bar.discard().
+// bar.unsaved(), bar.discard(), bar.ask(act).
 import { action, afterChanged, commit, count, fill, get, guardLeave, h, kbd, nameOf, preview, say, stateVersion, sum, t, thumbImg, timings, toast } from './kit.js';
 import { trackletOf } from './detection.js';
 import { suggestRows } from './suggest.js';
@@ -55,12 +55,24 @@ export function createEditBar(V, o = {}) {
     if (!q) return;
     bar.question = null;
     drop(q.p);
+    if (q.next.action === 'act') { render(); q.next.run(); return; } // the host's act, now that nothing is held
     start(q.next);
   }
   // what an unsaved pending edit would lose (a sentence) or null; discard() lets it go without asking (a host that
   // removes this viewer from the page, after asking with unsaved())
   bar.unsaved = () => (dirty(bar.pending) ? what(bar.pending) : null);
   bar.discard = () => { bar.question = null; drop(bar.pending); };
+  // an act of the host that replaces what this viewer is about (Work: Skip, Not sure, Next question, a prompt an undo
+  // brings back): while the pending edit holds content the person is asked first, with the same question as for a new
+  // intention ("You have <it>. Discarding it starts: <the act>." Keep · Discard); the act runs only after Discard.
+  // act = {text: what the act starts (a sentence), run}. -> true when asked (the caller does nothing more now)
+  bar.ask = (act) => {
+    if (!dirty(bar.pending)) return false;
+    bar.question = { p: bar.pending, next: { action: 'act', text: act.text, run: act.run } };
+    render();
+    bar.el?.scrollIntoView({ block: 'nearest' });
+    return true;
+  };
   guardLeave(() => (V.el.isConnected ? bar.unsaved() : null));
 
   function render() {
@@ -95,7 +107,7 @@ export function createEditBar(V, o = {}) {
   bar.render = render;
   function questionBox(q) {
     return h('div', { class: 'bar-question warn-box', role: 'alertdialog', 'aria-label': t('tools.bar.question') },
-      h('p', {}, '⚠ ', t('tools.bar.unsaved', { what: what(q.p) }), ' ', h('span', { class: 'muted' }, t('tools.bar.instead', { what: q.next.action === 'none' ? t('tools.bar.nothing') : q.next.action === 'select' ? t('tools.bar.other_selection') : what(q.next) }))),
+      h('p', {}, '⚠ ', t('tools.bar.unsaved', { what: what(q.p) }), ' ', h('span', { class: 'muted' }, t('tools.bar.instead', { what: q.next.action === 'act' ? q.next.text : q.next.action === 'none' ? t('tools.bar.nothing') : q.next.action === 'select' ? t('tools.bar.other_selection') : what(q.next) }))),
       h('div', { class: 'pv-buttons' },
         h('button', { type: 'button', class: 'button primary', onclick: keep }, t('tools.bar.keep'), kbd('Enter')),
         h('button', { type: 'button', class: 'button', onclick: discard }, t('tools.bar.discard'), kbd('D'))));
