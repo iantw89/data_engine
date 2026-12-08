@@ -242,6 +242,45 @@ def test_every_host_keeps_one_chooser_while_it_is_open():
         assert "keptChooser(" in s and "chooserEl" not in s, name  # no host keeps (or rebuilds) a chooser by hand
         assert not re.search(r"(?<![A-Za-z])chooser\(", s), name
 
+
+def test_the_chooser_draws_its_cards_once_and_a_drawn_card_never_moves():
+    """Labelers' report (2026-12-08, owner approved the fix: "Accepted"): the people seen around that time were drawn
+    first and the suggestions, arriving later, were put above them, so every card moved down under the pointer. Now
+    the list is held (one placeholder in a reserved card row) until both lists are known or SUGGEST_WAIT_MS passed,
+    and drawn once; anything later keeps every drawn card in its place (arranged(): drawn order first, newcomers
+    after). A failed request counts as known. Only a quick filter (the person's own act) ranks afresh. Keys pressed
+    while the list is held say why. The card images above "Where does it go?" have a slot from the start."""
+    tools = STATIC / "tools"
+    src = re.sub(r"(?m)^\s*//.*$", "", (tools / "chooser.js").read_text(encoding="utf-8"))
+    assert re.search(r"const SUGGEST_WAIT_MS = \d+;", src) and "setTimeout(release, SUGGEST_WAIT_MS)" in src
+    draw = src.split("function draw() {")[1].split("\n  }\n")[0]
+    held = draw.split("if (st.held) {")[1].split("return;")[0]
+    assert "visible = []" in held and "tools.thinking" in held and "card(" not in held  # nothing drawn while held
+    after = draw.split("if (st.held) {")[1].split("return;", 1)[1]
+    assert "arranged()" in after and "ranked()" not in after and "st.order = visible.map((p) => p.identity)" in after
+    arr = src.split("function arranged() {")[1].split("\n  }\n")[0]
+    assert arr.index("st.order.filter") < arr.index("list.filter((p) => !drawn.has(p.identity))")
+    # both requests end through settled(), success or failure (a failure counts as known), never by drawing directly
+    pool = src.split("async function loadPool(reset) {")[1].split("\n  }\n")[0]
+    assert pool.index("catch (_)") < pool.index("st.poolKnown = true") < pool.index("settled()")
+    sug = src.split("get(`/edit/suggest?")[1].split(";\n")[0]
+    assert ".catch(() => { st.suggested = []; })" in sug and "settled()" in sug and "draw()" not in sug
+    settled = src.split("const settled = () =>")[1].split("\n")[0]
+    assert "st.poolKnown && !st.loading" in settled and "release()" in settled
+    # the order is reset only by the person's own filter
+    assert src.count("st.order = []") == 1 and src.index("st.order = []") > src.index("st.filters[k] = !st.filters[k]")
+    assert "if (root.closed) return;" in draw
+    for k in ("'1', '2', '3'", "'+', '='"):
+        line = src.split(f"{{ keys: [{k}")[1].split("\n    { keys:")[0]
+        assert "st.held ? t('tools.ch.held')" in line, k
+    css = (tools / "tools.css").read_text(encoding="utf-8")
+    assert re.search(r"\.ch-cards \{[^}]*min-height", css) and re.search(r"\.card-line \{[^}]*min-height", css)
+    bar = (tools / "editbar.js").read_text(encoding="utf-8")
+    line = bar.split("function cardLine(p) {")[1].split("\n  }\n")[0]
+    assert "return null" not in line and "tools.bar.card_coming" in line and "tools.bar.card_none" in line
+    for key in ("tools.ch.held", "tools.bar.card_coming", "tools.bar.card_none", "tools.thinking"):
+        assert CATALOG[key]["en"] and CATALOG[key]["es"], key
+
 def test_gap_candidates_rank_what_fits_and_leave_out_what_cannot_be_this_person(rec, monkeypatch):
     data, st, d = rec
     x = st.identity_of(0)

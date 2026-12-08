@@ -345,7 +345,11 @@ main:has(> .tools) { max-width: 92rem; }
 .chips { display: flex; gap: .3rem; flex-wrap: wrap; align-items: center; font-size: .8rem; }
 .chip { font: inherit; font-size: .8rem; padding: .05rem .5rem; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--ink); cursor: pointer; }
 .chip.on { border-color: var(--accent); background: var(--sel); }
-.ch-cards { display: flex; gap: .45rem; flex-wrap: wrap; margin-top: .35rem; align-items: center; }
+/* one card row is reserved from the opening on (the held list's placeholder takes it), so the cards drawn into it do not
+   push the choices below down (chooser.js: the list is drawn once) */
+.ch-cards { display: flex; gap: .45rem; flex-wrap: wrap; margin-top: .35rem; align-items: center;
+  min-height: max(calc(var(--img-small, 100px) * .75 + .9rem), 3.9rem); }
+.chooser.compact .ch-cards { min-height: max(calc(var(--img-small, 100px) * .55 + .9rem), 3.9rem); }
 .ch-card { display: flex; gap: .4rem; align-items: center; padding: .25rem .5rem .25rem .3rem; border: 2px solid var(--line); border-radius: var(--radius); background: var(--panel);
   color: inherit; font: inherit; font-size: .82rem; cursor: pointer; text-align: left; max-width: max(28rem, calc(var(--img-small, 100px) * 1.5 + 12rem)); }
 .ch-card:hover, .ch-card:focus-visible { border-color: var(--accent); }
@@ -362,7 +366,7 @@ main:has(> .tools) { max-width: 92rem; }
 .ch-who { display: flex; flex-direction: column; line-height: 1.25; flex: none; min-width: 6.5rem; max-width: 10rem; }
 .ch-who small { color: var(--muted); }
 small.ch-why, .ch-who small.ch-why { color: var(--accent); }
-.ch-more { display: flex; flex-wrap: wrap; gap: .3rem .8rem; align-items: center; margin-top: .3rem; font-size: .82rem; }
+.ch-more { display: flex; flex-wrap: wrap; gap: .3rem .8rem; align-items: center; margin-top: .3rem; font-size: .82rem; min-height: 1.6rem; }
 .ch-more .linkish { font-size: .82rem; }
 .ch-fixed { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin-top: .4rem; padding-top: .35rem; border-top: 1px dashed var(--line); }
 .ch-fixed .button { font-size: .85rem; padding: .2rem .6rem; display: inline-flex; align-items: center; }
@@ -660,3 +664,7 @@ body.has-recent.recent-folded { padding-right: 2.6rem; }
 .question-wrap .asked-again.back { color: var(--warn); }
 .aside-link { font-size: .9rem; }
 .run-end-acts { display: flex; gap: .5rem; flex-wrap: wrap; }
+/* "Not Person N as shown here:" above "Where does it go?": a slot of one image's height from the start (editbar.js
+   cardLine), so the images arriving never move the chooser under it */
+.card-line { display: flex; flex-wrap: nowrap; align-items: center; gap: .35rem; overflow: hidden;
+  min-height: calc(var(--img-small, 100px) + .2rem); margin: .2rem 0; }

@@ -172,6 +172,22 @@ else selected is dropped.
   or a suggestion arriving, the change bus): the search text, the focus, the lists already loaded and the order of the
   cards stay. A pick or a cancel closes it; the next opening starts with an empty search box and asks afresh. A search
   answer that arrives after the box has changed is dropped.
+- **Its cards are drawn once, and a drawn card never moves.** Each opening asks for the machine's suggestions (`GET
+  edit/suggest`) and the people seen around that time (`GET edit/people`) together, and shows "Thinking…" in a card row
+  reserved from the start until both are known or 1 s has passed (`chooser.js` `SUGGEST_WAIT_MS`, a page wait like the
+  others in the page modules, not a data threshold); then it draws them in one go, suggestions first. After that:
+
+  | What happens | What the person sees |
+  |---|---|
+  | Both arrive within 1 s (pool or suggestions first) | One drawing, suggestions first, then the people seen then |
+  | 1 s passes first | What is known is drawn; what arrives later goes after the drawn cards (into a free card place, else first behind "Show more"), and "N likely" counts late suggestions. A drawn card that turns out to be a suggestion gets its mark and reason in place |
+  | Either request fails | It counts as known with nothing in it; the other's list is drawn (both failed: "Nobody matches.") |
+  | A search is typed meanwhile | Its answer is shown (0.2 s after the last key); an emptied box shows the list again, held or drawn |
+  | A digit or + is pressed while held | "The list is still coming: one moment." |
+  | The chooser is closed meanwhile | Nothing more is drawn; the next opening asks afresh |
+  | A quick filter (same time, this camera) | The person's own act: the list is ranked afresh |
+- "Not this person" keeps a slot of one image's height for the person's card images above the chooser from the start
+  ("(their images are coming)", or "(no images of them to show)"), so their arrival never pushes the chooser down.
 - **One-line folds.** While a pre-selection is shown, every other track, lane and tracklet row is one 28 px line (time
   range, camera, count, a fold icon).
 - **Look at these first** lists the tracklets that agree least with the rest of the person by appearance (`GET
@@ -376,8 +392,7 @@ chain view, split session, edit bar, prompt, viewer, page.
 - Splitting several tracklets of one lane together was removed with the single split session; whole-track split
   remains.
 - The Publish button does not say beside it why it is disabled (roadmap).
-- The person chooser's cards can still move under the pointer while one opening loads: the people seen around that
-  time are shown first, and the machine's suggestions, when they arrive, are put above them; a search replaces the
-  cards about 0.2 s after the last key. In "Where does it go?" the person's card images, arriving, add a line above the
-  chooser. Labelers clicked the wrong person this way (2026-12-08); how the cards should stay put is a design decision.
+- The person chooser's 1 s wait (`SUGGEST_WAIT_MS`) is the owner's figure, not measured: how long `GET edit/suggest`
+  takes on felix and golden is still to be measured. The reserved card row is one row high: a narrow chooser whose
+  first cards wrap onto a second row still moves what is below it.
 </content>

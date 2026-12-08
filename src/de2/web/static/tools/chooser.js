@@ -9,6 +9,14 @@
 // unassigned)" ({kind: 'unknown'}: left as it is, for the machine's follow-up and a later prompt) - two different
 // choices. Keys: 1-8 the visible cards (while the search box is empty), 9 a new person, 0 I don't know yet, + more,
 // Esc cancel.
+// The cards are drawn ONCE per opening, and a card once drawn never moves: the list is held (the placeholder
+// "Thinking…") until both the suggestions (GET edit/suggest) and the people seen around that time (GET edit/people) are
+// known, or SUGGEST_WAIT_MS has passed, then drawn in one go, suggestions first. What arrives later (a slow request,
+// either one) never reorders a drawn card: a drawn card that turns out to be a suggestion gets its mark and reason in
+// place; anyone new goes after the drawn cards (into a free card slot, else first behind "Show more"), and "N likely"
+// counts them. A failed request counts as known (nothing to add). Typing a search shows its own answer meanwhile; an
+// empty box shows the held list again. Only the person's own acts re-order: a quick filter (time, camera) starts the
+// list afresh. A chooser closed meanwhile draws nothing more.
 // A host takes its chooser through keptChooser(holder, key, options): while it stays open, the host drawing itself
 // again gets the SAME element back (the search text, the focus, the lists already loaded and the order of the cards
 // stay); a pick or a cancel closes it, so the next opening starts empty and asks afresh. A host that hides it any other
@@ -18,6 +26,10 @@ import { layer } from './keys.js';
 
 const FIRST = 3;
 const MORE = 6;
+// The longest the list is held for the suggestions before what is known is drawn (owner's brief 2026-12-08, "about 1
+// s"; a page wait, not a data threshold, so it lives here with the other page waits, as detection.js NEIGH_WAIT_MS).
+// Not yet measured: GET edit/suggest's time on felix and golden is the open measurement (web README, Known issues).
+const SUGGEST_WAIT_MS = 1000;
 
 export function keptChooser(holder, key, options) {
   const kept = holder.keptChooser;
@@ -44,7 +56,8 @@ function chooser(given) {
     onCancel: given.onCancel ? () => { root.closed = true; given.onCancel(); } : null };
   const about = o.about || {};
   const exclude = new Set((about.exclude || []).map(Number));
-  const st = { suggested: o.suggested || null, pool: [], poolTotal: 0, shown: FIRST, filters: { time: false, camera: false }, found: null, loading: !o.suggested };
+  const st = { suggested: o.suggested || null, pool: [], poolTotal: 0, poolKnown: false, shown: FIRST, filters: { time: false, camera: false }, found: null,
+    loading: !o.suggested, held: true, order: [] }; // (order: the identities of the cards drawn, in their places)
   const root = h('div', { class: `chooser${o.compact ? ' compact' : ''}`, role: 'group', 'aria-label': o.title });
   const input = h('input', { type: 'search', class: 'ch-search', placeholder: t('tools.ch.search'), 'aria-label': t('tools.ch.search') });
   const cards = h('div', { class: 'ch-cards' });
@@ -54,6 +67,7 @@ function chooser(given) {
   const chip = (k, label) => {
     const b = h('button', { type: 'button', class: 'chip', 'aria-pressed': 'false', onclick: () => {
       st.filters[k] = !st.filters[k];
+      st.order = []; // (the person asked for another list: it is ranked afresh)
       b.setAttribute('aria-pressed', String(st.filters[k]));
       b.classList.toggle('on', st.filters[k]);
       loadPool(true);
@@ -73,6 +87,21 @@ function chooser(given) {
     }
     return out;
   }
+  // the ranked list with the cards already drawn kept in their places, anyone new after them
+  function arranged() {
+    const list = ranked();
+    const byId = new Map(list.map((p) => [p.identity, p]));
+    const drawn = new Set(st.order);
+    return [...st.order.filter((id) => byId.has(id)).map((id) => byId.get(id)), ...list.filter((p) => !drawn.has(p.identity))];
+  }
+  // the list is drawn once both are known (a failure counts as known), or when the wait is over
+  function release() {
+    if (!st.held) return;
+    st.held = false;
+    clearTimeout(holdTimer);
+    draw();
+  }
+  const settled = () => { if (st.held && st.poolKnown && !st.loading) release(); else draw(); };
   function card(p, k) {
     const picked = o.picked && o.picked.identity === p.identity;
     return h('button', { type: 'button', class: `ch-card${p.likely ? ' likely' : ''}${picked ? ' picked' : ''}`, onclick: () => o.onPick({ kind: 'person', ...p }) },
@@ -88,12 +117,19 @@ function chooser(given) {
       fill(moreRow, st.foundTotal > 8 ? h('span', { class: 'muted' }, t('tools.ch.more_found', { count: st.foundTotal - 8 })) : null);
       return;
     }
-    const list = ranked();
+    if (root.closed) return;
+    if (st.held) { // nothing drawn yet: one placeholder, in the reserved card row (tools.css .ch-cards)
+      visible = [];
+      fill(cards, h('p', { class: 'muted ch-held' }, t('tools.thinking')));
+      fill(moreRow);
+      return;
+    }
+    const list = arranged();
     visible = list.slice(0, st.shown);
-    fill(cards, visible.length ? visible.map(card) : h('p', { class: 'muted' }, st.loading ? t('tools.thinking') : t('tools.ch.none')),
-      st.loading && visible.length ? h('span', { class: 'muted small-text ch-thinking' }, t('tools.ch.thinking')) : null);
+    st.order = visible.map((p) => p.identity);
+    fill(cards, visible.length ? visible.map(card) : h('p', { class: 'muted' }, st.loading || !st.poolKnown ? t('tools.thinking') : t('tools.ch.none')));
     const rest = list.length - visible.length + Math.max(0, st.poolTotal - st.pool.length);
-    fill(moreRow,
+    fill(moreRow, st.loading && visible.length ? h('span', { class: 'muted small-text ch-thinking' }, t('tools.ch.thinking')) : null,
       rest > 0 ? h('button', { type: 'button', class: 'linkish', onclick: showMore }, t('tools.ch.show_more', { count: Math.min(MORE, rest), left: rest }), kbd('+')) : null,
       (st.suggested || []).length ? h('span', { class: 'muted small-text' }, t('tools.ch.counts', { likely: (st.suggested || []).filter(keep).length })) : null);
   }
@@ -115,12 +151,15 @@ function chooser(given) {
   }
   async function loadPool(reset) {
     if (reset) { st.pool = []; st.poolTotal = 0; }
+    const call = (st.poolCall = (st.poolCall || 0) + 1);
     try {
       const data = await get(`/edit/people?${poolQuery(st.pool.length)}`, { quiet: true });
+      if (call !== st.poolCall) return; // (an older list's answer: a filter changed meanwhile)
       st.pool.push(...data.people);
       st.poolTotal = data.total;
     } catch (_) { /* the suggestions and the search still work */ }
-    draw();
+    st.poolKnown = true;
+    settled();
   }
   let timer = null;
   input.addEventListener('input', () => {
@@ -155,21 +194,23 @@ function chooser(given) {
   const empty = () => !input.value;
   layer({ scope: 'chooser', el: root, keys: [
     { keys: ['1', '2', '3', '4', '5', '6', '7', '8'], label: 'help.keys.chooser', inInput: true,
+      why: () => (empty() && st.held ? t('tools.ch.held') : null), // (while the list is held: said, not nothing)
       run: (e) => { if (!empty()) return false; const p = visible[Number(e.key) - 1]; if (p) o.onPick({ kind: 'person', ...p }); return true; } },
     { keys: ['9'], label: 'help.keys.chooser_new', inInput: true, run: () => { if (!empty() || o.noNew) return false; o.onPick({ kind: 'new' }); return true; } },
     { keys: ['0'], label: 'help.keys.chooser_unknown', inInput: true, run: () => { if (!empty() || o.noUnknown) return false; o.onPick({ kind: 'unknown' }); return true; } },
-    { keys: ['+', '='], label: 'help.keys.chooser_more', inInput: true, run: () => { if (!empty()) return false; showMore(); return true; } },
+    { keys: ['+', '='], label: 'help.keys.chooser_more', inInput: true, why: () => (empty() && st.held ? t('tools.ch.held') : null), run: () => { if (!empty()) return false; showMore(); return true; } },
     { keys: ['Escape'], label: 'help.keys.esc', inInput: true, run: () => { if (!o.onCancel) return false; o.onCancel(); return true; } },
     { keys: ['ArrowDown'], label: null, inInput: true, run: (e) => { if (e.target !== input) return false; focusByKeyboard(cards.querySelector('button')); return true; } }, // (an arrow move: keyboard focus)
   ] });
   root.focusFirst = () => input.focus({ preventScroll: true });
+  const holdTimer = setTimeout(release, SUGGEST_WAIT_MS);
   draw();
   loadPool(true);
   if (!o.suggested && about.tracklets && about.tracklets.length) {
     const q = new URLSearchParams({ tracklets: about.tracklets.slice(0, 500).join(',') });
     if (exclude.size) q.set('exclude', [...exclude].join(','));
     get(`/edit/suggest?${q}`, { quiet: true }).then((data) => { st.suggested = data.suggested; }).catch(() => { st.suggested = []; })
-      .finally(() => { st.loading = false; draw(); });
+      .finally(() => { st.loading = false; settled(); });
   } else {
     st.loading = false;
   }

@@ -248,12 +248,14 @@ export function createEditBar(V, o = {}) {
       p.card = ((b && b.thumbs) || []).slice(0, 6);
     }).catch(() => { p.card = []; }).finally(() => { if (bar.pending === p) { p.server = undefined; render(); } });
   }
+  // the line is always there, in a slot of one image's height (tools.css .card-line), so the images arriving never push
+  // the chooser under it down: while they come it says so, and a person with none to show says that
   function cardLine(p) {
     loadCard(p);
     const card = cardOf(p).slice(0, 4);
-    if (!card.length) return null;
     return h('p', { class: 'card-line', title: t('tools.bar.card_hint') }, h('span', { class: 'muted small-text' }, t('tools.bar.card', { name: nameOf(identity()) })), ' ',
-      h('span', { class: 'part-thumbs' }, card.map((d) => thumbImg(d))));
+      card.length ? h('span', { class: 'part-thumbs' }, card.map((d) => thumbImg(d)))
+        : h('span', { class: 'muted small-text' }, p.card === undefined ? t('tools.bar.card_coming') : t('tools.bar.card_none')));
   }
   function body(p, rows) {
     const wrap = h('div', { class: 'pending' });
