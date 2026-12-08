@@ -24,6 +24,8 @@ const SHORT = 10;   // detections: under one second at 10 Hz
 const WINDOW = 2;   // screens above and below the window whose rows keep their images
 const STRIP_SLOTS = 12; // session.js SLOTS: the images of a tracklet's strip on first view
 const STRIPS_AHEAD = 3; // "Look at these first" tracklets whose strips are made ahead of time
+const REVEAL_AHEAD = 4; // "Look at these first" tracklets whose reveal (row, rows near it, track) is hinted, from the one in focus
+const NEAR_ROWS = 5;    // rows on each side of a revealed row that are on the screen with it (reveal centres the row)
 
 export function trackClass(k) { return `sw-${((k ?? 0) % 6 + 6) % 6}`; }
 
@@ -164,21 +166,55 @@ export function createViewer(data, opts = {}) {
     }
     if (V.person.id === id && V.el.isConnected) hint(ctx.recording, `strips:${id}:${scope}`, out);
   };
-  // what the person will probably open next, most likely first (hinted after every draw: prefetch.js)
+  // the images reveal(id) puts on the screen, by the rules that draw them (reveal / open1 open the track and the lane
+  // and show the lane up to the tracklet; trackSection draws every lane of an open track, laneBlock a folded one as its
+  // filmstrip, laneRows an unfolded one's rows; reveal scrolls the row to the middle and windowRows gives images only to
+  // rows near the window): the tracklet's own row first, then the NEAR_ROWS rows on each side of it, then the track's
+  // folded lanes. Rows of other unfolded lanes are screens away from the row and are left out: every reveal leaves its
+  // lane unfolded up to its row, and those rows (hundreds in a long lane) would fill the hint before the next tracklet.
+  // One function for every way of stepping through tracklets ("Look at these first", the review bar), so the hints
+  // cannot drift from what opens
+  const rowImages = (r) => r.samples.slice(0, r.n < SHORT ? 3 : 6).map((det) => ({ det, role: r.n < SHORT ? 'small' : 'thumb' }));
+  // [first, then, last]: the row and the rows right next to it (on the screen at once), the other rows near it, the
+  // track's folded lanes - so several upcoming tracklets can be hinted what is seen first before what is seen last
+  function revealImages(id) {
+    const r = byId(id);
+    const tr = r && tracks().find((x) => x.k === r.track);
+    if (!tr) return [[], [], []];
+    const first = [];
+    const then = [];
+    const last = [];
+    const near = (list, at) => list.map((x, i) => [Math.abs(i - at), i, x]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((q) => q[2]);  // nearest first
+    const lanes = [...tr.cams.entries()].sort((a, b) => (b[0] === r.camera) - (a[0] === r.camera) || (a[0] < b[0] ? -1 : 1));
+    for (const [camera, list] of lanes) {
+      const key = `${tr.k}/${camera}`;
+      if (camera !== r.camera) {
+        if (!V.openCam.has(key)) last.push(...pick(list, LANE_K).map((p) => ({ det: p.det, role: 'small' })));
+        continue;
+      }
+      const rows = list.filter((x) => (x.n >= SHORT) === (r.n >= SHORT)); // the long rows, or the open short ones
+      near(rows, rows.indexOf(r)).slice(0, 2 * NEAR_ROWS + 1).forEach((x, i) => (i <= 2 ? first : then).push(...rowImages(x)));
+    }
+    return [first, then, last];
+  }
+  V.revealImages = revealImages;
+  // the "Look at these first" tracklets in the order they will probably be opened: from the one in focus (the review
+  // bar steps forward through them), else from the top of the list
+  const upcoming = () => {
+    const ids = V.flagged.map((f) => f.tracklet).filter((id) => byId(id));
+    const at = ids.indexOf(V.focus);
+    return at < 0 ? ids : [...ids.slice(at), ...ids.slice(0, at)];
+  };
+  // what the person will probably open next, most likely first (hinted after every draw: prefetch.js; one hint holds
+  // at most prefetch.PER_HINT images, so the order decides what is made)
   V.likely = () => {
     const out = [];
     const all = tracks();
-    const rowImages = (r) => r.samples.slice(0, r.n < SHORT ? 3 : 6).map((det) => ({ det, role: r.n < SHORT ? 'small' : 'thumb' }));
-    // a "Look at these first" tracklet opens its lane (reveal): the tracklet's row first, then the lane's rows shown
-    // with it (the first CHUNK, or up to the tracklet)
-    for (const f of V.flagged) {
-      const r = byId(f.tracklet);
-      if (!r) continue;
-      out.push(...rowImages(r));
-      if (V.openCam.has(`${r.track}/${r.camera}`)) continue;
-      const lane = V.rows.filter((x) => x.track === r.track && x.camera === r.camera && x.n >= SHORT).sort((a, b) => a.t0 - b.t0);
-      for (const x of lane.slice(0, Math.max(CHUNK, lane.indexOf(r) + 1))) if (x !== r) out.push(...rowImages(x));
-    }
+    const next = upcoming();
+    // the next REVEAL_AHEAD "Look at these first" tracklets whole, as opening each draws it; the rest by their own row
+    const parts = next.slice(0, REVEAL_AHEAD).map(revealImages);
+    for (let k = 0; k < 3; k += 1) for (const p of parts) out.push(...p[k]);
+    for (const id of next.slice(REVEAL_AHEAD)) out.push(...rowImages(byId(id)));
     for (const tr of all) {
       if (V.open.has(tr.k)) continue;
       for (const list of tr.cams.values()) out.push(...pick(list, LANE_K).map((p) => ({ det: p.det, role: 'small' })));

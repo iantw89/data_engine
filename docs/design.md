@@ -51,7 +51,10 @@ them.
     progress or a truthful reason. A wait inside the lock once stalled every page for tens of minutes.
 16. **The next step is ready before it is taken.** A page knows from what it shows what the person will most likely
     open next: the suspect tracklets, the next question, the images beyond the one being stepped, the person behind the
-    link under the pointer. It has those prepared in the background. Preparing never costs what someone is waiting for,
+    link under the pointer. It has those prepared in the background, named by the same rules that will draw them (one
+    function the view and its hint share, never a separate guess: a new way of moving through a view - a review bar
+    stepping through suspects - would otherwise draw what nobody hinted), in the order the person will see them, since a
+    hint holds a few hundred images. Preparing never costs what someone is waiting for,
     never opens anything no page opened, and stores nothing of its own: it fills the caches every request reads, so
     principle 13 covers it. An image costs 1–2 s to make from the video and milliseconds once made
     ([web README](../src/de2/web/README.md#prepared-before-it-is-opened)).

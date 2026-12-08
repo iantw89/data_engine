@@ -88,7 +88,7 @@ will show them, because only it knows the person's image size, screen density an
 
 | When | What is prepared | Where |
 |---|---|---|
-| A person's tracklets are drawn (Person page, a prompt's viewer, People's "Closer") | "Look at these first" tracklets with the lane rows that open with them, then the filmstrips of folded tracks, then the first rows of folded lanes | `viewer.js` `V.likely` |
+| A person's tracklets are drawn (Person page, a prompt's viewer, People's "Closer") | the next four "Look at these first" tracklets from the one in focus, as opening each draws it (`V.revealImages`, the reveal and lane rules: its row and the rows on the screen with it, then the rows near it, then its track's folded lanes; first parts of all four before later parts), the other flagged rows, then the filmstrips of folded tracks, then the first rows of folded lanes | `viewer.js` `V.likely` |
 | "Look at these first" arrives | the strips the split tool and "Over time" open with, for the first three | `viewer.js` `V.hintStrips` |
 | "What is left" lists "may change person" questions | the split session strip of each | `person.js` |
 | A prompt is shown (Work) | the next prompt (`upcoming`): its images at the sizes it shows them, its person's first view and "Look at these first" list, a compare's card images | `work.js` `preload` |
@@ -114,6 +114,14 @@ Measured on felix (scratch copy, 2026-12-07): the lane of a "Look at these first
 Person page loaded 20 images in 1–25 ms each, against 0.3–1.4 s before. The page's own first images took as long as
 before (0.5–2.5 s, cold). A Person page opened from a link the pointer rested on for 3 s used the data read ahead, and
 its first images came in at 2–3 ms.
+
+Stepping through suspects with the review bar (felix 12-22 test copy, people nobody had opened, 2026-12-07): before,
+the hint named only each suspect's own row and its lane up to it, and a person's whole list was cut at the 400-image
+limit, so 80 % of a step's images were not hinted and 4–6 per step took 0.4–2.2 s. With the reveal rules: every
+image of the next suspects was ready (8 s per suspect: 5–34 ms each; 3 s per suspect: every image shown 0.55–0.7 s
+after the click, 3 of about 140 slower than 0.2 s). The ~0.5 s before the first image is the page redrawing, not
+images.
+
 
 ### When the recording changes
 
@@ -308,7 +316,7 @@ chain view, split session, edit bar, prompt, viewer, page.
 |---|---|
 | `app.py`, `auth.py`, `errors.py`, `images.py` | The application and routes; sign-in, accounts, roles, assignment; the error format; crops and frames from the shared video |
 | `prefetch.py`, `static/prefetch.js`, `static/tools/linkhints.js` | Images (and a person's data) prepared before they are opened |
-| `api_state.py`, `api_edit.py`, `api_admin.py`, `api_publish.py` | Reads (People, Log); the edit path| Reads (People, Log, the State's version); the edit path and prompts; reconcile, recalibration, same-time; done and publishing |
+| `api_state.py`, `api_edit.py`, `api_admin.py`, `api_publish.py` | Reads (People, Log, the State's version); the edit path and prompts; reconcile, recalibration, same-time; done and publishing |
 | `static/pages/*.js` | One module per page (`publish.js` is the Admin → Publish section) |
 | `static/tools/*.js` | The shared tools, key map and preview |
 | `static/tools/sight.js` | The Person page's camera rows, time slider and floor plan |
