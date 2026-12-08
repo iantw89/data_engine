@@ -155,8 +155,9 @@ m:ss–m:ss de 5:00**. Son ayudas, no un veredicto.
 
 #### Los avisos al unir
 
-La vista previa puede traer un aviso en amarillo con el botón **Es la misma persona de todos modos**. Lo que hay que
-hacer depende del aviso:
+La vista previa puede traer un aviso en amarillo con el botón **Es la misma persona de todos modos**. Con un aviso,
+**Enter** no confirma nada: ese botón hay que pulsarlo con un clic. Así también en **Sugerencias**, donde **Listo**
+pasa a ser **Es la misma persona de todos modos**. Lo que hay que hacer depende del aviso:
 
 - **«Se ven distintos (parecido …)»**: la máquina no reconoce a la persona por su aspecto (luz, postura, de
   espaldas). Mire otra vez las imágenes: si se cumplen las tres condiciones de «La misma», puede pulsar el botón.
@@ -374,7 +375,7 @@ canal de Slack, con la persona («Persona 12»), la hora y, si puede, una captur
 | **Mayús+X** | Ninguno de los demás es Persona M |
 | **4** (o **Q** en una tarjeta) | No lo sé |
 | **N** | Saltar; en los huecos, el hueco siguiente (**Mayús+N**, el anterior) |
-| **Enter** | Confirmar, después de leer la vista previa |
+| **Enter** | Confirmar, después de leer la vista previa (nunca confirma cuando hay un aviso: haga clic) |
 | **Esc** | Cancelar, cerrar |
 | **Z** | Deshacer su última respuesta (donde se ve **Respuestas recientes**) |
 | **C / L** | Imagen completa de la cámara · lupa |

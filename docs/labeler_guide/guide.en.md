@@ -163,7 +163,8 @@ more than 30 s) and **Se ve m:ss–m:ss de 5:00** (seen from … to … of 5:00)
 #### Warnings when joining
 
 The preview may bring a yellow warning with the button **Es la misma persona de todos modos** (same person
-anyway). What to do depends on the warning:
+anyway). With a warning, **Enter** confirms nothing: that button has to be clicked. The same holds in
+**Sugerencias**, where **Listo** becomes **Es la misma persona de todos modos**. What to do depends on the warning:
 
 - **«Se ven distintos (parecido …)»** (they look different, similarity …): the machine does not recognise the
   person by appearance (light, posture, from behind). Look at the images again: if the three conditions for «La
@@ -392,7 +393,7 @@ you come across · 5. optional: Sugerencias and Sin asignar.
 | **Shift+X** | Ninguno de los demás es Persona M |
 | **4** (or **Q** on a card) | No lo sé |
 | **N** | Saltar; in the gaps, the next gap (**Shift+N**, the previous one) |
-| **Enter** | Confirm, after reading the preview |
+| **Enter** | Confirm, after reading the preview (never confirms when there is a warning: click) |
 | **Esc** | Cancel, close |
 | **Z** | Undo your last answer (where **Respuestas recientes** is shown) |
 | **C / L** | Camera's full image · magnifier |
