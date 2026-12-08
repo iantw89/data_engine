@@ -21,7 +21,10 @@
 * the edit tools (``edit/catalogue``, ``edit/preview``, ``edit/commit``, ``edit/undo``, ``edit/overrides``, the reads
   ``edit/person/{id}``, ``edit/about``, ``edit/reasons``, ``edit/someone-else``, ``edit/split-suggest``) and prompts
   (``prompt/next``, ``prompt/skip``, ``prompt/unsure``): ``api_edit.py`` (the one edit path, ``de2.edits``)
-* pages: ``/``, ``/help``, ``/users``, ``/r/{dataset}/...`` all serve ``static/index.html``; ``static/app.js`` routes on the client
+* the labelers' guide (``/api/guide``, ``/api/guide/images/{name}``), read from ``<data root>/_guide`` at request
+  time: ``guide.py``
+* pages: ``/``, ``/help``, ``/guide``, ``/users``, ``/r/{dataset}/...`` all serve ``static/index.html``;
+  ``static/app.js`` routes on the client
 
 Seams for the parts other modules provide:
 
@@ -409,12 +412,14 @@ def create_app(data_root: Path | str | None = None, dev: bool = False, warm: boo
     app.include_router(api_admin.router)
     from . import api_publish  # done / publish drafts (de2.done, de2.publish)
     app.include_router(api_publish.router)
+    from . import guide  # the labelers' guide, read from <data root>/_guide (no recording, no lock)
+    app.include_router(guide.router)
 
     # ------------------------------------------------------------------ pages
     def shell() -> FileResponse:
         return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
-    for path in ("/", "/help", "/users", "/r/{dataset}", "/r/{dataset}/{rest:path}"):
+    for path in ("/", "/help", "/guide", "/users", "/r/{dataset}", "/r/{dataset}/{rest:path}"):
         app.add_api_route(path, shell, methods=["GET"], include_in_schema=False)
 
     app.mount("/static", _Static(directory=STATIC), name="static")

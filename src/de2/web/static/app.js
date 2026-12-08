@@ -13,6 +13,7 @@ const page = (name) => () => import(`./pages/${name}.js`);
 const ROUTES = [
   { pattern: /^\/$/, load: page('recordings') },
   { pattern: /^\/help$/, load: page('help') },
+  { pattern: /^\/guide$/, load: page('guide') },
   { pattern: /^\/users$/, load: page('users') },
   { pattern: /^\/r\/([^/]+)\/?$/, redirect: (recording) => `/r/${recording}/work` },
   { pattern: /^\/r\/([^/]+)\/work$/, load: page('work'), tab: 'work' },
@@ -22,8 +23,9 @@ const ROUTES = [
   { pattern: /^\/r\/([^/]+)\/admin$/, load: page('admin'), tab: 'admin' },
   { pattern: /^\/r\/([^/]+)\/publish$/, load: page('publish'), tab: 'admin' },
   { pattern: /^\/r\/([^/]+)\/help$/, load: page('help'), tab: 'help' },
+  { pattern: /^\/r\/([^/]+)\/guide$/, load: page('guide'), tab: 'guide' },
 ];
-const TABS = ['work', 'people', 'log', 'help'];
+const TABS = ['work', 'people', 'log', 'guide', 'help'];
 
 // a tool holding an unsaved edit asks before the page changes (tools/kit.js guardLeave)
 const mayLeave = () => !window.__de2Leave || window.__de2Leave();
@@ -63,14 +65,17 @@ function sizeSwitch() {
 function header(recording, tab) {
   const user = context.user;
   const left = [h('a', { class: 'brand', href: '/' }, t('app.name'))];
+  // Progress: filled in from the recording's summary (api_state.progress); not on the Guide, which reads nothing of
+  // the recording
+  const progress = recording && tab !== 'guide';
   if (recording) {
     left.push(h('span', { class: 'recording-name' }, recording));
-    // Progress: filled in from the recording's summary (api_state.progress).
-    left.push(h('span', { class: 'progress', id: 'progress', hidden: true, 'aria-label': t('header.progress') }));
+    if (progress) left.push(h('span', { class: 'progress', id: 'progress', hidden: true, 'aria-label': t('header.progress') }));
   }
   const tabs = recording
     ? TABS.concat(user && user.role === 'admin' ? ['admin'] : []).map((name) => h('a', { href: `/r/${encodeURIComponent(recording)}/${name}`, 'aria-current': name === tab ? 'page' : false }, t(`nav.${name}`)))
     : [h('a', { href: '/', 'aria-current': location.pathname === '/' ? 'page' : false }, t('nav.recordings')),
+      h('a', { href: '/guide', 'aria-current': location.pathname === '/guide' ? 'page' : false }, t('nav.guide')),
       h('a', { href: '/help', 'aria-current': location.pathname === '/help' ? 'page' : false }, t('nav.help'))];
   // Accounts belong to no recording: the admin's link to them is beside the name, on every page.
   const users = user && user.role === 'admin' && !context.dev
@@ -89,7 +94,7 @@ function header(recording, tab) {
       h('div', { class: 'header-right' }, sizeSwitch(), languageSwitch(), who, users, signOut)),
     h('nav', { class: 'tabs', 'aria-label': t('nav.label') }, tabs),
   );
-  if (recording) showProgress(recording);
+  if (progress) showProgress(recording);
 }
 
 export async function showProgress(recording) {

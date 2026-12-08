@@ -80,6 +80,7 @@ _R = r"/api/r/[^/]+"
 LABELER_API = [(methods.split(), re.compile(f"^{path}$")) for methods, path in (
     ("GET POST", r"/api/me"), ("POST", r"/api/logout"), ("GET", r"/api/recordings"),
     ("POST", r"/api/client-error"),  # a browser-side error report (errors.py)
+    ("GET", r"/api/guide"), ("GET", r"/api/guide/images/[^/]+"),  # the labelers' guide (guide.py)
     ("GET", _R + r"/(summary|crop|room|dets|frame|activity)"),
     ("POST", _R + r"/(crops|prefetch)"),  # prefetch: a hint of images to make ahead of time (GET: the admin's)
     ("GET", _R + r"/(people|log|epoch)"),

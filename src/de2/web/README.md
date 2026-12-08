@@ -17,7 +17,8 @@ Do not add files to `static/` that are not part of the application. `static/*` i
 | People | The whole recording at a glance | One lane per identity over time, largest first, thumbnails chosen for clarity and consistency, a marker for open questions; the Unassigned list with suggested groups | Join two people; order by open questions; bigger thumbnails at the person's image size |
 | Person | One identity in depth | Its tracks, each expandable into tracklets per camera, with images; the timeline with one row per camera under the Tracks row, a time slider and a floor plan ([camera rows and floor plan](#camera-rows-and-floor-plan)); "What is left for this person"; rename; same person as… | The full tracklet tool; "What is left" appears when ready and never blocks the page. It lists what was set aside under the check each item keeps open (pairs under Complete, purity and change prompts under Pure, is-this-a-person prompts and notes on their own lines), with Look again; a note has Show and Remove note; a manager sees others' items and may mark a pair two or more people were not sure about "Nobody can tell" (and Ask again) |
 | Log | The record | Every statement with who, when, what it changed, and undo | Opening a person from here uses a dialog, the one place a dialog hosts a viewer |
-| Help | The key sheet and how to work | — | — |
+| Guide (**Guide** / **Guía** in the header of every page, for every role; `/guide`, or `/r/{dataset}/guide` beside a recording's tabs) | How a labeler works: the labelers' guide | The guide in the interface's language (Spanish: `guia.md`, English: `guide.en.md`; the other one, said, when only that exists), a table of contents from its headings, a Print button | Read from `<data root>/_guide` at each request (`guide.py`, filled by `guide-publish`, [operations](../../../docs/operations.md#the-labelers-guide)), so a corrected guide shows without a release; "The guide is not available yet" without it. Rendered on the server to safe HTML (raw HTML escaped; only http, https, mailto or relative links; images only from `_guide/images`). Static reading: it reads nothing of a recording (no progress in the header), opens no tool, takes no lock; image keys do nothing there, `?` and K C L work, Z says nothing is undone from the guide |
+| Help | The four words, and the way to the guide | A link to the Guide at the top, the glossary, the keyboard | How to work is the guide's, not Help's |
 | Users (admin only; the **Users** button beside the name in the header, on every page) | The accounts | Every account with its role and recording; add a manager or labeler by e-mail, switch between the two, remove | Admins are listed but cannot be changed here; removing signs the person out at once |
 | Admin (admin only) | Preparing and finishing a recording | Sections: **Pipeline** (stages and progress), **Alignment** (confirm a generation stretch by stretch, or correct it), **Calibration** (a pipeline recording's camera decisions; for an imported recording, its version and "Active differs", switch by version), **Reconcile** (plan, then apply; the same-time rule over every person), **Publish** ([publishing](../../../docs/publishing.md)) | Every plan is shown before it is applied, and applied exactly as shown |
 
@@ -346,6 +347,7 @@ chain view, split session, edit bar, prompt, viewer, page.
 | `static/tools/*.js` | The shared tools, key map and preview |
 | `static/tools/sight.js` | The Person page's camera rows, time slider and floor plan |
 | `static/i18n.json` | Every string, English and Spanish |
+| `guide.py`, `static/pages/guide.js` | The Guide page: reading `<data root>/_guide`, the Markdown renderer, the image route, `guide-publish`'s copy. The guide's text is in `docs/labeler_guide/`, never in `static/` |
 
 ## Known issues
 
@@ -353,4 +355,7 @@ chain view, split session, edit bar, prompt, viewer, page.
 - Splitting several tracklets of one lane together was removed with the single split session; whole-track split
   remains.
 - The Publish button does not say beside it why it is disabled (roadmap).
+- Ctrl+Z goes straight to the global undo (`keys.js`), past the Guide page's "nothing is undone from the guide": there it
+  fails with "unknown recording" (the page holds no recording). On Help, Users and Recordings, Z and Ctrl+Z undo the
+  newest answer of the last recording opened in the tab without showing it (read from the code, not tried).
 </content>

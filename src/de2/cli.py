@@ -8,6 +8,7 @@
     user add EMAIL --role manager|labeler   an account (admins are only the admin_emails of <data root>/signin.toml)
     user remove EMAIL                       the account, its sessions and its recording
     user list                               every account, its role and recording
+    guide-publish [--from DIR]              the labelers' guide (docs/labeler_guide) into <data root>/_guide
 
 Every command takes ``--data-root`` (default ``de2.workspace.DATA_ROOT``).
 """
@@ -21,6 +22,7 @@ from . import workspace as workspaces
 from .workspace import Workspace
 
 LOCALHOST = "127.0.0.1"
+GUIDE_SOURCE = Path(__file__).resolve().parents[2] / "docs" / "labeler_guide"  # the checkout's copy
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -45,6 +47,9 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--role", required=True, choices=("manager", "labeler"))
     users.add_parser("remove", parents=[common], help="remove an account").add_argument("email")
     users.add_parser("list", parents=[common], help="every account")
+    command = commands.add_parser("guide-publish", parents=[common],
+                                  help="copy the labelers' guide into <data root>/_guide (writes nothing else)")
+    command.add_argument("--from", dest="source", type=Path, default=GUIDE_SOURCE, help=f"default: {GUIDE_SOURCE}")
     _done_publish_recover_parsers(commands, common)
     _reconcile_parsers(commands, common)
     _embed_parsers(commands, common)
@@ -143,11 +148,25 @@ def _user(args) -> int:
     return 0
 
 
+def _guide_publish(args) -> int:
+    """The guide's files into ``<data root>/_guide`` (``web.guide.publish``). It writes only that folder and opens no
+    recording, so it may run natively while the server container serves the same data root (docs/operations.md)."""
+    from .web import guide
+    root = Path(args.data_root or workspaces.DATA_ROOT)
+    try:
+        out = guide.publish(args.source, root)
+    except guide.Refused as exc:
+        print(f"nothing published: {exc}", file=sys.stderr)
+        return 1
+    print(f"published {', '.join(out['texts'])} and {len(out['images'])} images into {out['guide']}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "user":
         return _user(args)
-    return {"status": _status, "verify": _verify, "warm": _warm,
+    return {"status": _status, "verify": _verify, "warm": _warm, "guide-publish": _guide_publish,
             "serve": _serve, **DONE_PUBLISH_RECOVER, **RECONCILE, **EMBED, **BACKUP, **REID, **GROUP,
             **PIPELINE}[args.command](args)
 

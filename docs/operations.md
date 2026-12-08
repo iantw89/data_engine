@@ -58,6 +58,7 @@ There is no venv in a checkout. Set `CUDA_VISIBLE_DEVICES=""` for everything but
 |---|---|
 | `serve [--port P]` | The web application |
 | `user add EMAIL --role manager\|labeler`, `user remove EMAIL`, `user list` | Accounts (also on the Users page; admins only come from `signin.toml`, [below](#signing-in)) |
+| `guide-publish [--from DIR]` | The labelers' guide into `<data root>\_guide` ([below](#the-labelers-guide)); native, beside the container |
 | `new DATASET [...]`, `pipeline DATASET`, `align-confirm` | A new recording ([pipeline](../src/de2/pipeline/README.md)) |
 | `group` | Group a pipeline recording natively (no human input) |
 | `status`, `verify`, `done` | What a workspace holds; the stored state against a full rebuild; what is left |
@@ -113,7 +114,8 @@ get in. The behaviour and the roles are described in [web/](../src/de2/web/READM
 
 - de2's data root is `C:\data_engine_data\_next` (`DE2_DATA_ROOT` overrides it; `src/de2/workspace.py`). It holds one
   workspace per recording (`<data root>\<dataset>`; golden's is `golden_20250505071549_20250505080000@refix`), the accounts database `app.sqlite3`, the
-  private sign-in settings `signin.toml` ([signing in](#signing-in)), `_backups\`, `_logs\` and `_dm_cache\`. A recording in preparation is hidden from labelers.
+  private sign-in settings `signin.toml` ([signing in](#signing-in)), `_backups\`, `_logs\`, `_dm_cache\` and
+  `_guide\` (the labelers' guide the Guide page shows, [below](#the-labelers-guide)). A recording in preparation is hidden from labelers.
 - The retired engine's workspaces under `C:\data_engine_data\<dataset>` are read only. Two recordings still read from
   them (next section), and a pipeline may adopt a detection store from one (`new --detections-from`).
 
@@ -121,6 +123,29 @@ get in. The behaviour and the roles are described in [web/](../src/de2/web/READM
 
 `<data root>\_logs\errors.log` holds unhandled server errors and reported browser errors (marked `CLIENT`), with
 request, stack, recording and prompt, so a reported failure can be read afterwards.
+
+### The labelers' guide
+
+The guide's text lives in this repository, `docs/labeler_guide/` (`guia.md`, the Spanish master; `guide.en.md`;
+screenshots in `images/`, referred to as `images/<name>.png`). The guide writer owns its content and commits it on
+`main`. The Guide page does not read the repository: the server reads `<data root>\_guide\` at every request, so a
+corrected guide reaches the labelers without a release or a restart.
+
+- **Publish:** from the `data_engine` checkout, `python -m de2 guide-publish` (default `--from` this checkout's
+  `docs\labeler_guide`, default data root `C:\data_engine_data\_next`). The next load of the Guide page shows it.
+- **What it copies:** the `.md` files at the top of the folder and the images (`.png`, `.jpg`, `.jpeg`, `.gif`,
+  `.webp`) in `images\`. Hidden files (`.gitkeep`) are skipped. Anything else (another folder, another type, a link)
+  refuses the whole copy and changes nothing. The folder must hold `guia.md` or `guide.en.md`.
+- **How:** the files are written to a new folder `_guide.new-<time>-<pid>` beside `_guide`, which is then renamed aside,
+  the new one renamed into place, and the old one deleted. A rename that fails because the server has a file open is
+  retried for 5 s. In the instant between the two renames a page load says "The guide is not available yet"; a reload
+  shows the new guide.
+- **Natively, beside the container.** Commands that write a recording run inside the container because SQLite locks
+  and process ids are not shared between Windows and it. `guide-publish` writes only `_guide` and its two temporary
+  folders: no recording, no database, no process marker; the server only reads `_guide`. The container sees the same
+  files through its bind mount of `C:\data_engine_data` (WSL's `/mnt/c`, 9p/drvfs; files written by Windows show
+  there as readable by everyone, checked 2026-12-07), as it already reads the natively edited `signin.toml`. The image holds `src`
+  only, not `docs`: inside the container the command would need `--from` a mounted folder (not tried).
 
 ## The two imported recordings
 

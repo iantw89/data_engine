@@ -443,6 +443,12 @@ GymView's: Google or a one-time code e-mailed through Resend, admitting only add
 recording; gives recordings to labelers) and labeler (only the recording given to them, or none); one labeler per
 recording. The admin adds and removes manager and labeler accounts on the Users page. Detail: `de2/web/auth.py`.
 
+**The labelers' guide (owner, 2026-12-07: "I will retire the labeling guides md server. Instead put the new guide on
+data engine now").** A Guide page for every signed-in role shows the guide in the interface's language, rendered by the
+server from Markdown to safe HTML (`de2/web/guide.py`). Its source is `docs/labeler_guide/` (owned by the guide
+writer); the server reads `<data root>/_guide/` at each request, which `guide-publish` fills, so a corrected guide
+needs no release. How it is used: [web README](../src/de2/web/README.md#pages), [operations](operations.md#the-labelers-guide).
+
 **Errors are told truthfully (2026-11-30, `static/report.js`, `errors.py`).** The owner was told twice "Something went
 wrong on the server" after Done when the server had saved the answer and the PAGE had failed (the Work page showed any
 browser-side exception as `error.internal`). Now every failure says which of three it is: a refusal or crash of the
@@ -462,7 +468,7 @@ user and minute on the server, 5 per minute and 20 per page load on the page; on
 `python -m de2 --help` lists them: `new` / `pipeline` (a new recording), `status`, `verify`, `warm`,
 `serve [--port P]`, `user add NAME --role R`, the admin operations (reconcile, recalibrate, publish drafts, recovery,
 re-id, embed, dm-migrate, align-confirm), `gpu-stage` (only under gpuq), `group` (from a pipeline's inputs) and
-`backup` (19.4). Old engine workspaces are no longer imported (owner, 2026-12-02: "no more imports").
+`backup` (19.4), `guide-publish` (the labelers' guide into `<data root>/_guide`, section 9). Old engine workspaces are no longer imported (owner, 2026-12-02: "no more imports").
 
 ## 11. What is planned
 

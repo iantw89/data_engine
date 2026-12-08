@@ -106,6 +106,7 @@ the engine exports, and how, is in [docs/publishing.md](docs/publishing.md).
 | Publishing | Label sets, of interest, confirmation, the boundary with data_management, calibration | [docs/publishing.md](docs/publishing.md) |
 | Activity labelling | Planned design: statements, tools, prelabels, publishing | [docs/activity.md](docs/activity.md) |
 | Labelling guide | How to recognise each exercise and its phases, for labelers | [docs/labelling_guide.md](docs/labelling_guide.md) |
+| Labeler guide | How a labeler works in a recording, step by step (Spanish master, English copy); shown on the Guide page, published with `guide-publish` ([operations](docs/operations.md#the-labelers-guide)) | [docs/labeler_guide/](docs/labeler_guide/) |
 | Operations | Checkouts, running, settings, data root, backups and restore, the imported recordings, the machine | [docs/operations.md](docs/operations.md) |
 | Support library | `src/data_engine`: what de2 still runs of the retired engine | [src/data_engine/README.md](src/data_engine/README.md) |
 | Tests | Commands, duration, what the suite enforces | [tests_de2/README.md](tests_de2/README.md) |
@@ -121,6 +122,7 @@ src/de2/              the system: state, geometry, grouping, proposers, prompts,
 src/data_engine/      support library kept from the retired engine (partly fingerprinted)            -> src/data_engine/README.md
 tests_de2/            the test suite (CPU)                                                            -> tests_de2/README.md
 docs/                 design, operations, publishing, the build spec
+  labeler_guide/      the labelers' guide (guia.md, guide.en.md, images/), published to <data root>/_guide
 ```
 
 ## Quick start

@@ -58,9 +58,11 @@ Tests enforce the principle, not the instance. Examples:
 - the real label store is never opened, and a confirmed publication cannot be undone (`test_publish.py`,
   `test_export*.py`);
 - a backup restores to the same evidence and identities (`test_backup.py`);
-- the state at the scale of a real recording: 2 million detections, 26 thousand tracklets (`test_state_scale.py`).
+- the state at the scale of a real recording: 2 million detections, 26 thousand tracklets (`test_state_scale.py`);
+- the labelers' guide renders to safe HTML only (raw HTML escaped, no `javascript:` link, images only from its own
+  folder), every role and nobody else reads it, and `guide-publish` copies only guide files (`test_guide.py`).
 
-The suite does not read the READMEs or `docs/`. It does read `src/de2/**/*.py` and `src/de2/web/static/**`.
+The suite does not read the READMEs or `docs/`, except that `test_guide.py` renders the real `docs/labeler_guide/`. It does read `src/de2/**/*.py` and `src/de2/web/static/**`.
 
 ## Known issues
 
