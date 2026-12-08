@@ -240,11 +240,87 @@ def test_the_rest_falling_apart_is_its_own_group_shown_never_hidden(tmp_path):
     g = groups(pv)
     assert set(g) == {"only_through"}
     rs = g["only_through"]
-    assert rs["options"] == ["follow", "stay", "unassoc"] and rs["tracklets"] == 1 and known(rs["sentence"]["code"])
+    # (0 is one of the card images the answer names: it can never go with what moved - see the tests below)
+    assert rs["options"] == ["stay", "unassoc"] and rs["tracklets"] == 1 and known(rs["sentence"]["code"])
     out = edits.commit(st, move(st, d, rest=(0, 2), others={rs["key"]: "unassoc"}, exact=True), "u")
     assert len({st.identity_of(t) for t in (0, 1, 2)}) == 3 and st.identity_of(2) == st.identity_of(3)
     assert out["raised"] == []
     st.verify()
+
+
+def _falling_apart(tmp_path, card):
+    st, d = make_tiny(tmp_path, [(0, 0, 9), (1, 0, 9), (2, 0, 9), (3, 0, 9)], edges=[(0, 1, 0.9), (1, 2, 0.9), (2, 3, 0.9)])
+    body = dict(move(st, d, rest=(0, 2), others={}, person=[d[2][4]]), card=[d[t][1] for t in card])
+    return st, d, body
+
+
+def test_a_part_only_on_the_screen_follows_what_moved_when_the_person_says_so(tmp_path):
+    """The person's choice for a group is what happens to it. 0 is a part of the rest that 1 alone held, and one of
+    its images is on the screen as the person (not a card image: where the person is, not a statement). "Goes with
+    what I moved" then moves it with 1 - the image on the screen does not stand against the person's own choice (felix
+    12-23, 2026-12-08: the preview failed with "no link to cut", or the part was silently left behind). Nothing human
+    is written about it; undo is exact."""
+    st, d, body = _falling_apart(tmp_path, card=(2,))
+    h0 = state_hash(st)
+    rs = groups(edits.preview(st, body, "u"))["only_through"]
+    assert rs["options"] == ["follow", "stay", "unassoc"] and not rs["said_apart"]
+    chosen = dict(body, others={rs["key"]: "follow"})
+    pv = edits.preview(st, chosen, "u")
+    assert not pv["blocked"] and groups(pv)["only_through"]["choice"] == "follow" and state_hash(st) == h0
+    out = edits.commit(st, dict(chosen, others_exact=True), "u")
+    assert st.identity_of(0) == st.identity_of(1) != st.identity_of(2) == st.identity_of(3)
+    human = [e for e in st._edges.values() if e.source == "human" and 0 in (e.ta, e.tb)]
+    assert not human  # nothing a person said is recorded about 0
+    st.verify()
+    edits.undo(st, out["answer"], "u")
+    assert state_hash(st) == h0
+
+
+def test_a_part_holding_a_card_image_never_goes_with_what_moved(tmp_path):
+    """The answer says what moved is NOT the person on the card images: a part holding one of them cannot also go
+    with what moved (the answer would contradict itself). The option is not offered, the page is told why, and a
+    request that asks for it anyway is refused - never applied differently from what the page showed."""
+    st, d, body = _falling_apart(tmp_path, card=(0, 2))
+    h0 = state_hash(st)
+    rs = groups(edits.preview(st, body, "u"))["only_through"]
+    assert rs["options"] == ["stay", "unassoc"] and rs["said_apart"] and known("edit.others.cant.said")
+    with pytest.raises(EditError) as err:
+        edits.preview(st, dict(body, others={rs["key"]: "follow"}), "u")
+    assert err.value.code == "edit.others_choice" and state_hash(st) == h0
+
+
+def test_every_offered_choice_previews_and_commits_as_chosen(tmp_path):
+    """In random worlds, with random card images and images on the screen: every option a group offers can be
+    chosen - the preview never fails, and the commit puts the group where the choice said (with what moved, or not)."""
+    rng = np.random.default_rng(7)
+    tried = 0
+    for w in range(200):
+        n = int(rng.integers(4, 8))
+        spans = [(t % 4, 0, 9) if t < 4 else (t % 4, 20, 29) for t in range(n)]
+        edges = [(int(a), int(b), 0.9) for a in range(n) for b in range(a + 1, n) if rng.random() < 0.45]
+        base = tmp_path / f"w{w}"
+        st, d = make_tiny(base, spans, edges=edges)
+        x = st.identity_of(1)
+        rest = [t for t in range(n) if t != 1 and st.identity_of(t) == x]
+        if not rest:
+            continue
+        card = [t for t in rest if rng.random() < 0.5] or rest[:1]
+        body = dict(move(st, d, rest=rest, others={}, person=[d[card[0]][4]]), card=[d[t][1] for t in card])
+        pv = edits.preview(st, body, "u")
+        for g in (pv.get("others") or {}).get("groups", []):
+            for c in g["options"]:
+                tried += 1
+                st2, d2 = make_tiny(base / f"{g['key']}{c}", spans, edges=edges)
+                chosen = dict(body, others={g["key"]: c})
+                pv2 = edits.preview(st2, chosen, "u")  # never a server failure
+                if pv2["blocked"] or pv2["against"]:
+                    continue
+                mem = [r["tracklet"] for r in g["rows"]]
+                edits.commit(st2, chosen, "u")
+                with_moved = [st2.identity_of(t) == st2.identity_of(1) for t in mem]
+                assert all(with_moved) if c == "follow" else not any(with_moved), (w, g["reason"], c)
+                st2.verify()
+    assert tried > 80
 
 
 def test_what_only_the_moved_held_is_one_group_per_piece_largest_first_and_the_largest_part_keeps_the_name(tmp_path):
@@ -258,7 +334,8 @@ def test_what_only_the_moved_held_is_one_group_per_piece_largest_first_and_the_l
     gs = pv["others"]["groups"]
     pieces = [g for g in gs if g["reason"] == "only_through"]
     assert [g["tracklets"] for g in pieces] == [1, 1] and [g["dets"] for g in pieces] == [10, 5]  # {0}, {4}
-    assert all(g["default"] == "unassoc" and "follow" in g["options"] for g in pieces)
+    # ({0} holds the card image the answer names: it cannot go with what moved; {4} can)
+    assert all(g["default"] == "unassoc" for g in pieces) and ["follow" in g["options"] for g in pieces] == [False, True]
     assert {g["reason"] for g in gs} - {"only_through"} <= {"linked"}  # {2, 3}: the person, linked to 1 as well
     out = edits.commit(st, move(st, d, rest=(0,), others={g["key"]: g["choice"] for g in gs}, exact=True), "u")
     assert len({st.identity_of(t) for t in (0, 1, 2, 4)}) == 4 and st.identity_of(2) == st.identity_of(3) == x
@@ -304,11 +381,12 @@ def test_still_the_person_is_the_persons_own_statement_over_the_images_seen(tmp_
     st, d = make_tiny(tmp_path, spans, edges=[(0, 1, 0.9), (1, 2, 0.9), (2, 3, 0.9)])
     h0 = state_hash(st)
     rs = groups(edits.preview(st, move(st, d, rest=(0, 2), others={}), "u"))["only_through"]
-    assert rs["options"] == ["follow", "unassoc"] and rs["still_why"] == "card"  # the summary images not shown yet
+    # (0 is a card image: never "follow"; the summary images are not shown yet: no "Still")
+    assert rs["options"] == ["unassoc"] and rs["still_why"] == "card"
     card = [d[0][4], d[2][4], d[1][4]]
     pv = edits.preview(st, move(st, d, rest=(0, 2), others={}, person=card), "u")
     rs = groups(pv)["only_through"]
-    assert rs["options"] == ["follow", "stay", "unassoc"] and rs["still_why"] is None
+    assert rs["options"] == ["stay", "unassoc"] and rs["still_why"] is None
     out = edits.commit(st, move(st, d, rest=(0, 2), others={rs["key"]: "stay"}, exact=True, person=card), "u")
     assert st.identity_of(0) == st.identity_of(2) == st.identity_of(3) != st.identity_of(1)
     rows = [r for r in st.log(limit=10) if r.get("answer") == out["answer"]]
@@ -448,4 +526,19 @@ def test_a_move_without_a_card_still_needs_the_person_somewhere(tmp_path):
     assert not [e for e in st._edges.values() if e.source == "human" and e.evidence is not None
                 and st.evidence(e.evidence)["answer"] == out["answer"]]
     assert st.identity_of(1) != st.identity_of(0)
+    st.verify()
+
+
+def test_a_commit_names_every_group_however_many_pieces_the_person_falls_into(tmp_path):
+    """The partition makes one group per piece with no cap: a commit that names all of them (as the page must) is
+    accepted - never refused for their number (felix 12-23, 2026-12-08: 425 groups, every commit refused)."""
+    n = 80
+    spans = [(0, 0, 9), (1, 0, 9), (2, 0, 9)] + [(k % 4, 20 + 10 * k, 24 + 10 * k) for k in range(n)]
+    edges = [(0, 1, 0.9), (0, 2, 0.9), (1, 2, 0.9)] + [(1, 3 + k, 0.9) for k in range(n)]
+    st, d = make_tiny(tmp_path, spans, edges=edges)
+    pv = edits.preview(st, move(st, d, others={}), "u")
+    gs = pv["others"]["groups"]
+    assert len(gs) >= n > 64
+    edits.commit(st, move(st, d, others={g["key"]: g["choice"] for g in gs}, exact=True), "u")
+    assert st.identity_of(1) != st.identity_of(0) == st.identity_of(2)
     st.verify()

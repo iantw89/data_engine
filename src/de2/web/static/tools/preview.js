@@ -276,6 +276,7 @@ function othersView(oth, items, memo, { onChange, onTick, chainOf }) {
       const label = c === 'stay' ? t(piece ? 'edit.others.choice.still' : 'edit.others.choice.stay', { name })
         : c === 'unassoc' && piece ? t('edit.others.choice.alone') : t(`edit.others.choice.${c}`);
       const why = (g.measured_apart || []).includes(c) ? t('edit.others.cant.measured')
+        : c === 'follow' && g.said_apart ? t('edit.others.cant.said', { name })
         : c === 'stay' && g.still_why ? t(`edit.others.still_why.${g.still_why}`, { name }) : t(`edit.others.cant.${c}`);
       bar.append(h('button', { type: 'button', role: 'radio', 'aria-checked': String(g.choice === c), disabled: !ok,
         class: `button small${g.choice === c ? ' primary' : ''}`, title: ok ? '' : why,
@@ -289,6 +290,7 @@ function othersView(oth, items, memo, { onChange, onTick, chainOf }) {
     box.append(bar);
     // an option a measurement rules out says so in place, not only in the disabled button's tooltip (12.7 rule 4)
     if ((g.measured_apart || []).length) box.append(h('p', { class: 'muted small-text' }, t('edit.others.cant.measured')));
+    if (g.said_apart) box.append(h('p', { class: 'muted small-text' }, t('edit.others.cant.said', { name })));
     if (piece) { // why "Still" is (not) possible, and what "On its own" makes of it, said in place (12.7 rule 4)
       box.append(h('p', { class: 'muted small-text' }, g.still_why ? t(`edit.others.still_why.${g.still_why}`, { name })
         : t(g.choice === 'stay' ? 'edit.others.stay_said' : 'edit.others.still_hint', { name }), ' ', t('edit.others.alone_hint')));

@@ -114,7 +114,9 @@ the tracklets it splits only (owner, 2026-12-03): the cut, who each part is, and
 to, each as the session showed them (their card images). A move ("Not this person", "Belongs to") is said against the
 person as the edit bar shows them with it, their card images (`card`), never an image of what moves. The rest of the
 person on the page is never a side of a split's or a move's statements: it only tells the partition which side stays the
-person (`person_seen`), so a later fix of the person never meets the answer as an earlier answer. A comparison of two
+person (`person_seen`), so a later fix of the person never meets the answer as an earlier answer. It never stands
+against the person's own choice either: a group they send with what moved goes, images on the screen included; only a
+group holding a card image cannot ([REDESIGN 15.2](../../docs/REDESIGN.md)). A comparison of two
 shown things (a same-time prompt's "Not the same") states about those two bodies. Splits made before that rule were
 narrowed once (`python -m de2 narrow-splits`); moves made before 2026-12-07 still hold human links to the rest they showed. It takes effect on whole tracklets. After a later cut it
 stays only with the parts that contain seen detections. An edit whose seen detections no longer lie in the objects

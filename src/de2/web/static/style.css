@@ -277,6 +277,14 @@ ol.candidate-tiles { list-style: none; padding: 0; margin: 0; display: grid; gap
 .lane-status { display: flex; flex-wrap: wrap; gap: .2rem; align-items: center; }
 .left-box { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: .5rem .75rem; margin: .75rem 0; }
 .left-box .check ul { margin: .2rem 0 .5rem 1.2rem; }
+/* "Where a camera doesn't match": one line per camera, its stretches as small time buttons; an opened one is marked */
+.mm-list { display: grid; grid-template-columns: max-content 1fr; gap: .3rem .8rem; margin: .3rem 0 .5rem 1.2rem; align-items: baseline; }
+.mm-list dt { color: var(--muted); font-size: .85rem; white-space: nowrap; }
+.mm-list dd { margin: 0; display: flex; flex-wrap: wrap; gap: .25rem; }
+.mm-chip { font: .8rem/1.3 system-ui, sans-serif; font-variant-numeric: tabular-nums; padding: .05rem .45rem; border: 1px solid var(--line);
+  border-radius: 999px; background: var(--panel); color: var(--ink); cursor: pointer; }
+.mm-chip:hover, .mm-chip:focus-visible { border-color: var(--accent); }
+.mm-chip.seen { color: var(--muted); border-style: dashed; }
 .time-mark { position: absolute; top: -3px; bottom: -3px; border: 2px solid var(--focus); border-radius: 3px; background: color-mix(in srgb, var(--focus) 25%, transparent); }
 
 /* Admin: reconcile items */

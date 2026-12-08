@@ -363,7 +363,7 @@ def parse(body) -> tuple[list[dict], dict]:
     if prompt is not None and (not isinstance(prompt, str) or len(prompt) > 4000):
         raise EditError("edit.bad_request", field="prompt")
     others = body.get("others")  # what happens to the others (docs/REDESIGN.md 15): {group key: choice}
-    if others is not None and (not isinstance(others, dict) or len(others) > 64 or any(
+    if others is not None and (not isinstance(others, dict) or len(others) > config.OTHERS_MAX_GROUPS or any(
             not isinstance(k, str) or len(k) > 40 or v not in OTHERS_CHOICES for k, v in others.items())):
         raise EditError("edit.bad_request", field="others")
     top = {"accept": accept or False, "give_way": _ints(body.get("give_way"), "give_way", 100),
@@ -1628,7 +1628,7 @@ def _others_view(st, plan, fell, before, out, lang, done: bool = False) -> dict 
                 "outcome": g.get("outcome") or {}, "held_by": _said_by(st, g.get("held_by") or []),
                 "measured": g.get("measured_n"), "large": bool(large), "still_why": g.get("still_why"),
                 "stay_said": bool(g.get("stay_said")), "stay_person": bool(g.get("stay_person")),
-                "measured_apart": g.get("measured_apart") or [],
+                "measured_apart": g.get("measured_apart") or [], "said_apart": bool(g.get("said_apart")),
                 "conflict": bool(held_items.get(g["key"])) or (g["reason"] == "held" and g["choice"] != "stay"),
                 "sentence": {"code": f"edit.others.why.{g['reason']}" + ("_linked" if g["reason"] == "measured" and not g.get("measured_n") else ""),
                              "values": {"identity": ident, "n": len(g["tracklets"]),

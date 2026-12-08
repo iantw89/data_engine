@@ -412,6 +412,11 @@ EDIT_FALLOFF_LARGE_DETS = 1000
 # least EDIT_FALLOFF_LARGE_DETS, is LARGE: drawn first and said in the summary and on the "Do it" button.
 OTHERS_SAMPLES = 4
 OTHERS_ROWS = 30
+# The most groups a request may carry choices for. Only a bound on the request's size: the partition makes one group
+# per piece with no cap of its own (at most one per tracklet of the person), and a commit names every group the page
+# showed. (The earlier bound of 64 refused every commit on a person with more pieces: felix 12-23 Person 8 showed 425
+# on 2026-12-08.)
+OTHERS_MAX_GROUPS = 10000
 # The most targets / detections one request may name.
 EDIT_MAX_TARGETS = 500
 EDIT_MAX_DETS = 5000

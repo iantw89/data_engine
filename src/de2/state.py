@@ -2192,6 +2192,17 @@ class State:
         # that falls apart its own (apart:k), S (the person)
         cls = lambda t: "A" if t in a0 or dest.get(t) == "follow" else dest.get(t, "S")  # noqa: E731
         withdraw = [e for u, v, e in mach if cls(u) != cls(v)]
+        # a scaffold end (an image only on the screen as the person, _do_member) the partition sends with what moved
+        # is not where the person is: the person's choice for its group (or the measurement) says so, and its scaffold
+        # link goes - else it would stand inside the moved person with nothing left to cut, or silently undo the choice
+        sc = ctx.get("scaffold") or set()
+        dropped = 0
+        for x in [x for x in sc if x in self._edges]:
+            e = self._edges[x]
+            if e.evidence == eid and e.ta in nodes and e.tb in nodes and cls(e.ta) == "A" and cls(e.tb) == "A":
+                self._drop_edge(e)
+                sc.discard(x)
+                dropped += 1
         rec = {"statement": eid, "identity": i, "kind": fixed["kind"], "shown": fixed["show"], "moved": sorted(a0),
                "groups": fixed["groups"], "rest": sorted(set(T) & nodes), "label": fixed["label"],
                "follow": sorted(t for t, d in dest.items() if d == "follow"),
@@ -2205,7 +2216,7 @@ class State:
         keep = [] if ctx.get("cur_compare") else (
             [t for t in fixed.get("main") or () if t in nodes and cls(t) == "S"]
             or [t for t in fixed["rest_all"] if t in nodes and cls(t) == "S"])
-        return {"kind": fixed["kind"], "withdraw": withdraw, "keep": keep}
+        return {"kind": fixed["kind"], "withdraw": withdraw, "keep": keep, "dropped": dropped}
 
     def _others_fix(self, ctx, eid, e0, i, nodes, edges, mach, closure, S, T, odd, isolate, co) -> dict:
         """The partition a moving statement decides (see _others): defaults by the released rules, the groups by
@@ -2251,6 +2262,11 @@ class State:
         show = e0.evidence == eid and not z
         tset = set(T)
         tc = closure(tset)
+        # the ends the statement itself names (the person's card images: a human `different` of this answer). A scaffold
+        # end only places the partition; a said end can never go with what moved - the answer would contradict itself
+        sc = ctx.get("scaffold") or set()
+        said_t = {t for x in self._by_ev.get(eid, ()) if x not in sc and self._edges[x].kind == "different"
+                  for t in (self._edges[x].ta, self._edges[x].tb)} & tset if e0.evidence == eid else set()
         groups, pending = [], []
         if show:
             # without what moved the person may fall into parts: the parts of the staying side, and the pieces that
@@ -2402,7 +2418,9 @@ class State:
                     g["stay_person"] = True
                     g["still_why"] = None if part_seen and main_seen else ("part" if not part_seen else "card")
                     g["measured_apart"] = ["follow"] if apart(mem, a0 | fol) else []
-                    g["options"] = (["follow"] if can_follow and not g["measured_apart"] else []) + \
+                    g["said_apart"] = bool(mem & said_t)  # it holds an image the answer says is not what moved
+                    g["options"] = (["follow"] if can_follow and not g["measured_apart"] and not g["said_apart"]
+                                    else []) + \
                         (["stay"] if part_seen and main_seen else []) + ["unassoc"]
                     continue
                 g["measured_apart"] = [o for o, side in (("follow", a0 | (fol - mem)), ("stay", cls_rest))
@@ -4491,6 +4509,8 @@ class State:
                     recompute(sd)
                     continue
                 cut = plan["withdraw"]
+                if not cut and plan.get("dropped"):
+                    continue  # only scaffold links stood inside what moved: gone with the person's choice
                 if plan["kind"] == "measured":
                     if not cut:
                         raise RuntimeError(f"no link to cut inside identity {i}")

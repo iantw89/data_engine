@@ -56,8 +56,11 @@ export async function render(main, context) {
   // "Where a camera doesn't match" (the 3D row's stretches that need looking at: GET edit/quality, docs/REDESIGN.md
   // 12.5.3), listed under What is left with their times - this page only: never a share or a total, nothing on the
   // People page, not part of de2.done (the publish acknowledgement is unchanged). One element, kept across the list's
-  // redraws, redrawn when the row changes; while the row is being worked out it says so.
+  // redraws, redrawn when the row changes; while the row is being worked out it says so. The stretches are grouped by
+  // camera (one line per camera, in the timeline's order), each a small button with its times, in time order; one
+  // the person opened is marked (visited: kept while the page is open, so a long list shows where they have been).
   const mismatchItem = h('li', { class: 'check', hidden: true });
+  const visited = new Set();
   function drawMismatch() {
     const S = T.sight;
     const st = S.qstate;
@@ -67,10 +70,18 @@ export async function render(main, context) {
     if (!S.q || st) { mismatchItem.classList.remove('open'); fill(mismatchItem, h('span', { class: 'muted' }, t('left.mismatch_computing'))); return; }
     const list = S.q.stretches.filter((s) => s.kind === 'mismatch');
     mismatchItem.classList.toggle('open', list.length > 0);
+    const cams = [...new Set(list.map((s) => s.camera))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    const chip = (s) => {
+      const key = `${s.camera}:${s.tracklet}:${s.t0}`;
+      const said = t('left.mismatch_item', { camera: s.camera, tracklet: String(s.tracklet), from: clock(s.t0), to: clock(s.t1) });
+      const b = h('button', { type: 'button', class: `mm-chip${visited.has(key) ? ' seen' : ''}`, title: said, 'aria-label': said,
+        onclick: () => { visited.add(key); b.classList.add('seen'); T.openStretch(s); } },
+        clock(s.t0) === clock(s.t1) ? clock(s.t0) : `${clock(s.t0)}–${clock(s.t1)}`);
+      return b;
+    };
     fill(mismatchItem, list.length ? h('strong', {}, '• ', t('left.mismatch')) : h('span', { class: 'muted' }, t('left.mismatch_none')),
-      list.length ? h('ul', { class: 'plain' }, list.map((s) => h('li', {},
-        h('button', { type: 'button', class: 'button small', onclick: () => T.openStretch(s) },
-          t('left.mismatch_item', { camera: s.camera, tracklet: String(s.tracklet), from: clock(s.t0), to: clock(s.t1) }))))) : null);
+      list.length ? h('dl', { class: 'mm-list' }, cams.map((cam) => [h('dt', {}, cam),
+        h('dd', {}, list.filter((s) => s.camera === cam).sort((a, b) => a.t0 - b.t0).map(chip))])) : null);
   }
 
   // What is left for this person (de2.done): loaded after the page, never blocking it.

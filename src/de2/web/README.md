@@ -147,7 +147,11 @@ comes back into view; a version this page did not make re-reads the page exactly
   choices (where they go, the picks under what stands against it, ticked groups) are kept. A split session whose
   tracklet changed says "This changed meanwhile" with Reload (the marks are kept when the tracklet is unchanged); one
   whose tracklet is unchanged previews again. A whole-track split on a changed track closes. An edit being saved is
-  left alone: its own answer clears it.
+  left alone: its own answer clears it. While it is being saved the bar keeps the selection's size and the sentence
+  and says "Your answer is being saved"; nothing is derived from the selection (the page has already re-read) and no
+  action can be started. A preview the server could not give is said in place with "Try again" (and "Try again with
+  the suggested choices for the others" after a changed choice); the pending edit is kept
+  ([REDESIGN 12.7, 15.2](../../../docs/REDESIGN.md)).
 - **A preview is valid for one request at one State version** (`kit.stateVersion`). A newer version asks again, and
   the server checks a commit's accept list against the State as it is anyway (409 `edit.needs_accept` with the fresh
   preview).
@@ -375,7 +379,8 @@ It says how well the cameras agree at each moment, never whether the person is r
   these first" turns the filter off and says so. A selected tracklet outside the filter stays listed and marked.
 - The gap panel opened from a too-few-cameras stretch also lists other people's tracklets measured at the person's
   place, each with "Take it from <holder>", which shows the usual preview (what changes, what it opposes) first.
-- "What is left" lists "Where a camera doesn't match" with camera, tracklet and times (this page only; no totals).
+- "What is left" lists "Where a camera doesn't match": one line per camera, its stretches as small time buttons in time
+  order (the tracklet in the tooltip; an opened one is marked while the page is open). This page only; no totals.
 
 ### Keys
 

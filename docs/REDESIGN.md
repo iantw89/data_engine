@@ -728,8 +728,9 @@ Built (page; `static/tools/sight.js` draws, `qrow.js` holds the rules, `viewer.j
   a camera pair and never apart, best residual first. Each card shows the tracklet in the stretch and the holder at
   other moments; "Take it from <holder>: this is <name>" is the edit bar's `belongs` (not the holder as the card shows
   them, and this person), previewed by preview.js with what it changes and what it opposes, then committed.
-* **"What is left"** on the Person page lists "Where a camera doesn't match": one line per action stretch (camera,
-  tracklet, times; a click is the same as on the row). Never a share or total, nothing on the People page, not part of
+* **"What is left"** on the Person page lists "Where a camera doesn't match": one line per camera (the timeline's
+  order), its action stretches as small buttons with their times, in time order (the tracklet in the tooltip; a click
+  is the same as on the row; one already opened is marked while the page is open). Never a share or total, nothing on the People page, not part of
   `de2.done`: the publish acknowledgement is unchanged (the design's option to count it there is left to the owner).
 * **The time filter** of the tracklet list (`viewer.js`), one explicit state: off | an instant (follows the slider) |
   a span. A chip says it while on ("Tracklets at 1:39 · 6 of 81 · Show all ✕", or "Nothing left in 0:44–1:04"), with
@@ -872,7 +873,11 @@ here and after a change seen elsewhere (`GET epoch`, every 5 s while the page is
 parts re-read, then the floating holders follow (`kit.afterChanged`). A holder's targets are looked up in the fresh
 read (those gone leave the selection, said), its preview is asked again (a preview is valid for one request at one
 State version, `kit.stateVersion`), the person's choices are kept; a split session on a changed tracklet offers Reload,
-a track split on a changed track closes, an edit being saved is left alone. The People page keeps open Closer viewers
+a track split on a changed track closes, an edit being saved is left alone. **Being saved is a state of the bar**
+(`editbar.js` render): from the click until the save ends the bar keeps the selection's size and the sentence being
+saved and says "Your answer is being saved"; it derives nothing from the selection (the page has re-read by then and
+what moved has left it), asks the server nothing, and its actions, ✕ and Esc do nothing. A pending edit on the
+selection with nothing selected is not a state: nothing is drawn or asked for it. The People page keeps open Closer viewers
 across its redraw. ([web README](../src/de2/web/README.md#when-the-recording-changes).)
 
 **Rule 3 - one split session per tracklet, one implementation** (`session.js`, opened by `editbar.openSession` from
@@ -2068,7 +2073,7 @@ is per GROUP formed by evidence, with a default and images; (3) "unassociated" l
 ### 15.2 The page (preview.js `othersView`: the edit bar, the split session, the track split, the Suggested page's same-time X)
 One section under the preview, only when there are others: per group the reason in words, tracklets / detections /
 cameras / time, four images for looking, the three-way choice with the default marked (an impossible option disabled,
-saying why - in its tooltip, and a measured pair also as a line in the group), "Look inside (n)" (rows with images; ticking one selects that tracklet in the viewer: the person's own
+saying why - in its tooltip, and a measured pair or a card image in the group also as a line in the group), "Look inside (n)" (rows with images; ticking one selects that tracklet in the viewer: the person's own
 statement, as the pre-ticks; if its image is no longer on the screen the bar says so and offers "Show them" instead of
 Do it). A LARGE group (it moves more detections than were selected, or >= 1,000) is drawn first with a warning; groups
 that change nothing are ONE folded line (decision 6) - never a `linked` group carrying detections (decision 2: it is the
@@ -2078,6 +2083,17 @@ in the unit of the decision ("Person X keeps N tracklets (M detections); you mov
 u become unassigned; l machine links are taken away" + what earlier answers joined + whose name stays), "Do it: with k
 that follow". No prompt for what became unassigned (decision 5: it was shown before Do it).
 The rest the page sends as the person is read once per selection (a re-preview after a choice names the same groups); a choice whose group is not there any more is said ("the groups changed: N choices no longer apply"), never applied silently.
+**The person's choice for a group is what happens to it** (2026-12-08). A group may hold tracklets the page showed as
+the person: (a) only on the screen (`person_seen`, a scaffold end) - "goes with what I moved" then moves it, and its
+scaffold link is dropped when the partition is decided (`_others`): where the person is never stands against the
+person's own choice (before: the group was silently left behind, or the preview failed with "no link to cut" when
+another piece was larger - felix 12-23); (b) one of the card images the answer names (a human `different` of this very
+answer) - "goes with" is not offered (`said_apart`, said in the group: to move it too, tick its tracklets), since the
+answer would contradict itself. A request may carry choices for up to `config.OTHERS_MAX_GROUPS` groups (the partition
+has no cap; a commit names every group shown).
+**A preview that cannot be had** (the server failed or was not reached, or refused the request) is said in place of
+the preview with "Try again" and, when the person changed a group's choice, "Try again with the suggested choices for
+the others"; the pending edit, the selection and the destination are kept.
 Admin: the reconcile page has a same-time panel (plan, then apply with the plan's fingerprint) - the pass is this
 mechanism with nobody to ask.
 

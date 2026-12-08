@@ -83,31 +83,47 @@ export function createEditBar(V, o = {}) {
     const rows = V.selected();
     const p = bar.pending;
     if (!rows.length && !p && !bar.question) return;
+    // WHILE THE ANSWER IS BEING SAVED the bar is not about the selection any more: the page re-reads the person before
+    // the save's reply is handled here, and what was moved has then left the selection. The bar keeps what it said
+    // (the selection's size, the sentence being saved) and says it is being saved; nothing is derived from the
+    // selection, nothing is asked of the server, no action can be started - until the save ends (done, or refused)
+    const saving = busy(p);
+    // a pending edit on the selection with nothing selected is not a state of the bar (selectionChanged and the change
+    // bus drop it): between a re-read and that, nothing is drawn or asked for it
+    if (p && !saving && !rows.length && !p.session && !p.view && !bar.question) return;
     const whole = V.wholeTrack();
     const splitBlocked = rows.length > 1 && !whole;
-    const summary = t('tools.sel.summary', { count: rows.length, tracklets: count('tracklets', rows.length), dets: count('dets', sum(rows, (r) => r.n)) });
+    const summary = saving && bar.summary ? bar.summary
+      : t('tools.sel.summary', { count: rows.length, tracklets: count('tracklets', rows.length), dets: count('dets', sum(rows, (r) => r.n)) });
+    if (!saving) bar.summary = summary;
     bar.el = h('div', { class: 'dock', role: 'region', 'aria-label': summary },
       bar.question ? questionBox(bar.question) : null,
       h('div', { class: 'dock-top' },
         h('span', { class: 'sel-text' }, summary),
-        h('button', { type: 'button', class: 'linkish clear-sel', title: t('tools.sel.clear'), 'aria-label': t('tools.sel.clear'), onclick: () => cancel() }, '✕', kbd('Esc')),
+        h('button', { type: 'button', class: 'linkish clear-sel', title: t('tools.sel.clear'), 'aria-label': t('tools.sel.clear'), disabled: saving, onclick: () => cancel() }, '✕', kbd('Esc')),
         h('div', { class: 'acts', role: 'toolbar' }, actions().map((a) => {
-          const disabled = a.id === 'split' && splitBlocked;
+          const disabled = saving || (a.id === 'split' && splitBlocked);
           const label = a.id === 'split' && whole && rows.length > 1 ? t('tools.act.split_track') : t(a.label);
           return h('button', { type: 'button', class: 'button', 'aria-pressed': String(Boolean(p && p.action === a.id)), disabled,
-            title: disabled ? t('tools.act.split_one') : null, onclick: () => choose(a.id) }, kbd(a.key), label);
+            title: disabled && !saving ? t('tools.act.split_one') : null, onclick: () => choose(a.id) }, kbd(a.key), label);
         })),
-        splitBlocked ? h('span', { class: 'muted small-text' }, t('tools.act.split_one')) : null));
+        splitBlocked && !saving ? h('span', { class: 'muted small-text' }, t('tools.act.split_one')) : null));
     const note = o.note ? o.note() : null; // the host's line about this selection (Work: what is still open)
     if (note) bar.el.prepend(note);
-    if (p && p.suggest) { const line = p.suggest.line(); if (line) bar.el.append(line); }
-    if (p) bar.el.append(body(p, rows));
+    if (p && p.suggest && !saving) { const line = p.suggest.line(); if (line) bar.el.append(line); }
+    // (a split session and a track split say that they are saving themselves, in their own view)
+    if (p) bar.el.append(saving && !p.session && !p.view ? savingBox(p) : body(p, rows));
     const anchor = V.dockAnchor(p && p.mine);
     if (anchor) anchor.after(bar.el); else V.el.append(bar.el);
     if (keys && bar.el.contains(keys) && (!document.activeElement || document.activeElement === document.body)) keys.focus({ preventScroll: true });
     bar.el.classList.toggle('tall', Boolean(p && ['split', 'split_track', 'not_this'].includes(p.action)));
   }
   bar.render = render;
+  const busy = (p) => Boolean(p && (p.busy || (p.session && p.session.busy) || (p.view && p.view.busy)));
+  function savingBox(p) {
+    return h('div', { class: 'pending' }, h('div', { class: 'pv', role: 'status' },
+      p.saying ? h('p', { class: 'pv-will' }, say(p.saying)) : null, h('p', { class: 'muted' }, t('keys.why.saving'))));
+  }
   function questionBox(q) {
     return h('div', { class: 'bar-question warn-box', role: 'alertdialog', 'aria-label': t('tools.bar.question') },
       h('p', {}, '⚠ ', t('tools.bar.unsaved', { what: what(q.p) }), ' ', h('span', { class: 'muted' }, t('tools.bar.instead', { what: q.next.action === 'act' ? q.next.text : q.next.action === 'none' ? t('tools.bar.nothing') : q.next.action === 'select' ? t('tools.bar.other_selection') : what(q.next) }))),
@@ -148,7 +164,7 @@ export function createEditBar(V, o = {}) {
 
   function choose(id) {
     const rows = V.selected();
-    if (!rows.length) return;
+    if (!rows.length || busy(bar.pending)) return;
     const targets = rows.map((r) => r.id);
     if (id === 'split') {
       const whole = V.wholeTrack();
@@ -203,6 +219,7 @@ export function createEditBar(V, o = {}) {
   // Esc / ✕: the pending edit goes (asked first when it holds content), else the selection
   function cancel() {
     const p = bar.pending;
+    if (busy(p)) return true; // being saved: nothing to cancel any more
     if (bar.question) { keep(); return true; }
     if (p && dirty(p)) { bar.question = { p, next: { action: 'none' } }; render(); return true; }
     if (p) { drop(p); if (V.marks && V.marks.size) { V.marks.clear(); V.render(); } V.clear(); render(); return true; }
@@ -397,8 +414,17 @@ export function createEditBar(V, o = {}) {
     if (!got) return;
     const box = h('div', { class: 'pv', 'aria-live': 'polite' });
     if (got.error) {
+      // the preview could not be had (the server failed or was not reached, or it refused the request): said in
+      // place, with a way on that keeps the pending edit - ask again, or, when the person changed what happens to the
+      // others, ask again with the suggested choices (their own choices may be what the server could not do)
       p.why = t(got.error.code, got.error.values);
-      box.append(h('p', { class: 'error' }, p.why), previewButtons({ ready: false, onCommit: () => {}, onCancel: cancel }));
+      const again = () => { p.server = undefined; render(); };
+      const chose = Object.keys(p.memo.others || {}).length > 0;
+      box.append(h('p', { class: 'error', role: 'alert' }, p.why),
+        h('div', { class: 'pv-buttons' },
+          h('button', { type: 'button', class: 'button', onclick: again }, t('tools.pv.again')),
+          chose ? h('button', { type: 'button', class: 'button', onclick: () => { p.memo.others = {}; again(); } }, t('tools.pv.again_defaults')) : null,
+          h('button', { type: 'button', class: 'button', onclick: cancel }, t('tools.cancel'), kbd('Esc'))));
       fill(slot, box);
       return;
     }
@@ -434,6 +460,8 @@ export function createEditBar(V, o = {}) {
   async function doCommit(p, body, pv, v) {
     if (p.busy) return;
     p.busy = true;
+    p.saying = pv.sentence;
+    render(); // "being saved" from the click on (see render)
     const reply = await commit(asked({ ...body, accept: pv.accept.length ? pv.accept : false, give_way: v.giveWay,
       ...(v.others ? { others: v.others, others_exact: true, others_seen: v.othersSeen || [] } : {}) }, p.memo));
     p.busy = false;
