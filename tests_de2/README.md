@@ -55,6 +55,10 @@ Tests enforce the principle, not the instance. Examples:
 - the Person page's camera rows follow their definitions, a camera's far range stops where its own floor points stop,
   and a person's rows are exact after an answer, an undo, a detection change and a calibration change
   (`test_sight.py`);
+- the Person page's 3D row counts exactly the cameras the export triangulates with, names a whole wrong tracklet as
+  needing action and never a brief mismatch, follows its kinds' definitions, and stays exact after an answer, an undo, a
+  rolled-back attempt, a verdict, a split, a detection change, a calibration change and a restart, recomputing only the
+  instants whose members changed (`test_quality.py`; the 3D row is also in the cache-discipline comparison);
 - on Suggested, every act that replaces the prompt (Skip, Not sure, Next question, an undo's prompt) goes through one gate
   that asks about an unsaved edit first (an edit bar's, or a compare's card marks before Done); the recording in view is the router's alone, Z undoes only where Recent
   answers is on the page, and Ctrl+Z is routed as Z (`test_web_edit.py`, `test_keys_route.py`);

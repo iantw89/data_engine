@@ -25,7 +25,7 @@ import numpy as np
 import pytest
 
 from cache_world import compare, content_hash, identity_signatures, make_world, random_edit
-from de2 import done, edits, looks, propose, questions, suspects
+from de2 import done, edits, looks, propose, quality, questions, suspects
 from de2.derived import AttemptAccess, Registry
 from de2.grouping import decide
 from de2.state import EditError, NeedsChoice, State
@@ -153,8 +153,10 @@ def test_every_cached_read_equals_a_fresh_computation_from_a_reload(tmp_path, mo
                 ids = [r["id"] for r in st.identities()]
                 i = int(rr.choice(ids))
                 op = rr.random()
-                if op < 0.3:
+                if op < 0.2:
                     g.positions(i)
+                elif op < 0.3:
+                    quality.compute(st, g, g.person_rows(i))  # the Person page's 3D row, as the background makes it
                 elif op < 0.4:
                     g.summary(i)
                 elif op < 0.5:

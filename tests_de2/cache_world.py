@@ -221,6 +221,15 @@ def _same_pos(p, q) -> bool:
                                                                                atol=1e-6))
 
 
+def _fresh_quality(fs, g2, i):
+    """A person's 3D row computed now, from nothing kept: the rows triangulated again, classified again."""
+    from de2 import quality
+    ck, t, table, key, tl = g2.person_rows(i)
+    used, conf, loo = g2._quality_rows(key, table)
+    action, quiet, suspects = quality.classify(tl, key >= 0, used, conf, loo)
+    return quality.Result(ck, t, table, tl, action, quiet, (table >= 0).sum(axis=1), suspects)
+
+
 def compare(w: World, engine: bool = True) -> list:
     """Every cached read of the live State against a fresh computation from a reload; [] when all agree. Run with
     nothing else changing the State (the caller pauses its readers and waits for the background work)."""
@@ -244,6 +253,13 @@ def compare(w: World, engine: bool = True) -> list:
         for i in ids:
             if not _same_pos(g.positions(i), g2._compute(fs.tracklets_of(i))):
                 problems.append(("positions", i))
+        # the 3D row (de2.quality: memo rows and the per-person result kept by content) against one computed now
+        from de2 import quality
+        for i in ids:
+            mine, now = quality.compute(st, g, g.person_rows(i)), _fresh_quality(fs, g2, i)
+            if not all(np.array_equal(getattr(mine, f), getattr(now, f)) for f in ("t", "dets", "tl", "action", "quiet")) \
+                    or mine.suspects != now.suspects:
+                problems.append(("quality", i))
         # the proposers' index (incremental) against one built now (D6)
         live = propose._index(st, g)
         fresh = propose._Index(fs, g2)

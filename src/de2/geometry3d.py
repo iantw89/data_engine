@@ -13,7 +13,8 @@ Caching. A triangulated instant depends only on which detection each camera cont
 by that row of detection ids (``bad_pose`` encoded): merges, cuts and retractions re-use every instant whose
 members did not change, and a merge of identities that do not overlap in time triangulates nothing. The memo is
 seeded from the old round's ``tracks3d.npz`` (an old row whose detections are exactly the identity's members at
-that instant is the same computation) and new rows are written to ``cache/positions/memo_*.npz``. The assembled
+that instant is the same computation) and new rows are written to ``cache/positions/memo_*.npz`` (the 3D row's per-camera
+agreement, ``quality_rows``, likewise in ``quality<format>_*.npz``). The assembled
 ``Positions`` of a group of tracklets are kept by CONTENT (its usable detections, their bad_pose bits, the detection
 table's epoch: the registry's ``geometry.positions``), never by identity: nothing follows the State's operations, and a
 check inside an edit attempt computes from the State as it is (docs/REDESIGN.md 5a, 6).
@@ -120,23 +121,33 @@ def one_pose(kp_a: np.ndarray, kp_b: np.ndarray, box_a: np.ndarray, box_b: np.nd
     return enough & (med / height <= config.POSE_TOLERANCE)
 
 
-class _Memo:
-    """Triangulated instants keyed by the row of member detections per camera (bad_pose dets as -(d + 2))."""
+POSITION_FIELDS = (("xyz", (17, 3), np.float32), ("views", (), np.int8))
 
-    def __init__(self, n_cams: int, directory: Path | None):
+
+class _Memo:
+    """Values per member row, keyed by the row of member detections per camera (content keys; bad_pose dets as
+    -(key + 2)). ``fields``: (name, shape per row, dtype) of the values kept (default: the triangulated joints and the
+    count of cameras used); ``prefix``: the shards' file names on disk (``<prefix>_*.npz``)."""
+
+    def __init__(self, n_cams: int, directory: Path | None, fields=POSITION_FIELDS, prefix: str = "memo"):
         self.C = n_cams
         self.dir = directory
+        self.fields = tuple(fields)
+        self.prefix = prefix
         self.index: dict[bytes, int] = {}
-        self.xyz = np.zeros((1024, 17, 3), np.float32)  # grown by doubling; rows 0..n-1 are valid
-        self.views = np.zeros(1024, np.int8)
+        self.data = [np.zeros((1024,) + tuple(shape), dt) for _, shape, dt in self.fields]  # grown by doubling
         self.pending: list = []
         self.n = 0
+
+    @property
+    def xyz(self) -> np.ndarray:  # the positions memo's joints (tests read them)
+        return self.data[0]
 
     def _keys(self, rows: np.ndarray) -> list:
         rows = np.ascontiguousarray(rows, np.int64)
         return rows.view(np.dtype((np.void, 8 * self.C))).ravel().tolist()
 
-    def add(self, rows: np.ndarray, xyz: np.ndarray, views: np.ndarray, persist: bool = True) -> None:
+    def add(self, rows: np.ndarray, *values, persist: bool = True) -> None:
         keys = self._keys(rows)
         index, base, fresh = self.index, self.n, []
         for i, k in enumerate(keys):
@@ -147,17 +158,18 @@ class _Memo:
             return
         fresh = np.asarray(fresh)
         need = self.n + len(fresh)
-        if need > len(self.views):
-            cap = max(need, 2 * len(self.views))
-            grown_x = np.zeros((cap, 17, 3), np.float32)
-            grown_v = np.zeros(cap, np.int8)
-            grown_x[:self.n], grown_v[:self.n] = self.xyz[:self.n], self.views[:self.n]
-            self.xyz, self.views = grown_x, grown_v
-        self.xyz[self.n:need] = np.asarray(xyz, np.float32)[fresh]
-        self.views[self.n:need] = np.asarray(views, np.int8)[fresh]
+        if need > len(self.data[0]):
+            cap = max(need, 2 * len(self.data[0]))
+            grown = []
+            for a in self.data:
+                g = np.zeros((cap,) + a.shape[1:], a.dtype)
+                g[:self.n] = a[:self.n]
+                grown.append(g)
+            self.data = grown
+        for a, v in zip(self.data, values):
+            a[self.n:need] = np.asarray(v, a.dtype)[fresh]
         if persist and self.dir is not None:
-            self.pending.append((np.asarray(rows, np.int64)[fresh], self.xyz[self.n:need].copy(),
-                                 self.views[self.n:need].copy()))
+            self.pending.append((np.asarray(rows, np.int64)[fresh],) + tuple(a[self.n:need].copy() for a in self.data))
         self.n = need
 
     def lookup(self, rows: np.ndarray) -> np.ndarray:
@@ -165,35 +177,36 @@ class _Memo:
         return np.fromiter((get(k, -1) for k in self._keys(rows)), np.int64, count=len(rows))
 
     def values(self, idx: np.ndarray):
-        return self.xyz[idx], self.views[idx]
+        return tuple(a[idx] for a in self.data)
 
     def load(self) -> int:
         if self.dir is None or not self.dir.is_dir():
             return 0
-        shards = sorted(self.dir.glob("memo_*.npz"))
-        rows_all, xyz_all, views_all = [], [], []
+        shards = sorted(self.dir.glob(f"{self.prefix}_*.npz"))
+        names = [f[0] for f in self.fields]
+        parts = []
         for p in shards:
             try:
                 with np.load(p) as z:
                     if z["rows"].shape[1] != self.C:
                         continue
-                    rows_all.append(z["rows"]), xyz_all.append(z["xyz"]), views_all.append(z["views"])
+                    parts.append((z["rows"],) + tuple(z[k] for k in names))
             except Exception:  # a torn shard is recomputable data
                 log.warning("unreadable memo shard %s", p)
-        for r, x, v in zip(rows_all, xyz_all, views_all):
-            self.add(r, x, v, persist=False)
-        if len(shards) > MEMO_MAX_SHARDS and rows_all:
+        for part in parts:
+            self.add(part[0], *part[1:], persist=False)
+        if len(shards) > MEMO_MAX_SHARDS and parts:
             stem = self._stem()
-            self._write(np.concatenate(rows_all), np.concatenate(xyz_all), np.concatenate(views_all), stem)
+            self._write(*(np.concatenate([q[i] for q in parts]) for i in range(len(names) + 1)), stem=stem)
             for p in shards:
                 if p.stem != stem:
                     p.unlink(missing_ok=True)
-        return sum(len(r) for r in rows_all)
+        return sum(len(q[0]) for q in parts)
 
-    def _write(self, rows, xyz, views, stem) -> None:
+    def _write(self, rows, *values, stem) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
         tmp = self.dir / f"{stem}.tmp.npz"
-        np.savez(tmp, rows=rows, xyz=xyz, views=views)
+        np.savez(tmp, rows=rows, **{f[0]: v for f, v in zip(self.fields, values)})
         os.replace(tmp, self.dir / f"{stem}.npz")
 
     def flush(self, force: bool = False) -> None:
@@ -201,15 +214,12 @@ class _Memo:
             return
         if not force and sum(len(p[0]) for p in self.pending) < MEMO_FLUSH_ROWS:
             return
-        rows = np.concatenate([p[0] for p in self.pending])
-        xyz = np.concatenate([p[1] for p in self.pending])
-        views = np.concatenate([p[2] for p in self.pending])
+        cols = [np.concatenate([p[i] for p in self.pending]) for i in range(len(self.fields) + 1)]
         self.pending = []
-        self._write(rows, xyz, views, self._stem())
+        self._write(*cols, stem=self._stem())
 
-    @staticmethod
-    def _stem() -> str:
-        return f"memo_{os.getpid()}_{threading.get_ident()}_{int.from_bytes(os.urandom(6), 'little')}"
+    def _stem(self) -> str:
+        return f"{self.prefix}_{os.getpid()}_{threading.get_ident()}_{int.from_bytes(os.urandom(6), 'little')}"
 
 
 class Geometry:
@@ -243,6 +253,10 @@ class Geometry:
         self._lock = threading.RLock()  # the memo's (never held while calling into the State)
         self.memo = _Memo(self.C, cache_dir)
         self.memo_torso = _Memo(self.C, None)  # torso-only rows of the checks (memory only)
+        # per member row and camera, how the camera agrees with the others (de2.quality, the Person page's 3D row): on
+        # disk beside the positions, keyed the same way, in shards of its own format (QUALITY_MEMO_PREFIX)
+        self.memo_quality = _Memo(self.C, cache_dir, quality_fields(self.C), prefix=QUALITY_MEMO_PREFIX)
+        self._quality_loaded = False
         self.stats = {"memo_loaded": self.memo.load(), "seeded": 0, "triangulated": 0, "triangulated_torso": 0}
         if seed is not None and Path(seed).is_file():
             self.stats["seeded"] = self._seed(Path(seed))
@@ -358,28 +372,33 @@ class Geometry:
         with self._lock:
             if not self._closed:
                 self.memo.flush(force=True)
+                self.memo_quality.flush(force=True)
                 if self.ray_cache is not None:
                     self.ray_cache.flush()
 
     # ------------------------------------------------------------------ member tables and triangulation
-    def _read(self, tracklets):
+    def _read(self, tracklets, with_tracklets: bool = False):
         """One read of a group's detections, under the State's lock (one consistent state; inside an attempt, its
         thread's): (det epoch, dets with an instant and no OUT flag (tracklets in id order, each in time order), their
-        instants, their bad_pose bits, content key computed from exactly what is returned)."""
+        instants, their bad_pose bits, content key computed from exactly what is returned). ``with_tracklets``: also
+        each detection's tracklet, read in the same consistent state (appended to the tuple)."""
         st = self.st
         with st.lock:  # one consistent read (the State as it is: an attempt's own thread sees its memory); a tracklet
             e0 = st.det_epoch()  # gone since the caller listed it (a reader without the lock) is skipped
             d = st._dets_of_many(tracklets)
             if not len(d):
-                return e0, np.zeros(0, np.int64), np.zeros(0, np.int32), np.zeros(0, np.uint8), (e0, b"")
+                out = (e0, np.zeros(0, np.int64), np.zeros(0, np.int32), np.zeros(0, np.uint8), (e0, b""))
+                return out + (np.zeros(0, np.int64),) if with_tracklets else out
             tt = st._t[d]
             fl = st._flags[d]
+            tl = np.asarray(st._tl_of[d], np.int64) if with_tracklets else None
         keep = (tt >= 0) & ((fl & OUT) == 0)
         d, tt = d[keep], tt[keep]
         bad = (fl[keep] & BAD_POSE).astype(np.uint8)
         h = hashlib.blake2b(d.tobytes(), digest_size=16)
         h.update(bad.tobytes())
-        return e0, d, tt, bad, (e0, h.digest())
+        out = (e0, d, tt, bad, (e0, h.digest()))
+        return out + (tl[keep],) if with_tracklets else out
 
     def _table(self, d, tt, bad, t0=None, t1=None):
         """Member table of usable detections d (instants tt, bad_pose bits bad) with an instant in [t0, t1]: one per
@@ -432,8 +451,6 @@ class Geometry:
         """Triangulate member tables (n, C) of det ids with their memo keys -> xyz (n, 17, 3) metres, views (n,).
         `joints`: only these joints (each joint is triangulated on its own, so they come out exactly as in a full
         triangulation; the others stay NaN)."""
-        from data_engine.geometry import triangulate_views
-
         J = np.arange(17) if joints is None else np.asarray(joints)
         nj = len(J)
         n = len(key)
@@ -444,40 +461,110 @@ class Geometry:
             return xyz, views
         good = key[:, calibrated] >= 0
         multi = np.flatnonzero(good.sum(axis=1) >= 2)
-        cams = [self.cams[c] for c in calibrated]
-        rays_cache = self._rays()
         for start in range(0, len(multi), 2000):
             block = multi[start:start + 2000]
             m = len(block)
-            native = np.zeros((len(cams), m * nj, 2))
-            rays = np.full((len(cams), m * nj, 3), np.nan)
-            usable = np.zeros((len(cams), m * nj), bool)
-            for v, c in enumerate(calibrated):
-                dets = table[block, c]
-                present = key[block, c] >= 0  # a bad_pose detection (negative key) gives no rays
-                if not present.any():
-                    continue
-                pts = np.asarray(self.kp[dets[present]], np.float64)[:, J]
-                if rays_cache is not None:  # the same values, computed once per detection
-                    r = rays_cache.get(dets[present])[:, J]
-                else:
-                    r = self.cams[c].rays(pts[:, :, :2]).astype(np.float32)  # float32 like the old scene's rays
-                ok = np.isfinite(r).all(axis=-1) & (pts[:, :, 2] >= config.JOINT_PEAK)
-                pix = np.zeros((m, nj, 2))
-                pix[present] = pts[:, :, :2]
-                ray = np.full((m, nj, 3), np.nan)
-                ray[present] = r
-                mask = np.zeros((m, nj), bool)
-                mask[present] = ok
-                native[v], rays[v], usable[v] = pix.reshape(-1, 2), ray.reshape(-1, 3), mask.reshape(-1)
-            points, used, _ = triangulate_views(cams, native, usable, max_reprojection_px=config.MAX_REPROJECTION_PX,
-                                                min_ray_angle_deg=config.MIN_RAY_ANGLE_DEG, rays=rays)
+            native, rays, usable = self._views_of(key, table, block, calibrated, J)
+            points, used = self._solve(calibrated, native, rays, usable)
             sub = np.full((m, 17, 3), np.nan, np.float32)
             sub[:, J] = (points.reshape(m, nj, 3) * INCH).astype(np.float32)
             xyz[block] = sub
-            views[block] = used.reshape(len(cams), m, nj).any(axis=2).sum(axis=0).astype(np.int8)
+            views[block] = used.reshape(len(calibrated), m, nj).any(axis=2).sum(axis=0).astype(np.int8)
         self.stats["triangulated" if joints is None else "triangulated_torso"] += int(len(multi))
         return xyz, views
+
+    def _views_of(self, key, table, block, calibrated, J):
+        """The triangulator's inputs for member rows `block`, joints J, cameras `calibrated`: native pixels (V, m*nj, 2),
+        rays (V, m*nj, 3) and the usable mask (V, m*nj) - a keypoint >= JOINT_PEAK with a ray, of a member that gives
+        rays (a bad_pose detection, negative key, gives none). The one gathering of what positions are triangulated
+        from; the 3D row's quality (``_quality_rows``) uses it too, so the Person page and the export cannot drift."""
+        nj, m = len(J), len(block)
+        native = np.zeros((len(calibrated), m * nj, 2))
+        rays = np.full((len(calibrated), m * nj, 3), np.nan)
+        usable = np.zeros((len(calibrated), m * nj), bool)
+        rays_cache = self._rays()
+        for v, c in enumerate(calibrated):
+            dets = table[block, c]
+            present = key[block, c] >= 0
+            if not present.any():
+                continue
+            pts = np.asarray(self.kp[dets[present]], np.float64)[:, J]
+            if rays_cache is not None:  # the same values, computed once per detection
+                r = rays_cache.get(dets[present])[:, J]
+            else:
+                r = self.cams[c].rays(pts[:, :, :2]).astype(np.float32)  # float32 like the old scene's rays
+            ok = np.isfinite(r).all(axis=-1) & (pts[:, :, 2] >= config.JOINT_PEAK)
+            pix = np.zeros((m, nj, 2))
+            pix[present] = pts[:, :, :2]
+            ray = np.full((m, nj, 3), np.nan)
+            ray[present] = r
+            mask = np.zeros((m, nj), bool)
+            mask[present] = ok
+            native[v], rays[v], usable[v] = pix.reshape(-1, 2), ray.reshape(-1, 3), mask.reshape(-1)
+        return native, rays, usable
+
+    def _solve(self, calibrated, native, rays, usable):
+        """data_engine.geometry.triangulate_views with de2's gates -> (points (k, 3) calibration inches, used (V, k))."""
+        from data_engine.geometry import triangulate_views
+        points, used, _ = triangulate_views([self.cams[c] for c in calibrated], native, usable,
+                                            max_reprojection_px=config.MAX_REPROJECTION_PX,
+                                            min_ray_angle_deg=config.MIN_RAY_ANGLE_DEG, rays=rays)
+        return points, used
+
+    def _quality_rows(self, key: np.ndarray, table: np.ndarray, progress=None):
+        """Per member row and camera, how its detection agrees with the others (de2.quality; config QUALITY_*), from the
+        same inputs and gates as the positions (``_views_of``, ``_solve``): ``used`` (n, C) int8 joints of the camera the
+        triangulator used, ``conf`` (n, C) int8 its usable joints, ``loo`` (n, C) float32 the leave-one-out distance (the
+        joints triangulated without the camera, projected into it: median pixel distance over its usable joints that were
+        measured, at least QUALITY_MIN_JOINTS, over its box height; NaN where not measurable: fewer than 2 other cameras
+        present, too few joints). ``progress(done)`` after each block of rows."""
+        n = len(key)
+        used_n = np.zeros((n, self.C), np.int8)
+        conf_n = np.zeros((n, self.C), np.int8)
+        loo = np.full((n, self.C), np.nan, np.float32)
+        calibrated = [c for c in range(self.C) if self.cams[c] is not None]
+        if not n or len(calibrated) < 2:
+            return used_n, conf_n, loo
+        J = np.arange(17)
+        cal = np.asarray(calibrated)
+        good = key[:, calibrated] >= 0
+        multi = np.flatnonzero(good.sum(axis=1) >= 2)
+        V = len(calibrated)
+        for start in range(0, len(multi), 500):
+            block = multi[start:start + 500]
+            m = len(block)
+            native, rays, usable = self._views_of(key, table, block, calibrated, J)
+            _, used = self._solve(calibrated, native, rays, usable)
+            u3 = usable.reshape(V, m, 17)
+            used_n[block[:, None], cal[None, :]] = used.reshape(V, m, 17).sum(axis=2).T
+            conf_n[block[:, None], cal[None, :]] = u3.sum(axis=2).T
+            present = good[block]  # (m, V)
+            for v, c in enumerate(calibrated):
+                rows = np.flatnonzero(present[:, v] & (present.sum(axis=1) >= 3)
+                                      & (u3[v].sum(axis=1) >= config.QUALITY_MIN_JOINTS))
+                if not len(rows):
+                    continue
+                sel = (rows[:, None] * 17 + J[None, :]).ravel()
+                um = usable[:, sel].copy()
+                um[v] = False
+                pts, _ = self._solve(calibrated, native[:, sel], rays[:, sel], um)
+                ok = np.isfinite(pts).all(axis=1)
+                proj = np.full((len(sel), 2), np.nan)
+                if ok.any():
+                    proj[ok] = self.cams[c].project(pts[ok], verify=False)
+                d = np.linalg.norm(proj - native[v, sel], axis=1).reshape(len(rows), 17)
+                mask = u3[v][rows] & np.isfinite(d)
+                cnt = mask.sum(axis=1)
+                med = np.full(len(rows), np.nan)
+                some = cnt > 0
+                if some.any():
+                    med[some] = np.nanmedian(np.where(mask[some], d[some], np.nan), axis=1)
+                box = np.asarray(self.boxes[table[block[rows], c]], np.float64)
+                h = np.maximum(box[:, 3] - box[:, 1], 1.0)
+                loo[block[rows], c] = np.where(cnt >= config.QUALITY_MIN_JOINTS, med / h, np.nan)
+            if progress is not None:
+                progress(start + m)
+        return used_n, conf_n, loo
 
     # Lock order. State operations hold the State's lock while they run the checks (seen_apart). This Geometry's lock
     # (self._lock) is only ever held around the memo - never while calling into the State and never while
@@ -608,6 +695,56 @@ class Geometry:
         if committed and ck is not None:
             keys.put(int(identity), ck, epoch)
         return p.window(t0, t1)
+
+    def person_rows(self, identity: int):
+        """What the 3D row of a person is computed from, in one consistent read: (content key, t (n,), member table (n, C)
+        det ids, memo keys (n, C), tracklet of each member (n, C), -1 none). The key names the members, their bad_pose
+        bits, their tracklets and the cameras. KeyError: no such person."""
+        st = self.st
+        with st.lock:
+            st.identity_summary(identity)  # KeyError when gone
+            _, d, tt, bad, ck, tl = self._read(st.tracklets_of(identity), with_tracklets=True)
+        t, table, key = self._table(d, tt, bad)
+        tl_cell = np.full(table.shape, -1, np.int64)
+        if len(d):
+            order = np.argsort(d)
+            pos = np.searchsorted(d[order], np.clip(table, 0, None))
+            tl_cell = np.where(table >= 0, tl[order][np.clip(pos, 0, len(d) - 1)], -1)
+        h = hashlib.blake2b(digest_size=16)
+        h.update(repr(ck).encode())
+        h.update(np.ascontiguousarray(tl_cell).tobytes())
+        h.update(self.cal_key)
+        return h.digest(), t, table, key, tl_cell
+
+    def quality_known(self, key: np.ndarray) -> int:
+        """How many of member rows `key` the quality memo holds (no computation)."""
+        self._load_quality()
+        with self._lock:
+            return int((self.memo_quality.lookup(key) >= 0).sum())
+
+    def quality_rows(self, table: np.ndarray, key: np.ndarray, progress=None):
+        """(used, conf, loo) of member rows (``_quality_rows``) from the quality memo, computing and memoising what is
+        missing - with no lock held while computing (this object's own lock only around the memo)."""
+        self._load_quality()
+        with self._lock:
+            idx = self.memo_quality.lookup(key)
+        miss = np.flatnonzero(idx < 0)
+        if len(miss):
+            u, c, l = self._quality_rows(key[miss], table[miss], progress)
+            with self._lock:
+                self.stats["quality_rows"] = self.stats.get("quality_rows", 0) + int(len(miss))
+                self.memo_quality.add(key[miss], u, c, l, persist=not self._closed)
+                if not self._closed:
+                    self.memo_quality.flush()
+                idx[miss] = self.memo_quality.lookup(key[miss])
+        with self._lock:
+            return self.memo_quality.values(idx)
+
+    def _load_quality(self) -> None:
+        with self._lock:
+            if not self._quality_loaded:
+                self._quality_loaded = True
+                self.stats["quality_loaded"] = self.memo_quality.load()
 
     def summary(self, identity: int) -> dict:
         """First / last measured instant and position (median of the first / last 3 measured), measured count."""
@@ -1280,6 +1417,16 @@ def _join(ta: np.ndarray, tb: np.ndarray):
 
 
 MEMO_KEY_FORMAT = 2  # memo rows keyed by detstore.content_key (1: bare det ids)
+# The quality memo (Geometry.memo_quality, de2.quality): its rows' values and their computation's version. Shards of
+# another version are removed when the memo folder is opened (memo_folder), so a change here recomputes the 3D rows
+# once per recording and never touches the positions memo.
+QUALITY_MEMO_FORMAT = 1
+QUALITY_MEMO_PREFIX = f"quality{QUALITY_MEMO_FORMAT}"
+
+
+def quality_fields(n_cams: int) -> tuple:
+    """The quality memo's values per member row: joints used, joints usable, leave-one-out distance, per camera."""
+    return ("used", (n_cams,), np.int8), ("conf", (n_cams,), np.int8), ("loo", (n_cams,), np.float32)
 # The version of ``Geometry.measure`` (2: like-for-like torso joints judged against their own triangulation
 # uncertainty, two views per camera pair over distinct seconds, parts that measure together veto; 1: root distance >
 # APART_M, pooled two-view share). Any value derived from the measurement and kept beyond one call carries it.
@@ -1343,8 +1490,8 @@ def memo_folder(ws, src: dict) -> Path:
                    "gates": [config.JOINT_PEAK, config.MIN_RAY_ANGLE_DEG, config.MAX_REPROJECTION_PX]}
     meta = cache / "memo.json"
     if not meta.is_file() or json.loads(meta.read_text(encoding="utf-8")) != fingerprint:
-        for p in [*cache.glob("memo_*.npz"), *cache.glob("rays_*.npz")]:  # both made with the old calibration
-            p.unlink()
+        for p in [*cache.glob("memo_*.npz"), *cache.glob("rays_*.npz"), *cache.glob("quality*_*.npz")]:
+            p.unlink()  # all made with the old calibration
         for name in ("keypoints.npy", "boxes.npy", "detections.json"):  # caches of the earlier layout
             try:
                 (cache / name).unlink()
@@ -1353,6 +1500,9 @@ def memo_folder(ws, src: dict) -> Path:
         tmp = meta.with_name("memo.json.tmp")  # replaced, never written in place (a copy may hold a link to it)
         tmp.write_text(json.dumps(fingerprint), encoding="utf-8")
         os.replace(tmp, meta)
+    for p in cache.glob("quality*_*.npz"):  # the 3D rows' memo of another version
+        if not p.name.startswith(QUALITY_MEMO_PREFIX + "_"):
+            p.unlink(missing_ok=True)
     return cache
 
 

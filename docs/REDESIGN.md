@@ -660,6 +660,47 @@ camera that sees them. Built:
 * Known limits: the floor plan is this recording's floor (no site registry: another recording of the same site draws
   its own), and a camera row is unknown wherever the person was seen by one camera only.
 
+#### 12.5.3 The Person page's 3D row (2026-12-08; `de2/quality.py`, `static/tools/sight.js`)
+
+Owner's decision (2026-12-08, on initiatives/labeler-onboarding/designs/pose-quality-lane.md: "I like your design and
+recommendations, you can build it"): a row on the existing timeline saying, per instant, how well the person's cameras
+agree, from the export's own triangulation; one more camera-row state, "doesn't match", naming the tracklet; a measurement
+over time, never a total, share or verdict. Thresholds and their measurement: `config.py` `QUALITY_*` and the design
+document's "Measured before building, 2026-12-08". Built (server):
+
+* **Per member row and camera** (`Geometry._quality_rows`): from the same gathering (`_views_of`) and triangulator with
+  de2's gates (`_solve`) as the positions the export publishes - one implementation, so the page and the export cannot
+  drift (a test holds that the cameras it counts are the positions' `n_views`): the joints the triangulator used, the
+  usable joints (>= `JOINT_PEAK`, with a ray; a bad_pose member gives none), and the leave-one-out distance (the joints
+  triangulated without the camera, projected into it; the median pixel distance over its usable joints, at least
+  `QUALITY_MIN_JOINTS`, over its box height; only where 2+ other cameras are present).
+* **Classified per person** (`quality.classify`): a cell mismatches where >= 2 other cameras were used and its distance
+  is > `QUALITY_LOO_INSTANT` or the triangulator used < `QUALITY_EXCLUDED_SHARE` of its usable joints. It **needs action**
+  when its tracklet in this person is a suspect (median distance > `QUALITY_LOO_TRACKLET` over >=
+  `QUALITY_MIN_INSTANTS` measured instants, or excluded at >= `QUALITY_EXCLUDED_TRACKLET_SHARE` of its judged cells):
+  "a camera doesn't match", named. Every other mismatch is "not used here (the others agree)": the export already
+  leaves that camera out; shown faintly, never listed, never selects anything. The 3D row's kind per instant: *one
+  camera only* (<= 1 camera has a member); *a camera doesn't match*; *the cameras don't meet* (2+ cameras, no 3D);
+  *only 2 cameras* (2 cameras used and another camera has the person's place in view without seeing them: sight's "in
+  view, not seen"; owner's decision 2: shown only then - unchecked on a two-camera scene such as felix); otherwise *the
+  cameras agree*. Interpolated export instants are not on the page: it shows what is measured.
+* **Stretches**: an action stretch is a run of one suspect tracklet's action cells, gaps up to `QUALITY_BRIDGE` bridged
+  (listed under "What is left" on the Person page, with camera, tracklet and times); a too-few-views stretch is a run
+  of "only 2 cameras" or "one camera only".
+* **Copies and events** (the system table: [src/de2/README.md](../src/de2/README.md#derived-state-and-caches)). The per-row
+  values are a memo keyed by the row of member content keys, like the positions memo, on disk beside it in shards of
+  their own format (`quality<QUALITY_MEMO_FORMAT>_*.npz`; another calibration or gate empties the folder, another
+  format removes the shards; checked, written whole and renamed, not written by a closed owner). A person's classified
+  result is a content cache (`quality.person`) keyed by the members, their bad_pose bits, each member's tracklet, the
+  cameras' digest, the thresholds and `quality.VERSION`. An edit recomputes only the rows whose members changed; a
+  split or a move that keeps the members recomputes no row, only the classification.
+* **Waiting.** `GET edit/quality?identity=&have=` answers at once: ready (with a `key`; `have=` that key -> `same`), or
+  `computing` with done/total while one background thread per person computes it (`quality.prepare`: started when the
+  Person page's person data is read, and by the route; no State lock held while computing - the lock only for the
+  member read, ~4 ms on a 3,000-instant person -; yields to answers between blocks; on the activity board). Measured on
+  the practice clip (CPU): 0.5-1.4 ms per instant cold (a 3,000-instant person 1.6-3.8 s), a verdict on 48 detections
+  recomputes 48 rows in 0.1 s, warm 3 ms.
+
 ### 12.6 What the two imported recordings hold
 
 golden @refix and felix 12-23 were imported from the retired engine (19.3); nothing is imported any more. Their

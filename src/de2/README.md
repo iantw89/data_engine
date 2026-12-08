@@ -370,6 +370,23 @@ that reads it.
   detections. The cameras' view model behind the Person page's camera rows (`sight.py`) is keyed by the
   cameras' digest, a digest of the detection columns it reads, the frame sizes, its thresholds and its version; it is
   kept in memory only. A check or a machine commit computes from the state as it is, through these.
+- **The Person page's 3D row** (`quality.py`, [REDESIGN 12.5.3](../../docs/REDESIGN.md)) adds two copies: the quality memo
+  (per member row and camera: joints used, joints usable, leave-one-out distance; on disk in `cache/positions` beside the
+  triangulation memo) and the per-person classified result (registry content cache `quality.person`). How each stays
+  exact:
+
+  | Event | Quality memo (per member row) | Person's result (`quality.person`) | The page's 3D row |
+  |---|---|---|---|
+  | Commit (move, join, split, cut) | keyed by the row's member content keys: changed rows are new keys, computed; the rest are hits | key = members + bad_pose bits + each member's tracklet + `cal_key` + thresholds + `VERSION`: a new key, classified again | the change bus re-asks `edit/quality` with `have=`; a new key, redrawn |
+  | Undo | the earlier rows' keys again: hits | the earlier key: a hit when still held | same |
+  | Rolled-back attempt (preview, refused commit) | not reached: nothing reads or writes it inside an attempt; it reads the State as committed | not reached | not reached |
+  | Verdict letter | P / M / U take the member out, B makes its key negative: new rows for those instants only | a new key | change bus |
+  | Detection change (redetect, recover) | content keys carry generation and store: replaced detections are new keys | the read's detection epoch is in the key | change bus |
+  | Calibration change | the memo folder is emptied (fingerprint); a closed Geometry writes nothing | `cal_key` in the key | change bus; another key |
+  | Settings change | gates are in the folder fingerprint; another `QUALITY_MEMO_FORMAT` removes the shards | thresholds and `VERSION` in the key | another key |
+  | Restart or crash | shards loaded and checked per row by key; torn shards removed | memory only: computed again (from the memo) | the page reloads |
+  | Another thread or process | the memo's own lock around it; the background thread holds no State lock while computing | content-keyed: whichever thread computes first, the value is the same | another tab: the change bus |
+
 - **Derived data on disk** (`cache/`: the triangulation memo, the server's detection rays) records the inputs outside
   the state it was computed with: the folder's fingerprint, the cameras' digest per shard. Each entry is checked at
   every read against the detection's current content. Shards are written whole and renamed, never changed in place.
@@ -415,6 +432,7 @@ share "settled". A human statement that a person is done is not built (an open d
 | `state.py`, `graph.py`, `workspace.py`, `detstore.py`, `clear_view.py` | The stored state and its checks; union-find and minimum cut; workspace paths; reading boxes and keypoints by detection id; the clear-view rule |
 | `derived.py` | The one registry of derived state |
 | `geometry3d.py` | Positions and the "two people" measurement |
+| `quality.py` | The Person page's 3D row: per instant how well the person's cameras agree, which camera does not match and whether that needs action ([REDESIGN 12.5.3](../../docs/REDESIGN.md)) |
 | `sight.py` | What each camera can see (its far range per bearing, from where its people stand) and, per person and instant, seen / outside its view / in view but not seen ([web](web/README.md#camera-rows-and-floor-plan)) |
 | `grouping/` | The first grouping: inputs, partition into tracklets, rules, the join decision, committing |
 | `propose.py`, `reconcile.py`, `sametime.py`, `suspects.py` | Proposals and re-attachment, reconcile, the same-time rule, which tracklet to look at first |
@@ -448,6 +466,10 @@ share "settled". A human statement that a person is done is not built (an open d
   so two recordings of one site each draw their own, and a corner nobody walked in reads as outside every view. A
   camera row is unknown wherever the person was seen by one camera only (no 3D position).
 - 409 refusals are not logged, so a refused answer cannot be explained after the fact.
+- The 3D row's thresholds are measured on one 5-minute clip of one site (golden), with no held-out set. Its "only 2
+  cameras" rule (shown only where another camera has the place in view and does not see the person) is unchecked on a
+  two-camera scene such as felix. It cannot see a swap all cameras make together, nor judge a camera when the others
+  give no 3D.
 - The differential cache test does not simulate detection changes, calibration changes or restarts with the on-disk
   caches. Only targeted tests cover those events.
 - The imported recordings have never had the machine rules re-run. Their old-engine links surface through normal

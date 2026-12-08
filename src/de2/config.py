@@ -910,3 +910,29 @@ SIGHT_HEAD_M = 0.7
 SIGHT_FLOOR_CELL_M = 0.2
 SIGHT_FLOOR_MIN_POINTS = 3
 SIGHT_NEAREST_S = 1.0
+# The 3D row (de2.quality; the Person page's timeline, docs/REDESIGN.md 12.5.3). Per instant of a person and camera
+# with a member detection, where the other cameras give a 3D (>= 2 of them used): the camera's leave-one-out distance
+# (the 3D from the other cameras projected into it; median over its joints >= JOINT_PEAK, at least QUALITY_MIN_JOINTS of
+# them, over its box height) and the share of its confident joints the triangulator used. The cell MISMATCHES when the
+# distance is > QUALITY_LOO_INSTANT or the used share is < QUALITY_EXCLUDED_SHARE (of >= QUALITY_MIN_JOINTS confident
+# joints). A mismatch NEEDS ACTION ("a camera doesn't match": named tracklet, listed under "What is left") when the cell's
+# tracklet in this person has a median distance > QUALITY_LOO_TRACKLET over >= QUALITY_MIN_INSTANTS measured instants,
+# or is excluded at >= QUALITY_EXCLUDED_TRACKLET_SHARE of >= QUALITY_MIN_INSTANTS judged cells; every other mismatch is
+# "not used here (the others agree)", shown faintly and never listed. Measured 2026-12-08 on the practice clip (first
+# 5 min of golden, machine grouping; 28 identities, 42,508 person-instants) against golden de2_golden_v1
+# (initiatives/labeler-onboarding/designs/pose-quality-lane.md, "Measured before building"): right tracklets' medians
+# p99 0.215; at 0.2 plus the excluded clause 9 of 13 wrong-person tracklets need action (the other 4 have no 3D from
+# the other cameras), 29 suspect tracklets of which 8 right; the clean people's action time 1.25% (15 stretches), "no
+# action" 10.2%, by eye all the right person half hidden. A "sustained stretch" rule (runs >= 1-3 s) added no wrong
+# tracklet and doubled the clean action time; "fewer than 3 others" is carried by the "only 2 cameras" kind instead.
+# Action stretches (listed under "What is left") are runs of one tracklet's action cells with gaps of at most
+# QUALITY_BRIDGE instants (1 s) bridged, so a tracklet's stretch is listed once, not in pieces (a listing choice, not a
+# measured threshold: at 0.5 s Persona 9's golden-2 2:44-2:50 came in four pieces).
+QUALITY_LOO_INSTANT = 0.1
+QUALITY_LOO_TRACKLET = 0.2
+QUALITY_EXCLUDED_SHARE = 0.5
+QUALITY_EXCLUDED_TRACKLET_SHARE = 0.5
+QUALITY_MIN_JOINTS = 4
+QUALITY_MIN_INSTANTS = 5
+QUALITY_BRIDGE = 10
+QUALITY_CACHE_PEOPLE = 64  # per-person quality kept by content (rows: ~100 B per instant and camera)
