@@ -692,3 +692,46 @@ def test_the_recording_in_view_is_the_routers_and_z_undoes_only_where_recent_ans
     assert "ctrlKey" not in js["keys.js"] and "routed(e)" in js["keys.js"]
     assert "guide.no_undo" not in CATALOG and "tools.recent.undo_where" in CATALOG
     assert "layer(" not in js["guide.js"] and "setContext" not in js["guide.js"]
+
+
+def test_compare_card_marks_are_an_unsaved_edit_held_for_the_one_gate():
+    """A compare prompt's card marks (Same / Not the same / Not sure, before Done) live only on the page, while Not sure
+    and Skip set the WHOLE prompt aside on the server (prompt_unsure / prompt_skip without candidates). So the marks are
+    an unsaved edit like an edit bar's: the compare view is a holder of the same gate (`replacing`) - unsaved() says
+    what would be lost, ask() poses the one unsaved-edit question (Keep it / Discard it, by click and by key) and the act
+    runs only from Discard, after the marks are dropped; leaving the page asks through kit's guardLeave; a commit that
+    went through clears them (saved, not held). Without marks nothing changes. Before, Skip and Not sure posted at once
+    and the marks were lost silently, and the bar said they acted "on the N unmarked cards" counting every card."""
+    js = _static_js()
+    work = js["work.js"]
+    # one gate, its holders: the view (when it keeps answers of its own) and every viewer's edit bar
+    gate = work.split("// ---------------------------------------------------------------- ONE gate")[1].split("// ---------------------------------------------------------------- shared parts")[0]
+    assert "W.view.unsaved ? [W.view]" in gate and "V.bar" in gate
+    assert "const heldBy = () => holders().find((x) => x.unsaved())" in gate
+    assert "H.ask({ text: t(text), run: () => replacing(text, act) })" in gate
+    compare = work.split("async function comparePrompt(")[1].split("\n  }\n")[0]
+    # unsaved(): the marks, except while Done's commit saves them
+    unsaved = compare.split("view.unsaved = ")[1].split("\n")[0]
+    assert "marked()" in unsaved and "!st.busy" in unsaved and "tools.work.marks_held" in unsaved
+    # ask(): the one question, nothing run; its keys in the question scope (before the prompt's Enter = Done)
+    ask = compare.split("view.ask = (act) => {")[1].split("\n    };\n")[0]
+    assert "if (!view.unsaved()) return false;" in ask and ".run(" not in ask
+    assert "tools.bar.unsaved" in ask and "tools.bar.instead" in ask and "tools.bar.keep" in ask and "tools.bar.discard" in ask
+    assert "scope: 'question'" in ask and "keys: ['D']" in ask and "keys: ['Enter', 'Escape']" in ask
+    # Discard: the marks dropped before the act runs (through the gate again); Keep runs nothing
+    discard = compare.split("async function discardMarks() {")[1].split("\n    }\n")[0]
+    assert discard.index("st.answers = new Map()") < discard.index("q.run()")
+    assert ".run(" not in compare.split("function keepMarks()")[1].split("\n")[0]
+    # leaving the page asks about the marks (the app's one leave guard)
+    assert "guardLeave(" in compare and "view.unsaved()" in compare.split("guardLeave(")[1].split("});")[0]
+    # a commit that went through: the marks are saved, cleared; a refused or failed one keeps them
+    done = compare.split("async function doCompare() {")[1].split("\n    }\n")[0]
+    assert done.index("reply.error") < done.index("st.answers = new Map()")
+    assert "reply.error) { st.pvCall = (st.pvCall || 0) + 1; st.pv = { error: reply.error }; paint(); return; }" in done
+    # the bar's sentence: with marks, Not sure and Skip are said to be about the whole question, the marks asked first
+    about = work.split("function drawAbout() {")[1].split("\n  }\n")[0]
+    assert "W.view.marked()" in about and "tools.work.about.compare_marked" in about
+    for key in ("tools.work.marks_held", "tools.work.about.compare_marked"):
+        for form in ("one", "other"):
+            entry = CATALOG[f"{key}.{form}"]
+            assert entry["en"] and entry["es"], (key, form)

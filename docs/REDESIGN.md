@@ -757,8 +757,15 @@ that bar asks the one unsaved-edit question with the act as what discarding star
 Discarding it starts: <skipping this question>." Enter keep · D discard); the act runs only after Discard, through
 the gate again; nothing is posted before. A prompt settled by a change made elsewhere while an edit is held does not
 move on: it shows "Next question", which goes through the gate. Kept, an undo's prompt is not shown (it comes back
-in the queue by the usual rule). A compare's card marks are not a pending edit and are not asked about
-([known issue](../src/de2/web/README.md#known-issues)).
+in the queue by the usual rule). A compare's card marks (Same / Not the same / Not sure, kept on the page until Done)
+are an unsaved edit of the same kind: Not sure and Skip set the whole prompt aside on the server, so before this the
+marks were lost without a word while the answer bar claimed the acts were about "the N unmarked cards" (counting every
+card). A holder of the gate is anything with `unsaved()` and `ask(act)`: every viewer's edit bar, and the compare view
+itself (`view.unsaved` / `view.ask`: the same question over the answer bar, Enter / Esc keep · D discard, scope
+question); Discard drops the marks, then the act runs through the gate again. The marks also guard leaving the page
+(`kit.guardLeave`). While Done's commit runs they are being saved, not held (its own settle moves on), and a commit
+that went through clears them; a refused or failed one keeps them. With marks, the answer bar says Not sure and Skip
+are about the whole question and ask about the marks first; without marks nothing changed.
 
 **A pending edit follows the State (2026-12-07).** The owner's report: on People, a "same person" preview showed a
 conflict; the person split the offending tracklet in that person's Closer viewer, and the bar still showed the conflict
@@ -910,7 +917,7 @@ State table (what the person sees; every pending edit lives in one edit bar):
 | preview shown | edit follows selection | as above | as above | redrawn | commit | dropped | as above | as above | as above | - | refused in place |
 | committing | (waits) | (queued in the session) | - | - | - | - | - | - | - | - | refused, kept |
 | follow-up open | as no pending edit | as no pending edit | as no pending edit | - | "Do it" per group | per group "Change" closes | its answer undone: the card goes | prompt settled: "Next question" waits for it | the card goes with the page (the groups stay unassigned, the machine and later prompts take them) | - | the card says the server's refusal |
-| prompt settled | - | - | - | - | Enter = next question (asks keep / discard first while an edit bar holds an unsaved edit) | - | re-opens it when its condition holds again | - | - | the next one is shown (not while an unsaved edit is held: "Next question" waits) | - |
+| prompt settled | - | - | - | - | Enter = next question (asks keep / discard first while an edit bar or a compare's card marks hold an unsaved edit) | - | re-opens it when its condition holds again | - | - | the next one is shown (not while an unsaved edit is held: "Next question" waits) | - |
 | prompt still open | refreshed in place after every commit / undo | | | | | | | | | | |
 
 The flipped-answer note ("gone back and forth N times") and its counting rule are unchanged. A split session's paints

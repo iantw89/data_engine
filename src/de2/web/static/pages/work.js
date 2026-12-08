@@ -19,7 +19,7 @@
 // the sizes it will show them, and its person's first view are hinted to the server (prefetch.js), so it appears at once.
 import { hint } from '../prefetch.js';
 import {
-  clock, commit, count, ctx, describe, failureBox, fill, get, h, kbd, keepPlace, loadCatalogue, looksRows, nameOf, onChanged, post, preview, report, say, setContext, span, t, timings, toast, when,
+  clock, commit, count, ctx, describe, failureBox, fill, get, guardLeave, h, kbd, keepPlace, loadCatalogue, looksRows, nameOf, onChanged, post, preview, report, say, setContext, span, t, timings, toast, when,
 } from '../tools/kit.js';
 import { actOnImage, imageCell } from '../tools/detection.js';
 import { firstImages, trackClass } from '../tools/viewer.js';
@@ -340,7 +340,11 @@ export async function render(main, context) {
     const text = { change: () => t('tools.work.about.change', { camera: v.camera, time: v.time }),
       person: () => t('tools.work.about.person'),
       purity: () => t('tools.work.about.purity', { count: s.tracklets.length }),
-      compare: () => t('tools.work.about.compare', { count: s.candidates.length }) }[p.kind];
+      // (Not sure and Skip are about the whole question; with card marks held they ask about the marks first: the gate)
+      compare: () => {
+        const marked = W.view && W.view.marked ? W.view.marked() : 0;
+        return marked ? t('tools.work.about.compare_marked', { count: marked }) : t('tools.work.about.compare', { count: s.candidates.length });
+      } }[p.kind];
     el.textContent = text ? text() : '';
   }
   // after an edit bar's commit (its pending edit dropped, the selection cleared): the prompt's subject shown again
@@ -397,16 +401,19 @@ export async function render(main, context) {
 
   // ---------------------------------------------------------------- ONE gate: an act that replaces the prompt shown
   // Skip, Not sure / Still not sure, Next question and a prompt an undo brings back replace what the page shows - from
-  // a button, a key or the settled line alike. While a viewer of the prompt holds an unsaved edit (a touched split
-  // session, a "not this person" with a destination chosen: editbar's unsaved()), that viewer's edit bar asks first,
-  // with the one unsaved-edit question ("You have <it>. Discarding it starts: <the act>." Keep it · Discard it); the act
-  // runs only after Discard, through this gate again (another viewer may hold one too). Nothing is posted before.
+  // a button, a key or the settled line alike. While the prompt holds an unsaved edit, its holder asks first, with the
+  // one unsaved-edit question ("You have <it>. Discarding it starts: <the act>." Keep it · Discard it); the act runs only
+  // after Discard, through this gate again (another holder may hold one too). Nothing is posted before.
+  // A holder is anything with unsaved() (a sentence of what would be lost, or null) and ask({text, run}) (-> true when
+  // asked): a viewer's edit bar (a touched split session, a "not this person" with a destination chosen), and the view
+  // itself when it keeps answers of its own until Done (a compare's card marks: comparePrompt's view.unsaved/ask).
   // -> true when the act ran now.
   const viewers = () => (W.view && W.view.viewers ? W.view.viewers() : []);
-  const heldBy = () => viewers().find((V) => V.bar && V.bar.unsaved());
+  const holders = () => [...(W.view && W.view.unsaved ? [W.view] : []), ...viewers().map((V) => V.bar).filter(Boolean)];
+  const heldBy = () => holders().find((x) => x.unsaved());
   async function replacing(text, act) {
-    const V = heldBy();
-    if (V && V.bar.ask({ text: t(text), run: () => replacing(text, act) })) return false;
+    const H = heldBy();
+    if (H && H.ask({ text: t(text), run: () => replacing(text, act) })) return false;
     await act();
     return true;
   }
@@ -472,7 +479,8 @@ export async function render(main, context) {
   // ---------------------------------------------------------------- (a) compare
   async function comparePrompt(first) {
     let p = first;
-    const st = { answers: new Map(), open: new Map(), focus: 0, memo: {}, pv: null, body: null };
+    const st = { answers: new Map(), open: new Map(), focus: 0, memo: {}, pv: null, body: null, question: null, qkeys: null,
+      qbox: h('div', { class: 'bar-question warn-box', role: 'alertdialog', 'aria-label': t('tools.bar.question') }) };
     const view = { viewers: () => [...st.open.values()].filter(Boolean) };
     const doneBtn = h('button', { type: 'button', class: 'button big primary', onclick: () => doCompare() }, t('tools.work.done'), kbd('Enter'));
     const restBtn = h('button', { type: 'button', class: 'button', onclick: () => restNot() }, kbd('⇧X'), '');
@@ -524,11 +532,49 @@ export async function render(main, context) {
       const why = p.reason ? h('p', { class: 'suspect-why' }, '⚠ ', t(`tools.work.suspect.${p.reason}`), ' ',
         h('span', { class: 'muted' }, t('tools.work.suspect_stake', { dets: count('dets', Number.isFinite(stake) ? stake : 0) }))) : null;
       const pvSlot = h('div', { class: 'pv-slot' });
-      fill(body, sentence(p), why, refCard, list, pvSlot, bottom([doneBtn, restBtn]));
+      fill(body, sentence(p), why, refCard, list, pvSlot, st.question ? st.qbox : null, bottom([doneBtn, restBtn]));
       drawPreview(pvSlot);
     }
-    function mark(id, v) { st.answers.set(id, st.answers.get(id) === v ? undefined : v); st.pv = null; }
-    function restNot() { for (const c of p.targets.candidates) if (!st.answers.get(c.identity)) st.answers.set(c.identity, 'no'); st.pv = null; paint(); }
+    // ---- the card marks are an unsaved edit until Done (a holder of the page's gate, `replacing`): an act that replaces
+    // the prompt (Skip, Not sure, Next question, an undo's prompt) asks first with the one unsaved-edit question, by
+    // click and by key (Enter / Esc keep · D discard), and leaving the page asks (kit guardLeave). While Done's commit
+    // runs the marks are being saved, not held (the commit's own settle moves on); a commit that went through clears them.
+    const marked = () => [...st.answers.values()].filter(Boolean).length;
+    view.marked = marked;
+    view.unsaved = () => (marked() && !st.busy ? t('tools.work.marks_held', { count: marked() }) : null);
+    view.ask = (act) => {
+      if (!view.unsaved()) return false;
+      st.question = act;
+      fill(st.qbox, h('p', {}, '⚠ ', t('tools.bar.unsaved', { what: view.unsaved() }), ' ', h('span', { class: 'muted' }, t('tools.bar.instead', { what: act.text }))),
+        h('div', { class: 'pv-buttons' },
+          h('button', { type: 'button', class: 'button primary', onclick: () => keepMarks() }, t('tools.bar.keep'), kbd('Enter')),
+          h('button', { type: 'button', class: 'button', onclick: () => discardMarks() }, t('tools.bar.discard'), kbd('D'))));
+      if (!st.qbox.isConnected) body.querySelector('.answer-bar')?.before(st.qbox);
+      st.qkeys?.remove();
+      st.qkeys = layer({ scope: 'question', el: st.qbox, when: () => Boolean(st.question), keys: [
+        { keys: ['Enter', 'Escape'], label: 'tools.bar.keep', run: () => { keepMarks(); return true; } },
+        { keys: ['D'], label: 'tools.bar.discard', run: () => { discardMarks(); return true; } },
+      ] });
+      st.qbox.scrollIntoView({ block: 'nearest' });
+      return true;
+    };
+    function closeQuestion() { const q = st.question; st.question = null; st.qkeys?.remove(); st.qkeys = null; st.qbox.remove(); return q; }
+    function keepMarks() { closeQuestion(); }
+    async function discardMarks() {
+      const q = closeQuestion();
+      if (!q) return;
+      st.answers = new Map();
+      st.pv = null;
+      await q.run(); // the act, through the gate again, now that the marks are gone
+      if (W.view === view && !W.settled) await paint(); // still this prompt (another holder asked, or the act failed)
+    }
+    const unguard = guardLeave(() => {
+      if (W.view && W.view !== view) { unguard(); return null; } // another prompt shown: this guard is done
+      return W.view === view && root.isConnected ? view.unsaved() : null;
+    });
+    // (a mark while the unsaved-marks question is open answers it: Keep, the marks go on being edited)
+    function mark(id, v) { if (st.question) keepMarks(); st.answers.set(id, st.answers.get(id) === v ? undefined : v); st.pv = null; }
+    function restNot() { if (st.question) keepMarks(); for (const c of p.targets.candidates) if (!st.answers.get(c.identity)) st.answers.set(c.identity, 'no'); st.pv = null; paint(); }
     function requests() {
       const out = [];
       for (const c of p.targets.candidates) {
@@ -577,8 +623,13 @@ export async function render(main, context) {
       const reply = await commit(st.body);
       st.busy = false;
       if (reply.refused) { st.pvCall = (st.pvCall || 0) + 1; st.pv = { preview: reply.refused }; paint(); return; }
-      if (reply.error) { st.pvCall = (st.pvCall || 0) + 1; st.pv = { error: reply.error }; paint(); }
-      // committed: the status check (onChanged) settles the prompt or refreshes it with what is left undecided
+      if (reply.error) { st.pvCall = (st.pvCall || 0) + 1; st.pv = { error: reply.error }; paint(); return; }
+      // committed: the status check (onChanged) settles the prompt or refreshes it with what is left undecided; the
+      // marks are saved now, none is held any more
+      st.answers = new Map();
+      st.pv = null;
+      if (st.question) closeQuestion();
+      if (W.view === view && !W.settled) await paint();
     }
     view.refresh = async (q) => {
       // the same question, formed again from the state: marks kept per card (a person may come back under another
