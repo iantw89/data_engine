@@ -604,6 +604,9 @@ export async function render(main, context) {
     async function drawPreview(slot) {
       const reqs = requests();
       st.body = null;
+      // the button names what the CURRENT preview will do: back to "Done" until this preview says otherwise (a warning's
+      // "Same person anyway" must not outlive the marks that raised it)
+      doneBtn.firstChild.textContent = t('tools.work.done');
       if (!reqs.length) {
         off(t('tools.work.mark_first', { count: p.targets.candidates.length }));
         fill(slot, h('p', { class: 'muted small-text' }, st.why));
