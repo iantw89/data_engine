@@ -431,8 +431,10 @@ and returns the outcomes plus a human-readable summary of what changed (as an i1
 
 ## 9. Web  (`de2/web/`), port 8610
 
-FastAPI + static vanilla JS, no build step. Pages: recordings; Work (the question runner, one layout for all
-four shapes); People (a lane per identity over time, largest first); Person (its tracks and tracklets with
+FastAPI + static vanilla JS, no build step. Pages: recordings; People (a lane per identity over time, largest first; the
+first tab and where a recording opens: the main workflow is there, the owner 2026-12-08); Suggested (the machine's
+questions, one layout for all four shapes; the second tab, `/r/<recording>/suggested`, the earlier `/work` redirecting
+to it); Person (its tracks and tracklets with
 crops; direct edits: join with another person, "not this person" on a tracklet or image, cut here, not a
 person, bad pose); Log (the evidence log with undo = retract). Every answer and edit shows what it changed.
 Crops come from the shared video through the old package's `data_engine.render` / `data_engine.video`.
@@ -450,13 +452,13 @@ writer); the server reads `<data root>/_guide/` at each request, which `guide-pu
 needs no release. How it is used: [web README](../src/de2/web/README.md#pages), [operations](operations.md#the-labelers-guide).
 
 **Errors are told truthfully (2026-11-30, `static/report.js`, `errors.py`).** The owner was told twice "Something went
-wrong on the server" after Done when the server had saved the answer and the PAGE had failed (the Work page showed any
+wrong on the server" after Done when the server had saved the answer and the PAGE had failed (the Suggested page showed any
 browser-side exception as `error.internal`). Now every failure says which of three it is: a refusal or crash of the
 server (its code's sentence; a crash during a commit: "your answer was NOT saved"), the server not reached ("it is not
 known whether your answer was saved: reload and look at Recent answers"), or the page's own code (`error.page`, never
 "the server"). After an answer that was saved, a failure to show what comes next says so: "Your answer was saved. The
 page could not show what comes next ... Reload" (`error.page_after_save`), with a Reload button, in place of the prompt
-(Work's draw), or at the top of the page (a change-bus listener, an uncaught error). Work never shows an endless
+(the Suggested page's draw), or at the top of the page (a change-bus listener, an uncaught error). Suggested never shows an endless
 "getting ready" when the server refuses `prompt/next`. Browser-side errors are reported (window `error` /
 `unhandledrejection` and the caught ones above): `POST /api/client-error` (every signed-in role; at most 16 KB; 30 per
 user and minute on the server, 5 per minute and 20 per page load on the page; only `where`, `message`, `stack`,
@@ -476,7 +478,7 @@ Planned and parked work is tracked in the Roadmap table of the root [README](../
 
 ## 12. Edit tools (owner's decisions of 2026-11-27; replaces sections 8 and 9 wherever they differ)
 
-Why: the edit surfaces grew by rounds of fixes (Work shapes, conflict panel, split picker, Person buttons, People
+Why: the edit surfaces grew by rounds of fixes (Suggested shapes, conflict panel, split picker, Person buttons, People
 join), each with its own option set, routes and undo. There are three things a person can change, so there are
 three tools, and one server path per action. Nothing here may be solved by a special case in one page.
 
@@ -576,13 +578,13 @@ queue reads it through `questions.Engine._set_aside_keys` / `_excluded_pairs`, t
   by a statement of a person still in force. A plain "not the same as someone else" is not a change. Measured on
   felix 12-23 (2026-12-03, its 55 rows, side `b` as the candidate): 6 of the 32 still-open pairs would have come back,
   each once, after their candidate was changed. The rule "any statement touching the candidate" brought 25 of 43 back,
-  half within 9 minutes. A prompt that came back carries `returned {code, values}`, and Work says it ("Asked again:
+  half within 9 minutes. A prompt that came back carries `returned {code, values}`, and Suggested says it ("Asked again:
   …").
 * **The Person page lists** what is still open under the check it keeps open: pairs under Complete, purity and
   change prompts under Pure, is-this-a-person prompts and notes on their own lines. It is the user's own with whose
   and when; others' are one folded line for a labeller and shown for a manager. Each item has **Look again**, which
-  opens Work's review run at that item. A note has Show (its tracklets in the viewer) and Remove note.
-* **Work's review run** (`/work?aside=1`, of one person with `&person=N`; from Look again, from the head's "Set aside
+  opens the Suggested page's review run at that item. A note has Show (its tracklets in the viewer) and Remove note.
+* **The Suggested page's review run** (`/suggested?aside=1`, of one person with `&person=N`; from Look again, from the head's "Set aside
   by you: N", or from the end of a person run that set something aside) goes through the user's items in the list's
   order: what came back first, then what two or more people were not sure about, then the most clear images at stake.
   Each is shown with `prompt/show?review=1`, which returns the server's `now`, and its status is asked with
@@ -751,7 +753,7 @@ redrawn - kept asking "leave and lose it?" on every navigation until a reload.
 **An act that replaces the prompt asks the same question (2026-12-07).** Found while testing the labelers' guide:
 Skip (button or N) and the clicked "Not sure" posted `prompt/skip` / `prompt/unsure` and loaded the next prompt at
 once, never consulting the edit bar, so a started split vanished without a word (key 4 was safe only because the
-session's digits take it); the session's guard was read only by navigation and `beforeunload`. Now Work has ONE gate
+session's digits take it); the session's guard was read only by navigation and `beforeunload`. Now Suggested has ONE gate
 (`work.js` `replacing`) for every act of the person that replaces the prompt shown: Skip, Not sure / Still not sure,
 Next question, and the prompt an undo brings back. While a viewer's edit bar holds an unsaved edit (`bar.unsaved()`),
 that bar asks the one unsaved-edit question with the act as what discarding starts (`bar.ask`: "You have <it>.
@@ -815,7 +817,7 @@ chooser it opens lists the suggested people first.
 sheet is drawn from them. Routing by the image under the pointer and by the open tool, never by focus. Scope order:
 unsaved-edit question > person chooser > image under the pointer > chain view > split session > edit bar > prompt >
 viewer > page > global. The decision is `tools/keyroute.js` (no DOM; `tests_de2/test_keys_route.py` runs it under node).
-Rules as built (2026-11-30, after the owner's "Pressing Enter for done doesn't work on a work page", twice: the Work
+Rules as built (2026-11-30, after the owner's "Pressing Enter for done doesn't work on a work page", twice: the Suggested
 page's prompt layer handed the open view only digits and letters, never Enter, and every Enter binding gave up when a
 button had the focus - after a mouse click the clicked button keeps the focus, so Enter pressed it again):
 * **Enter / Space and the focus.** A control (button, link, summary, checkbox) the person reached BY KEYBOARD (Tab /
@@ -830,7 +832,7 @@ button had the focus - after a mouse click the clicked button keeps the focus, s
   slider may listen for keydown on itself (never the document), only for keys the key map leaves to it: the Person
   page's slider steps 1 s with Shift and 10 s with Page keys (`test_one_key_map_and_one_split_session`).
 * **A layer's keys are what works now.** A binding may have `on()` (whether it applies here at all) and a layer's keys
-  may be a function (Work: ONE prompt layer - settled: Enter = Next question; otherwise the open view's own keys, Enter
+  may be a function (Suggested: ONE prompt layer - settled: Enter = Next question; otherwise the open view's own keys, Enter
   = its primary answer, then Not sure and Skip; a compare's digits are the cards there are). The "?" sheet lists the
   live layers' applicable bindings and leaves out a key that a higher scope's live binding takes.
 * **An unavailable action explains itself.** `why(e)` returns the sentence its button's state shows (Done: nothing
@@ -860,7 +862,7 @@ Final table:
 | ? | anywhere | this sheet |
 
 The X / N collision is resolved: X is "not the same" everywhere (compare card = identity `apart`); the identity
-catalogue's "not sure" moved from N to Q; N is Skip only. The same keys do the same on Work and Person.
+catalogue's "not sure" moved from N to Q; N is Skip only. The same keys do the same on Suggested and Person.
 
 **Rule 5 - results never cover the work.** "Recent answers" (`answers.js`): a column on the right (15rem; folds to a
 strip, folded by default under 1100 px; on a narrow screen opened it overlays), the last 8 answers of this person on
@@ -905,14 +907,14 @@ surviving neighbour takes its place.
 * The scrollers the pages create (and what redrew them): the split session's strip `.ss-strip` (`session:` - its own
   draw on every paint / mark / zoom, and the viewer's redraw after a commit); the "Over time" strip and the chain view's
   tracklet strip `.ss-strip` (`look:` - the viewer's redraw after a commit, the preview's redraw on every pick); the
-  track split's camera lanes `.ts-thumbs`; the Work page's neighbour strip of a person prompt `.ring-strip`; the Recent
+  track split's camera lanes `.ts-thumbs`; the Suggested page's neighbour strip of a person prompt `.ring-strip`; the Recent
   answers panel `.recent` (vertical); the window (vertical; `keepPlace`). Not scrollers: `.tl-crops` / `.filmstrip`
   (clipped, `overflow: hidden`). `tests_de2/test_scroll_rule.py` keeps it so: every CSS class that scrolls is created
   with `data-scroll`, and no page or tool replaces children of a part of the page except through `fill`.
 * Measured in a browser on golden @refix (scratch copy; `tests_de2/test_scroll_browser.py`, on demand): before, a
   verdict key (B) in the "Over time" strip scrolled to the right sent it back to the start; after, the image looked at
   stays at the same pixel for B F K C L, in the split session for K C L P M U B F (P opening another stretch: the
-  nearest neighbour took the place), in the Work page's neighbour strip (`work?det=`) for B F K C, and in the track
+  nearest neighbour took the place), in the Suggested page's neighbour strip (`suggested?det=`) for B F K C, and in the track
   split's lanes when the moment moves (▶, ◀◀ 1 s) and for K; the page did not move under the image looked at (the aids:
   `keepView` keeps the image under the pointer in place, `.img-cell.hot`), the Recent panel kept its scroll through a
   repaint, and an Unassigned box stays in place when it expands or folds.
@@ -1340,9 +1342,9 @@ the signals disagree (no suggestion, both said).
 Clicks: a group accepted is Y + Enter instead of ticking each box, 1, a pick and Enter: golden's 270 groups (mean 5.1
 members) save ~4 actions each and put 830 single images that were hidden into a decision at all.
 
-**The Work page** (proposed, NOT built): a confident group could be served as a prompt by leverage (detections settled
+**The Suggested page** (proposed, NOT built): a confident group could be served as a prompt by leverage (detections settled
 per expected second). Golden PROD: the strong band is 7 entries holding 62 detections (felix sample: 10 of 500 entries,
-618 detections); medium 212 entries holding 1,806 detections (~8.5 per decision). Work serves only what is worth a
+618 detections); medium 212 entries holding 1,806 detections (~8.5 per decision). Suggested serves only what is worth a
 person's attention without looking around; medium (0.94) is not confident and the strong band holds a handful, so
 groups stay in Unassigned only. To revisit when a confident band holds more (more vectors: appearance is the signal
 that makes suggestions strong).
@@ -1486,17 +1488,17 @@ confirm = ONE answer with ONE undo. Nothing happens to what stays unticked. Thre
   into two looks held together by at most `DECIDE_BRIDGE_MAX` machine links: that bridge is withdrawn and the halves
   compared; values `score` - the split score - `links` - the links that held them - and `count` = links for the
   sentence's plural) and `moves_and_looks_alike` (an ambiguous continuation across a gap that both models find alike;
-  never joined). Work renders them as compare prompts with the reason and what is at stake (the smaller side).
+  never joined). Suggested renders them as compare prompts with the reason and what is at stake (the smaller side).
 * Appearance never stops a machine join pair by pair (owner's decision 2026-11-29, "remove the refusal"): no machine
   path - the first grouping, reconcile's rerun, the attach after a person's edit, `propose.auto_attach`, the change
   path - refuses a join because the two groups' mean vectors differ. On felix 12-22 that pairwise refusal stopped 36
   joins: 28 one person (mostly a short single-camera tracklet seen through rack bars or past a post while the person is
   seen from 4+ cameras at the same instants), 7 two people, 1 unclear, with no threshold between them. The person-level
   `two_looks` rule is the only place appearance acts against a machine join.
-* Where they show - ONE source, the open prompts Work serves by leverage (`GET prompt/open`, which carries each
-  suspicion's reason and stake from `questions.open_suspicions`): Work; the People page (a marker "N open questions"
-  on the lanes involved, opening that person's questions in Work, and the order "With open questions first"); the
-  Person page's "What is left for this person". From People and from the Person page, Work runs through that person's
+* Where they show - ONE source, the open prompts Suggested serves by leverage (`GET prompt/open`, which carries each
+  suspicion's reason and stake from `questions.open_suspicions`): Suggested; the People page (a marker "N open questions"
+  on the lanes involved, opening that person's questions in Suggested, and the order "With open questions first"); the
+  Person page's "What is left for this person". From People and from the Person page, Suggested runs through that person's
   open questions only (a person run, `?person=N` in the address: skipped and not-sure ones are set aside for the user
   and passed), then returns to the person's page; leaving through any navigation ends the run. Person numbers are not
   followed through edits: when the number no longer exists the run ends and says so.
@@ -1709,7 +1711,7 @@ The system (copies of the same-time pairs):
 * **R3, after a withdrawal**: the existing compare prompt (`compare:`; `questions.raise_suspicion`), reason `same_time`,
   its own sentence ("Camera {camera} showed two people at the same moments ({instants} moments, for example at {time})
   inside {name}, so the machine took away the {count} links that held them together. Same person as {name}?") and the
-  Work line "Why this is asked: one camera showed both as two people at the same moments ...". Answers as any compare:
+  Suggested page's line "Why this is asked: one camera showed both as two people at the same moments ...". Answers as any compare:
   Same (the join meets the geometry item - accept), Not the same, Not sure, Skip; settled by the compare rule.
 * **R5 / R7, what the machine could not cut**: the existing PURITY prompt, reason `same_time`, about ONE pair - the unit
   is the conflict and the answer that holds it, never a pre-selected mass of tracklets. Id `purity:<da>;<db>` (da: a
@@ -1803,7 +1805,7 @@ changing requests get `recording.locked` meanwhile) after a backup (`reconcile.s
 withdrawn: [{identity, evidence, links, measurement, parts, dets_changed, raised}], comparisons, held: [{identity, asked:
 [statement ids]}], odd, skipped: [{identity, why}], changed: {identities, dets}, apply_s}`. Idempotent (a second plan
 lists only held / odd people). It never supersedes a human answer: held people are only put to the person (14.4). Open
-pages: each withdrawal is a commit (epoch, listeners); Work's next `prompt/status` / `prompt/next` and the Person page's
+pages: each withdrawal is a commit (epoch, listeners); the Suggested page's next `prompt/status` / `prompt/next` and the Person page's
 next read show the new state; an edit prepared on the old state is refused as stale.
 
 ### 14.7 Measurements (scratch copies, 2026-11-30)
@@ -1959,7 +1961,7 @@ is per GROUP formed by evidence, with a default and images; (3) "unassociated" l
 * **Old requests** (no `others` field) keep the released result including fall-off prompts; every page sends the field
   since this release, so that path remains for API compatibility and the tests only.
 
-### 15.2 The page (preview.js `othersView`: the edit bar, the split session, the track split, Work's same-time X)
+### 15.2 The page (preview.js `othersView`: the edit bar, the split session, the track split, the Suggested page's same-time X)
 One section under the preview, only when there are others: per group the reason in words, tracklets / detections /
 cameras / time, four images for looking, the three-way choice with the default marked (an impossible option disabled,
 saying why - in its tooltip, and a measured pair also as a line in the group), "Look inside (n)" (rows with images; ticking one selects that tracklet in the viewer: the person's own

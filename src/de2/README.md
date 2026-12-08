@@ -287,7 +287,7 @@ remove, people that would merge or split, detections changing person. It never r
 recordings, review its plan item by item before applying: it also drops old-engine links that today's checks refuse,
 and its geometric removals are where calibration is weakest.
 
-## Prompts and the Work queue
+## Prompts and the Suggested queue
 
 A prompt is the machine opening the right tool on the right objects with one sentence (`questions.py`). It is not a
 separate question type with its own answer route. An answer given inside a prompt is an ordinary edit that carries the
@@ -308,7 +308,7 @@ rank first among comparisons. One reference is kept until it is built, so the pe
 **When a prompt ends.** After every commit and undo the page asks the server whether *that* prompt is settled.
 
 - **Settled** means what raised it no longer holds in the stored state, or the person answered it on its own subject.
-  Work then moves on, after any open follow-up of the last answer.
+  Suggested then moves on, after any open follow-up of the last answer.
 - **Not settled** means it stays on screen, refreshed in place. It shows only its open part, and keeps the selection,
   folds, scroll and an open split session.
 - An unrelated fix made while a prompt is open never ends it. An answer on the prompt's own subject always does. For a
@@ -317,7 +317,7 @@ rank first among comparisons. One reference is kept until it is built, so the pe
 - Undo re-opens whatever it had settled by the same rule. No "answered" bookkeeping exists.
 - Skip and Not sure are explicit acts, remembered per user ([set-aside questions](#set-aside-questions)). While the
   page holds an unsaved edit they ask first, like every act that replaces the prompt
-  ([Work](web/README.md#pages)).
+  ([Suggested](web/README.md#pages)).
 
 ### Set-aside questions
 
@@ -328,7 +328,7 @@ Details are in [REDESIGN 12.4.1](../../docs/REDESIGN.md); the code is `aside.py`
   person's answer later changes what was judged: the candidate of a pair (joined to something, or something moved out
   of it), or a prompt's tracklet. A plain "not the same as someone else" does not bring it back. On felix 12-23 this
   brought back 6 of 32 still-open pairs, each once.
-- **It is listed until it is settled**, on the Person page under the check it keeps open, with Look again (Work's
+- **It is listed until it is settled**, on the Person page under the check it keeps open, with Look again (the Suggested page's
   review run). A note from the edit bar's "not sure" outside a prompt is listed until a person's statement touches
   those tracklets, or its author removes it.
 - **"Can't tell"** (a manager's, on a pair two or more people were not sure about) takes the pair out of every queue.
@@ -343,7 +343,7 @@ line says "Saved: … Still open: …". A prompt whose subject can no longer be 
 part that still holds the question.
 
 **One source of open questions.** Every suspicion and hint is an open prompt, and there is no second store:
-- Work serves them by leverage;
+- Suggested serves them by leverage;
 - People marks the lanes involved and can sort "with open questions first";
 - the Person page lists them under "What is left for this person".
 
@@ -405,7 +405,7 @@ is done. That's for a human to decide"). It reads only some kinds of evidence, s
 
 The Person page shows them, with the open questions about the person and what was set aside, under "What is left
 for this person"; People shows the counts on each lane. A person of interest with something listed needs the
-publisher's acknowledgement ([publishing](../../docs/publishing.md)). Work shows how many people there are, never a
+publisher's acknowledgement ([publishing](../../docs/publishing.md)). Suggested shows how many people there are, never a
 share "settled". A human statement that a person is done is not built (an open decision).
 
 ## Files

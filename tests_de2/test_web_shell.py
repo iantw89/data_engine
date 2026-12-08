@@ -321,7 +321,8 @@ def test_every_page_of_the_shell_loads_by_its_address(root):
     """A page the client routes to must also load when its address is typed or reloaded (the server serves the
     shell for it), and the shell must route it: every client route literal in app.js has a server route."""
     boss = client(root, "boss")
-    for path in ("/", "/help", "/users", "/r/rec_a/work", "/r/rec_a/admin"):
+    for path in ("/", "/help", "/users", "/r/rec_a", "/r/rec_a/people", "/r/rec_a/suggested", "/r/rec_a/work",
+                 "/r/rec_a/admin"):
         r = boss.get(path)
         assert r.status_code == 200 and "app.js" in r.text, path
     assert client(root).get("/users").headers["location"] == "/login?next=/users"
@@ -514,9 +515,53 @@ def test_every_code_and_every_key_used_by_the_pages_exists():
         assert f"help.term.{term}" in keys and f"help.def.{term}" in keys
     for code in ("en", "es"):
         assert f"lang.{code}" in keys
-    for tab in ("work", "people", "log", "help", "recordings"):
+    for tab in ("suggested", "people", "log", "help", "recordings"):
         assert f"nav.{tab}" in keys
     assert keys["identity.person"] == {"en": "Person {n}", "es": "Persona {n}"}
+
+
+def _app_script() -> str:
+    return re.sub(r"(?m)^\s*//.*$", "", (STATIC / "app.js").read_text(encoding="utf-8"))
+
+
+def test_people_is_the_first_tab_and_the_landing_of_a_recording():
+    """The owner (2026-12-08): "Let's make the main workflow be on the 'People' tab ... put 'People' leftmost on the
+    nav bar, and rename 'Work' as 'Suggested' and put it to the right of 'People'." So: the tabs start People,
+    Suggested; a recording's own address (/r/<recording>) lands on People, and every way into a recording that targets
+    nothing in it links to that address, so the landing is decided in one place. The earlier /work address still works
+    (old bookmarks, the guide), keeping its query."""
+    script = _app_script()
+    tabs = re.search(r"const TABS = \[([^\]]*)\]", script).group(1)
+    assert re.findall(r"'(\w+)'", tabs)[:2] == ["people", "suggested"]
+    redirects = {line.split("redirect: (recording) => `")[1].split("`")[0] for line in script.splitlines()
+                 if "redirect: (recording) =>" in line}
+    assert redirects == {"/r/${recording}/people", "/r/${recording}/suggested${location.search}"}, redirects
+    assert "/?$/, redirect: (recording) => `/r/${recording}/people`" in script
+    assert "/work$/, redirect: (recording) => `/r/${recording}/suggested${location.search}`" in script
+    assert "tab: 'suggested'" in script and "tab: 'work'" not in script
+    # the recordings list and the Users page enter a recording by its own address, never a page of it
+    for name in ("recordings", "users"):
+        text = (STATIC / "pages" / f"{name}.js").read_text(encoding="utf-8")
+        entries = re.findall(r"href: `/r/\$\{encodeURIComponent\([\w.]+\)\}([^`]*)`", text)
+        assert entries and all(rest == "" or rest.startswith("/admin") for rest in entries), (name, entries)
+    # no link of the pages or tools goes to the earlier address
+    for path in STATIC.rglob("*.js"):
+        text = re.sub(r"(?m)^\s*//.*$", "", path.read_text(encoding="utf-8"))
+        assert not re.search(r"/work[?`'\"]", text), path
+
+
+def test_no_visible_text_names_the_suggested_page_work():
+    """The page of the machine's questions is "Suggested" / "Sugerencias" wherever a person reads it: no catalogue
+    string calls a page "Work" / "Trabajo" (work in general is lower case: "trabajar", "how does this work?")."""
+    catalog = json.loads((STATIC / "i18n.json").read_text(encoding="utf-8"))
+    assert "nav.work" not in catalog
+    assert catalog["nav.suggested"] == {"en": "Suggested", "es": "Sugerencias"}
+    named = [key for key, value in catalog.items()
+             if re.search(r"\bWork\b", value.get("en", "")) or re.search(r"\bTrabajo\b", value.get("es", ""))]
+    assert not named, named
+    for path in list(STATIC.rglob("*.js")) + list(STATIC.rglob("*.html")):
+        text = re.sub(r"(?m)^\s*//.*$", "", path.read_text(encoding="utf-8"))
+        assert not re.search(r"['\">]\s*(Work|Trabajo)\b", text), path
 
 
 def test_page_modules_exist():

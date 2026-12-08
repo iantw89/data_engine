@@ -75,7 +75,7 @@ export async function render(main, context) {
     const later = left.pending || (openReply && openReply.ready === false);
     if (later && tries < 60) leftRetry = setTimeout(() => { if (call === leftCall && root.isConnected) loadLeft(tries + 1); }, tries < 5 ? 2000 : 5000);
     // a person run starting at this question (Work then goes through the person's other open questions, and back here)
-    const askItem = (q) => h('li', {}, h('a', { href: `/r/${encodeURIComponent(context.recording)}/work?person=${person}&prompt=${encodeURIComponent(q.id)}` }, say(q.sentence)),
+    const askItem = (q) => h('li', {}, h('a', { href: `/r/${encodeURIComponent(context.recording)}/suggested?person=${person}&prompt=${encodeURIComponent(q.id)}` }, say(q.sentence)),
       q.reason && q.kind === 'compare' ? h('span', { class: 'muted small-text' }, ' ', t(`tools.work.suspect.${q.reason}`)) : null);
     // "is this one person?" from ONE source, in the unit of the decision (docs/REDESIGN.md 14, R7): the open prompts
     // about two people one camera shows at once - the comparison after a machine separation, the measured pair an

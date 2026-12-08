@@ -166,7 +166,7 @@ with sync_playwright() as p:
     # ---- the Work page's neighbour strip of an image (work?det=): a verdict key commits, the view is read again
     det = json.loads(urllib.request.urlopen(urllib.request.Request(f"{_api}/edit/thumbs?identities={BIG}&k=3", headers={"X-Requested-With": "de2"})).read())["people"][str(BIG)]["thumbs"][1]
     page.set_viewport_size({"width": 760, "height": 900})
-    page.goto(f"{BASE}/work?det={det}")
+    page.goto(f"{BASE}/suggested?det={det}")
     page.wait_for_selector(".ring-strip .img-cell", timeout=30000)
     page.wait_for_timeout(1500)
     if page.locator("dialog.guide[open]").count():  # the first visit's "How Work goes"

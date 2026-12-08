@@ -1,4 +1,5 @@
-// Work: the prompts (docs/REDESIGN.md 12.4 / 12.7). A prompt is ONE sentence + the same tool as the Person page,
+// Suggested ("Suggested" / "Sugerencias" on screen, /r/<recording>/suggested; the module keeps its name): the prompts
+// (docs/REDESIGN.md 12.4 / 12.7). A prompt is ONE sentence + the same tool as the Person page,
 // focused on the objects in question + its own "nothing (more) wrong here" answer + Not sure / Skip.
 // RULE 1: a prompt ends when its question is SETTLED in the stored state, never because something was committed.
 // After ANY commit or undo made while a prompt is open (from any tool, key or popup of the page: kit.commit carries the
@@ -50,7 +51,7 @@ export async function render(main, context) {
   main.append(root);
   const params = new URLSearchParams(location.search);
   const W = { prompt: null, upcoming: null, progress: null, view: null, settled: null, timer: null, wanted: params.get('prompt'), det: params.get('det'), seq: 0 };
-  // a person run ("N open questions" on People / a Person page: /work?person=ID): this person's open questions one after
+  // a person run ("N open questions" on People / a Person page: /suggested?person=ID): this person's open questions one after
   // another, then back to the person's page. It lives in the address: any other way into Work (its tab, a link without
   // ?person) is the usual queue. `left`: the person's open questions as last counted; `aside`: skipped / not sure in this
   // run (the server sets them aside for this user, so the run moves past them). Ends, said in a line, when the person's
@@ -143,7 +144,7 @@ export async function render(main, context) {
   }
   function asideEnd() {
     toast(t('aside.review_done'));
-    const back = A.person !== null ? `/r/${encodeURIComponent(context.recording)}/people/${A.person}` : `/r/${encodeURIComponent(context.recording)}/work`;
+    const back = A.person !== null ? `/r/${encodeURIComponent(context.recording)}/people/${A.person}` : `/r/${encodeURIComponent(context.recording)}/suggested`;
     context.navigate(back, { replace: A.person === null });
   }
   // the item shown is done with in this review (answered, still not sure, skipped): the next
@@ -183,7 +184,7 @@ export async function render(main, context) {
       drawHead();
       fill(body, h('div', { class: 'run-end' }, h('h1', { class: 'question-text' }, t('tools.work.run_done_aside', { name, count: aside })),
         h('p', { class: 'run-end-acts' },
-          h('a', { class: 'button primary', href: `/r/${encodeURIComponent(context.recording)}/work?person=${id}&aside=1` }, t('aside.look_again_n', { count: aside })),
+          h('a', { class: 'button primary', href: `/r/${encodeURIComponent(context.recording)}/suggested?person=${id}&aside=1` }, t('aside.look_again_n', { count: aside })),
           ' ', h('a', { class: 'button', href: `/r/${encodeURIComponent(context.recording)}/people/${id}` }, t('tools.work.run_back', { name })))));
       return;
     }
@@ -192,13 +193,13 @@ export async function render(main, context) {
       context.navigate(`/r/${encodeURIComponent(context.recording)}/people/${id}`);
       return;
     }
-    context.navigate(`/r/${encodeURIComponent(context.recording)}/work`, { replace: true });
+    context.navigate(`/r/${encodeURIComponent(context.recording)}/suggested`, { replace: true });
     toast(t('tools.work.run_gone', { name }));
   }
   function runLine() {
     if (A) {
       return h('span', { class: 'run-line' }, h('strong', {}, A.person !== null ? t('aside.review_line_person', { name: A.name, count: A.left ?? 0 }) : t('aside.review_line', { count: A.left ?? 0 })),
-        ' · ', h('a', { href: A.person !== null ? `/r/${encodeURIComponent(context.recording)}/people/${A.person}` : `/r/${encodeURIComponent(context.recording)}/work` },
+        ' · ', h('a', { href: A.person !== null ? `/r/${encodeURIComponent(context.recording)}/people/${A.person}` : `/r/${encodeURIComponent(context.recording)}/suggested` },
           A.person !== null ? t('tools.work.run_back', { name: A.name }) : t('aside.review_stop')));
     }
     if (!R) return null;

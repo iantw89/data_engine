@@ -1,6 +1,6 @@
 // Set-aside questions (de2/aside.py, docs/REDESIGN.md 12.4.1): what a person answered "not sure" or skipped, listed
 // where it blocks something - the Person page's "Left to do", under the check it keeps open - with the way back:
-// "Look again" opens it in Work's review run (/work?person=N&aside=1&prompt=<id>), where only what is set aside during
+// "Look again" opens it in Work's review run (/suggested?person=N&aside=1&prompt=<id>), where only what is set aside during
 // the review closes it. One list per person from ONE source (GET prompt/aside?identity=), split by what each item is:
 // * same (a pair of people): under Complete; a manager may mark a pair two or more people were not sure about
 //   "Nobody can tell" (POST prompt/cant-tell), and take it back (POST prompt/reopen);
@@ -52,7 +52,7 @@ function entry(it, { person, recording, manager, onChanged }) {
   const what = it.kind === 'same' ? t('aside.what.same', { name: otherName(it, person) })
     : it.kind === 'note' ? t('aside.what.note', { count: (it.tracklets || []).length })
       : it.sentence ? say(it.sentence) : t(`aside.what.${it.kind}`);
-  const look = it.open ? h('a', { class: 'button small primary', href: `/r/${encodeURIComponent(recording)}/work?person=${person}&aside=1&prompt=${encodeURIComponent(it.open)}` }, t('aside.look_again')) : null;
+  const look = it.open ? h('a', { class: 'button small primary', href: `/r/${encodeURIComponent(recording)}/suggested?person=${person}&aside=1&prompt=${encodeURIComponent(it.open)}` }, t('aside.look_again')) : null;
   const show = it.kind === 'note' ? h('button', { type: 'button', class: 'button small', onclick: () => reveal(it.tracklets || []) }, t('aside.show')) : null;
   const drop = it.kind === 'note' ? h('button', { type: 'button', class: 'linkish', onclick: () => act('/prompt/dismiss', { key: it.key }, onChanged) }, t('aside.remove_note')) : null;
   const cant = manager && it.kind === 'same' && it.hard && it.a && it.b
@@ -92,6 +92,6 @@ function reveal(tracklets) {
 // one line for Work's head: "Set aside by you: N" (a review run of all of them)
 export function asideLink(n, recording) {
   if (!n) return null;
-  return h('a', { class: 'aside-link', href: `/r/${encodeURIComponent(recording)}/work?aside=1` }, t('aside.mine_count', { count: n }));
+  return h('a', { class: 'aside-link', href: `/r/${encodeURIComponent(recording)}/suggested?aside=1` }, t('aside.mine_count', { count: n }));
 }
 

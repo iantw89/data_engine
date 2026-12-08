@@ -89,7 +89,7 @@ function row(account, changed) {
     }
   });
   const recording = account.role === 'manager' ? t('users.all_recordings')
-    : account.recording ? h('a', { href: `/r/${encodeURIComponent(account.recording)}/work` }, account.recording)
+    : account.recording ? h('a', { href: `/r/${encodeURIComponent(account.recording)}` }, account.recording)
       : h('span', { class: 'muted' }, t('users.no_recording'));
   return h('tr', {}, h('td', {}, account.email), h('td', {}, role), h('td', {}, recording), h('td', {}, remove));
 }

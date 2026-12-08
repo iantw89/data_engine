@@ -12,9 +12,9 @@ Do not add files to `static/` that are not part of the application. `static/*` i
 
 | Page | For | Shows | Requirements |
 |---|---|---|---|
-| Recordings | Choosing a recording | Ready recordings; for admins also recordings in preparation with stage and progress ("Not ready yet"); for admins and managers, who labels each one, with a choice to change it | A labeler sees only their recording |
-| Work | The guided queue | One prompt at a time, the answer buttons at the bottom, Recent answers at the side | Stays on a prompt until it is settled; "Next question" waits for an open follow-up; never an endless "getting ready". Every act that replaces the prompt shown (Skip, Not sure, Still not sure, Next question, the prompt an undo brings back; button or key) goes through one gate: while the prompt holds an unsaved edit (an edit bar's, or a compare's card marks before Done), its holder asks the unsaved-edit question (Keep it · Discard it; for card marks inside the sticky answer bar, which then shows only the question) and the act runs only after Discard; leaving the page with card marks asks too. On a compare with marks, the answer bar says Not sure and Skip are about the whole question and ask about the marks first; a prompt settled meanwhile (by a change made elsewhere) waits with "Next question" instead of moving on under it. A **person run** (`/work?person=N`, from "N open questions" on People or a question on a Person page) serves only that person's open questions, says so at the top ("Open questions about Person N: k left · Back to Person N"), and returns to the person's page when none are left; when it set something aside it first offers "Look again at the k set aside". Any other way into Work is the usual queue; the run ends, said, when the person's number no longer exists. A **review run** (`/work?aside=1`, `&person=N` for one person; from Look again, the head's "Set aside by you: N", or the end of a person run) goes through what this user set aside, what came back first; "Still not sure" and Skip move on, and it ends back where it started. A prompt says when this user set it aside before, and why it is asked again when it came back ([set-aside questions](../README.md#set-aside-questions)) |
-| People | The whole recording at a glance | One lane per identity over time, largest first, thumbnails chosen for clarity and consistency, a marker for open questions, the counts of what is left (possible matches, open questions, possible switches inside, gaps; never a "done" badge); the Unassigned list with suggested groups | Join two people; order by open questions; bigger thumbnails at the person's image size |
+| Recordings | Choosing a recording | Ready recordings, each opening on its People page; for admins also recordings in preparation with stage and progress ("Not ready yet"); for admins and managers, who labels each one, with a choice to change it | A labeler sees only their recording |
+| People (**People** / **Personas**, the first tab; where a recording opens) | The whole recording at a glance: the main workflow | One lane per identity over time, largest first, thumbnails chosen for clarity and consistency, a marker for open questions, the counts of what is left (possible matches, open questions, possible switches inside, gaps; never a "done" badge); the Unassigned list with suggested groups | Join two people; order by open questions; bigger thumbnails at the person's image size |
+| Suggested (**Suggested** / **Sugerencias**, the second tab; `/r/{dataset}/suggested`, the earlier `/r/{dataset}/work` redirecting to it with its query) | The machine's questions, one at a time | One prompt at a time, the answer buttons at the bottom, Recent answers at the side; a short box "How Suggested works" on this browser's first visit to the page, and from "How does this work?" | Stays on a prompt until it is settled; "Next question" waits for an open follow-up; never an endless "getting ready". Every act that replaces the prompt shown (Skip, Not sure, Still not sure, Next question, the prompt an undo brings back; button or key) goes through one gate: while the prompt holds an unsaved edit (an edit bar's, or a compare's card marks before Done), its holder asks the unsaved-edit question (Keep it · Discard it; for card marks inside the sticky answer bar, which then shows only the question) and the act runs only after Discard; leaving the page with card marks asks too. On a compare with marks, the answer bar says Not sure and Skip are about the whole question and ask about the marks first; a prompt settled meanwhile (by a change made elsewhere) waits with "Next question" instead of moving on under it. A **person run** (`/suggested?person=N`, from "N open questions" on People or a question on a Person page) serves only that person's open questions, says so at the top ("Open questions about Person N: k left · Back to Person N"), and returns to the person's page when none are left; when it set something aside it first offers "Look again at the k set aside". Any other way into Suggested is the usual queue; the run ends, said, when the person's number no longer exists. A **review run** (`/suggested?aside=1`, `&person=N` for one person; from Look again, the head's "Set aside by you: N", or the end of a person run) goes through what this user set aside, what came back first; "Still not sure" and Skip move on, and it ends back where it started. A prompt says when this user set it aside before, and why it is asked again when it came back ([set-aside questions](../README.md#set-aside-questions)) |
 | Person | One identity in depth | Its tracks, each expandable into tracklets per camera, with images; the timeline with one row per camera under the Tracks row, a time slider and a floor plan ([camera rows and floor plan](#camera-rows-and-floor-plan)); "What is left for this person"; rename; same person as… | The full tracklet tool; "What is left" appears when ready and never blocks the page. It lists the open items the machine can see ([what is left](../README.md#what-is-left-for-a-person)), each kind as "<kind>: none" when nothing is listed, never a tick or a "done". It lists what was set aside under the check each item keeps open (pairs under Complete, purity and change prompts under Pure, is-this-a-person prompts and notes on their own lines), with Look again; a note has Show and Remove note; a manager sees others' items and may mark a pair two or more people were not sure about "Nobody can tell" (and Ask again) |
 | Log | The record | Every statement with who, when, what it changed, and undo | Opening a person from here uses a dialog, the one place a dialog hosts a viewer |
 | Guide (**Guide** / **Guía** in the header of every page, for every role; `/guide`, or `/r/{dataset}/guide` beside a recording's tabs) | How a labeler works: the labelers' guide | The guide in the interface's language (Spanish: `guia.md`, English: `guide.en.md`; the other one, said, when only that exists), a table of contents from its headings, a Print button | Read from `<data root>/_guide` at each request (`guide.py`, filled by `guide-publish`, [operations](../../../docs/operations.md#the-labelers-guide)), so a corrected guide shows without a release; "The guide is not available yet" without it. Rendered on the server to safe HTML (raw HTML escaped; only http, https, mailto or relative links; images only from `_guide/images`). Static reading: it reads nothing of a recording (no progress in the header), opens no tool, takes no lock; image keys do nothing there, `?` and K C L work, Z (Ctrl+Z) says where answers are undone, as on every page without Recent answers |
@@ -30,6 +30,11 @@ Do not add files to `static/` that are not part of the application. `static/*` i
 - One image-size setting applies everywhere.
 - Scroll position and focus are preserved across every redraw.
 - Leaving a page with an unsaved edit asks first.
+- **Tabs of a recording** (`app.js` `TABS`): People, Suggested, Log, Guide, Help (and Admin for an admin). A
+  recording's own address `/r/{dataset}` opens its People page; the recordings list and the Users page link to that
+  address, so where a recording opens is decided in one place (the router). A link that targets something inside a
+  recording keeps its target: a person's page, a question on Suggested ("N open questions" on People, a question
+  under "What is left" or Look again on a Person page, "Set aside by you"), Admin and Publish.
 - The recording a page is about is set by the router from the page's address, for every page (none on Recordings,
   Users, `/help` and the Guide); no page sets it or keeps the one of the page before (`app.js` → `kit.js` `ctx`).
 - The key map is loaded on every page from the first one (`app.js`).
@@ -96,7 +101,7 @@ will show them, because only it knows the person's image size, screen density an
 | "Look at these first" arrives | the strips the split tool and "Over time" open with, for the first three | `viewer.js` `V.hintStrips` |
 | "What is left" lists "may change person" questions | the split session strip of each | `person.js` |
 | The gap panel shows a gap's suggestions | the next gap the way the person last moved: its suggestions read ahead (`remember` / `recall`, as a link's person data) and its card images | `identity.js` |
-| A prompt is shown (Work) | the next prompt (`upcoming`): its images at the sizes it shows them, its person's first view and "Look at these first" list, a compare's card images | `work.js` `preload` |
+| A prompt is shown (Suggested) | the next prompt (`upcoming`): its images at the sizes it shows them, its person's first view and "Look at these first" list, a compare's card images | `work.js` `preload` |
 | The pointer rests on a link to a person, or on "Closer" | the person's data (handed to the page, once, within 15 s, never across an answer) and the images of its first view | `tools/linkhints.js` |
 | The pointer rests on an image | its enlarged image (and the magnifier's, when on) | `crop.js` |
 | The room view is turned on (C) | the room view of every image on the page, in page order | `crop.js` |
@@ -166,7 +171,7 @@ else selected is dropped.
   The edit bar stays under the last row the person selected themself: rows a suggestion ticks elsewhere in the list
   (look-alikes) never carry it out of view.
 - **A join's same-time warning** (`tools/preview.js`, every preview that joins two people: the Person page's "Same
-  person as…" and its gap and fragment joins, the People page's bar, the Work compare's "Same", the edit bar, the split
+  person as…" and its gap and fragment joins, the People page's bar, a Suggested compare's "Same", the edit bar, the split
   session and the whole-track split) names each pair of tracklets that causes it: the two images at one shared instant
   side by side, the camera, the time and which person each tracklet is in. Its main button is **"Take that tracklet out
   and join"** (Enter): the next preview is of one answer, "Not this person" for that tracklet (left unassigned) and the
@@ -211,7 +216,7 @@ else selected is dropped.
   no flagged tracklet is left, or with the page.
 - Thumbnails for a person or tracklet are chosen for clarity and for being typical of it, not the first frame.
 - A person who changed clothes (two or three looks) is shown with a row of images per look, each saying when it was
-  worn ("Look 1 until 21:57 · Look 2 from 26:26"): on the People lanes, the Person page, and Work's reference card and
+  worn ("Look 1 until 21:57 · Look 2 from 26:26"): on the People lanes, the Person page, and the Suggested page's reference card and
   person candidates (two images per look there, so the pinned card stays one row high). Smaller cards (the person
   chooser) show the looks' images in turn, so two images already show both outfits.
 
@@ -241,8 +246,8 @@ one line, as a pre-selection does ([one-line folds](../../../docs/REDESIGN.md)).
   cut. The "after" bars show one lane with a hatched gap.
 - **"Someone else"** on an image is a mark in the session.
 - No assumption about which part keeps the original person: the person says who each part is.
-- One confirm is ONE answer with one undo. Cancelling a touched session asks first, and so does every act on Work
-  that replaces the prompt (Skip, Not sure, Next question: the Work row above).
+- One confirm is ONE answer with one undo. Cancelling a touched session asks first, and so does every act on Suggested
+  that replaces the prompt (Skip, Not sure, Next question: the Suggested row above).
 - Leaving the page with a touched session (or a "not this person" with a destination chosen) asks first. A session or
   edit bar no longer on the page holds nothing and asks nothing. The person's viewer that "Someone else" opens in a
   dialog asks before it closes over an unsaved edit, and lets the edit go when it closes.
@@ -293,7 +298,7 @@ A chain asks which earlier answer is wrong, so every link must be judgeable and 
 ### Recent answers
 
 A column at the side, never over the work: the last 8 answers of this person on this recording, one sentence each, with
-Undo beside each; Z undoes the newest one still in force, and only where this panel is on the page (Work, People,
+Undo beside each; Z undoes the newest one still in force, and only where this panel is on the page (Suggested, People,
 Person, Log), so what Z undoes is always listed in front of the person. An answer that cannot be undone now says why. The follow-up "Where do these go?" sits in the flow of
 the page, under the edit it belongs to; while it is computed it says which stage it is on and for how long, not just
 "Thinking…".
@@ -371,7 +376,7 @@ chain view, split session, edit bar, prompt, viewer, page.
   Tab is pressed by them.
 - An unavailable action says why in place when its key is pressed; it never does nothing.
 - The "?" sheet lists only keys that work where the person is now.
-- The same key does the same thing on Work and Person.
+- The same key does the same thing on Suggested and Person.
 - A focused slider (the Person page's time slider) steps with its own arrow, Home / End and Page keys.
 
 ### Errors and language

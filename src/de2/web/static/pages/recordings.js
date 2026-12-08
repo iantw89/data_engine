@@ -61,7 +61,7 @@ export async function render(main, context) {
       h('a', { class: 'button', href: `/r/${encodeURIComponent(item.dataset)}/admin?section=pipeline` }, t('recordings.preparing_open')));
   };
   main.append(h('ul', { class: 'cards' }, recordings.map((item) => item.preparing ? preparing(item) : h('li', { class: 'card' },
-    h('h2', {}, h('a', { href: `/r/${encodeURIComponent(item.dataset)}/work` }, item.dataset)),
+    h('h2', {}, h('a', { href: `/r/${encodeURIComponent(item.dataset)}` }, item.dataset)),
     h('p', { class: 'facts' }, facts(item.summary)),
     assigns && labelers.length ? labelerChoice(item, labelers) : null))));
 }

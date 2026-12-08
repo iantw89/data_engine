@@ -19,8 +19,13 @@ const ROUTES = [
   { pattern: /^\/help$/, load: page('help') },
   { pattern: /^\/guide$/, load: page('guide'), reads: false },
   { pattern: /^\/users$/, load: page('users') },
-  { pattern: /^\/r\/([^/]+)\/?$/, redirect: (recording) => `/r/${recording}/work` },
-  { pattern: /^\/r\/([^/]+)\/work$/, load: page('work'), tab: 'work' },
+  // THE landing of a recording: its People page. Every way into a recording that does not target something in it (the
+  // recordings list, the Users page) links to /r/<recording> and lands here.
+  { pattern: /^\/r\/([^/]+)\/?$/, redirect: (recording) => `/r/${recording}/people` },
+  // Suggested: the machine's questions one at a time (pages/work.js). /work is its earlier address, kept for bookmarks and
+  // links (query kept: a person run, a review run, a prompt).
+  { pattern: /^\/r\/([^/]+)\/work$/, redirect: (recording) => `/r/${recording}/suggested${location.search}` },
+  { pattern: /^\/r\/([^/]+)\/suggested$/, load: page('work'), tab: 'suggested' },
   { pattern: /^\/r\/([^/]+)\/people$/, load: page('people'), tab: 'people' },
   { pattern: /^\/r\/([^/]+)\/people\/(\d+)$/, load: page('person'), tab: 'people' },
   { pattern: /^\/r\/([^/]+)\/log$/, load: page('log'), tab: 'log' },
@@ -30,7 +35,8 @@ const ROUTES = [
   { pattern: /^\/r\/([^/]+)\/guide$/, load: page('guide'), tab: 'guide', reads: false },
 ];
 // reads: false - a page that reads nothing of the recording in its address (the Guide): no recording in view
-const TABS = ['work', 'people', 'log', 'guide', 'help'];
+// People first: the main workflow is there (the owner, 2026-12-08); Suggested holds the machine's questions
+const TABS = ['people', 'suggested', 'log', 'guide', 'help'];
 
 // a tool holding an unsaved edit asks before the page changes (tools/kit.js guardLeave)
 const mayLeave = () => !window.__de2Leave || window.__de2Leave();
