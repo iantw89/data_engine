@@ -9,6 +9,7 @@ import { setContext } from './tools/kit.js';
 // is on the page and elsewhere says where answers are undone - never nothing, never an answer not shown)
 import './tools/answers.js';
 import './report.js'; // browser-side errors: reported to the server and said truthfully (never "the server")
+import './tools/totop.js'; // "Back to top" while scrolling up a long page
 import './tools/linkhints.js'; // a person's page prepared while the pointer rests on a link to it (prefetch.js)
 
 const context = { user: null, dev: false };

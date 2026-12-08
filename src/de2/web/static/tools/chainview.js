@@ -1,7 +1,7 @@
 // The chain view (docs/REDESIGN.md 12.2 and 12.7): earlier answers that only TOGETHER contradict the answer being
 // previewed (A = B, B = C, ... and now "the last is not the first"). The person decides which link is wrong (or, for a
 // chain held through machine links, accepts the default: the machine's weakest links give way), so every LINK must be
-// judgeable and every TRACKLET in it inspectable. chainView(item, memo, {onChange, onNode}) -> {el, ready}
+// judgeable and every TRACKLET in it inspectable. chainView(item, memo, {onChange}) -> {el, ready}
 // * the one-row diagram (chainlayout.js): tracklets and links, long chains collapsed; a tracklet (its image with the
 //   skeleton, which fades under the pointer) opens its strip;
 // * the links, one compact line each (all of them, however long the chain): which two tracklets, who said what and
@@ -40,7 +40,7 @@ import { hint } from '../prefetch.js';
 const WARM_WAIT_MS = 1500; // a link's images are drawn when the batch render answered, or after this at the latest
 let seq = 0;
 
-export function chainView(item, memo, { onChange, onNode, place = null } = {}) {
+export function chainView(item, memo, { onChange, place = null } = {}) {
   memo.picks = memo.picks || new Set();
   memo.open = memo.open || new Set();
   memo.strips = memo.strips || [];
@@ -306,7 +306,10 @@ export function chainView(item, memo, { onChange, onNode, place = null } = {}) {
     return h('div', { class: 'chain-strip', 'data-tl': String(key) },
       h('div', { class: 'cs-head' }, h('strong', {}, nodeText(k)),
         V ? h('button', { type: 'button', class: 'button small', onclick: () => find(s.tracklet) }, '↧ ', t('tools.chain.find')) : null,
-        V && onNode ? h('button', { type: 'button', class: 'button small', onclick: () => onNode({ ...tl, tracklet: s.tracklet }) }, t('tools.pv.chain_node')) : null,
+        // its split, on its person's page in a new window: the answer being worked on here stays as it is
+        s && s.identity !== null && s.identity !== undefined ? h('a', { class: 'button small', target: '_blank', rel: 'noopener',
+          href: `/r/${encodeURIComponent(ctx.recording)}/people/${s.identity}?${new URLSearchParams({ split: String(s.tracklet), ...(tl.dets && tl.dets[0] ? { at: String(tl.dets[0].det) } : {}) })}`,
+          title: t('tools.pv.chain_node_title') }, t('tools.pv.chain_node'), ' ↗') : null,
         h('button', { type: 'button', class: 'button small', onclick: () => toggleStrip(k) }, t('tools.chain.hide_tl'), kbd('Esc'))),
       s && s.part ? h('p', { class: 'muted small-text' }, t('tools.chain.strip_part', { from: clock(tl.t0), to: clock(tl.t1) })) : null,
       el || h('p', { class: 'muted' }, t('tools.pv.chain_unknown')));

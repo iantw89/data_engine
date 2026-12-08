@@ -131,6 +131,7 @@ def test_after_a_cut_the_evidence_follows_the_parts(rec):
     [part] = [k for k, x in enumerate(chain["tracklets"]) if x.get("cut_from") is not None]
     strip = chain["tracklets"][part]["strip"]
     assert strip["tracklet"] == 5 and strip["part"] and strip["n"] == 10  # the whole tracklet as it is now
+    assert strip["identity"] == st.identity_of(5)  # whose page holds it ("Split this tracklet instead" opens it there)
     link = [x for x in chain["links"] if part in (x["from"], x["to"]) and x["evidence"] is not None][0]
     seen = [x for s in link["basis"]["sides"] for x in s["seen"]]
     assert {x["det"]: x["here"] for x in seen}[d[5][8]] is True

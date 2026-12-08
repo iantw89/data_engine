@@ -1005,7 +1005,9 @@ def _chain_tracklet(st, t, node: dict | None = None) -> dict:
     now = out["cut_from"] if out["cut_from"] is not None else out["tracklet"]
     try:
         s = st.tracklet_summary(int(now))
+        # ``identity``: the person whose page holds it ("Split this tracklet": opened there, in a new window)
         out["strip"] = {"tracklet": int(now), "camera": s["camera"], "t0": s["t0"], "t1": s["t1"], "n": s["n"],
+                        "identity": None if s["identity"] is None else int(s["identity"]),
                         "part": (s["t0"], s["t1"]) != (out["t0"], out["t1"])}
     except KeyError:
         out["strip"] = None

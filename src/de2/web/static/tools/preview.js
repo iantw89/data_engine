@@ -1,6 +1,6 @@
 // The preview line and what stands against an edit (docs/REDESIGN.md 12.2), drawn from the server's preview
 // (POST edit/preview, or the fresh preview a refused commit carries). One function for every tool:
-// againstView(pv, memo, {onChange, onSplitFirst, onNode, takeOut}) -> {el, ready, accept, giveWay, commitText, splitFirst, takeOut}
+// againstView(pv, memo, {onChange, onSplitFirst, takeOut}) -> {el, ready, accept, giveWay, commitText, splitFirst, takeOut}
 // * nothing: "Nothing stands against it";
 // * machine links: said plainly (they give way by themselves);
 // * ONE earlier answer: a warning near the selection with who, when and the images it saw; "Proceed: my new answer
@@ -45,7 +45,7 @@ export function asked(body, memo) {
   return { ...top, requests: [...take.requests, ...reqs] };
 }
 
-export function againstView(pv, memo, { onChange, onSplitFirst, onNode, onTick, takeOut = false } = {}) {
+export function againstView(pv, memo, { onChange, onSplitFirst, onTick, takeOut = false } = {}) {
   memo.picks = memo.picks || new Set();
   const box = h('div', { class: 'server-pv' });
   const out = { el: box, ready: !pv.blocked, accept: [...(pv.accept || [])], giveWay: [...memo.picks], commitText: null, splitFirst: null, pickText: null, takeOut: null, warned: false };
@@ -120,11 +120,11 @@ export function againstView(pv, memo, { onChange, onSplitFirst, onNode, onTick, 
   const chains = items.filter((x) => x.kind === 'chain');
   // "What happens to the others" (docs/REDESIGN.md 15): one block per group; an earlier answer a group's choice
   // crosses is drawn under that group (its `group`), not in the list above
-  const others = othersView(pv.others, items, memo, { onChange, onNode, onTick, chainOf: (item) => {
+  const others = othersView(pv.others, items, memo, { onChange, onTick, chainOf: (item) => {
     const cm = memo.chains[chainNo] || (memo.chains[chainNo] = {});
     chainNo += 1;
     cm.picks = memo.picks;
-    const v = chainView(item, cm, { onChange, onNode, place: { k: chainNo, n: chains.length, earlier: [], later: false } });
+    const v = chainView(item, cm, { onChange, place: { k: chainNo, n: chains.length, earlier: [], later: false } });
     if (!v.ready) { out.ready = false; out.pickText = out.pickText || t('tools.pv.pick_first'); }
     return v.el;
   } });
@@ -139,7 +139,7 @@ export function againstView(pv, memo, { onChange, onSplitFirst, onNode, onTick, 
         also: alsoOf(item) };
       chainNo += 1;
       cm.picks = memo.picks;
-      const v = chainView(item, cm, { onChange, onNode, place });
+      const v = chainView(item, cm, { onChange, place });
       if (!v.ready) {
         out.ready = false;
         if (!out.pickText) out.pickText = chains.length > 1 ? t('tools.pv.pick_first_n', { k: place.k, n: place.n }) : t('tools.pv.pick_first');

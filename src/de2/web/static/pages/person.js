@@ -4,7 +4,7 @@
 // loaded after the page, with what was set aside ("not sure", skipped: GET prompt/aside, tools/aside.js) under the check
 // each item keeps open, and the stretches where a camera doesn't match (the 3D row's; this page only). Keys: the one key map of the tools (keys.js; the "?" sheet is drawn from it) - this page adds
 // none of its own.
-import { api, recordingPath } from '../api.js';
+import { api, recordingPath, toast } from '../api.js';
 import { clock, count, ctx, fill, get, h, loadCatalogue, nameOf, onChanged, say, setContext, t, timings } from '../tools/kit.js';
 import { host, viewerWithBar } from '../tools/someone.js';
 import { identityTool } from '../tools/identity.js';
@@ -177,6 +177,14 @@ export async function render(main, context) {
   host(root, { identity: () => V.person.id, viewer: () => V });
   detach = () => { off(); clearTimeout(leftRetry); detach = null; };
   loadLeft();
+  // a link that asks for a tracklet's split here (a chain's "Split this tracklet instead", in a new window): the split
+  // session opens on it, the page placed at it; the query is used once (a reload shows the person as usual)
+  const asked = new URLSearchParams(location.search);
+  if (asked.has('split')) {
+    const at = asked.get('at');
+    history.replaceState(null, '', location.pathname);
+    if (!bar.openSession(Number(asked.get('split')), { zoomAt: at === null ? null : Number(at) })) toast(t('person.split_gone'), 'error');
+  }
   window.__de2 = { V, T, bar, timings, firstPaintMs: Math.round(performance.now() - started) };
   requestAnimationFrame(() => { window.__de2.paintedMs = Math.round(performance.now() - started); window.__de2.crops = document.querySelectorAll('de-crop').length + document.querySelectorAll('img.thumb-img').length; });
 }

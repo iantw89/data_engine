@@ -432,7 +432,6 @@ export function createEditBar(V, o = {}) {
     const v = againstView(pv, p.memo, {
       takeOut: true,
       onChange: (how) => { if (how && how.local) { fillPreview(slot, p, rows); return; } p.server = undefined; refresh(p, rows, slot); },
-      onNode: (tl) => tl && bar.openSession(tl.tracklet, {}),
       // a row ticked inside a group of the others: that tracklet joins the selection (the edit follows it)
       onTick: (tl) => { if (!V.byId(tl)) return; V.selectMany([tl]); V.reveal(tl, false); },
     });

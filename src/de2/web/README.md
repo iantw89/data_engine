@@ -167,6 +167,8 @@ Selecting a track selects its tracklets. The tracklet tool is always multi-selec
 or a run of one-line rows (or W / E) adds it to the selection, or takes it out when all of it is already selected; nothing
 else selected is dropped.
 
+- `/r/{dataset}/people/{id}?split=<tracklet>&at=<detection>` opens the person with the split session on that
+  tracklet (a chain's "Split this tracklet instead" opens it in a new window, so the answer in progress stays).
 - A selection docks an **edit bar** with the actions for it: not this person, not a person, split, not sure. Choosing
   one makes it the pending edit and shows its preview line; Enter commits. "Not sure" with no prompt open records a
   note in the user's set-aside list for that person.
@@ -436,6 +438,7 @@ chain view, split session, edit bar, prompt, viewer, page.
 | File | Purpose |
 |---|---|
 | `app.py`, `auth.py`, `errors.py`, `images.py` | The application and routes; sign-in, accounts, roles, assignment; the error format; crops and frames from the shared video |
+| `static/tools/totop.js` | "Back to top": a button at the top centre while the person scrolls up a long page; gone 4 s after the scrolling stops |
 | `prefetch.py`, `static/prefetch.js`, `static/tools/linkhints.js` | Images (and a person's data) prepared before they are opened |
 | `api_state.py`, `api_edit.py`, `api_admin.py`, `api_publish.py` | Reads (People, Log, the State's version); the edit path and prompts; reconcile, recalibration, same-time; done and publishing |
 | `static/pages/*.js` | One module per page (`publish.js` is the Admin → Publish section) |

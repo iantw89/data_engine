@@ -693,3 +693,8 @@ body.has-recent.recent-folded { padding-right: 2.6rem; }
    cardLine), so the images arriving never move the chooser under it */
 .card-line { display: flex; flex-wrap: nowrap; align-items: center; gap: .35rem; overflow: hidden;
   min-height: calc(var(--img-small, 100px) + .2rem); margin: .2rem 0; }
+/* "Back to top" (totop.js): floating at the top centre of the page's column, over everything of the page */
+.to-top { position: fixed; top: .6rem; left: 50%; transform: translateX(-50%); z-index: 45; box-shadow: 0 4px 16px rgb(0 0 0 / .25); }
+body.has-recent .to-top { left: calc((100% - var(--recent-w)) / 2); }
+.to-top[hidden] { display: none; }
+.chain-strip a.button { display: inline-block; text-decoration: none; color: inherit; box-sizing: border-box; }

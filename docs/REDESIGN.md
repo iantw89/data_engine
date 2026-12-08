@@ -1013,7 +1013,11 @@ surviving neighbour takes its place.
   pinned to the bottom of the window, so never taller than the window, because the window's own scrolling moves the
   page behind a pinned box and cannot bring the rest of it into view; what does not fit scrolls inside it. A box that
   lies in the page - a split, "not this person" - has no limit: the window scrolls it); the window (vertical;
-  `keepPlace`). Not scrollers: `.tl-crops` / `.filmstrip`
+  `keepPlace`). On a long page the window has "Back to top" (`tools/totop.js`, one for the app): a button floating at
+  the top centre of the page's column while the person scrolls UP, more than 1.5 window heights from the top; it stays
+  4 s after the scrolling stops (longer while the pointer or the keyboard is on it) and goes away on scrolling down.
+  Only the person's own scrolling counts (wheel, finger, scrollbar): a redraw moving the window does not, and neither
+  does scrolling with the keyboard (rule 4: only `keys.js` listens for keys; Home goes to the top). Not scrollers: `.tl-crops` / `.filmstrip`
   (clipped, `overflow: hidden`). `tests_de2/test_scroll_rule.py` keeps it so: every CSS class that scrolls is created
   with `data-scroll`, and no page or tool replaces children of a part of the page except through `fill`.
 * Measured in a browser on golden @refix (scratch copy; `tests_de2/test_scroll_browser.py`, on demand): before, a
@@ -1082,7 +1086,13 @@ LINK, what it was based on and, per TRACKLET, more than one image. Modules: `too
   edit, its preview and the chain's state stay (the edit bar no longer re-fetches a preview when the same selection is
   told again), and a "Back to your unsaved answer (Esc)" button at the bottom of the window returns to the chain. On a
   page where no viewer lists it (a compare card about other people) the in-chain strip is the context. "Split this
-  tracklet instead" stays where the tracklet is in the edit bar's viewer.
+  tracklet instead" is a link, on every page: it opens the page of the person who holds the tracklet in a NEW window
+  (`/r/{dataset}/people/{id}?split=<tracklet>&at=<a detection of the node>`; the node's `strip.identity` names the
+  person), where the Person page opens the split session on that tracklet, placed at it, and drops the query. The
+  answer being worked on stays as it is in the first window. (Before, the button started the split in the same edit
+  bar: over an unsaved answer that asks "keep or discard?" at the head of the box - out of view in a tall box, so
+  nothing seemed to happen - and going on would have thrown the answer away.) A tracklet that left the person
+  meanwhile: the page says so.
 * **The diagram's tracklet images** are plain images inside the node buttons (`kit.thumbImg(det, '', {pose: true})`:
   no nested controls) with the detection's skeleton drawn over them (`crop.poseOver`, the same layer as `<de-crop>`'s:
   K switches it, it fades while the pointer is over the person). The people view's "Look at these first" images
