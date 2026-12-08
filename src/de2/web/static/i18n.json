@@ -805,6 +805,8 @@
   "tools.gap.none": {"en": "Nothing unassigned was seen then.", "es": "No se vio nada sin asignar en ese momento."},
   "tools.gap.is": {"en": "This is {name}", "es": "Es {name}"},
   "tools.gap.not_same": {"en": "Not the same", "es": "No es la misma"},
+  "tools.gap.are": {"en": "These are {name}", "es": "Son {name}"},
+  "tools.gap.not_any": {"en": "None of these is {name}", "es": "Ninguna es {name}"},
   "tools.gap.show": {"en": "Not seen {from}–{to}: what might be missing?", "es": "No aparece de {from} a {to}: ¿qué podría faltar?"},
   "tools.frag.select": {"en": "Choose {name}", "es": "Elegir {name}"},
   "tools.frag.more": {"en": "More images ▸", "es": "Más imágenes ▸"},

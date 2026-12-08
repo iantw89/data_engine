@@ -194,20 +194,92 @@ export function identityTool(V, o = {}) {
     gap.data = data;
     drawGap(gap);
   }
+  // the candidates can be chosen several at a time (a tick, or a click on the card): "These are <name>" / "None of these
+  // is <name>" then says it of every chosen one - one statement per candidate, all in ONE answer, one undo (as the
+  // People page's chosen boxes, docs/REDESIGN.md 12.11); each card's own buttons still answer for that card alone
   function drawGap(gap) {
     const P = person();
     const data = gap.data;
+    gap.sel = gap.sel || new Map();
+    gap.looks = gap.looks || { open: new Set(), data: new Map() };
+    for (const id of [...gap.sel.keys()]) if (!data.candidates.some((x) => x.identity === id)) gap.sel.delete(id);
+    gap.bar = h('div', { class: 'gap-bar' });
     fill(gap.el,
       h('div', { class: 'gap-head' }, h('h3', {}, t('tools.gap.title', { from: clock(gap.t0), to: clock(gap.t1) })),
         h('span', { class: 'muted small-text' }, t('tools.gap.how', { name: nameOf(P), count: data.total })),
         h('button', { type: 'button', class: 'linkish', onclick: () => { T.gap = null; paint(); } }, t('crop.close'))),
+      gap.bar,
       data.candidates.length ? h('div', { class: 'frag-list' }, data.candidates.map((f) => fragmentCard(f, {
-        reasons: true,
+        reasons: true, selectable: true, selected: gap.sel.has(f.identity), looks: gap.looks,
+        onToggle: (x, on) => { if (on) gap.sel.set(x.identity, x); else gap.sel.delete(x.identity); gap.pv = null; gapMarks(gap); drawGapBar(gap); },
         actions: (card) => [
-          h('button', { type: 'button', class: 'button small primary', onclick: () => joinFragment(f, card) }, t('tools.gap.is', { name: nameOf(P) })),
-          h('button', { type: 'button', class: 'button small', onclick: () => notSame(f, card) }, t('tools.gap.not_same')),
+          h('button', { type: 'button', class: 'button small primary', onclick: (e) => { e.stopPropagation(); joinFragment(f, card); } }, t('tools.gap.is', { name: nameOf(P) })),
+          h('button', { type: 'button', class: 'button small', onclick: (e) => { e.stopPropagation(); notSame(f, card); } }, t('tools.gap.not_same')),
         ],
       }))) : h('p', { class: 'muted' }, t('tools.gap.none')));
+    drawGapBar(gap);
+  }
+  function gapMarks(gap) {
+    for (const c of gap.el.querySelectorAll('.frag-card[data-identity]')) {
+      const on = gap.sel.has(Number(c.dataset.identity));
+      c.classList.toggle('on', on);
+      const box = c.querySelector(':scope > .frag-head input[type=checkbox]');
+      if (box) box.checked = on;
+    }
+  }
+  const gapCard = (gap, id) => gap.el.querySelector(`.frag-card[data-identity="${id}"]`);
+  // one request per chosen candidate, with what was on screen of it
+  function gapRequests(gap, action) {
+    return { requests: [...gap.sel.keys()].map((id) => ({ level: 'identity', action, targets: [id], seen: (gapCard(gap, id) ? fragSeen(gapCard(gap, id)) : []).slice(0, 8),
+      other: { identity: person().id, tracklets: null, seen: T.reps.slice(0, 3) } })) };
+  }
+  function gapAnswered(gap, ids, reply) {
+    if (T.gap !== gap || !gap.data) return;
+    gap.data.candidates = gap.data.candidates.filter((x) => !ids.has(x.identity));
+    for (const id of ids) gap.sel.delete(id);
+    gap.pv = null;
+    drawGap(gap);
+    if (reply) o.onMerged && o.onMerged(reply, null);
+  }
+  function drawGapBar(gap) {
+    const bar = gap.bar;
+    if (!bar) return;
+    const sel = [...gap.sel.values()];
+    if (!sel.length) { fill(bar); bar.hidden = true; return; }
+    bar.hidden = false;
+    const P = person();
+    fill(bar, h('div', { class: 'dock-top' },
+      h('span', { class: 'sel-text' }, t('tools.frag.selected', { count: sel.length, dets: count('dets', sel.reduce((a, x) => a + x.n, 0)) })),
+      h('button', { type: 'button', class: 'linkish clear-sel', 'aria-label': t('tools.sel.clear'), onclick: () => { gap.sel.clear(); gap.pv = null; gapMarks(gap); drawGapBar(gap); } }, '✕'),
+      h('div', { class: 'acts' },
+        h('button', { type: 'button', class: 'button small primary', 'aria-pressed': String(Boolean(gap.pv)), onclick: () => { gap.pv = { memo: {} }; drawGapBar(gap); } }, t('tools.gap.are', { name: nameOf(P) })),
+        h('button', { type: 'button', class: 'button small', onclick: () => gapApart(gap) }, t('tools.gap.not_any', { name: nameOf(P) })))),
+    gap.pv ? gapPreview(gap) : null);
+  }
+  function gapPreview(gap) {
+    const p = gap.pv;
+    const slot = h('div', { class: 'frag-pv' }, h('p', { class: 'muted' }, t('tools.thinking')));
+    const body = gapRequests(gap, 'same_as');
+    const ids = new Set(gap.sel.keys());
+    (async () => {
+      const got = await preview({ ...body, accept: false, give_way: [...(p.memo.picks || [])] });
+      if (gap.pv !== p) return;
+      if (got.error) { fill(slot, h('p', { class: 'error' }, t(got.error.code, got.error.values))); return; }
+      const v = againstView(got.preview, p.memo, { onChange: () => { gap.pv = { memo: p.memo }; drawGapBar(gap); } });
+      fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText,
+        onCommit: async () => {
+          const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay });
+          if (reply.refused || reply.error) { fill(slot, h('p', { class: 'error' }, reply.error ? t(reply.error.code, reply.error.values) : say(reply.refused.sentence))); return; }
+          if (reply.answer) gapAnswered(gap, ids, reply);
+        },
+        onCancel: () => { gap.pv = null; drawGapBar(gap); } })));
+    })();
+    return slot;
+  }
+  async function gapApart(gap) {
+    const ids = new Set(gap.sel.keys());
+    const reply = await commit({ ...gapRequests(gap, 'apart'), accept: false });
+    if (reply.answer) gapAnswered(gap, ids, null);
   }
   // what the person saw of a card: its own images and, when expanded, its "More images" (they show this very person)
   function fragSeen(card) { return [...card.querySelectorAll('.frag-crops .img-cell[data-det], .frag-more:not([hidden]) .img-cell[data-det]')].map((c) => Number(c.dataset.det)); }
@@ -224,7 +296,7 @@ export function identityTool(V, o = {}) {
       fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ ready: v.ready, commitText: v.commitText, pickText: v.pickText,
         onCommit: async () => {
           const reply = await commit({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay });
-          if (reply.answer && T.gap && T.gap.data) { T.gap.data.candidates = T.gap.data.candidates.filter((x) => x.identity !== f.identity); o.onMerged && o.onMerged(reply, null); }
+          if (reply.answer && T.gap && T.gap.data) { T.gap.data.candidates = T.gap.data.candidates.filter((x) => x.identity !== f.identity); T.gap.sel?.delete(f.identity); o.onMerged && o.onMerged(reply, null); }
         },
         onCancel: () => fill(slot) })));
     }
@@ -234,7 +306,7 @@ export function identityTool(V, o = {}) {
     const body = { level: 'identity', action: 'apart', targets: [f.identity], seen: fragSeen(card).slice(0, 8),
       other: { identity: person().id, tracklets: null, seen: T.reps.slice(0, 3) } };
     const reply = await commit({ ...body, accept: false });
-    if (reply.answer && T.gap) { T.gap.data.candidates = T.gap.data.candidates.filter((x) => x.identity !== f.identity); drawGap(T.gap); }
+    if (reply.answer && T.gap) { gapAnswered(T.gap, new Set([f.identity]), null); }
   }
 
   layer({ scope: 'page', el: T.el, keys: [

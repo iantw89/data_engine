@@ -1017,7 +1017,7 @@ few more images per chip". As built (`tools/identity.js fragmentCard`, `pages/pe
 * **No inline viewer any more**: the box is no host (`someone.host`), so "Someone else" on one of its images, or an image
   verdict whose neighbours open a split session, opens that person's viewer in a dialog (the existing path for a page
   with no host of the person, 12.7 rule 3) - the full-width viewer, closed after the commit; the list behind it, its
-  selection and expanded boxes stay. The gap panel of the Person page ("What might be missing here?") uses the same box.
+  selection and expanded boxes stay. The gap panel of the Person page ("What might be missing here?") uses the same box, with the same ticks: "These are <name>" / "None of these is <name>" says it of every chosen box, one statement per box in ONE answer (previewed first for "These are"); each box's own buttons still answer for it alone.
 * **Suggested groups of boxes**: built in 12.11 (a frame around boxes, keyed by identity in the same `view.fragSel` /
   `view.looks`; no new selection model).
 
