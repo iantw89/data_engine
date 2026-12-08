@@ -532,7 +532,9 @@ export async function render(main, context) {
       const why = p.reason ? h('p', { class: 'suspect-why' }, '⚠ ', t(`tools.work.suspect.${p.reason}`), ' ',
         h('span', { class: 'muted' }, t('tools.work.suspect_stake', { dets: count('dets', Number.isFinite(stake) ? stake : 0) }))) : null;
       const pvSlot = h('div', { class: 'pv-slot' });
-      fill(body, sentence(p), why, refCard, list, pvSlot, st.question ? st.qbox : null, bottom([doneBtn, restBtn]));
+      const answerBar = bottom([doneBtn, restBtn]);
+      fill(body, sentence(p), why, refCard, list, pvSlot, answerBar);
+      if (st.question) asking(answerBar);
       drawPreview(pvSlot);
     }
     // ---- the card marks are an unsaved edit until Done (a holder of the page's gate, `replacing`): an act that replaces
@@ -549,16 +551,25 @@ export async function render(main, context) {
         h('div', { class: 'pv-buttons' },
           h('button', { type: 'button', class: 'button primary', onclick: () => keepMarks() }, t('tools.bar.keep'), kbd('Enter')),
           h('button', { type: 'button', class: 'button', onclick: () => discardMarks() }, t('tools.bar.discard'), kbd('D'))));
-      if (!st.qbox.isConnected) body.querySelector('.answer-bar')?.before(st.qbox);
+      asking(body.querySelector('.answer-bar'));
       st.qkeys?.remove();
       st.qkeys = layer({ scope: 'question', el: st.qbox, when: () => Boolean(st.question), keys: [
         { keys: ['Enter', 'Escape'], label: 'tools.bar.keep', run: () => { keepMarks(); return true; } },
         { keys: ['D'], label: 'tools.bar.discard', run: () => { discardMarks(); return true; } },
       ] });
-      st.qbox.scrollIntoView({ block: 'nearest' });
       return true;
     };
-    function closeQuestion() { const q = st.question; st.question = null; st.qkeys?.remove(); st.qkeys = null; st.qbox.remove(); return q; }
+    // the question lives IN the sticky answer bar, as an edit bar's lives in its sticky dock: in view at any scroll
+    // position, never under the bar; while it is open it is all the bar shows (the bar's own buttons and their Enter /
+    // 4 / N hints would read as answers to it: Enter is the question's, scope question)
+    function asking(bar) { if (!bar) return; bar.prepend(st.qbox); bar.classList.add('asking'); }
+    function closeQuestion() {
+      const q = st.question;
+      st.question = null; st.qkeys?.remove(); st.qkeys = null;
+      st.qbox.parentElement?.classList.remove('asking');
+      st.qbox.remove();
+      return q;
+    }
     function keepMarks() { closeQuestion(); }
     async function discardMarks() {
       const q = closeQuestion();

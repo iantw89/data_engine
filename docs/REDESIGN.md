@@ -761,7 +761,8 @@ in the queue by the usual rule). A compare's card marks (Same / Not the same / N
 are an unsaved edit of the same kind: Not sure and Skip set the whole prompt aside on the server, so before this the
 marks were lost without a word while the answer bar claimed the acts were about "the N unmarked cards" (counting every
 card). A holder of the gate is anything with `unsaved()` and `ask(act)`: every viewer's edit bar, and the compare view
-itself (`view.unsaved` / `view.ask`: the same question over the answer bar, Enter / Esc keep · D discard, scope
+itself (`view.unsaved` / `view.ask`: the same question inside the sticky answer bar, as an edit bar's sits in its sticky dock, and while it
+is open the bar shows only it, so no button of the bar reads as its answer; Enter / Esc keep · D discard, scope
 question); Discard drops the marks, then the act runs through the gate again. The marks also guard leaving the page
 (`kit.guardLeave`). While Done's commit runs they are being saved, not held (its own settle moves on), and a commit
 that went through clears them; a refused or failed one keeps them. With marks, the answer bar says Not sure and Skip

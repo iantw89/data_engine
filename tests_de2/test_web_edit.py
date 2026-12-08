@@ -718,6 +718,16 @@ def test_compare_card_marks_are_an_unsaved_edit_held_for_the_one_gate():
     assert "if (!view.unsaved()) return false;" in ask and ".run(" not in ask
     assert "tools.bar.unsaved" in ask and "tools.bar.instead" in ask and "tools.bar.keep" in ask and "tools.bar.discard" in ask
     assert "scope: 'question'" in ask and "keys: ['D']" in ask and "keys: ['Enter', 'Escape']" in ask
+    # the question lives IN the sticky answer bar (as an edit bar's in its sticky dock), never in the flow under it, and
+    # while it is open the bar shows only it (its own buttons and their Enter / 4 / N hints would read as answers)
+    assert "asking(body.querySelector('.answer-bar'))" in ask and "scrollIntoView" not in ask and ".before(" not in ask
+    assert "if (st.question) asking(answerBar);" in compare
+    asking = compare.split("function asking(bar) {")[1].split("\n")[0]
+    assert "bar.prepend(st.qbox)" in asking and "classList.add('asking')" in asking
+    assert "classList.remove('asking')" in compare.split("function closeQuestion() {")[1].split("\n    }\n")[0]
+    css = (STATIC / "tools" / "tools.css").read_text(encoding="utf-8")
+    assert re.search(r"\.answer-bar \{[^}]*position: sticky; bottom: 0;", css)
+    assert ".answer-bar.asking > :not(.bar-question) { display: none; }" in css
     # Discard: the marks dropped before the act runs (through the gate again); Keep runs nothing
     discard = compare.split("async function discardMarks() {")[1].split("\n    }\n")[0]
     assert discard.index("st.answers = new Map()") < discard.index("q.run()")

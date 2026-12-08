@@ -471,6 +471,9 @@ body.has-recent.recent-folded { padding-right: 2.6rem; }
 /* the edit bar's question: keep or discard the unsaved edit */
 .bar-question { margin: 0 0 .35rem; }
 .bar-question p { margin: .1rem 0; }
+/* Work's answer bar asking it (a compare's card marks): the question is the whole sticky bar while it is open */
+.answer-bar > .bar-question { flex-basis: 100%; margin: 0; }
+.answer-bar.asking > :not(.bar-question) { display: none; }
 
 /* the split session: fixed slots in one row (zooming never changes its height) */
 .ss-strip { display: flex; flex-wrap: nowrap; gap: .3rem; overflow-x: auto; list-style: none; margin: .3rem 0 0; padding: 0 0 .2rem; align-items: flex-start; }
