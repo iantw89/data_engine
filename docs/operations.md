@@ -69,6 +69,7 @@ There is no venv in a checkout. Set `CUDA_VISIBLE_DEVICES=""` for everything but
 | `publish` | Build label-set drafts only (publication is confirmed on Admin → Publish) |
 | `dm-migrate [--apply]` | Move recordings from calibration file paths to data_management versions |
 | `recover-plan`, `recover-apply`, `fit-links`, `reid-eval` | CPU sides of recovery, the link model, re-id evaluation |
+| `media-adopt DATASET [--apply]` | Move a recording's own re-id model, vectors and training crops into the data root's media store, or replace them by a reference to an identical entry; delete its re-id checkpoints. CPU, nothing recomputed, dry run by default ([the media store](../src/de2/pipeline/README.md#the-media-store)) |
 | `recover-run`, `embed`, `reid-finetune`, `gpu-stage` | GPU work: only under `gpuq run` |
 
 ### GPU work
@@ -117,8 +118,13 @@ get in. The behaviour and the roles are described in [web/](../src/de2/web/READM
 
 - de2's data root is `C:\data_engine_data\_next` (`DE2_DATA_ROOT` overrides it; `src/de2/workspace.py`). It holds one
   workspace per recording (`<data root>\<dataset>`; golden's is `golden_20250505071549_20250505080000@refix`), the accounts database `app.sqlite3` (accounts, sessions, assignments and the pages' activity signal for [time spent](../src/de2/web/README.md#time-spent)), the
-  private sign-in settings `signin.toml` ([signing in](#signing-in)), `_backups\`, `_logs\`, `_dm_cache\` and
-  `_guide\` (the labelers' guide the Guide page shows, [below](#the-labelers-guide)). A recording in preparation is hidden from labelers.
+  private sign-in settings `signin.toml` ([signing in](#signing-in)), `_backups\`, `_logs\`, `_dm_cache\`,
+  `_guide\` (the labelers' guide the Guide page shows, [below](#the-labelers-guide)) and `_media\`. A recording in preparation is hidden from labelers.
+- `_media\` is the media store: re-id crops, models and appearance vectors computed from the videos and detections,
+  one copy per media, referenced by every recording built on it ([pipeline](../src/de2/pipeline/README.md#the-media-store)).
+  Its entries are read-only and written once. Never edit, overwrite or delete anything in it by hand: several
+  recordings and their backups may read the same entry, and nothing removes entries yet (a sweep that checks every
+  recording and backup is on the roadmap). Deleting a recording's folder leaves its entries.
 - The retired engine's workspaces under `C:\data_engine_data\<dataset>` are read only. Two recordings still read from
   them (next section), and a pipeline may adopt a detection store from one (`new --detections-from`).
 
@@ -170,6 +176,8 @@ Detail: [REDESIGN 19.4](REDESIGN.md).
 
 - **What:** `state.sqlite3` (SQLite backup API, consistent while the server runs), `arrays\`, `source.json` and
   `import\`, in `<backup>\ws\`. Caches, reports and a pipeline workspace's `inputs\` / `pipeline\` are not included.
+  The media store (`_media\`) is not backed up per recording: a backup's `source.json` names the entries the recording
+  used (`media`), and they stay in the store. A lost store is remade by the GPU jobs.
   Files other than the database are **hard links** when on the same volume: a backup costs no space but does not
   survive a lost disk. Copy `_backups` elsewhere for that (roadmap: off-disk copy).
 - **Where:** `<data root>\_backups\<recording>.<why>-<YYYYmmdd-HHMMSS>\ws\`.

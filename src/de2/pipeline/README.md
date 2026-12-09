@@ -22,7 +22,8 @@ workspaces.
 6. **Group** (`group`): the machine's rules produce evidence; the join decision commits what it is confident of. This
    creates the state.
 7. **Re-id** (`reid`, optional, GPU queue): train the recording's model on strictly vouched pairs, then embed every
-   clear detection.
+   clear detection. A recording on media another recording of the data root was built on references that one's
+   model and vectors instead and needs no GPU job ([the media store](#the-media-store)).
 8. **Decide again** (`decide`) with appearance: weak bridges between two looks are withdrawn and raised as questions;
    look-alikes across gaps are raised first.
 9. **Warm** (`warm`): positions, proposers, first prompts. The recording becomes READY and labelers see it.
@@ -123,6 +124,32 @@ data_management ([boundary](../../../docs/publishing.md#boundary-with-data_manag
   non-blocking warning on a person's join. Never an automatic join or veto ([lessons](../../../docs/design.md#lessons-and-dead-ends)).
 - GPU stages run only through the queue, preemptible and resumable in chunks, with a memory cap and a watchdog.
 
+### The media store
+
+The owner's rule: project state and caches are per recording; the immutable underlying media is never duplicated.
+What is computed only from the media (videos and detections) and from model weights is stored once per data root, in
+`<data root>\_media\`, and referenced by every recording built on that media ([REDESIGN 2.3](../../../docs/REDESIGN.md)
+has the keys and the states-and-transitions tables; `de2/media.py`).
+
+- **Shared:** the re-id training crops, the training sample, the fine-tuned model, and both models' dense vectors with
+  their ranking copies. **Per recording:** the state, the embed plan and its done-markers, `sample.npz`, the small
+  records that hold the references (`cache/reid/model.json`, the dense `manifest.json`, `source.json` `media`).
+- **Keys name every input**: the detection store's bytes (store id), each detection by generation, camera, frame and
+  row (not by a recording's det id), the cut recipe, the other people of every frame (a crop blanks them), the model's
+  weights, the training recipe and seed. Two recordings share an entry exactly when they agree on all of these.
+- **The reid stage asks the store first, on the CPU.** A model trained from the same sample and vectors of the same
+  plan are referenced; the job's marker is written with `reused_from` and no queue line. Measured on a 5-minute copy
+  of golden: 87 s of CPU and 4 MB for a second recording, no GPU job.
+- **Write once.** An entry is written under a temp name and renamed into place only if absent, is read-only, and is
+  never overwritten or deleted by de2. Never hard-link a recording's vector file to an entry: `embed.run` reopens its
+  own `<model>.vec.npy` for writing.
+- **After training, the checkpoints are deleted** (0.5 GB per recording; they only serve a resume).
+- **Vectors of two runs on the same crops and weights are equivalent, not bit-identical** (the design's measurement:
+  dot product at least 0.99996). Recordings that reference one entry read the same bytes.
+- **A recording built before the store** keeps its own files and is read as before. `python -m de2 media-adopt
+  DATASET [--apply]` moves them into the store, or replaces them by a reference when the store already holds the same
+  rows and bytes (dry run by default; CPU; inside the container for a recording the server has open).
+
 ## Files
 
 | File | Purpose |
@@ -131,11 +158,21 @@ data_management ([boundary](../../../docs/publishing.md#boundary-with-data_manag
 | `stages.py` | Each stage's `fingerprint_<name>` and `run_<name>` |
 | `alignment.py`, `calibration.py` | Alignment generations; the calibration decision |
 | `change.py`, `writeback.py` | A new generation on a recording with a state; write-back at publication |
-| `gpu.py` | Queue lines and completion markers (starts no GPU work) |
+| `gpu.py` | Queue lines and completion markers, also for a job whose result the media store already held (starts no GPU work) |
 | `oldview.py` | Runs the retired engine's stage functions on a pipeline workspace ([src/data_engine](../../data_engine/README.md)) |
 | `workers/align_worker.py`, `workers/autofit_shim.py` | Run in data_management's and Autofit's interpreters (both fingerprinted) |
 
 ## Known issues
+
+- The reid stage can ask the media store only where the site's generic re-id weights are readable (their sha256 is
+  part of every model and vector key). Where they are not, it writes the queue lines as before and the jobs
+  themselves find the entries and return without using the GPU.
+- A recording that waits for its re-id jobs with crops cut before the media store has them in its own
+  `cache/reid/crops`; the next run of the stage cuts them again into the store. `media-adopt` moves them instead.
+- Stage fingerprints hash working-tree bytes. `src/de2/grouping/trim.py` and `src/de2/questions.py` have LF line ends
+  in the `data_engine` checkout while a fresh checkout on Windows (`core.autocrlf=true`) gives CRLF, which makes
+  `group` and `warm` stale on every recording. Do not re-checkout those files; a clone is not a place to judge
+  staleness from.
 
 - The data_management containers still run the previous calibration until their configuration is switched (a
   data_management task).

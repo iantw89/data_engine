@@ -438,22 +438,51 @@ def fingerprint_reid(p: Pipeline) -> dict:
 
 
 def run_reid(p: Pipeline) -> Result:
-    """CPU prepare (the sample and its crops), then the fine-tune and the dense embedding (both models) as queue jobs
-    in that order; done when both markers are there. The recording is usable without it: warm picks the vectors up
-    when they appear (warm depends on this stage's output once it is done)."""
-    from .. import reid_train
+    """CPU prepare (the sample; its crops unless the model is already there), then the fine-tune and the dense
+    embedding (both models) as queue jobs in that order; done when both markers are there. The recording is usable
+    without it: warm picks the vectors up when they appear (warm depends on this stage's output once it is done).
+
+    The data root's media store (``de2.media``) is asked first, on the CPU: a model trained from exactly this
+    sample, crops and recipe, and vectors of exactly this plan and model weights, are referenced instead of made
+    again. The job's marker is then written here with ``reused_from`` (``gpu.reuse_marker``) and no queue line: a
+    second recording on the same media whose first grouping gives the same sample needs no GPU job. Markers that
+    exist are never touched (an existing recording is not made stale)."""
+    from .. import embed, media, reid_train
     from ..state import State
-    done = {n: gpu.done(p, n) for n in ("reid-finetune", "embed")}
+    names = ("reid-finetune", "embed")
+    done = {n: gpu.done(p, n) for n in names}
+    log = lambda m: p.log("reid", m)  # noqa: E731
+    if not all(done.values()):
+        try:
+            if not done["reid-finetune"]:
+                p.progress("reid", "running", "preparing the sample and crops (CPU)")
+                r = reid_train.run(p.ws, State.open(p.ws), prepare_only=True, log=log)
+                if r.get("from_store"):  # the model is in the store: another recording's, or this one's own
+                    done["reid-finetune"] = gpu.reuse_marker(p, "reid-finetune", r.get("reused_from") or {
+                        "model": r["media"]["model"], "made_by": p.dataset,
+                        "note": "trained for this recording; its job ended before it wrote its marker"}, r)
+            if done["reid-finetune"] and not done["embed"]:
+                p.progress("reid", "running", "looking for this recording's vectors in the media store (CPU)")
+                refs = embed.reuse(p.ws, log=log)
+                if all(refs.values()):
+                    done["embed"] = gpu.reuse_marker(p, "embed", {m: v for m, v in refs.items()},
+                                                     {"models": list(refs), "media": refs})
+        except FileNotFoundError as exc:  # e.g. the base weights are not readable here: the queue jobs decide
+            log(f"reid: the media store could not be asked here ({exc}); the queue jobs will look again")
     if all(done.values()):
-        return Result(outputs={n: v["finished"] for n, v in done.items()}, message="re-id model and vectors ready")
-    if not (reid_train.reid_dir(p.ws) / "sample.npz").is_file():
-        p.progress("reid", "running", "preparing the sample and crops (CPU)")
-        reid_train.run(p.ws, State.open(p.ws), prepare_only=True, log=lambda m: p.log("reid", m))
-    lines = {"reid-finetune": gpu.job(p, "reid-finetune", config.REID_FINETUNE_GPU_MEM_GB, config.REID_FINETUNE_MINUTES,
-                                      f"de2 reid-finetune {p.dataset}", str(p.ws.cache / "reid")),
-             "embed": gpu.job(p, "embed", config.EMBED_GPU_MEM_GB, 60, f"de2 embed {p.dataset} (after reid-finetune)",
-                              str(p.ws.cache / "appearance"))}
-    return Result("waiting_gpu", "pipeline.waiting_gpu: reid-finetune, then embed, run through the GPU queue",
+        refs = media.references(p.ws)
+        if refs and (p.source().get("media") or {}) != refs:
+            p.update_source(media=refs)  # what this recording uses from the store (backups carry source.json)
+        return Result(outputs={n: v["finished"] for n, v in done.items()}, message="re-id model and vectors ready",
+                      metrics={"reused": [n for n, v in done.items() if v.get("reused_from")]})
+    lines = {}
+    if not done["reid-finetune"]:
+        lines["reid-finetune"] = gpu.job(p, "reid-finetune", config.REID_FINETUNE_GPU_MEM_GB,
+                                         config.REID_FINETUNE_MINUTES, f"de2 reid-finetune {p.dataset}",
+                                         str(p.ws.cache / "reid"))
+    lines["embed"] = gpu.job(p, "embed", config.EMBED_GPU_MEM_GB, 60, f"de2 embed {p.dataset} (after reid-finetune)",
+                             str(p.ws.cache / "appearance"))
+    return Result("waiting_gpu", "pipeline.waiting_gpu: " + ", then ".join(lines) + " run through the GPU queue",
                   evidence={"queue": lines, "done": {n: bool(v) for n, v in done.items()}})
 
 

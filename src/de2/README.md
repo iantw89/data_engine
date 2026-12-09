@@ -443,6 +443,7 @@ share "settled". A human statement that a person is done is not built (an open d
 | `propose.py`, `reconcile.py`, `sametime.py`, `suspects.py` | Proposals and re-attachment, reconcile, the same-time rule, which tracklet to look at first |
 | `edits.py`, `questions.py`, `looks.py`, `groups.py`, `others_measure.py` | The edit path, prompts, the reads behind the tools and suggestions, suggested groups, a measurement script for "what happens to the others" |
 | `appearance.py`, `embed.py`, `reid_train.py` | Appearance vectors, dense embedding (GPU, queue only), the recording's re-id model |
+| `media.py` | The data root's media store: one copy of crops, re-id models and vectors per media, referenced by every recording on it ([pipeline](pipeline/README.md#the-media-store)) |
 | `recover.py`, `redetect.py` | Recovery of missed detections as first-class detections; replacing detections while keeping ids |
 | `recalibrate.py` | A new calibration version for an imported recording ([pipeline](pipeline/README.md#calibration)) |
 | `done.py`, `interest.py`, `publish.py`, `compare_ref.py`, `dm_adapter.py`, `dm_migrate.py` | What is left for a person; publishing and the data_management boundary ([publishing](../../docs/publishing.md)) |

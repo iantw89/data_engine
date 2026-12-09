@@ -6,7 +6,9 @@ markers; the orchestrator submits them. Nothing here starts GPU work.
 <python> -m de2 gpu-stage DATASET <name>`` and ``gpuq wait <JOB_ID>``. ``python -m de2 gpu-stage`` (``run_job``)
 refuses to start outside ``gpuq run`` (no ``GPUQ_JOB_ID``), runs the work (resumable: the old detect worker skips
 finished shards; reid-finetune checkpoints; embed keeps done-markers per chunk) and on success writes the marker
-``pipeline/gpu/<name>.done`` (atomic) that the stage then adopts.
+``pipeline/gpu/<name>.done`` (atomic) that the stage then adopts. When the data root's media store already holds a
+job's result for the same inputs (``de2.media``), the reid stage writes the marker itself (``reuse_marker``, with
+``reused_from``) and no queue line: nothing runs.
 
 Jobs: ``detect`` (RF-DETR 2XL + ViTPose-H in one TensorRT pass, the old detect stage's worker and pinned pose model,
 into ``<workspace>/detections/raw``), ``reid-finetune`` (``de2.reid_train.run``: the recording's model), ``embed``
@@ -40,6 +42,19 @@ def marker(p: Pipeline, name: str) -> Path:
 
 def done(p: Pipeline, name: str) -> dict | None:
     return read_json(marker(p, name))
+
+
+def reuse_marker(p: Pipeline, name: str, reused_from: dict, result: dict) -> dict:
+    """The completion marker of a job that did not have to run: the data root's media store already held its
+    result (``de2.media``), made from the same inputs for another recording. Same shape as ``run_job``'s marker
+    (the reid stage's output is its ``finished`` time, so ``decide`` runs once, as after a real job), with
+    ``reused_from`` saying where the result came from and no job id. Any queue line of the job is removed: there is
+    nothing to submit."""
+    value = {"name": name, "finished": now(), "seconds": 0.0, "job": None, "reused_from": reused_from,
+             "result": json.loads(json.dumps(result, default=str))}
+    job_path(p, name).unlink(missing_ok=True)
+    write_json(marker(p, name), value)
+    return value
 
 
 def job(p: Pipeline, name: str, mem_gb: float, minutes: int, title: str, data: str) -> dict:
@@ -93,6 +108,14 @@ def run_job(dataset: str, name: str, data_root=None, log=print) -> dict:
         result = embed.run(p.ws, ["recording", "generic"], log=log)
     else:
         raise ValueError(f"unknown GPU job {name!r}; jobs: {', '.join(JOBS)}")
+    held = done(p, name)
+    made_nothing = bool(result.get("from_store")) if name == "reid-finetune" else \
+        (name == "embed" and result.get("chunks_todo") == 0)
+    if held and made_nothing:
+        # a job that found its result already there (a rerun, or a line queued before the reid stage found the
+        # result in the media store): the marker stays as it is, so nothing downstream becomes stale for no change
+        log(f"{name}: nothing to do; the marker of {held.get('finished')} is kept")
+        return held
     value = {"name": name, "finished": now(), "seconds": round(time.time() - started, 1),
              "job": os.environ.get("GPUQ_JOB_ID"), "result": json.loads(json.dumps(result, default=str))}
     write_json(marker(p, name), value)

@@ -65,6 +65,8 @@ REC_BYTES = INPUT_HW[0] * INPUT_HW[1] * 3
 MASK_BYTES = INPUT_HW[0] * INPUT_HW[1]
 FIELDS = ("frame_of_row", "start", "boxes", "keypoints", "kept", "depth", "bad")  # dense._camera_context reads these
 MODELS = ("recording", "generic")
+CUT_VERSION = 1     # raise when prepare_context, _cutter or generic_crop change what a crop is (media keys)
+VECTOR_VERSION = 1  # raise when the vectors made from the same crops and weights change (media keys)
 from .state import BAD_POSE, OUT, RETIRED  # noqa: E402 - the state's flag bits (one definition)
 
 
@@ -562,9 +564,11 @@ def model_paths(ws) -> dict:
 
     site = load_site()
     src = ws.source()
-    own = Path(ws.cache) / "reid" / "model.pt"  # de2's (reid_train), preferred to the old engine's
+    from .reid_train import model_file
+    own = model_file(ws)  # de2's (reid_train: the media store's entry, or the recording's own file), preferred
     return {"repo": Path(site.repo("fast_reid")), "weights": Path(site.model("reid_fastreid")),
-            "recording": own if own.is_file() else Path(src["old_workspace"]) / "reid_finetune" / "model.pt"}
+            "recording": own if own is not None else Path(src["old_workspace"]) / "reid_finetune" / "model.pt",
+            "recording_source": "de2" if own is not None else "old engine"}
 
 
 def model_identity(ws, model: str) -> dict:
@@ -576,8 +580,7 @@ def model_identity(ws, model: str) -> dict:
         return {**base, "name": "generic", "weights_sha256": base["base_weights_sha256"],
                 "input": "data_engine.appearance.prepare: box crop, cv2 bilinear 128x384, RGB 0..255"}
     info = paths["recording"].with_suffix(".json")
-    source = "de2" if paths["recording"].parent == Path(ws.cache) / "reid" else "old engine"
-    return {**base, "name": "recording", "source": source, "weights": str(paths["recording"]),
+    return {**base, "name": "recording", "source": paths["recording_source"], "weights": str(paths["recording"]),
             "weights_sha256": sha256_file(paths["recording"]),
             "trained": json.loads(info.read_text(encoding="utf-8")).get("trained_at") if info.is_file() else None,
             "input": "data_engine.reid_finetune.regions.crop_and_mask + model_input: others blanked (FrameContext)"}
@@ -765,6 +768,8 @@ def run(ws, models=MODELS, out: Path | None = None, limit: int | None = None, ba
                 f"{held.get('source', '?')}); they are discarded and computed again")
             invalidate(out, m)
             manifest = read_manifest(out) or {}
+    if not trial and out == default_out(ws):
+        manifest = share(ws, out, p, models, identities, log)
     if trial:
         work = []
         for c in np.unique(p["cam"]).tolist():
@@ -1046,17 +1051,23 @@ def run(ws, models=MODELS, out: Path | None = None, limit: int | None = None, ba
         _write_json(out / "trial.json", {**summary, "dataset": ws.dataset, "limit_frames_per_camera": int(limit),
                                          "at": time.strftime("%Y-%m-%dT%H:%M:%S")})
         return summary
+    while vec:  # (popitem: no name is left holding a map)
+        vec.popitem()[1].flush()
+    # the memory maps are closed before the files are moved into the media store (Windows: an open
+    #              file cannot be renamed)
     _finish(ws, out, p, models, identities, summary, log)
     return summary
 
 
 def invalidate(out: Path, model: str) -> None:
     """Forget one model's vectors in ``out``: the manifest first (readers stop using them at once), then its
-    done-markers and ranking copy; its rows are overwritten as the chunks are done again."""
+    done-markers and ranking copy; its rows are overwritten as the chunks are done again. Vectors referenced in the
+    media store are only un-referenced (the entry is another key's, and other recordings may read it); the new ones
+    are written to the recording's own file and published under their own key."""
     out = Path(out)
     manifest = read_manifest(out) or {}
-    for key in ("models", "complete", "reduced", "counts", "chunks_done"):
-        (manifest.get(key) or {}).pop(model, None)
+    for key in ("models", "complete", "reduced", "counts", "chunks_done", "media", "media_key"):
+        (manifest.get(key) or {}).pop(model, None)  # a reference to the media store is dropped, its entry untouched
     _write_json(out / "manifest.json", manifest)
     for p in (out / "done").glob(f"{model}.*.npy"):
         p.unlink()
@@ -1094,8 +1105,13 @@ def _finish(ws, out: Path, p: dict, models, identities: dict, summary: dict, log
     manifest["complete"] = {**(manifest.get("complete") or {}),
                             **{m: bool(done_mask(out, p, m)[0].all()) for m in models}}
     _write_json(out / "manifest.json", manifest)
+    for m in models:  # a finished pass whose key was fixed when it started: into the media store, referenced from here
+        if manifest["complete"].get(m) and (manifest.get("media_key") or {}).get(m) \
+                and not (manifest.get("media") or {}).get(m):
+            publish_vectors(ws, out, p, m, log)
     if complete:
         shutil.rmtree(out / "_context", ignore_errors=True)
+    manifest = read_manifest(out) or manifest
     log(f"embed: {json.dumps(manifest.get('counts', {}))}")
 
 
@@ -1163,6 +1179,195 @@ def finalize(out: Path, p: dict, model: str, ok: np.ndarray, log=print) -> dict:
     return {"rows": int(len(rows)), "dim": k, "energy": round(energy, 4), "file": f"{model}.r{k}.npy"}
 
 
+# --------------------------------------------------------------------------- the media store (shared, write once)
+def vector_files(ws, out: Path, manifest: dict, model: str) -> tuple[Path, Path | None]:
+    """(full vectors, ranking copy or None) of a model: in the media store's entry the manifest references
+    (``media``), else the recording's own files in ``out``. The one place that says where a recording's vectors
+    are; the entry is only ever opened for reading."""
+    from . import media
+
+    red = (manifest.get("reduced") or {}).get(model)
+    ref = (manifest.get("media") or {}).get(model)
+    if ref:
+        entry = media.resolve(ws, ref["entry"])
+        return entry / "vec.npy", (entry / f"r{red['dim']}.npy") if red else None
+    return Path(out) / f"{model}.vec.npy", (Path(out) / red["file"]) if red else None
+
+
+def plan_is_current(cols: dict, p: dict) -> bool:
+    """Every planned det still has the observation it was planned with (else its media key would name another)."""
+    from .detstore import content_key
+
+    det = p["det"]
+    return bool(len(det) == 0 or (det.max() < len(cols["cam"]) and (content_key(cols, det) == p["key"]).all()))
+
+
+def vector_entry(ws, keys, p: dict, model: str, identity: dict) -> Path:
+    """Where the media store keeps this plan's vectors of this model:
+    ``_media/vectors/<store id>/<weights sha>/<rows id>/``. rows id = the plan's rows in media keys (in order), the
+    cut recipe, the videos, the ranking copy's settings and - for the recording model, whose crop blanks the other
+    people - the other people of every frame (``media.Keys.context``)."""
+    from . import media
+
+    rows_id = media.digest({"rows": keys.rows(p["det"]), "cut": media.cut_recipe(), "videos": keys.videos(),
+                            "context": keys.context() if model == "recording" else None,
+                            "rank": [int(config.EMBED_RANK_DIM), int(config.EMBED_PCA_SAMPLE)], "dim": DIM,
+                            "version": VECTOR_VERSION})
+    return media.root(ws) / "vectors" / keys.base / str(identity["weights_sha256"])[:20] / rows_id
+
+
+def share(ws, out: Path, p: dict, models, identities: dict, log=print) -> dict:
+    """CPU, before any work. Per model whose pass is not complete here: when the media store holds the vectors of
+    exactly this plan and model, reference them (``use_vectors``: nothing is embedded); else remember the key the
+    pass will be published under (``media_key``). A pass that was started under another key (the table changed
+    between two runs of one pass, so its chunks saw different inputs) is not published: it stays the recording's
+    own. Returns the manifest."""
+    from . import media
+
+    manifest = read_manifest(out) or {}
+    keys = current = None
+    for m in models:
+        if (manifest.get("media") or {}).get(m):
+            continue
+        done = done_mask(out, p, m)[0]
+        if done.all() and len(done):
+            continue  # complete and the recording's own (made before the store, or not publishable): left as it is
+        if keys is None:  # only now: a recording with nothing to share is not read, hashed or written for this
+            keys = media.Keys(ws)
+            current = plan_is_current(keys.cols, p)
+        entry = vector_entry(ws, keys, p, m, identities[m]) if current else None
+        if entry is not None and (entry / "done.json").is_file():
+            manifest = use_vectors(ws, out, p, m, entry, identities[m], reused=True, log=log)
+            continue
+        ref = media.rel(ws, entry) if entry is not None else None
+        started = manifest.get("media_key") or {}
+        held = started[m] if m in started else (None if done.any() else ref)  # no key on record: started before
+        if done.any() and held != ref:
+            log(f"embed: {m}: the detections or flags changed since this pass started; its vectors stay the "
+                f"recording's own (not published to the media store)")
+            ref = None
+        manifest = read_manifest(out) or manifest
+        manifest.setdefault("media_key", {})[m] = ref
+        Path(out).mkdir(parents=True, exist_ok=True)
+        _write_json(Path(out) / "manifest.json", manifest)
+    return read_manifest(out) or manifest
+
+
+def use_vectors(ws, out: Path, p: dict, model: str, entry: Path, identity: dict, reused: bool, log=print) -> dict:
+    """Make the recording reference the store's vectors ``entry`` for ``model``: its own done-markers (per chunk of
+    its plan, from the entry's row masks), then the manifest (identity, counts, the ranking copy, ``media``: the
+    reference - readers switch here), then its own copies of the files, if any, are removed. Returns the manifest."""
+    from . import media
+
+    out = Path(out)
+    info = media.read_json(entry / "done.json") or {}
+    ok, why = np.load(entry / "ok.npy"), np.load(entry / "why.npy")
+    if len(ok) != len(p["det"]):
+        raise RuntimeError(f"media.vectors_mismatch: {entry} holds {len(ok)} rows, the plan {len(p['det'])}")
+    (out / "done").mkdir(parents=True, exist_ok=True)
+    ranges = chunk_ranges(p)
+    for k, (r0, r1) in enumerate(ranges):
+        _save_npy(_why(out, model, k), why[r0:r1])
+        _save_npy(_marker(out, model, k), ok[r0:r1])
+    manifest = read_manifest(out) or {}
+    manifest.update({"dataset": ws.dataset, "dim": DIM,
+                     "plan": {"rows": int(len(ok)), "chunks": len(ranges), "n_det": p["n_det"],
+                              "recovered_skipped": p["recovered_skipped"]}})
+    reference = {"entry": media.rel(ws, entry)}
+    if reused:
+        reference["reused_from"] = {"made_by": info.get("made_by"), "made_at": info.get("at"), "job": info.get("job")}
+    for key, value in (("models", identity), ("complete", True), ("reduced", info.get("reduced")),
+                       ("chunks_done", len(ranges)), ("media", reference),
+                       ("counts", {"vectors": int(ok.sum()), "rows": int(len(ok)), "chunks_done": len(ranges),
+                                   "chunks": len(ranges), "no_vector": why_counts(out, p, model)})):
+        manifest.setdefault(key, {})[model] = value
+    (manifest.get("media_key") or {}).pop(model, None)
+    manifest["updated"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    _write_json(out / "manifest.json", manifest)
+    for path in [out / f"{model}.vec.npy", *out.glob(f"{model}.r*.npy")]:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:  # a reader still has the old file mapped (Windows): no longer read, removed later
+            log(f"embed: {path.name} could not be removed ({exc}); it is no longer read")
+    log(f"embed: {model}: {int(ok.sum())} vectors referenced in the media store ({reference['entry']})"
+        + (f", made by {info.get('made_by')}" if reused else ""))
+    return manifest
+
+
+def publish_vectors(ws, out: Path, p: dict, model: str, log=print) -> dict | None:
+    """After a finished pass: move the recording's vectors and ranking copy into the media store under the key
+    fixed when the pass started (``manifest['media_key']``), only if that entry is absent, then reference it. If
+    another recording published the same key first, ours are dropped and theirs referenced (equivalent vectors:
+    same crops and weights, not bit-identical across runs). A file that cannot be moved (a reader has it mapped)
+    leaves everything where it is: the vectors stay the recording's own."""
+    from . import media
+
+    out = Path(out)
+    manifest = read_manifest(out) or {}
+    ref = (manifest.get("media_key") or {}).get(model)
+    red = (manifest.get("reduced") or {}).get(model)
+    if not ref or not red:
+        return None
+    entry = media.resolve(ws, ref)
+    identity = (manifest.get("models") or {}).get(model) or {}
+    _, ok = done_mask(out, p, model)
+    why = np.concatenate([np.load(_why(out, model, k)) if _why(out, model, k).is_file()
+                          else np.where(ok[r0:r1], WHY_VECTOR, WHY_NO_CROP).astype(np.uint8)
+                          for k, (r0, r1) in enumerate(chunk_ranges(p))]) if len(ok) else np.zeros(0, np.uint8)
+    names = {f"{model}.vec.npy": "vec.npy", red["file"]: f"r{red['dim']}.npy",
+             f"{model}.r{red['dim']}.basis.npy": f"r{red['dim']}.basis.npy"}
+    keys = media.Keys(ws)
+
+    def fill(tmp: Path) -> None:
+        np.save(tmp / "key.npy", keys.gdk(p["det"]))
+        np.save(tmp / "ok.npy", ok)
+        np.save(tmp / "why.npy", why)
+        sums = {new: media.sha256_file(out / old) for old, new in names.items()}
+        media.write_json_file(tmp / "done.json", {
+            "model": identity, "rows": int(len(ok)), "vectors": int(ok.sum()), "reduced": {**red, "file": names[red["file"]]},
+            "made_by": ws.dataset, "at": media.stamp(), "job": os.environ.get("GPUQ_JOB_ID"), "sha256": sums,
+            "last_run": manifest.get("last_run"), "stores": keys.stores})
+        moved = []
+        try:
+            for old, new in names.items():
+                media.move_in(out / old, tmp / new)
+                moved.append((old, new))
+        except OSError:
+            for old, new in moved:  # put everything back: the recording keeps its own vectors
+                os.replace(tmp / new, out / old)
+            raise
+
+    def rescue(tmp: Path) -> None:  # the rename into place failed: the recording takes its files back
+        for old, new in names.items():
+            if (tmp / new).is_file() and not (out / old).exists():
+                os.replace(tmp / new, out / old)
+
+    if not (entry / "done.json").is_file():
+        try:
+            media.put_dir(entry, fill, rescue=rescue)
+        except OSError as exc:
+            log(f"embed: {model}: the vectors could not be moved into the media store ({exc}); they stay the "
+                f"recording's own")
+            return None
+    info = media.read_json(entry / "done.json") or {}
+    return use_vectors(ws, out, p, model, entry, identity, reused=info.get("made_by") != ws.dataset, log=log)
+
+
+def reuse(ws, models=MODELS, log=print) -> dict:
+    """CPU (the pipeline's reid stage, before any queue line is written): plan the recording if it has no plan and
+    reference the media store's vectors for every model it holds them for. Returns {model: reference or None}; a
+    recording whose models are all referenced needs no embed job."""
+    out = default_out(ws)
+    p = load_plan(out)
+    if p is None:
+        p = plan(ws)
+        save_plan(out, p)
+    models = [m for m in MODELS if m in set(models)]
+    manifest = share(ws, out, p, models, {m: model_identity(ws, m) for m in models}, log)
+    return {m: (manifest.get("media") or {}).get(m) if (manifest.get("complete") or {}).get(m) else None
+            for m in models}
+
+
 # --------------------------------------------------------------------------- readers
 class RowView:
     """Rows ``rows`` of a (memory-mapped) array, indexed like an array of len(rows): ``view[i]`` reads base[rows[i]]."""
@@ -1215,16 +1420,15 @@ def load_dense(ws, cols: dict | None = None, out: Path | None = None, reduced: b
                                        det[current]) == p["key"][current]
     result = {}
     for m in (manifest.get("models") or {}):
-        path = out / f"{m}.vec.npy"
+        path, red_path = vector_files(ws, out, manifest, m)
         if not path.is_file() or (complete_only and not (manifest.get("complete") or {}).get(m)):
             continue
         _, ok = done_mask(out, p, m)
         ok &= current
         if not ok.any():
             continue
-        red = (manifest.get("reduced") or {}).get(m)
-        if reduced and red and (out / red["file"]).is_file():
-            base = np.load(out / red["file"], mmap_mode="r")
+        if reduced and red_path is not None and red_path.is_file():
+            base = np.load(red_path, mmap_mode="r")
         else:
             base = np.load(path, mmap_mode="r")
         rows = np.flatnonzero(ok)

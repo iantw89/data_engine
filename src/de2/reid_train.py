@@ -23,14 +23,20 @@ machine join is never feedback: only human answers and measured geometry are" (n
 
 Crops are cut exactly as ``de2.embed`` cuts the recording model's input (``reid_finetune.regions.crop_and_mask``
 over ``embed.prepare_context``'s FrameContext: the other people blanked), on the CPU in ``embed._cutter`` processes,
-and kept under ``cache/reid/crops/`` (one directory per chunk, ``done.json`` last) so that a resume or a later
-re-train does not decode again. ``--prepare`` stops there (CPU: no queue needed).
+and kept in the data root's media store (``de2.media``: ``_media/reid_crops/<store id>/<crops id>/``, one
+directory per chunk, written whole and renamed into place) so that a resume, a later re-train or ANOTHER RECORDING
+on the same detections does not decode again. ``--prepare`` stops there (CPU: no queue needed).
 
 Training is ``data_engine.reid_finetune.train.finetune``'s loop step for step (same recipe: the old
 ``RECIPE['reid_finetune']``), split into epochs of ``REID_EPOCH_STEPS`` steps with an atomic checkpoint after each
 (and every ``REID_CHECKPOINT_MINUTES``), resumed from the newest loadable checkpoint of the same run (same sample,
-base model and recipe) with the same command. The model goes to ``cache/reid/model.pt`` (temp name + rename) with
-``model.json``; ``de2.embed`` then prefers it to the old workspace's as its ``recording`` model.
+base model and recipe) with the same command. The trained model is moved into the media store under its train id
+(``_media/reid_models/<train id>/``: the sample in media keys, the crops, base weights, recipe, steps, seed) and the
+recording's ``cache/reid/model.json`` references it (``media``); the checkpoints are then deleted (they only serve
+a resume). A recording whose sample, crops and recipe give a train id the store already holds references that
+model and trains nothing (``reused_from``). ``de2.embed`` reads the model through ``model_file`` and prefers it to
+the old workspace's as its ``recording`` model. Recordings trained before the store keep their own
+``cache/reid/model.pt``, read as before.
 """
 from __future__ import annotations
 
@@ -645,8 +651,11 @@ def load_sample(path: Path) -> dict | None:
 
 # --------------------------------------------------------------------------- crops (CPU, kept)
 class CropCache:
-    """Cut crops by det: ``<dir>/<chunk>/{det,key,images,others,valid}.npy`` + ``done.json`` (written last: a chunk
-    without it is not trusted and is cut again). A det's crop is reused while its content key is unchanged."""
+    """Cut crops by key: ``<dir>/<chunk>/{det,key,images,others,valid}.npy`` + ``done.json`` (a chunk without it is
+    not trusted and is cut again). The cache lives in the data root's media store (``crop_cache``): ``det`` and
+    ``key`` both hold the detections' media keys (``media.gdk``), so every recording on the same detections finds
+    the same crops. A chunk is written whole under a temp name and renamed into place only if absent
+    (``media.put_dir``); its name is a digest of its rows, so two writers of the same rows make one chunk."""
 
     def __init__(self, directory: Path):
         self.dir = Path(directory)
@@ -664,16 +673,18 @@ class CropCache:
         return out
 
     def add(self, dets, keys, images, others, valid) -> Path:
-        self.dir.mkdir(parents=True, exist_ok=True)
-        n = len(list(self.dir.glob("c*")))
-        while (self.dir / f"c{n:05d}").exists():
-            n += 1
-        c = self.dir / f"c{n:05d}"
-        c.mkdir()
-        for name, value in (("det", np.asarray(dets, np.int64)), ("key", np.asarray(keys, np.int64)),
-                            ("images", images), ("others", others), ("valid", np.asarray(valid, bool))):
-            np.save(c / f"{name}.npy", value)
-        _write_json(c / "done.json", {"crops": int(len(dets))})
+        from . import media
+
+        dets, keys = np.asarray(dets, np.int64), np.asarray(keys, np.int64)
+        c = self.dir / ("c" + hashlib.sha256(dets.tobytes() + keys.tobytes()).hexdigest()[:16])
+
+        def fill(tmp: Path) -> None:
+            for name, value in (("det", dets), ("key", keys), ("images", images), ("others", others),
+                                ("valid", np.asarray(valid, bool))):
+                np.save(tmp / f"{name}.npy", value)
+            _write_json(tmp / "done.json", {"crops": int(len(dets))})
+
+        media.put_dir(c, fill)  # False: the chunk was already there (the same rows give the same crops)
         return c
 
     def gather(self, dets, keys) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -700,22 +711,34 @@ class CropCache:
         return sum(p.stat().st_size for p in self.dir.rglob("*.npy")) if self.dir.is_dir() else 0
 
 
-def prepare_crops(ws, sample: dict, processes: int | None = None, log=print) -> dict:
-    """Cut the sample's crops that the cache does not hold (CPU: ``embed._cutter`` processes, frames in (camera,
-    frame) order, chunks of REID_CROP_CHUNK). Returns counts."""
+def crop_cache(ws, keys=None) -> CropCache:
+    """The shared crop cache of this recording's media as its table is now:
+    ``_media/reid_crops/<store id>/<crops id>/``, crops id = the cut recipe and the other people of every frame
+    (``media.Keys.context``: a crop blanks them)."""
+    from . import media
+
+    mk = keys or media.Keys(ws)
+    return CropCache(media.root(ws) / "reid_crops" / mk.base / media.digest([media.cut_recipe(), mk.context(),
+                                                                             mk.videos()]))
+
+
+def prepare_crops(ws, sample: dict, processes: int | None = None, log=print, keys=None) -> dict:
+    """Cut the sample's crops that the shared cache does not hold (CPU: ``embed._cutter`` processes, frames in
+    (camera, frame) order, chunks of REID_CROP_CHUNK). Returns counts."""
     import multiprocessing
     import queue
     from multiprocessing import shared_memory
 
-    from . import embed
+    from . import embed, media
     from .detstore import content_key
 
-    cache = CropCache(reid_dir(ws) / "crops")
-    cols = embed.read_table(ws)[0]
+    mk = keys or media.Keys(ws)
+    cache = crop_cache(ws, mk)
+    cols = mk.cols
+    gdks = mk.gdk(sample["det"]) if len(sample["det"]) else np.zeros(0, np.int64)
     keys = content_key(cols, sample["det"]) if len(sample["det"]) else np.zeros(0, np.int64)
     idx = cache.index()
-    need = np.array([idx.get(int(d), (None, None, None))[2] != int(k) for d, k in zip(sample["det"].tolist(), keys.tolist())],
-                    bool) if len(keys) else np.zeros(0, bool)
+    need = np.array([int(g) not in idx for g in gdks.tolist()], bool) if len(gdks) else np.zeros(0, bool)
     todo = np.flatnonzero(need)
     started = time.perf_counter()
     out = {"crops": int(len(sample["det"])), "held": int(len(todo) == 0 and len(keys)) and int(len(keys)), "cut": 0}
@@ -724,7 +747,7 @@ def prepare_crops(ws, sample: dict, processes: int | None = None, log=print) -> 
         out["cache_gb"] = round(cache.size_bytes() / 1e9, 2)
         return out
     det = sample["det"][todo]
-    p = {"det": det, "key": keys[todo], "cam": cols["cam"][det].astype(np.int64),
+    p = {"det": det, "key": keys[todo], "gdk": gdks[todo], "cam": cols["cam"][det].astype(np.int64),
          "frame": cols["frame"][det].astype(np.int64), "cameras": cols["cameras"], "n_det": len(cols["cam"])}
     ctx = reid_dir(ws) / "_context"
     local = embed.prepare_context(ws, p, ctx, log)
@@ -769,7 +792,7 @@ def prepare_crops(ws, sample: dict, processes: int | None = None, log=print) -> 
     def finish(k):
         s = state.pop(k)
         sel = slice(s["r0"], s["r1"])
-        cache.add(p["det"][sel], p["key"][sel], s["images"], s["others"], s["valid"])
+        cache.add(p["gdk"][sel], p["gdk"][sel], s["images"], s["others"], s["valid"])
         out["cut"] += s["r1"] - s["r0"]
         log(f"reid crops: chunk {k + 1}/{len(chunks)} written ({out['cut']} of {len(todo)} crops, "
             f"{time.perf_counter() - started:.0f} s)")
@@ -1110,7 +1133,7 @@ def reference_people(state, store_root: Path, dataset: str, tag: str = "cvat_ide
     return out
 
 
-# --------------------------------------------------------------------------- the command
+# --------------------------------------------------------------------------- the generic vectors (the veto's source)
 def generic_source(ws, cols, out: Path | None = None):
     """``dets -> (n, 2048)`` unit generic vectors from the dense pass (NaN rows where a det has none), or None when
     the generic pass is not complete (then the veto is not applied)."""
@@ -1140,11 +1163,134 @@ def generic_source(ws, cols, out: Path | None = None):
     return get
 
 
+# --------------------------------------------------------------------------- the media store (shared, write once)
+def model_file(ws) -> Path | None:
+    """The recording's fine-tuned weights: the media store's entry its ``model.json`` references (``media``), else
+    its own ``cache/reid/model.pt`` (recordings trained before the store), else None (the old workspace's model is
+    then ``embed.model_paths``' business)."""
+    from . import media
+
+    d = reid_dir(ws)
+    info = media.read_json(d / "model.json") or {}
+    if info.get("media"):
+        path = media.resolve(ws, info["media"]) / "model.pt"
+        if not path.is_file():
+            raise FileNotFoundError(f"media.entry_missing: {ws.dataset} references the re-id model {info['media']} "
+                                    f"but {path} is not there; delete cache/reid/model.json and run reid-finetune "
+                                    f"again to make it")
+        return path
+    own = d / "model.pt"
+    return own if own.is_file() else None
+
+
+def media_identity(ws, sample: dict, keys=None, *, epochs=None, seed: int = 0, base: dict | None = None) -> dict:
+    """The keys of this recording's sample, crops and model in the media store, from its table as it is now:
+    sample id = what the training reads of the sample, in media keys (each crop's gdk, class and sync instant, and
+    the classes known to be different people); crops id = ``crop_cache``; train id = everything the training reads
+    (sample id, crops id, base weights, recipe, steps, seed). The held-out split of the parts is not in the key:
+    held-out classes are already absent from the crops, and the split is only read by ``reid-eval`` from the
+    recording's own ``sample.npz`` (measured: a recording after ``decide`` has more parts and so a longer split
+    array, with the same crops, classes and negatives - the same training)."""
+    from . import media
+
+    mk = keys or media.Keys(ws)
+    det = np.asarray(sample["det"], np.int64)
+    h = hashlib.sha256()
+    h.update(mk.rows(det).encode())
+    for a in (np.asarray(sample["label"], np.int64), np.asarray(sample["different"], bool),
+              np.asarray(sample["t"], np.int64)):
+        h.update(np.ascontiguousarray(a).tobytes())
+    sample_id = h.hexdigest()[:20]
+    cache = crop_cache(ws, mk)
+    rc = recipe()
+    steps = int(epochs or -(-int(rc["steps"]) // int(config.REID_EPOCH_STEPS))) * int(config.REID_EPOCH_STEPS)
+    base = base or base_identity()
+    train_id = media.digest({"sample": sample_id, "crops": cache.dir.name, "base": base["base_weights_sha256"],
+                             "recipe": rc, "steps": steps, "seed": int(seed), "media": media.VERSION})
+    root = media.root(ws)
+    return {"sample_id": sample_id, "train_id": train_id, "base": base,
+            "sample": f"reid_samples/{sample_id}.npz", "crops": media.rel(ws, cache.dir),
+            "model": f"reid_models/{train_id}", "entry": root / "reid_models" / train_id}
+
+
+def publish_sample(ws, sample: dict, ident: dict, keys) -> None:
+    """The training's part of the sample in media keys, once per sample id (what a model in the store was trained
+    on, readable by any recording on the same detections). The recording keeps ``cache/reid/sample.npz`` in its own
+    det ids, with its own held-out split for ``reid-eval``."""
+    from . import media
+
+    def write(tmp: Path) -> None:
+        with open(tmp, "wb") as f:
+            np.savez(f, gdk=keys.gdk(sample["det"]), label=sample["label"], different=sample["different"],
+                     t=sample["t"],
+                     meta=json.dumps({"counts": sample["counts"], "seed": sample.get("seed"),
+                                      "stores": keys.stores, "first_made_by": ws.dataset}, default=str))
+
+    media.put_file(media.root(ws) / ident["sample"], write)
+
+
+def use_model(ws, ident: dict, reused: bool, log=print) -> dict:
+    """Make this recording reference the store's model ``ident['entry']``: its ``model.json`` becomes the entry's
+    plus ``media`` (the reference), ``media_inputs`` and, when the model was not trained for this recording,
+    ``reused_from``. Its own ``model.pt`` and checkpoints, if any, are removed: they are replaced by the reference
+    (checkpoints only serve a resume)."""
+    import shutil
+
+    from . import media
+
+    entry = Path(ident["entry"])
+    info = media.read_json(entry / "model.json") or {}
+    made = media.read_json(entry / "done.json") or {}
+    value = {**info, "media": ident["model"], "media_inputs": {"sample": ident["sample"], "crops": ident["crops"]},
+             "referenced_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    if reused:
+        value["reused_from"] = {"model": ident["model"], "made_by": made.get("made_by"), "made_at": made.get("at")}
+    d = reid_dir(ws)
+    d.mkdir(parents=True, exist_ok=True)
+    _write_json(d / "model.json", value)
+    try:
+        (d / "model.pt").unlink(missing_ok=True)
+    except OSError as exc:
+        log(f"reid: the recording's old model.pt could not be removed ({exc}); it is no longer read")
+    shutil.rmtree(d / "train", ignore_errors=True)
+    return value
+
+
+def publish_model(ws, ident: dict, log=print) -> dict:
+    """After training: move the recording's ``model.pt`` into the store under its train id (only if absent; another
+    recording that trained the same inputs first wins and ours is dropped), then reference it."""
+    from . import media
+
+    d = reid_dir(ws)
+    info = media.read_json(d / "model.json") or {}
+
+    def fill(tmp: Path) -> None:
+        media.write_json_file(tmp / "model.json", {**info, "train_id": ident["train_id"],
+                                                   "inputs": {"sample": ident["sample"], "crops": ident["crops"]}})
+        media.write_json_file(tmp / "done.json", {"made_by": ws.dataset, "at": media.stamp(),
+                                                  "job": os.environ.get("GPUQ_JOB_ID")})
+        media.move_in(d / "model.pt", tmp / "model.pt")  # last: nothing after it can fail and lose the weights
+
+    def rescue(tmp: Path) -> None:  # the rename failed: the weights go back, the model stays the recording's own
+        if (tmp / "model.pt").is_file() and not (d / "model.pt").exists():
+            os.replace(tmp / "model.pt", d / "model.pt")
+
+    created = media.put_dir(Path(ident["entry"]), fill, rescue=rescue)
+    log(f"reid: model {'stored as' if created else 'already in the store as'} {ident['model']}")
+    return use_model(ws, ident, reused=not created, log=log)
+
+
+# --------------------------------------------------------------------------- the command
 def run(ws, state, *, epochs=None, limit=None, prepare_only=False, device="cuda", max_gpu_gb=None, processes=None,
-        seed: int = 0, log=print) -> dict:
-    """``python -m de2 reid-finetune``: the sample (kept as ``cache/reid/sample.npz`` and reused by reruns), the
-    crops (cut once, kept), then training. The sample is rebuilt only when it does not exist (a resume trains on the
-    same sample); delete ``sample.npz`` to retrain on today's state."""
+        seed: int = 0, log=print, net=None, base: dict | None = None) -> dict:
+    """``python -m de2 reid-finetune``: the sample (kept as ``cache/reid/sample.npz`` and reused by reruns), then -
+    unless the data root's media store already holds the model trained from exactly these inputs, which is then
+    referenced and nothing is cut or trained (``reused_from`` in the result) - the crops (cut once per media, kept
+    in the store) and the training; the trained model goes into the store and the checkpoints are deleted. The
+    sample is rebuilt only when it does not exist (a resume trains on the same sample); delete ``sample.npz`` to
+    retrain on today's state. ``net``/``base``: a model and its identity in place of the base fast-reid (tests)."""
+    from . import media
+
     d = reid_dir(ws)
     d.mkdir(parents=True, exist_ok=True)
     sample = load_sample(d / "sample.npz")
@@ -1159,22 +1305,34 @@ def run(ws, state, *, epochs=None, limit=None, prepare_only=False, device="cuda"
         check_sample(sample)  # a failure is not saved: a rerun builds it again
         sample["det_table"] = {"n_det": int(state.n_det), "state_version": int(state.version())}
         save_sample(d / "sample.npz", sample)
-    crops = prepare_crops(ws, sample, processes=processes, log=log)
+    trial = limit is not None
+    keys = media.Keys(ws)
+    ident = media_identity(ws, sample, keys, epochs=epochs, seed=seed, base=base)
+    shared = {k: ident[k] for k in ("sample", "crops", "model")}
+    if not trial:
+        publish_sample(ws, sample, ident, keys)
+        if (Path(ident["entry"]) / "done.json").is_file():
+            held = media.read_json(d / "model.json") or {}  # ours already (a rerun), or another recording's work
+            mine = held.get("media") == ident["model"] and not held.get("reused_from")
+            info = use_model(ws, ident, reused=not mine, log=log)
+            log(f"reid: the media store holds the model of this sample ({ident['model']}); nothing cut or trained")
+            return {"sample": sample["counts"], "media": shared, "from_store": True,
+                    "reused_from": info.get("reused_from"), "model": info.get("weights_sha256")}
+    crops = prepare_crops(ws, sample, processes=processes, log=log, keys=keys)
     log(f"reid crops: {json.dumps(crops)}")
     if prepare_only:
-        return {"sample": sample["counts"], "crops": crops}
-    from . import embed
-    from .detstore import content_key
-
-    cols = embed.read_table(ws)[0]
-    images, others, valid, held = CropCache(d / "crops").gather(sample["det"], content_key(cols, sample["det"]))
+        return {"sample": sample["counts"], "crops": crops, "media": shared}
+    gdks = keys.gdk(sample["det"])
+    images, others, valid, held = crop_cache(ws, keys).gather(gdks, gdks)
     ok = valid & held
     if (~held).any():
         raise RuntimeError(f"reid.crops_missing: {int((~held).sum())} crops are not in the cache; run with --prepare")
     sample = {**sample, "label_train": sample["label"][ok], "t_train": sample["t"][ok]}
     result = train(ws, sample, images[ok], others[ok], epochs=epochs, limit=limit, device=device, max_gpu_gb=max_gpu_gb,
-                   seed=seed, log=log)
-    return {"sample": sample["counts"], "crops": crops, "train": result}
+                   seed=seed, log=log, net=net, base=base)
+    if not trial and "model" in result:
+        publish_model(ws, ident, log=log)
+    return {"sample": sample["counts"], "crops": crops, "train": result, "media": shared}
 
 
 # --------------------------------------------------------------------------- evaluation (CPU, after the GPU jobs)

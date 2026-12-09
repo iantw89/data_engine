@@ -103,6 +103,107 @@ whose instant moved. At a confirmed publication `pipeline/writeback.py` writes t
 data_management through the store publication opened (section 18). It does not write the calibration: a calibration
 is registered and activated only by the publisher's explicit choice in that confirmation (17).
 
+### 2.3 The media store: one copy of what is computed from immutable media (`de2/media.py`, 2026-12-08)
+
+The owner's rule: "project state and caches should be project-specific, but the immutable underlying media shouldn't
+ever be duplicated (here and whenever we use the same media for multiple projects)". Several recordings of one data
+root can be built on the same videos and detections (a practice copy per labeler). What is a pure function of that
+media and of model weights is stored once, in `<data root>/_media/`, under a key that names everything it was computed
+from, and each recording references it. Built so far (step 1): the re-id training crops, the training sample, the
+fine-tuned model and both models' dense vectors with their ranking copies. Measured on three 5-minute copies of
+golden: 6.71 GB became 1.96 GB; a further recording on the same media costs 87 s of CPU (86 s of it building its
+sample), 4 MB and no GPU job, where it cost about 9 GPU minutes, 5 minutes of crop cutting and 2.1 GB.
+
+**Keys.** `media.Keys(ws)` reads the recording's table once and gives every key; nothing else computes one.
+
+| Part of a key | What it is | Why it is in the key |
+|---|---|---|
+| store id | sha256 over a detection store's shard names and bytes (20 hex), per generation; remembered in the recording's `cache/media/store_ids.json` against the shards' sizes and modification times | the detections themselves; a store with other bytes is another store |
+| gdk | generation, camera, frame, row of a detection in its store (one int64); `-(det+1)` for a detection of the recording's own recovered store, which is never shared | two recordings give one detection the same key whatever their det ids are |
+| rows | digest of an ordered row set's gdks and of the store ids of its generations | a plan or a sample as media, in order |
+| context | digest of every live detection of the shared stores with its `kept` and bad-pose flag, plus the depth order's source on imported recordings | a recording model's crop blanks the other kept people of its frame (`embed.prepare_context`); a person's bad-pose report changes it |
+| cut recipe | digest of the old engine's `regions.py`, `context.py`, `dense.py` (line ends normalised), the input size, `embed.CUT_VERSION` | what a crop is |
+| videos | per camera its frame count and its parts' file names, trims and counts (no path) | which frames; a content id is data_management's to give (open) |
+
+| Entry | Path under `_media/` | Key |
+|---|---|---|
+| training crops | `reid_crops/<store id>/<digest(cut recipe, context, videos)>/c<digest of the chunk's gdks>/` | above; rows inside a chunk are found by gdk |
+| training sample | `reid_samples/<sample id>.npz` | what the training reads of the sample: each crop's gdk, class and sync instant, and the class pairs known different. Not the held-out split: it is read only by `reid-eval`, from the recording's own `sample.npz` (measured: after `decide` a recording has more parts and a longer split array, with the same crops, classes and negatives) |
+| re-id model | `reid_models/<train id>/{model.pt, model.json, done.json}` | sample id, crops id, base weights sha256, recipe, steps, seed |
+| vectors | `vectors/<store id>/<weights sha256[:20]>/<rows id>/{key, vec, ok, why, r<k>, r<k>.basis}.npy`, `done.json` | the plan's rows, the model's weights, cut recipe, videos, the ranking copy's settings, `embed.VECTOR_VERSION`, and for the recording model the context |
+
+The vectors entry holds one plan's rows as a whole. A recording whose plan differs by one row (a person's bad-pose
+report) gets its own entry, embedded in full. Embedding only the rows no entry holds (the design's append-only
+segments) is not built ([roadmap](../README.md#roadmap)).
+
+**Write once.** An entry is written under a temp name beside its place (`tmp-<name>-<pid>-<random>`) and renamed into
+place only if the place is free (`media.put_dir`, `media.put_file`). Its files get the read-only attribute. Nothing
+overwrites an entry and nothing in de2 deletes one (the sweep is a later step). No hard links: `embed.run` opens a
+recording's own `<model>.vec.npy` with `r+` and `w+`, which through a link would write into every recording. The
+entry is only ever opened for reading, through `embed.vector_files` and `reid_train.model_file`.
+
+**What a recording keeps.** Its state, its `sample.npz` (its det ids and its held-out split), its embed plan and
+per-chunk done-markers, `model.json` and the dense `manifest.json` (each with `media`: the reference, and
+`reused_from` when another recording made the entry), and `source.json` `media` (the same references, written by the
+reid stage and by `media-adopt`; backups hold `source.json`). A recording built before the store keeps its own
+`model.pt` and `<model>.vec.npy`, read exactly as before, until `python -m de2 media-adopt` moves them.
+
+**The person** (the admin or agent building recordings; labelers see no difference). States: no recording on this
+media yet; a first one built; a second being built.
+
+| Event | Outcome the person sees |
+|---|---|
+| Build the first recording on some media | as before: the reid stage waits with two queue lines; after the two jobs its model and vectors are in the store and the checkpoints are gone |
+| Build a second recording whose first grouping gives the same sample | the reid stage is done after its CPU step, with no queue line. Admin → Pipeline shows it done; its two markers carry `reused_from` (which entry, made by which recording, when) and no job id |
+| The second recording's sample differs (answers, another alignment) | two queue lines; its crops are already in the store (nothing is cut); it trains its own model |
+| The second recording's model is the same but its plan differs | one queue line (`embed`) |
+| Rerun of the stage or of a job | nothing happens: markers that exist are never rewritten, entries that exist are referenced |
+| A job is killed | rerun the same line. A model or a vector pass reaches the store only when complete |
+| Two recordings are built at once | both may spend the GPU (they could not see each other's result yet); one entry results, both reference it. Queue their jobs in order to avoid the double work |
+| Answers change the sample later | nothing by itself. Deleting `cache/reid/sample.npz` and running the stage again trains on today's state: a new sample id, a new model entry; the old entry stays |
+| A recording is deleted | only its folder goes. Entries stay (other recordings and backups may name them) until the sweep exists |
+| A backup is restored | its `source.json` names the entries; they are still there |
+| An entry is deleted by hand | a recording that references it fails with `media.entry_missing` naming the entry (model), or loads without dense vectors (the sparse cache is used); making it again is the normal job |
+| `media-adopt` on a recording built before the store | dry run lists moves, references and what is kept and why; `--apply` does it. Nothing is recomputed |
+
+**The system.** Copies: **S** an entry in the store; **R** a recording's references (`model.json`, dense
+`manifest.json`, its plan and markers, `source.json` `media`); **L** a recording's own files while a job runs (its
+`<model>.vec.npy`, its checkpoints, `manifest.json` `media_key`: the key fixed when the pass started); **K** the
+store-id memo (`cache/media/store_ids.json`); **M** the server's memory (vectors memory-mapped by `appearance`); **B**
+a backup's `source.json`.
+
+| Event | S | R | L | K | M | B |
+|---|---|---|---|---|---|---|
+| First build: `reid-finetune` job finishes | `model.pt` moved in under its train id (rename, only if absent) | `model.json` gets `media` | checkpoints deleted; no `model.pt` left | – | the server never loads the model | – |
+| First build: `embed` job finishes | each model's vectors and ranking copy moved in under `media_key` | manifest gets `media`; markers already there | files gone (moved, not copied) | – | a server that had the old file mapped keeps it open: the move fails, the vectors stay the recording's own and are read as before (said in the log); `media-adopt` moves them later | – |
+| Second build, same keys (CPU, the reid stage) | read only | `model.json`, plan, markers from the entry's row masks, manifest with `media` and `reused_from`; job markers by `gpu.reuse_marker`; `source.json` `media` | never created | computed once | maps the entry's files read-only | – |
+| Rerun | untouched (`put_dir` returns at once) | unchanged; existing job markers are not rewritten, so no stage becomes stale | – | reused while sizes and times match | – | – |
+| Job killed mid-way | no entry, or a `tmp-*` beside it that readers never look at | unchanged | chunks with markers / checkpoints resume as before | – | – | – |
+| A pass resumed after the table changed (flags, detections) | not published: `share` sees the key differ from `media_key` and drops it | manifest complete, no `media` | the vectors stay the recording's own | – | – | – |
+| The rename into place fails for another reason than "already there" (a scanner holds a new file) | retried for 2 s; then no entry, the temp copy is removed | unchanged, no `media` | the files moved into the temp copy are handed back first (`put_dir(rescue=)`): the model or vectors stay the recording's own and are read as before | – | – | – |
+| A queue line submitted before the stage found the result runs later | read only | the job makes nothing (`from_store`, or no chunk to do) and `gpu.run_job` keeps the existing marker, so nothing downstream becomes stale | – | – | – | – |
+| Two writers of one key | one rename wins; the other removes its temp copy and references the winner (same crops and weights: equivalent vectors, not bit-identical across runs) | both reference one entry | the loser's files are dropped | – | – | – |
+| Model retrained (new sample) | new train id, new entry; new weights sha gives new vector keys | `embed.run` sees another model: `invalidate` drops the reference (never the entry), the pass runs into the recording's own file and is published under its own key | as a first build | – | appearance caches are keyed by the vectors: new | names the old entries |
+| Detections replaced (a new generation) | new store id and gdks: new keys; old entries untouched | a plan made before is not current: nothing is shared for it (`plan_is_current`) until it is planned again | – | recomputed (new store) | – | – |
+| A person's bad-pose report, a flag | context changes: the recording model's vectors and the crops get new keys at the next job; the generic vectors' key changes only if the plan's rows do | references stay valid for what they were computed from (the plan and its content keys decide which rows are still read, as before) | – | – | – | – |
+| Calibration, alignment | no entry depends on calibration. The sample's sync instants are in the sample id | – | – | – | – | – |
+| Cut or vector code changed | `CUT_VERSION` / `VECTOR_VERSION` / the hashed files change every key: new entries, nothing collides | old references keep reading old entries | – | – | – | – |
+| Store shards rewritten in place (must not happen) | – | – | – | sizes or times differ: the id is computed again and differs | – | – |
+| Recording deleted | untouched | gone | gone | gone | released | backups still name the entries |
+| Backup restored | untouched | `source.json` from the backup; the cache's references are as they were | – | – | reopened as today | – |
+| Restart, crash | files only | files only | files only | file | rebuilt on demand | – |
+| `media-adopt` | creates an entry only from a recording that is as it was when its files were made (no human statement, the plan made again equals the saved one); otherwise only references an entry with the same rows and the same sha256 | references written; `source.json` `media` | own files moved or, when identical, removed; checkpoints removed | computed | files a reader has mapped are left and reported | – |
+
+**Waiting.** Nothing here holds the recording's lock. The reid stage's CPU step (the sample, the keys, the lookups)
+runs in the stage's child process and reports through the stage's progress line. A lost rename costs nothing but the
+temp copy.
+
+**Fingerprints.** No fingerprinted file changed. The reid stage's output is still the two markers' `finished` times: a
+recording that reuses media gets markers written now, so its `decide` runs once, as after a real job. Markers that
+exist are never rewritten, so golden @refix and the felix recordings are not stale and need no migration (checked:
+`python -m de2 pipeline` on scratch copies gives the same ten stages done before and after adoption, with this code
+and with `main`).
+
 ## 3. Detections  (`arrays/det.npz`)
 
 A detection has a stable integer id `det` (0..N-1), never reused. Columns (arrays of length N):

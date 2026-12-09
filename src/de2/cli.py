@@ -545,6 +545,9 @@ BACKUP = {"backup": _backup}
 #       the recording's own re-id model from the state (de2.reid_train): sample + crops on the CPU (--prepare stops
 #       there), training on the GPU only under gpuq run; resumable; writes <workspace>/cache/reid/
 #   reid-eval DATASET    held-out AUC per time gap for both models' dense vectors, and fit-links' metrics (CPU)
+#   media-adopt DATASET [--apply]    a recording built before the media store: its own model, vectors and crops
+#       are moved into <data root>/_media under their keys (or replaced by a reference to an identical entry) and
+#       its re-id checkpoints deleted (de2.media.adopt); CPU, nothing recomputed; dry run unless --apply
 def _reid_parsers(commands, common) -> None:
     command = commands.add_parser("reid-finetune", parents=[common], help="train the recording's re-id model")
     command.add_argument("dataset")
@@ -555,6 +558,11 @@ def _reid_parsers(commands, common) -> None:
     command.add_argument("--processes", type=int, default=None, help="decode-and-cut processes")
     command = commands.add_parser("reid-eval", parents=[common], help="evaluate the re-id models (CPU)")
     command.add_argument("dataset")
+    command = commands.add_parser("media-adopt", parents=[common],
+                                  help="move a recording's own re-id model, vectors and crops into the data root's "
+                                       "media store and reference them (CPU; dry run unless --apply)")
+    command.add_argument("dataset")
+    command.add_argument("--apply", action="store_true")
 
 
 def _reid_finetune(args) -> int:
@@ -582,7 +590,18 @@ def _reid_eval(args) -> int:
     return 0
 
 
-REID = {"reid-finetune": _reid_finetune, "reid-eval": _reid_eval}
+def _media_adopt(args) -> int:
+    import json
+
+    from . import media
+    ws = Workspace.of(args.dataset, args.data_root)
+    with _exit_on_failure():
+        report = media.adopt(ws, apply=args.apply, log=lambda m: print(m, file=sys.stderr, flush=True))
+    print(json.dumps(report, indent=1, default=str), flush=True)
+    return 0
+
+
+REID = {"reid-finetune": _reid_finetune, "reid-eval": _reid_eval, "media-adopt": _media_adopt}
 
 # --------------------------------------------------------------------------- group (appended by the grouping builder)
 #   group DATASET
