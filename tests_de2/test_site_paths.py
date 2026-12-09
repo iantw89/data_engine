@@ -71,3 +71,22 @@ def test_gpu_job_lines_name_the_workstation(monkeypatch, tmp_path):
     assert root_text not in value["submit"] + value["run"]
     stored = json.loads(gpu.job_path(p, "detect").read_text(encoding="utf-8"))
     assert stored["marker"].startswith(r"C:\data_engine_data\_next\rec_")
+
+
+def test_alignment_worker_gets_a_dataset_json_it_can_open(monkeypatch, tmp_path):
+    """The alignment library reads dataset.json itself: under a path map it is handed a translated copy, never the
+    stored file (whose video paths are the workstation's); without a map, the stored file."""
+    from de2.pipeline import alignment
+    from de2.pipeline.core import Pipeline
+    p = Pipeline("rec_20250101000000_20250101010000", tmp_path)
+    stored = {"cameras": {"c": {"parts": [{"path": r"G:\My Drive\FitnessData\videos\x\0.mp4", "count": 3}]}}}
+    p.dataset_json.parent.mkdir(parents=True, exist_ok=True)
+    p.dataset_json.write_text(json.dumps(stored), encoding="utf-8")
+    monkeypatch.delenv("DE2_PATH_MAP", raising=False)
+    assert alignment._dataset_json_here(p) == p.dataset_json
+    monkeypatch.setenv("DE2_PATH_MAP", MAP)
+    here = alignment._dataset_json_here(p)
+    assert here != p.dataset_json and p.dir in here.parents
+    assert json.loads(here.read_text(encoding="utf-8"))["cameras"]["c"]["parts"][0]["path"] \
+        == "/drive/mydrive/FitnessData/videos/x/0.mp4"
+    assert json.loads(p.dataset_json.read_text(encoding="utf-8")) == stored  # the stored file is untouched

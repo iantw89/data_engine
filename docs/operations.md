@@ -38,7 +38,8 @@ host's values are in the services repository (`stacks/de2/compose.yml`, `hosts/i
 - **Paths:** recordings store absolute workstation paths. The container reads them through `DE2_PATH_MAP` and writes
   them back in the workstation's form (`src/data_engine/site_paths.py`, applied by `Workspace.source`, the pipeline's
   `read_json` / `write_json`, the state's `source.json` writes and `Dataset`), so native processes keep working on the
-  same files. GPU queue lines name the workstation's interpreter and checkout (`DE2_GPU_PYTHON`, `DE2_GPU_SRC`).
+  same files. The alignment worker hands `dataset.json` to data_management's library, which reads the file itself: under
+  a map it gets a translated copy (`cache/align_dataset.local.json`), never the stored file. GPU queue lines name the workstation's interpreter and checkout (`DE2_GPU_PYTHON`, `DE2_GPU_SRC`).
 - **Commands while the container serves:** run every command that writes a recording inside it,
   `docker exec de2-de2-1 de2-entrypoint de2 <command> ...` (for example `backup DATASET`). SQLite locks and process
   ids are not shared between Windows and the container, so a native writer next to the container can corrupt a

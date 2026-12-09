@@ -198,12 +198,27 @@ def stretches(d: Path) -> list[dict]:
     return out
 
 # --------------------------------------------------------------------------- the library (a worker process)
+def _dataset_json_here(p: Pipeline) -> Path:
+    """dataset.json as this machine opens the videos it names. The library reads the file itself, so where stored
+    paths are another machine's (``DE2_PATH_MAP``: the container) it gets a translated copy; with no map, the file."""
+    from data_engine.site_paths import localize, mapping
+    if not mapping():
+        return Path(p.dataset_json)
+    here = p.dir / "cache" / "align_dataset.local.json"
+    here.parent.mkdir(parents=True, exist_ok=True)
+    tmp = here.with_name(here.name + ".tmp")
+    tmp.write_text(json.dumps(localize(json.loads(Path(p.dataset_json).read_text(encoding="utf-8"))), indent=1),
+                   encoding="utf-8")
+    os.replace(tmp, here)
+    return here
+
+
 def _worker(p: Pipeline, mode: str, out: Path, **kw) -> None:
     from .. import dm_adapter
     from .calibration import worker_args
     src = p.source()
     cmd = [dm_adapter.interpreter(), WORKERS / "align_worker.py", mode,
-           "--dataset-json", p.dataset_json, "--store", src["detection_store"]["path"], *worker_args(p),
+           "--dataset-json", _dataset_json_here(p), "--store", src["detection_store"]["path"], *worker_args(p),
            "--index-dir", p.dir / "cache" / "dm_frame_index", "--out", out]
     for k, v in kw.items():
         cmd += [f"--{k}", v]
