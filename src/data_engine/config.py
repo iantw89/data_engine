@@ -522,7 +522,9 @@ class Site:
         return Path(self.values["interpreters"][name])
 
     def model(self, name: str) -> Path:
-        return Path(self.values["models"][name])
+        # as this machine opens it: the configured paths are the workstation's (site_paths, DE2_PATH_MAP)
+        from .site_paths import local
+        return Path(local(self.values["models"][name]))
 
 
 def load_site() -> Site:

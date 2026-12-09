@@ -22,6 +22,13 @@ started natively while the container exists. The image is defined here (`docker/
 data_management's `fitcam-gpu` image, which holds data_management's and Autofit's interpreters); the stack and the
 host's values are in the services repository (`stacks/de2/compose.yml`, `hosts/ian-4090/de2.env`).
 
+**A recording can be built inside the container** (since 2026-12-08), with the same CPU stages as on the workstation:
+the image adds BoT-SORT (`ultralytics`, CPU torch) for tracklets, and Autofit's `debug` package and NATIVE tracker
+(built for Linux from the Autofit checkout, build context `autofit`) for the autofit stage. Measured on the 5-minute
+golden clip against a Windows-native build: tracklets byte-identical; Autofit's track assignments identical, its 3D
+poses within 0.003 in (floating point). GPU stages still run natively through the queue. The image takes Autofit's
+native source at build time: after a change in `Autofit/native`, rebuild the image (a release does).
+
 - **Release = fast-forwarding `live`.** A watcher on the workstation (systemd timer `autofit-de2-watch` in WSL,
   services `hosts/wsl/de2-watch.sh`) compares `live`'s commit with the running container's every minute and, when
   they differ, runs `de2-release.sh`: it builds the image from `live` (a few minutes), records the commit for
@@ -39,7 +46,7 @@ host's values are in the services repository (`stacks/de2/compose.yml`, `hosts/i
   them back in the workstation's form (`src/data_engine/site_paths.py`, applied by `Workspace.source`, the pipeline's
   `read_json` / `write_json`, the state's `source.json` writes and `Dataset`), so native processes keep working on the
   same files. The alignment worker hands `dataset.json` to data_management's library, which reads the file itself: under
-  a map it gets a translated copy (`cache/align_dataset.local.json`), never the stored file. GPU queue lines name the workstation's interpreter and checkout (`DE2_GPU_PYTHON`, `DE2_GPU_SRC`).
+  a map it gets a translated copy (`cache/align_dataset.local.json`), never the stored file. GPU queue lines name the workstation's interpreter and checkout (`DE2_GPU_PYTHON`, `DE2_GPU_SRC`). Model paths of the site configuration are translated the same way (`Site.model`).
 - **Commands while the container serves:** run every command that writes a recording inside it,
   `docker exec de2-de2-1 de2-entrypoint de2 <command> ...` (for example `backup DATASET`). SQLite locks and process
   ids are not shared between Windows and the container, so a native writer next to the container can corrupt a

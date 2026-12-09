@@ -5,6 +5,7 @@
 # stacks/de2/compose.yml, which builds it. Build contexts:
 #   main context = this folder (data_engine/docker)
 #   de           = the data_engine checkout to package (the owner's server: data_engine-live)
+#   autofit      = the Autofit checkout (its debug package and native tracker, built below)
 #
 # Base: data_management's fitcam-gpu image (built by the services repo's fitcam stack). de2 never imports
 # data_management: it runs it in data_management's own interpreter (de2/dm_adapter.py), and the pipeline runs Autofit
@@ -29,6 +30,27 @@ RUN python3 -m venv /app/data_engine/.venv \
     && /app/data_engine/.venv/bin/pip install --no-deps ultralytics==8.3.228 pyyaml==6.0.3 \
     && /app/data_engine/.venv/bin/python -c "from ultralytics.trackers.bot_sort import BOTSORT" \
     && ln -sfn /opt/venv /app/data_management/.venv
+
+# Autofit as the pipeline's autofit stage runs it on the workstation: the NATIVE tracker (Autofit/native, a C++
+# module built for Autofit's interpreter) and the `debug` package its worker imports. The base image holds only the
+# live pipeline's part of Autofit. Build context `autofit` = the Autofit checkout (services: stacks/de2/compose.yml).
+# The module's name carries no Windows build: a *.pyd from the checkout is removed.
+RUN apt-get update && apt-get install -y --no-install-recommends cmake && rm -rf /var/lib/apt/lists/*
+COPY --from=autofit --chown=1000:1000 debug /app/Autofit/debug
+COPY --from=autofit --chown=1000:1000 dm_calibration.py /app/Autofit/dm_calibration.py
+COPY --from=autofit --chown=1000:1000 native/CMakeLists.txt /app/Autofit/native/CMakeLists.txt
+COPY --from=autofit --chown=1000:1000 native/include /app/Autofit/native/include
+COPY --from=autofit --chown=1000:1000 native/src /app/Autofit/native/src
+COPY --from=autofit --chown=1000:1000 native/third_party /app/Autofit/native/third_party
+COPY --from=autofit --chown=1000:1000 native/python /app/Autofit/native/python
+COPY --from=autofit --chown=1000:1000 native/tools /app/Autofit/native/tools
+RUN rm -f /app/Autofit/native/python/autofit_native/*.pyd \
+    && cmake -S /app/Autofit/native -B /tmp/autofit_native -DCMAKE_BUILD_TYPE=Release \
+         -DPython_EXECUTABLE=/app/Autofit/.venv/bin/python -DAUTOFIT_NATIVE_BUILD_SELFTEST=OFF \
+    && cmake --build /tmp/autofit_native -j 6 \
+    && rm -rf /tmp/autofit_native \
+    && chown -R 1000:1000 /app/Autofit/native \
+    && PYTHONPATH=/app/Autofit/native/python /app/Autofit/.venv/bin/python -c "import autofit_native"
 
 WORKDIR /app/data_engine
 COPY --from=de --chown=1000:1000 pyproject.toml README.md ./
