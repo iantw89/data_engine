@@ -588,6 +588,9 @@ finding, with the measurement on the five mock labelers, is
   sum of the pauses between consecutive moments shorter than `config.ACTIVITY_IDLE_S` (5 min); a longer pause counts
   nothing. Two tabs or devices are one list. Server clock only. Computed on every read from the stored events, so it is
   never a counter that drifts (26 ms for the real data root's three recordings, 2026-12-08).
+- *Across a reset (19.5).* A reset replaces the recording's state, and with it the answers the definition reads. It
+  first copies those rows into the recording (`resets/<id>.events.json`); the table adds them (`timespent.with_kept`),
+  so a person's time and answer counts are the same after a reset as before it.
 - *The signal.* `POST /api/presence {recording, page, ago_ms}`, at most once per 30 s per tab, only on the person's own
   input (key, pointer down or move, wheel, scroll, a field or slider) and only while the tab is visible; an open tab
   nobody uses, polling and prefetch send nothing. Appended to `user_activity` in `app.sqlite3` (person's e-mail,
@@ -621,7 +624,7 @@ with its index: about 45 MB per full-time labeler-year; one write 3 ms, measured
 `python -m de2 --help` lists them: `new` / `pipeline` (a new recording), `status`, `verify`, `warm`,
 `serve [--port P]`, `user add NAME --role R`, the admin operations (reconcile, recalibrate, publish drafts, recovery,
 re-id, embed, dm-migrate, align-confirm), `gpu-stage` (only under gpuq), `group` (from a pipeline's inputs) and
-`backup` (19.4), `guide-publish` (the labelers' guide into `<data root>/_guide`, section 9). Old engine workspaces are no longer imported (owner, 2026-12-02: "no more imports").
+`backup` (19.4), `pristine` and `reset` (19.5), `guide-publish` (the labelers' guide into `<data root>/_guide`, section 9). Old engine workspaces are no longer imported (owner, 2026-12-02: "no more imports").
 
 ## 11. What is planned
 
@@ -2811,6 +2814,8 @@ only rebuild path is a state backup (19.4).
   snapshot without caches; refused while a locked operation (reconcile, recalibration, detection replacement, the
   same-time apply) holds the recording; prints the path, evidence and identity counts and size. Take one before any
   operation on golden @refix or felix 12-23 that is not backed up automatically.
+* **Reset to the pristine state, the server running**: 19.5. The restore below remains for every other case (any
+  backup, a recording with no pristine mark, a damaged state the checks of 19.5 refuse).
 * **Restore** (the owner stops the server that has the recording open first): move the recording's `state.sqlite3`,
   `state.sqlite3-wal`, `state.sqlite3-shm`, `arrays\`, `source.json` and `import\` aside, copy the backup's `ws\`
   contents into the recording's folder (`cache\` may stay: the positions memo is keyed by detection content and the
@@ -2821,6 +2826,156 @@ only rebuild path is a state backup (19.4).
   `verify` and has the same evidence count and the same identities (each identity's summary compared) as the state it
   was taken from: golden 1,079 evidence rows / 1,711 identities, felix 12-23 1,769 / 13,851, felix 12-22 42 / 12,032.
   `tests_de2/test_backup.py` repeats this on a synthetic state and checks the refusal while locked.
+
+### 19.5 Resetting a recording to its pristine state while it is served (`de2/reset.py`, owner 2026-12-08)
+
+**Why.** Labelers practise on their own recordings and are told a recording can always be put back. The only restore
+was 19.4's, which starts with stopping the server; agents never stop the owner's server. The cause is not a missing
+copy of the data (a backup holds it) but that the restore exchanged files a running process holds open, with nothing
+that asks the process to let go. That mechanism existed for the pipeline (2.1: `pipeline/rebuild.json`, the server's
+`release_recording`, `pipeline/released.json`, 409 `recording.preparing`); the reset is a second user of it, not a
+second mechanism.
+
+**Which state is pristine is said, never guessed.** A recording has several backups, some from before its last
+pipeline step. `python -m de2 pristine DATASET BACKUP --by NAME [--note TEXT]` (`reset.mark`) writes
+`<recording>/pristine.json`: the backup's folder name, a digest of its files, the pipeline's results at that moment
+(each stage's output digest and the READY state version), what it holds (statements, identities), who and when. It
+refuses: a backup whose folder is not `<this recording>.<why>-<time>` (`pristine.other_recording`); one that lacks the
+database, the arrays or `source.json` (`pristine.incomplete`), or has write-ahead content beside the database
+(`pristine.in_use`: someone opened the backup as a workspace); one whose `source.json` differs from the recording's
+in anything but the pipeline's time stamp, or whose detection table is not the recording's
+(`pristine.inputs_changed`); one whose last statement is older than the state the pipeline's last step left
+(`pristine.pipeline_changed`); one that does not pass `State.verify` on a copy (`pristine.not_consistent`).
+`python -m de2 pristine DATASET` shows the mark and lists the recording's backups with their counts. The mark lives
+in the recording because that is what a reset reads and does not replace; a backup stays a plain copy.
+
+**The reset**: `python -m de2 reset DATASET --by NAME --note TEXT` is a dry run (the refusals, and what would
+happen); `--apply` does it; `--recover` only settles an interrupted one. The order puts everything that can refuse or
+fail without touching the recording first:
+
+1. *Refusals* (`reset.check`, one function for the dry run and the reset): no mark (`reset.no_pristine`); the marked
+   backup gone (`reset.pristine_missing`) or not what was marked (`reset.pristine_changed`, the digest); the checks
+   of the mark again, and the pipeline's results now against those of the mark (`pristine.pipeline_changed`); the
+   pipeline's run lock held (`reset.pipeline_running`); the recording not READY or already released for a pipeline
+   stage (`reset.being_prepared`); a locked operation (`reset.locked`: reconcile, recalibration, detection
+   replacement, same-time apply); a publication whose record says `publishing`, or a draft job that wrote progress in
+   the last `RESET_DRAFT_FRESH_S` seconds (`reset.publication_in_progress`); another reset (`reset.busy`); no `--by`
+   or `--note` (`reset.who_and_why`).
+2. `resets/lock` (created exclusively: of two resets one runs, the other is refused), the pipeline's `run.lock` (a
+   pipeline run started meanwhile says busy) and the journal `resets/journal.json`.
+3. The pristine files are **copied** (never linked: the backup stays as it is) into `reset.staging-<id>/` inside the
+   recording and verified there with `State.verify`, the check `python -m de2 verify` runs.
+4. The rebuild marker is written (stage `reset`). A server closes everything it holds on the recording within
+   `PIPELINE_RELEASE_CHECK_S`, writes `released.json` and answers 409 `recording.preparing`; the recording leaves the
+   recordings list (`pipeline.core.is_ready` is false for every recording with the marker, pipeline-made or not).
+   With no server nobody answers and the reset goes on after three checks.
+5. **The work is kept**: `reconcile.snapshot` of the current state into
+   `_backups/<recording>.before_reset-<time>/` - taken after the release, so the database and the arrays are of one
+   moment (a snapshot taken by a second process beside a serving one could catch them at different commits). The
+   people's events go to `resets/<id>.events.json` (below, time spent).
+6. Nobody else may have the database open (`reset._held`: SQLite removes the write-ahead log when the last connection
+   closes, so a log that survives our own open-and-close belongs to another process). On Windows a held file also
+   refuses the rename; on Linux this check is the only thing that would tell. Waits up to `RESET_RELEASE_TIMEOUT_S`.
+7. *The exchange*, journal phase `swapping`: `state.sqlite3-wal`, `-shm`, `state.sqlite3`, `arrays/`, `source.json`
+   and `import/` move to `reset.aside-<id>/` (renames inside the recording's folder). The database set aside is
+   checked once more for another connection (Linux renames a file a process has open, and that process then writes
+   into the moved file) and compared with the backup of step 5 (statement and question counts and last ids): an answer that a request in
+   flight saved after the backup fails the reset (`reset.changed_meanwhile`) and everything goes back with the answer
+   in it. Then the staged files move in and the state is verified again in place.
+8. *Commit*: journal phase `committed`; the record `{id, at, by, note, pristine, before (the backup and its counts),
+   after, events_kept, server_released, seconds}` is appended to `resets/log.jsonl` and written beside the step-5
+   backup (`reset.json`); the aside and staging folders, the marker, the locks and the journal go. The next request
+   makes the server open the recording; every opening of a State has its own token in the pages' version
+   (`GET epoch` = `<opening>.<epoch>`; an object address could repeat, and the epoch starts again), so open pages
+   re-read through the change bus.
+
+**All-or-nothing.** A refusal touches nothing. Any failure in 3-7 runs `reset._rollback` and raises: files kept aside
+return to their place (a staged file that took the place gives way; the database returns last and write-ahead files
+are only deleted while the database is still aside, so a rollback interrupted in the middle can be run again), the
+folders and the marker go. A failed reset may leave the backup it took: a plain backup of the unchanged state. A crash
+leaves the journal; the next `reset` (or `reset --recover`) rolls back (`preparing`, `swapping`) or finishes
+(`committed`) before anything else. Until then the marker stays and the server answers `recording.preparing`.
+
+**Untouched.** `app.sqlite3` (accounts, assignments, sessions, the activity signal), `signin.toml`, `_guide`,
+`_media`, and in the recording `cache/` (content-keyed, 5a; the manual restore keeps it too), `inputs/`, `pipeline/`
+(the marker apart), `grouping/`, `drafts/` (a draft is checked against the state before it can be published),
+`pristine.json` and `resets/`.
+
+**Time spent** (section 9, `web/timespent.py`). The table reads answers, undos, skips and "not sure" from the
+recording's `state.sqlite3`; a reset replaces that file, so those moments, and with them part of the labeler's paid
+time, would vanish (the page signal in `app.sqlite3` stays, but a day worked before the signal existed is answers
+only). The reset copies exactly the rows the table reads (`evidence` with source `human`: author, time, kind, answer
+number; `asked` rows that name a person: by, time, answer) into `resets/<id>.events.json`, and the table adds them
+(`timespent.with_kept`). A kept answer is numbered `<reset>:<answer>` because answer numbers start again after a
+reset; an event that is in two places is counted once (same person, moment, kind and answer number): one that is in the
+state again (the backup put back by hand or by a reset to it), and one that two resets kept (the work was put back
+and reset again). Measured on a copy of the practice recording @mock1: 3,918.2 s, 37 answers and 59 set aside before the reset
+and after it. Alternative not taken: the table reading the reset's backups - they live outside the recording, can be
+deleted or moved off the disk, and each read would open every backup. What remains: deleting the recording's folder
+deletes its kept events with it, as it deletes its state; while a reset runs (seconds) the recording's row is missing
+from the table, as for a recording being prepared.
+
+**Alternatives not taken.** (a) A route in the server that swaps the files itself: one process, no marker - but the
+overseer's way in is `docker exec`, a route needs a signed-in admin, and the pipeline's marker mechanism would have a
+twin. A route can still call `reset.reset` in a worker process later. (b) Replaying the pristine state as statements
+(undo everything): the statement log would keep the practice answers and identity numbers would not return to the
+pristine ones. (c) Taking the backup before the release, beside the serving process: no wait for the labeler, but not
+one moment (above). (d) Guessing the pristine backup (oldest, newest, the last without human statements): on the real
+server one practice recording has two backups from before its last pipeline step.
+
+**The person.**
+
+| State of the person | Event | What they see, and can do |
+|---|---|---|
+| Labeler, a page of the recording open, idle | the reset runs (measured 0.9 s on a 5-minute recording; the wait for held files is at most `RESET_RELEASE_TIMEOUT_S`) | nothing during it (the page's quiet version check gets 409 and keeps what it has); within 5 s after it the version check sees another version and every part of the page re-reads: the pristine people, prompts and Recent answers. No reload |
+| Labeler, reading or opening something | a request falls into the reset | the toast "This recording is being prepared again; it comes back by itself in a few minutes." and that part's own failure line where it has one; after the reset the page re-reads as above |
+| Labeler, an answer being sent | the server released the recording before the answer was saved | the answer is refused with the same toast and is not saved; the pending edit stays on the page and follows the re-read (12.7): targets that no longer exist leave the selection |
+| Labeler, an answer being sent | the answer was saved after the reset's backup (a request in flight) | the answer is saved; the reset fails (`reset.changed_meanwhile`), nothing is reset, the page continues on the unchanged recording; the overseer runs the reset again |
+| Labeler, on a Person page of someone who exists only in their own work | after the reset | the page's re-read finds no such person and says so, as when a person is merged away by someone else's answer; People shows the pristine people |
+| Labeler, tab in the background | after the reset | the version is checked when the tab comes back into view: the page re-reads then |
+| Labeler, recordings list | during the reset | the recording is not listed; a reload after it lists it |
+| Labeler, any page | the reset crashed and nobody has settled it | every request to the recording says "being prepared"; it does not come back by itself: the overseer runs `reset DATASET --recover` |
+| Admin / overseer | dry run | the mark, the pristine and the current counts, the steps; or the refusal and its reason; nothing changes |
+| Admin / overseer | `--apply` | the steps as they happen, then the record (the backup's path, counts before and after); exit 0. Refused: exit 1, "nothing was changed". Failed: exit 2, "the recording is as it was before" |
+| Admin | Users → Time spent after the reset | the labeler's time and answer counts as before the reset |
+| Admin | wants the labeler's work back | marks `<recording>.before_reset-<time>` pristine, resets to it, and marks the real pristine backup again (checked on the scratch server); or the manual restore (19.4), server stopped |
+
+**The system.** Copies of the truth: the state files; the server's open State and everything derived from it; the
+pages' views; the pristine backup; the mark; the staged copy; the files kept aside; the backup of the work; the kept
+events; the journal.
+
+| Event | State files | Server's State and caches | A page's view | Backups, mark, kept events |
+|---|---|---|---|---|
+| Refusal | not touched | not touched (no marker is written) | unchanged | unchanged |
+| Marker written | not touched | closed on the next request or within `PIPELINE_RELEASE_CHECK_S` (`release_recording`: the State with the registry's geometry, proposers and engine, the detection store's memory maps, the image source and detection tables); requests answer 409 | kept as it was; reads fail with a toast | unchanged |
+| A labeler answers during the reset | before the release: saved, and in the backup. After the release: refused, 409. Saved by a request in flight after the backup: seen at the comparison in step 7, the reset fails and rolls back with the answer in place | a State a late request reopened is closed again by the next check; the rename waits for it (Windows) or the open-connection check does (Linux) | the page keeps the pending edit | the backup of a failed reset stays, a plain backup |
+| The exchange | live files aside, staged files in, verified in place | closed; nothing of the old state is in memory | - | the backup of the work is complete before the first file moves |
+| Commit | the pristine state | opened afresh by the next request: a new State object, new registry, empty caches; on-disk caches are content-keyed and checked at read (5a) | the version token of the new opening differs: the change bus re-reads everything | record in `resets/log.jsonl` and beside the backup; events kept |
+| Failure before the commit | put back exactly (`_rollback`) | reopened from the same files after the marker goes | another opening: the page re-reads the same content | the mark is unchanged; no record, no kept events |
+| Two resets at once | one runs | - | - | the second is refused at `resets/lock` (`reset.busy`) |
+| A pipeline run or a locked operation starts during the reset | the pipeline finds `run.lock` (`pipeline.busy`); a locked operation in the server cannot start, the recording is released and its routes answer 409 | - | - | - |
+| Crash of the reset process | as far as it got: files aside or half exchanged, never deleted | released, answering 409 while the marker is there | reads fail with the "being prepared" toast | the journal names the phase; the next `reset` or `reset --recover` rolls back or finishes |
+| Crash during the rollback | the rollback is idempotent: run again by `--recover` | as above | as above | as above |
+| Server restart during the reset | not touched by the server: start-up warms only READY recordings and the marker makes it not READY | nothing to release; requests answer 409 until the marker goes | pages reload against the new process | - |
+| Server restart after the reset | - | opens the pristine state | another opening: re-read | - |
+| A second process reads the state (`status`, the time table, `is_locked`) during the exchange | read-only connections; they can delay a rename on Windows (retried) and leave an empty write-ahead file, which belongs to no content | - | - | - |
+| Detections replaced, recalibration, a pipeline step after the mark | - | - | - | the next reset is refused (`pristine.inputs_changed` / `pristine.pipeline_changed`) until a backup of the new state is marked |
+| The marked backup edited or deleted | - | - | - | refused (`reset.pristine_changed` / `reset.pristine_missing`) |
+
+**Checked** (2026-12-08, scratch root `de2_reset_check`, a copy of the 5-minute practice recording @mock1 with its
+pristine backup, a server on 127.0.0.1:8631, the reset from a second process, native Windows): 0.9 s; the server
+answered 409 for under a second and then 200 without a restart, with another version token; after it 964 identities,
+no human statement, `verify` consistent (before: 965 identities, 39 human statements); the `before_reset` backup
+restored into a fresh folder verifies with the 39 statements; the time table shows the same time and counts; a failure
+forced at five steps left the files identical and the server serving; with six clients reading the people and the
+recordings list in a loop during a reset: 706 answers 200, 14 answers 409, none 5xx, nothing in the error log. The
+file-system primitives the reset relies on were run with a holder process on the Windows-drive mount as Linux sees
+it (WSL's 9p `/mnt/c`, the mount the container uses; stdlib script, no de2): the open-connection check says held /
+not held correctly; a rename of an open database file SUCCEEDS there and the holder's later write lands in the moved
+file (hence the two checks); a rename of a folder with a memory-mapped file inside is refused as on Windows (the
+reset retries, then fails and rolls back); exclusive create, rename-once, hard links, the immutable read and
+SQLite's backup work. **Not checked:** the reset itself inside the Linux container (de2 does not run in the bare WSL
+distribution), and a page on screen.
 
 ## 20. Small fragments and the re-check after an answer (owner, 2026-12-06; `grouping/fragments.py`, `grouping/recheck.py`)
 

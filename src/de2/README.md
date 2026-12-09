@@ -445,6 +445,7 @@ share "settled". A human statement that a person is done is not built (an open d
 | `appearance.py`, `embed.py`, `reid_train.py` | Appearance vectors, dense embedding (GPU, queue only), the recording's re-id model |
 | `media.py` | The data root's media store: one copy of crops, re-id models and vectors per media, referenced by every recording on it ([pipeline](pipeline/README.md#the-media-store)) |
 | `recover.py`, `redetect.py` | Recovery of missed detections as first-class detections; replacing detections while keeping ids |
+| `reset.py` | A recording back to its marked pristine state while a server serves it: the mark, the exchange through the pipeline's release marker, the backup of the work, the record ([operations](../../docs/operations.md#resetting-a-recording-to-its-pristine-state), [REDESIGN 19.5](../../docs/REDESIGN.md)) |
 | `recalibrate.py` | A new calibration version for an imported recording ([pipeline](pipeline/README.md#calibration)) |
 | `done.py`, `interest.py`, `publish.py`, `compare_ref.py`, `dm_adapter.py`, `dm_migrate.py` | What is left for a person; publishing and the data_management boundary ([publishing](../../docs/publishing.md)) |
 | `activity_kin.py` | Dormant: candidate rep bouts with a class guess from an identity's 3D joints, for the census and first prelabels only; nothing imports it ([activity](../../docs/activity.md#kinematic-census-m0)) |
@@ -472,6 +473,12 @@ share "settled". A human statement that a person is done is not built (an open d
   so two recordings of one site each draw their own, and a corner nobody walked in reads as outside every view. A
   camera row is unknown wherever the person was seen by one camera only (no 3D position).
 - 409 refusals are not logged, so a refused answer cannot be explained after the fact.
+- The reset to the pristine state ([operations](../../docs/operations.md#resetting-a-recording-to-its-pristine-state))
+  has not been run inside the server's Linux container; its file-system steps were measured on that mount from Linux
+  and the whole on native Windows ([REDESIGN 19.5](../../docs/REDESIGN.md)). Run it there first on a throwaway copy of
+  a practice recording. A reset whose process is killed leaves the recording answering "being prepared" until
+  `reset DATASET --recover`; nothing settles it automatically. A failed reset leaves the backup it took. There is no
+  reset on the Admin page: the command line only.
 - The 3D row's thresholds are measured on one 5-minute clip of one site (golden), with no held-out set. Its "only 2
   cameras" rule (shown only where another camera has the place in view and does not see the person) is unchecked on a
   two-camera scene such as felix. It cannot see a swap all cameras make together, nor judge a camera when the others

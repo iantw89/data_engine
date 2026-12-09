@@ -704,6 +704,13 @@ PIPELINE_VERIFY_TIMEOUT_S = 1800
 # PIPELINE_RELEASE_CHECK_S seconds), in seconds.
 PIPELINE_RELEASE_TIMEOUT_S = 120
 PIPELINE_RELEASE_CHECK_S = 2.0
+# Reset to the pristine state (de2.reset, docs/REDESIGN.md 19.5): how long the exchange waits for the state's files to
+# be free after the server was asked to release them (the server answers within PIPELINE_RELEASE_CHECK_S; a request in
+# flight may hold them a little longer; the labeler sees "being prepared" meanwhile, so far shorter than the
+# pipeline's limit), and how recent a draft job's progress must be to count as "a draft is being built" (the job
+# writes progress every few seconds; an older unfinished one was interrupted). Seconds.
+RESET_RELEASE_TIMEOUT_S = 60
+RESET_DRAFT_FRESH_S = 300
 # The owner wants a person to validate every machine-proposed alignment at ingestion. True: a generation in which no
 # stretch is flagged (the gate, ALIGN_* below) is confirmed by the gate (logged as such); False (default): it waits.
 ALIGN_AUTO_CONFIRM = False

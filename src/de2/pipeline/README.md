@@ -40,7 +40,12 @@ Labeling and publishing follow: [src/de2/README.md](../README.md), [publishing](
 - Labelers see a recording only when warm has marked it READY. Admins see it as preparing, with stage and progress
   (Admin → Pipeline).
 - The server does not need stopping for a pipeline step. It releases the recording while a stage rewrites its state,
-  and answers "preparing" until it is READY again.
+  and answers "preparing" until it is READY again. The mechanism is a marker, no call between the processes: the
+  writer puts `pipeline/rebuild.json`; the server, on every request to the recording and every
+  `PIPELINE_RELEASE_CHECK_S`, closes everything it holds on the recording's files, writes `pipeline/released.json` and
+  answers 409 `recording.preparing` while the marker is there (`core.is_ready` is false for any recording with it).
+  The reset to the pristine state uses the same marker and takes the pipeline's `run.lock`, so a pipeline run and a
+  reset exclude each other ([operations](../../../docs/operations.md#resetting-a-recording-to-its-pristine-state)).
 - A rebuild that would discard human statements needs an explicit instruction naming who asked and why. The old state
   is kept aside (`replaced/`).
 - GPU stages (`detect`, `reid-finetune`, `embed`, and the recovery's `recover-run`) are only written as queue lines

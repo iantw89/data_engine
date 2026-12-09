@@ -48,7 +48,7 @@ native source at build time: after a change in `Autofit/native`, rebuild the ima
   same files. The alignment worker hands `dataset.json` to data_management's library, which reads the file itself: under
   a map it gets a translated copy (`cache/align_dataset.local.json`), never the stored file. GPU queue lines name the workstation's interpreter and checkout (`DE2_GPU_PYTHON`, `DE2_GPU_SRC`). Model paths of the site configuration are translated the same way (`Site.model`).
 - **Commands while the container serves:** run every command that writes a recording inside it,
-  `docker exec de2-de2-1 de2-entrypoint de2 <command> ...` (for example `backup DATASET`). SQLite locks and process
+  `docker exec de2-de2-1 de2-entrypoint de2 <command> ...` (for example `backup DATASET`, `reset DATASET ...`). SQLite locks and process
   ids are not shared between Windows and the container, so a native writer next to the container can corrupt a
   state or start a second pipeline. GPU stages (`gpu-stage` under `gpuq run`) stay native: they only exchange files.
   `de2-entrypoint check` prints the resolved paths and mounts.
@@ -73,6 +73,8 @@ There is no venv in a checkout. Set `CUDA_VISIBLE_DEVICES=""` for everything but
 | `warm` | Appearance vectors, 3D positions and the proposers' index |
 | `reconcile`, `recalibrate`, `replace-detections` | Locked operations that show a plan, then apply it |
 | `backup DATASET [--backup-root DIR]` | Back up a recording's state now |
+| `pristine DATASET [BACKUP --by NAME [--note TEXT]]` | Show, or set, which backup is the recording's pristine state ([reset](#resetting-a-recording-to-its-pristine-state)) |
+| `reset DATASET --by NAME --note TEXT [--apply]`, `reset DATASET --recover` | Put a recording back to its pristine state, also while the server serves it; a dry run without `--apply` |
 | `publish` | Build label-set drafts only (publication is confirmed on Admin → Publish) |
 | `dm-migrate [--apply]` | Move recordings from calibration file paths to data_management versions |
 | `recover-plan`, `recover-apply`, `fit-links`, `reid-eval` | CPU sides of recovery, the link model, re-id evaluation |
@@ -127,6 +129,9 @@ get in. The behaviour and the roles are described in [web/](../src/de2/web/READM
   workspace per recording (`<data root>\<dataset>`; golden's is `golden_20250505071549_20250505080000@refix`), the accounts database `app.sqlite3` (accounts, sessions, assignments and the pages' activity signal for [time spent](../src/de2/web/README.md#time-spent)), the
   private sign-in settings `signin.toml` ([signing in](#signing-in)), `_backups\`, `_logs\`, `_dm_cache\`,
   `_guide\` (the labelers' guide the Guide page shows, [below](#the-labelers-guide)) and `_media\`. A recording in preparation is hidden from labelers.
+  A recording's folder may also hold `pristine.json` (which backup is its pristine state) and `resets\` (every reset:
+  who, why, and the people's events it kept for the time table); neither is part of a backup, and a reset or a
+  restore leaves both ([reset](#resetting-a-recording-to-its-pristine-state)).
 - `_media\` is the media store: re-id crops, models and appearance vectors computed from the videos and detections,
   one copy per media, referenced by every recording built on it ([pipeline](../src/de2/pipeline/README.md#the-media-store)).
   Its entries are read-only and written once. Never edit, overwrite or delete anything in it by hand: several
@@ -192,13 +197,55 @@ Detail: [REDESIGN 19.4](REDESIGN.md).
 - **On demand:** `python -m de2 backup DATASET`. It is refused while a reconcile, recalibration, detection replacement
   or same-time apply holds the recording. Take one before any operation on golden @refix or felix 12-23 that is not
   backed up automatically.
-- **Restore.** The owner first stops the server that has the recording open.
+- **Reset to the pristine state:** the server keeps running ([next section](#resetting-a-recording-to-its-pristine-state)).
+- **Restore** (any backup; the way for every case the reset refuses: no pristine mark, another backup than the
+  marked one, inputs that changed). The owner first stops the server that has the recording open.
   1. Move the recording's `state.sqlite3`, `state.sqlite3-wal`, `state.sqlite3-shm`, `arrays\`, `source.json` and
      `import\` aside.
   2. Copy the backup's `ws\` contents into the recording's folder. `cache\` may stay.
   3. Check with `python -m de2 verify DATASET` and `python -m de2 status DATASET` before the server starts again.
 
 Pipeline steps that rewrite a recording keep the replaced state aside (`replaced\`) in the workspace.
+
+## Resetting a recording to its pristine state
+
+For a labeler's practice recording: back to the state it was handed out in, **while the server serves it**. No stop,
+no restart. Design, refusals and the tables of who sees what: [REDESIGN 19.5](REDESIGN.md); code `src/de2/reset.py`.
+While the container serves, run the commands inside it (`docker exec de2-de2-1 de2-entrypoint de2 ...`); natively
+they work on a data root no container serves.
+
+1. **Say which backup is pristine** (once per recording; never guessed from the oldest or newest):
+   `de2 pristine DATASET` lists the recording's backups with what each holds;
+   `de2 pristine DATASET <backup folder name> --by NAME --note TEXT` marks one (`<recording>\pristine.json`). Refused
+   for another recording's backup, a backup taken on other inputs or before the recording's last pipeline step, and a
+   state that does not verify.
+2. **Dry run:** `de2 reset DATASET --by NAME --note TEXT` prints the mark, the pristine and the current counts and the
+   steps, or the refusal. Nothing changes.
+3. **Reset:** the same with `--apply`. It copies and verifies the pristine state, asks the server to release the
+   recording, **backs up the current state** into `_backups\<recording>.before_reset-<time>\` (the labeler's work is
+   never lost), exchanges the files, verifies in place and records who and why in `<recording>\resets\log.jsonl` and
+   beside that backup. About a second on a 5-minute recording.
+- **Refused** (exit 1, nothing changed): no mark; the marked backup gone or changed; inputs or pipeline results
+  changed since the mark; the pipeline working on the recording or the recording not READY; a reconcile,
+  recalibration, detection replacement or same-time apply running; a publication or a draft in progress; another
+  reset; no `--by` or `--note`.
+- **Failed** (exit 2): everything is put back and the recording is as it was; the message says why
+  (`reset.files_held`: a process kept a file open for 60 s; `reset.changed_meanwhile`: an answer was saved during the
+  reset, run it again). The backup a failed reset took stays; it is a plain backup.
+- **Interrupted** (the command was killed): the recording answers "being prepared" until `de2 reset DATASET --recover`
+  (or the next reset) puts it back or finishes it.
+- **What the labeler sees:** for about a second requests answer "This recording is being prepared again"; an open
+  page then notices the change by itself (its version check, every 5 s) and shows the pristine state. No reload. An
+  answer sent in that second is not saved.
+- **What stays:** accounts, assignments, sessions, the guide, the media store, the recording's caches, inputs and
+  drafts. **Time spent** stays too: the reset keeps the people's answer events in `resets\`, and the admin's table
+  counts them ([web](../src/de2/web/README.md#time-spent)).
+- **To give the work back** with the server running: mark `<recording>.before_reset-<time>` as pristine, reset to
+  it, then mark the real pristine backup again (the mark is one per recording; the time table counts the returned
+  work once). Or restore that backup as above, server stopped.
+- **It needs the release that contains it, once.** The command runs from the container's code, and the pages'
+  version token and the recordings-list rule for a released recording are part of the same change. After that release
+  no reset needs a restart.
 
 ## Machines
 

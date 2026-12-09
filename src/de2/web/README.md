@@ -161,6 +161,10 @@ the design and its measurement: [REDESIGN 9](../../../docs/REDESIGN.md), the per
   a row of their own, never added to a recording. The Guide and Help inside a recording's tabs count for it. A
   recording still being prepared is hidden from labelers; a page of the recording waiting for its first prompt counts
   only while the person uses it.
+- **Across a reset.** Resetting a recording to its pristine state replaces the state the answers are read from. The
+  reset first copies the people's answer events into the recording (`resets/`), and the table counts them
+  (`timespent.with_kept`): time and answer counts are the same after a reset
+  ([operations](../../../docs/operations.md#resetting-a-recording-to-its-pristine-state)).
 - **Who sees it.** Admins only: the Users page's **Time spent** (per person per recording: active time, per day, first
   and last activity, answers / undone / skipped, and how much of the time answers alone show), in the admin's own time
   zone, named. Labelers and managers see nothing; the signal is written for every signed-in role, never in `--dev`
@@ -263,6 +267,11 @@ comes back into view; a version this page did not make re-reads the page exactly
   again in place; the "Someone else" dialog reads its person again.
 - A new floating element that holds a preview or a selection subscribes with `afterChanged`. It never keeps a copy the
   bus does not reach.
+- **The version is `<opening>.<epoch>`.** Every opening of a recording's State has its own token (`State.opening`), so
+  a State opened again - after a restart, after the pipeline rebuilt the recording, after a reset to the pristine
+  state - is another version even when its counter is the same number. While a recording is rebuilt or reset its
+  requests answer 409 `recording.preparing` (a toast); the quiet version check keeps what it has and re-reads the
+  page once the recording is back ([REDESIGN 19.5](../../../docs/REDESIGN.md)).
 
 ### The viewer and the edit bar
 

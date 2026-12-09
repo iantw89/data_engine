@@ -4,6 +4,8 @@
     verify DATASET                 check the stored state against a full rebuild (State.verify)
     warm DATASET                   appearance vectors, 3D positions and the proposers' index
     backup DATASET                 the state now into <data root>/_backups (REDESIGN 19.4)
+    pristine DATASET [BACKUP --by NAME [--note TEXT]]   show or set which backup is the recording's pristine state
+    reset DATASET --by NAME --note TEXT [--apply]       back to the pristine state while a server serves (19.5)
     serve [--host H] [--port P] [--dev]
     user add EMAIL --role manager|labeler   an account (admins are only the admin_emails of <data root>/signin.toml)
     user remove EMAIL                       the account, its sessions and its recording
@@ -54,6 +56,7 @@ def _parser() -> argparse.ArgumentParser:
     _reconcile_parsers(commands, common)
     _embed_parsers(commands, common)
     _backup_parsers(commands, common)
+    _reset_parsers(commands, common)
     _reid_parsers(commands, common)
     _group_parsers(commands, common)
     _pipeline_parsers(commands, common)
@@ -167,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "user":
         return _user(args)
     return {"status": _status, "verify": _verify, "warm": _warm, "guide-publish": _guide_publish,
-            "serve": _serve, **DONE_PUBLISH_RECOVER, **RECONCILE, **EMBED, **BACKUP, **REID, **GROUP,
+            "serve": _serve, **DONE_PUBLISH_RECOVER, **RECONCILE, **EMBED, **BACKUP, **RESET, **REID, **GROUP,
             **PIPELINE}[args.command](args)
 
 
@@ -538,6 +541,97 @@ def _backup(args) -> int:
 
 
 BACKUP = {"backup": _backup}
+
+
+# --------------------------------------------------------------------------- pristine / reset (docs/REDESIGN.md 19.5)
+#   pristine DATASET                              the mark, and the recording's backups with what each holds
+#   pristine DATASET BACKUP --by NAME [--note T]  mark BACKUP (a folder name under <data root>/_backups, or a path) as
+#                                                 the pristine state; refused for another recording's backup, other
+#                                                 inputs, a backup from before the last pipeline step, a state that
+#                                                 does not verify
+#   reset DATASET --by NAME --note TEXT           dry run (the default): the refusals, and what a reset would do
+#   reset DATASET --by NAME --note TEXT --apply   the reset (de2.reset): works while a server serves the recording
+#   reset DATASET --recover                       settle a reset whose process died (also done by the next reset)
+def _reset_parsers(commands, common) -> None:
+    command = commands.add_parser("pristine", parents=[common],
+                                  help="show or set which backup is a recording's pristine state")
+    command.add_argument("dataset")
+    command.add_argument("backup", nargs="?", default=None, help="a folder name under <data root>/_backups, or a path")
+    command.add_argument("--by", default=None, help="who says so (needed to set the mark)")
+    command.add_argument("--note", default="")
+    command = commands.add_parser("reset", parents=[common],
+                                  help="put a recording back to its pristine state, also while a server serves it "
+                                       "(a dry run unless --apply)")
+    command.add_argument("dataset")
+    command.add_argument("--by", default=None, help="who asked for the reset")
+    command.add_argument("--note", default=None, help="why")
+    command.add_argument("--apply", action="store_true", help="do it (after a backup of the current state)")
+    command.add_argument("--dry-run", action="store_true", help="the default: show what would happen, change nothing")
+    command.add_argument("--recover", action="store_true", help="only settle an interrupted reset")
+
+
+def _pristine(args) -> int:
+    import json
+
+    from . import reset
+    ws = Workspace.of(args.dataset, args.data_root)
+    try:
+        if args.backup is None:
+            if not ws.db.is_file():
+                raise reset.Refused("reset.no_recording", f"no recording at {ws.root}")
+            print(json.dumps({"pristine": reset.pristine(ws), "backups": reset.backups(ws)}, indent=1))
+            return 0
+        if not (args.by or "").strip():
+            raise reset.Refused("reset.who_and_why", "marking a pristine state needs --by NAME")
+        print(json.dumps(reset.mark(ws, args.backup, args.by, args.note), indent=1))
+        return 0
+    except reset.Refused as exc:
+        print(f"{args.dataset}: refused, nothing was changed - {exc}", file=sys.stderr)
+        return 1
+
+
+def _reset(args) -> int:
+    import json
+
+    from . import reset
+    ws = Workspace.of(args.dataset, args.data_root)
+    try:
+        if args.recover:
+            print(f"{args.dataset}: {reset.recover(ws) or 'no interrupted reset'}")
+            return 0
+        if args.apply and args.dry_run:
+            raise reset.Refused("reset.apply_or_dry_run", "--apply and --dry-run exclude each other")
+        if not args.apply:
+            pending = reset.interrupted(ws)
+            plan = reset.check(ws)
+            m = plan["pristine"]
+            print(json.dumps({
+                "dry_run": True, "dataset": args.dataset,
+                "interrupted_reset": None if pending is None else
+                {"by": pending.get("by"), "since": pending.get("since"), "phase": pending.get("phase"),
+                 "would": "finish it" if pending.get("phase") == "committed" else "roll it back first"},
+                "pristine": {"backup": m["backup"], "marked_by": m.get("by"), "marked_at": m.get("at"),
+                             "note": m.get("note"), **(m.get("facts") or {})},
+                "current": plan["current"],
+                "would": [f"copy and verify {m['backup']}", "ask a serving process to release the recording",
+                          f"back up the current state into {reset.backups_root(ws)}"
+                          f"{chr(92) if chr(92) in str(ws.root) else '/'}{args.dataset}.{reset.WHY}-<time>",
+                          "keep the people's events for the time table (resets/)",
+                          "exchange the state files, verify, record who and why (resets/log.jsonl)"],
+                "to_apply": f"python -m de2 reset {args.dataset} --by NAME --note TEXT --apply"}, indent=1))
+            return 0
+        record = reset.reset(ws, args.by, args.note, say=lambda m: print(f"  {m}", flush=True))
+    except reset.Refused as exc:
+        print(f"{args.dataset}: refused, nothing was changed - {exc}", file=sys.stderr)
+        return 1
+    except reset.Failed as exc:
+        print(f"{args.dataset}: the reset failed and the recording is as it was before - {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(record, indent=1))
+    return 0
+
+
+RESET = {"pristine": _pristine, "reset": _reset}
 
 
 # --------------------------------------------------------------------------- reid-finetune / reid-eval (appended)

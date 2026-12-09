@@ -136,6 +136,7 @@ $py = "C:\Users\iantw\git\data_engine\.venv\Scripts\python.exe"
 & $py -m de2 new DATASET               # the pipeline of a new recording (resumable)
 & $py -m de2 pipeline DATASET          # its state per stage
 & $py -m de2 backup DATASET            # back up a recording's state now (while the container serves: inside it, docs/operations.md)
+& $py -m de2 reset DATASET --by NAME --note TEXT   # dry run: back to the marked pristine state, the server running (--apply does it)
 ```
 
 Which checkout to run from, the settings and the full command list: [docs/operations.md](docs/operations.md). Tests:

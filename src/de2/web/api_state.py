@@ -225,7 +225,7 @@ def people(request: Request, dataset: str, min_clear: int | None = Query(None, g
 @router.get("/epoch")
 def epoch(request: Request, dataset: str) -> dict:
     st = _state(request, dataset)
-    return {"version": f"{id(st):x}.{st.epoch()}"}
+    return {"version": f"{st.opening}.{st.epoch()}"}
 
 
 @router.get("/log")

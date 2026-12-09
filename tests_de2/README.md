@@ -74,6 +74,13 @@ Tests enforce the principle, not the instance. Examples:
 - the real label store is never opened, and a confirmed publication cannot be undone (`test_publish.py`,
   `test_export*.py`);
 - a backup restores to the same evidence and identities (`test_backup.py`);
+- a reset to the pristine state (`test_reset.py`): the pristine backup is the one marked, and a backup of another
+  recording, of other inputs, from before the last pipeline step or that does not verify cannot be marked; every
+  refusal leaves the data root byte for byte as it was; a failure at any step, a crash before or after the commit
+  point and a crash inside the rollback leave either the state as before or the pristine state, never a mix; an
+  answer saved during the reset stops it and is kept; a server (the application with the state open, its release
+  watcher running) lets go for a reset run in another process and serves the pristine state without a restart, with
+  another version token; working time is the same after a reset;
 - the state at the scale of a real recording: 2 million detections, 26 thousand tracklets (`test_state_scale.py`);
 - the labelers' guide renders to safe HTML only (raw HTML escaped, no `javascript:` link, images only from its own
   folder), every role and nobody else reads it, and `guide-publish` copies only guide files (`test_guide.py`);

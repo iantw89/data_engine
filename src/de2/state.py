@@ -729,6 +729,9 @@ class State:
         self.ws = workspace
         self._lock = threading.RLock()
         self.lock = self._lock  # public: other modules take the State lock first (lock order State -> the rest)
+        # one token per OPENING of the state (the pages' version, web.api_state.epoch): a State opened again - after a
+        # restart, a release for the pipeline or a reset (de2.reset) - is another state even when its epoch is 0 again
+        self.opening = f"{os.getpid():x}-{os.urandom(6).hex()}"
         self._listeners: list = []
         self._conn = sqlite3.connect(str(workspace.db), isolation_level=None, check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode=WAL")

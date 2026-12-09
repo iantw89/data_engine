@@ -288,11 +288,14 @@ def rebuilding(root: Path) -> bool:
 
 
 def is_ready(root: Path) -> bool:
-    """A workspace labelers may see: not made by the pipeline, or the pipeline's warm stage has finished."""
+    """A workspace labelers may see: not being rebuilt or reset (the marker: a server has let go of it and must not
+    open it), and either not made by the pipeline or the pipeline's warm stage has finished."""
     root = Path(root)
+    if rebuilding(root):
+        return False
     if not (root / "pipeline" / "options.json").is_file():
         return True
-    return (root / "pipeline" / "ready.json").is_file() and not rebuilding(root)
+    return (root / "pipeline" / "ready.json").is_file()
 
 
 # --------------------------------------------------------------------------- staleness

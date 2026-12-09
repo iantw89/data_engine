@@ -5,6 +5,8 @@ recorded them acting there:
 
 * their answers and undos (the statement log: ``evidence`` rows with ``source = 'human'``, by ``author``),
 * their skips, not sure, still not sure and notes (the ``asked`` rows they wrote, by ``by``),
+* the same two kinds of events of the states a reset replaced (``with_kept``: ``de2.reset`` copies them into the
+  recording's ``resets/`` before it puts the pristine state back, so working time survives a reset),
 * the page's activity signal (``user_activity`` in ``app.sqlite3``): at most one per tab every 30 s while they press a
   key, click, scroll, move the pointer or a slider on a page of the recording, and only while the tab is visible.
 
@@ -111,6 +113,29 @@ def answer_events(state_path: Path) -> tuple[list[tuple], list[tuple]]:
     finally:
         conn.close()
     return [e for e in ev if e[1] is not None], [a for a in asked if a[1] is not None]
+
+
+def with_kept(events: tuple[list, list], root: Path) -> tuple[list, list]:
+    """A recording's person events plus those its resets kept (``de2.reset``: a reset replaces the state, so it
+    copies the people's events to ``resets/<id>.events.json`` first). A kept answer is numbered ``<reset>:<answer>``
+    (answer numbers start again after a reset). The same event in two places is counted once: one that is in the
+    state again (a backup put back by hand, or by a reset to that backup), and one that two resets kept (the work was
+    put back and reset again). The same event = the same person, moment, kind and answer number."""
+    from .. import reset
+    ev, asked = list(events[0]), list(events[1])
+    seen_ev = {(a, t, k, n) for a, t, k, n in ev}
+    seen_asked = {(b, t, n) for b, t, n in asked}
+    for kept in reset.kept_events(root):
+        tag = kept.get("reset", "")
+        rows = [(author, _epoch(ts), kind, answer) for author, ts, kind, answer in kept.get("evidence") or []]
+        rows = [r for r in rows if r[1] is not None and r not in seen_ev]
+        ev += [(a, t, k, None if n is None else f"{tag}:{n}") for a, t, k, n in rows]
+        seen_ev.update(rows)
+        rows = [(by, _epoch(ts), answer) for by, ts, answer in kept.get("asked") or []]
+        rows = [r for r in rows if r[1] is not None and r not in seen_asked]
+        asked += [(b, t, None if n is None else f"{tag}:{n}") for b, t, n in rows]
+        seen_asked.update(rows)
+    return ev, asked
 
 
 def _epoch(ts) -> float | None:
@@ -226,6 +251,6 @@ def install(app: FastAPI, auth, data_root: Path) -> None:
             raise AppError(403, "auth.admin_only")
         with auth.book() as book:
             accounts, page_rows = book.accounts(), book.activity_rows()
-        recordings = {d: answer_events(workspaces.Workspace.of(d, data_root).db)
-                      for d in workspaces.datasets(data_root)}
+        recordings = {d: with_kept(answer_events(ws.db), ws.root)
+                      for d in workspaces.datasets(data_root) for ws in [workspaces.Workspace.of(d, data_root)]}
         return table(accounts, page_rows, recordings, tz)
