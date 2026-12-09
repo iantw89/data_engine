@@ -445,6 +445,15 @@ GymView's: Google or a one-time code e-mailed through Resend, admitting only add
 recording; gives recordings to labelers) and labeler (only the recording given to them, or none); one labeler per
 recording. The admin adds and removes manager and labeler accounts on the Users page. Detail: `de2/web/auth.py`.
 
+**Viewing as someone (owner, 2026-12-08: "a mode for admins only where i can impersonate a user to see what they see
+... i should be able to exit the impersonation, but otherwise everything else will look to me as it would for that
+user").** The admin's session carries "viewing as <account>"; the one resolution of a request's user (`Auth.resolve`)
+returns the account viewed as the effective user, so every page and route behaves for that person without knowing
+about the mode. Read-only: every call that is not a read is refused at the gate, except those that store nothing
+(previews, images, hints, error reports, sign-out); nothing is recorded under the person or the admin. Admins only,
+judged on the real user at every request; it ends at Exit, sign-out, or when the person can no longer sign in. The
+rules, the person's table and the system's: [web README](../src/de2/web/README.md#viewing-as-someone-admins).
+
 **The labelers' guide (owner, 2026-12-07: "I will retire the labeling guides md server. Instead put the new guide on
 data engine now").** A Guide page for every signed-in role shows the guide in the interface's language, rendered by the
 server from Markdown to safe HTML (`de2/web/guide.py`). Its source is `docs/labeler_guide/` (owned by the guide

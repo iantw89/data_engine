@@ -1,7 +1,8 @@
 // The page shell: header (recording, progress, language, user), section tabs, and a client-side router.
 // Each page is a module in pages/ that exports render(main, context); context = {recording, params, user, dev, navigate}.
-import { LANGUAGES, browserLanguage, language, loadCatalog, setLanguage, t, translate } from './i18n.js';
-import { api, h } from './api.js';
+import { LANGUAGES, browserLanguage, language, loadCatalog, setLanguage, setOwnLanguage, t, translate } from './i18n.js';
+import { api, expectViewing, h, toast } from './api.js';
+import { outOfDate, viewAsBox, viewBanner } from './viewas.js';
 import { IMAGE_SIZES, imageSize, setImageSize } from './crop.js';
 import { closeAll } from './popup.js';
 import { setContext } from './tools/kit.js';
@@ -12,7 +13,10 @@ import './report.js'; // browser-side errors: reported to the server and said tr
 import './tools/totop.js'; // "Back to top" while scrolling up a long page
 import './tools/linkhints.js'; // a person's page prepared while the pointer rests on a link to it (prefetch.js)
 
+// user: whom every page is drawn for - the account an admin views as while viewing as someone (auth.py), else the
+// signed-in person; view: {id, name, role, real: {name, language}} while viewing, the banner's only (no page reads it)
 const context = { user: null, dev: false };
+let view = null;
 
 const page = (name) => () => import(`./pages/${name}.js`);
 const ROUTES = [
@@ -53,8 +57,9 @@ function languageSwitch() {
   const select = h('select', { id: 'language', 'aria-label': t('lang.label') },
     LANGUAGES.map((code) => h('option', { value: code, selected: code === language() }, t(`lang.${code}`))));
   select.addEventListener('change', async () => {
-    setLanguage(select.value);
-    if (!context.dev) {
+    // viewing as someone: the page's language changes for this page only; nothing of the person's is saved
+    setLanguage(select.value, !view);
+    if (!context.dev && !view) {
       try {
         const answer = await api('/api/me', { method: 'POST', body: { language: select.value } });
         context.user = answer.user;
@@ -89,10 +94,12 @@ function header(recording, tab, reads = true) {
     : [h('a', { href: '/', 'aria-current': location.pathname === '/' ? 'page' : false }, t('nav.recordings')),
       h('a', { href: '/guide', 'aria-current': location.pathname === '/guide' ? 'page' : false }, t('nav.guide')),
       h('a', { href: '/help', 'aria-current': location.pathname === '/help' ? 'page' : false }, t('nav.help'))];
-  // Accounts belong to no recording: the admin's link to them is beside the name, on every page.
+  // Accounts belong to no recording: the admin's link to them is beside the name, on every page; and the search box
+  // to view as someone (while viewing it is in the banner, which is the admin's, not in the person's header)
   const users = user && user.role === 'admin' && !context.dev
     ? h('a', { class: 'button', href: '/users', 'aria-current': location.pathname === '/users' ? 'page' : false }, t('nav.users'))
     : null;
+  const viewAs = user && user.role === 'admin' && !context.dev && !view ? viewAsBox() : null;
   const who = context.dev
     ? h('span', { class: 'badge warn' }, t('header.dev'))
     : h('span', { class: 'user' }, t('header.user', { name: user.display || user.name }),
@@ -102,8 +109,9 @@ function header(recording, tab, reads = true) {
   } }, t('header.signout'));
   const bar = document.getElementById('header');
   bar.replaceChildren(
+    view ? viewBanner(view) : '',
     h('div', { class: 'header-row' }, h('div', { class: 'header-left' }, left),
-      h('div', { class: 'header-right' }, sizeSwitch(), languageSwitch(), who, users, signOut)),
+      h('div', { class: 'header-right' }, sizeSwitch(), languageSwitch(), viewAs, who, users, signOut)),
     h('nav', { class: 'tabs', 'aria-label': t('nav.label') }, tabs),
   );
   if (progress) showProgress(recording);
@@ -174,9 +182,19 @@ async function start() {
   const me = await api('/api/me');
   context.user = me.user;
   context.dev = Boolean(me.dev);
-  if (me.user.language) setLanguage(me.user.language);
+  view = me.view || null;
+  expectViewing(view ? view.id : null);
+  if (view) {
+    // the page in the viewed person's language (theirs when they chose one, else this browser's); the banner in the
+    // admin's own. Nothing is remembered in this browser for either.
+    setOwnLanguage(view.real.language || browserLanguage());
+    setLanguage(me.user.language || browserLanguage(), false);
+  } else if (me.user.language) setLanguage(me.user.language);
   translate();
+  if (me.view_ended) toast(t(me.view_ended.code), 'error'); // it ended by itself: said once, in the admin's language
   await route();
 }
+
+window.addEventListener('de2-view-changed', outOfDate);
 
 start();

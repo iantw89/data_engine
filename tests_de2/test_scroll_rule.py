@@ -14,8 +14,9 @@ CSS = (STATIC / "tools" / "tools.css").read_text(encoding="utf-8") + (STATIC / "
 JS = {p.relative_to(STATIC).as_posix(): p.read_text(encoding="utf-8")
       for p in list((STATIC / "tools").glob("*.js")) + list((STATIC / "pages").glob("*.js"))}
 # scrollers never redrawn themselves: an admin's command line, a dialog box (what is inside it redraws, it stays), a
-# wide table of the guide (made by the server's renderer, guide.py; the Guide page is drawn once and never redrawn)
-NOT_TOOLS = {"command", "panel-dialog", "guide-table"}
+# wide table of the guide (made by the server's renderer, guide.py; the Guide page is drawn once and never redrawn), the
+# header's view-as dropdown (viewas.js, not a page part: its keyboard cursor scrolls the chosen account into view)
+NOT_TOOLS = {"command", "panel-dialog", "guide-table", "view-as-list"}
 
 
 def scrolling_classes() -> set[str]:

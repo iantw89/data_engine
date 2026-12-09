@@ -1875,5 +1875,21 @@
   "activity.rule.handoff": {"en": "hand-offs between cameras", "es": "pasos entre cámaras"},
   "activity.rule.attach": {"en": "3D pose fits", "es": "ajuste de pose 3D"},
   "activity.rule.continuation": {"en": "continuations", "es": "continuaciones"},
-  "activity.rule.fragment": {"en": "small pieces", "es": "partes pequeñas"}
+  "activity.rule.fragment": {"en": "small pieces", "es": "partes pequeñas"},
+  "view_as.label": {"en": "View as a user: see the application exactly as they see it, without saving anything", "es": "Ver como un usuario: ver la aplicación exactamente como la ve, sin guardar nada"},
+  "view_as.placeholder": {"en": "View as… (e-mail or role)", "es": "Ver como… (correo o rol)"},
+  "view_as.loading": {"en": "Loading the users…", "es": "Cargando los usuarios…"},
+  "view_as.none": {"en": "Nobody matches.", "es": "Nadie coincide."},
+  "view_as.region": {"en": "Viewing as another user", "es": "Viendo como otro usuario"},
+  "view_as.banner": {"en": "Viewing as {name} ({role})", "es": "Viendo como {name} ({role})"},
+  "view_as.limits_short": {"en": "nothing is saved · their current state, not their screen live", "es": "no se guarda nada · su estado actual, no su pantalla en directo"},
+  "view_as.limits": {"en": "You see what this user sees: their recordings, tabs, language, answers and set-aside questions, as stored on the server now. It is not their screen in real time. Settings kept in this browser (image size, folded panels, first-visit boxes, skeletons on or off) are yours, not theirs. Nothing you do is saved, under their name or yours.", "es": "Ves lo que ve este usuario: sus grabaciones, pestañas, idioma, respuestas y preguntas apartadas, tal como están ahora en el servidor. No es su pantalla en tiempo real. Los ajustes que guarda este navegador (tamaño de imagen, paneles plegados, avisos de primera visita, esqueletos sí o no) son tuyos, no suyos. Nada de lo que hagas se guarda, ni a su nombre ni al tuyo."},
+  "view_as.exit": {"en": "Exit", "es": "Salir"},
+  "view_as.read_only": {"en": "You are viewing as {name}: nothing is saved. Exit to make changes.", "es": "Estás viendo como {name}: no se guarda nada. Sal para hacer cambios."},
+  "view_as.self": {"en": "That is your own account: you already see it as you.", "es": "Es tu propia cuenta: ya la ves como tú."},
+  "view_as.unknown": {"en": "That account does not exist (any more).", "es": "Esa cuenta no existe (ya)."},
+  "view_as.ended.gone": {"en": "Viewing as another user has ended: that account was removed or can no longer sign in.", "es": "Se acabó ver como otro usuario: esa cuenta se eliminó o ya no puede entrar."},
+  "view_as.ended.not_admin": {"en": "Viewing as another user has ended: you are no longer an admin.", "es": "Se acabó ver como otro usuario: ya no eres admin."},
+  "view_as.out_of_date": {"en": "This page is out of date: viewing as another user was started, changed or ended (in another tab, or by itself).", "es": "Esta página está desactualizada: ver como otro usuario empezó, cambió o terminó (en otra pestaña, o solo)."},
+  "view_as.reload": {"en": "Reload", "es": "Recargar"}
 }

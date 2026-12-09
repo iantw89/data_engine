@@ -41,15 +41,27 @@ function format(value) {
 }
 
 export function t(key, values = {}) {
+  // every string of viewing as someone is the admin's, wherever a page shows it (a refused answer's box too)
+  return tIn(own && key.startsWith('view_as.') ? own : current, key, values);
+}
+
+// A string in a given language: what is the admin's own while they view as someone (the banner, Exit, "nothing is
+// saved"), in the admin's language whatever the page's (app.js setOwnLanguage).
+function tIn(lang, key, values = {}) {
   let entry = catalog[key];
   if (!entry && typeof values.count === 'number' && catalog[`${key}.other`]) {
-    const category = new Intl.PluralRules(current).select(values.count);
+    const category = new Intl.PluralRules(lang).select(values.count);
     entry = catalog[`${key}.${category}`] || catalog[`${key}.other`];
   }
   if (!entry) return key;
-  const text = entry[current] ?? entry.en;
+  const text = entry[lang] ?? entry.en;
   return text.replace(/\{(\w+)\}/g, (whole, name) => (name in values ? format(values[name]) : whole));
 }
+
+// Viewing as someone: the page speaks the viewed person's language, the banner the admin's own (null: not viewing).
+let own = null;
+export function setOwnLanguage(lang) { own = LANGUAGES.includes(lang) ? lang : null; }
+export function tOwn(key, values = {}) { return tIn(own || current, key, values); }
 
 // Fill every element with data-i18n="key" under root.
 export function translate(root = document) {

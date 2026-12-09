@@ -13,6 +13,19 @@ export class ApiError extends Error {
   }
 }
 
+// Viewing as someone (auth.py): every API answer names whom this browser's session views ("-": nobody). The page knows
+// whom it was drawn for (app.js expectViewing); another value means another tab started, replaced or ended the mode,
+// or it ended by itself: 'de2-view-changed' is dispatched once and the page says it is out of date (app.js).
+let drawnFor;
+let told = false;
+export function expectViewing(id) { drawnFor = id === null || id === undefined ? '-' : String(id); told = false; }
+function checkViewing(response) {
+  const now = response.headers.get('X-De2-Viewing');
+  if (now === null || drawnFor === undefined || now === drawnFor || told) return;
+  told = true;
+  window.dispatchEvent(new CustomEvent('de2-view-changed', { detail: { now } }));
+}
+
 export async function api(path, { method = 'GET', body, quiet = false } = {}) {
   const headers = { Accept: 'application/json' };
   if (method !== 'GET') headers['X-Requested-With'] = 'de2';
@@ -29,6 +42,7 @@ export async function api(path, { method = 'GET', body, quiet = false } = {}) {
       if (!quiet) toast(t('error.network'), 'error');
       throw new ApiError(0, 'error.network');
     }
+    checkViewing(response);
     data = await response.json().catch(() => ({}));
   } finally {
     requestEnded(watched, method !== 'GET' && response && response.ok ? data : null); // (an answer's reply: activity.js)
@@ -37,6 +51,9 @@ export async function api(path, { method = 'GET', body, quiet = false } = {}) {
   const error = new ApiError(response.status, data.code || 'error.internal', data.values || {});
   if (response.status === 401) {
     location.assign(`/login?next=${encodeURIComponent(location.pathname)}`);
+  } else if (error.code === 'view_as.read_only') {
+    // the admin's own sentence, in the admin's language, even from a quiet call: nothing was saved
+    toast(t(error.code, error.values), 'error');
   } else if (!quiet) {
     toast(t(error.code, error.values), 'error');
   }

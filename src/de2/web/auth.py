@@ -29,7 +29,18 @@ Every page and API route needs a signed-in user except the sign-in page, its fil
 (``PUBLIC``). Calls that change something must carry ``X-Requested-With: de2`` (the pages' ``api()`` sends it): with
 the cookie's SameSite=Lax this keeps another site's page from acting as the signed-in user.
 
-``dev`` mode (``python -m de2 serve --dev``, 127.0.0.1 only): no sign-in; everybody is the admin ``local``.
+**Viewing as someone** (admins only; docs/REDESIGN.md section 9): the admin's own session carries "viewing as <account>"
+(``account_sessions.viewing_as``). ``Auth.resolve`` is THE place that says who a request is: it returns the real user
+(the session's) and the effective user (the viewed account while viewing, else the real user). The gate puts the
+effective one in ``request.state.user``, which every page and route reads, so they behave for the viewed account
+without knowing about the mode; ``request.state.real_user`` is the session's. While viewing, the gate refuses every
+call that is not a read (``view_allows``: HTTP method, plus the few POSTs that compute and store nothing) with
+``view_as.read_only``; the view-as routes themselves (``VIEW_AS_API``: the list, start, exit) are judged on the real
+user. The mode ends with the session, at Exit, and at the next request when the viewed account is gone or the real
+user is no longer an admin (said once by ``/api/me``). No session of the viewed account is created.
+
+``dev`` mode (``python -m de2 serve --dev``, 127.0.0.1 only): no sign-in; everybody is the admin ``local``; no viewing
+as someone (there are no sessions).
 """
 from __future__ import annotations
 
@@ -96,6 +107,20 @@ LABELER_API = [(methods.split(), re.compile(f"^{path}$")) for methods, path in (
     ("GET", _R + r"/prompt/(next|show|open|status|aside)"),
     ("POST", _R + r"/prompt/(skip|unsure|dismiss)"),
 )]
+# Viewing as someone: the list of accounts, start (or replace the account viewed) and exit. Always reachable while
+# viewing, and judged on the REAL user (an admin), never on the account viewed.
+VIEW_AS_API = re.compile(r"^/api/view-as(/users|/exit)?$")
+READS = ("GET", "HEAD", "OPTIONS")
+# What is not a read but stores nothing, so it works while viewing as someone: a preview of an edit (de2.edits.preview
+# changes nothing), images made into the cache, a prefetch hint (memory, per browser), a browser-side error report
+# (the error log, under the real user), signing out (ends the admin's own session, and the mode with it). Every other
+# call that is not a read is refused while viewing, whatever route adds it later. No GET route stores anything
+# (checked 2026-12-08: the prompt, edit and publish reads only compute; the questions engine's per-user sticky
+# reference changes only on an answer or a skip, both POST).
+VIEW_ONLY_CALLS = [(methods.split(), re.compile(f"^{path}$")) for methods, path in (
+    ("POST", r"/api/logout"), ("POST", r"/api/client-error"),
+    ("POST", _R + r"/(edit/preview|crops|prefetch)"),
+)]
 MANAGER_API = [(methods.split(), re.compile(f"^{path}$")) for methods, path in (
     ("GET", r"/api/accounts"),  # the labelers, to give recordings to
     ("POST", _R + r"/labeler"),
@@ -124,6 +149,11 @@ CREATE TABLE IF NOT EXISTS recording_labeler (
     updated REAL NOT NULL
 );
 """
+
+# Viewing as someone, on the admin's own session row: the account viewed (accounts.id; NULL: not viewing), the page
+# the admin was on when it started (where Exit returns), and why it ended by itself (said once by /api/me; JSON
+# {code}).
+SESSION_VIEW_COLUMNS = (("viewing_as", "INTEGER"), ("viewing_back", "TEXT"), ("view_ended", "TEXT"))
 
 Sender = Callable[[str, str, "Settings"], Awaitable[None]]
 
@@ -226,6 +256,14 @@ class Book:
         self.connection = sqlite3.connect(str(self.path), timeout=30)
         self.connection.row_factory = sqlite3.Row
         self.connection.executescript(SCHEMA)
+        have = {r["name"] for r in self.connection.execute("PRAGMA table_info(account_sessions)")}
+        for column, kind in SESSION_VIEW_COLUMNS:
+            if column not in have:  # an older database: the columns of viewing as someone are added once
+                try:
+                    self.connection.execute(f"ALTER TABLE account_sessions ADD COLUMN {column} {kind}")
+                except sqlite3.OperationalError:  # another connection added it meanwhile
+                    pass
+        self.connection.commit()
 
     def __enter__(self) -> "Book":
         return self
@@ -351,15 +389,40 @@ class Book:
         self.connection.commit()
         return token, self.public(row)
 
-    def session_user(self, token: str | None, now: float | None = None) -> dict | None:
+    def session(self, token: str | None, now: float | None = None) -> tuple[dict, dict] | None:
+        """(the session's user, its viewing columns {viewing_as, viewing_back}) or None for no valid session."""
         if not token:
             return None
         now = time.time() if now is None else now
-        rows = self._rows("SELECT a.* FROM account_sessions s JOIN accounts a ON a.id = s.account_id "
+        rows = self._rows("SELECT a.*, s.viewing_as AS s_viewing_as, s.viewing_back AS s_viewing_back "
+                          "FROM account_sessions s JOIN accounts a ON a.id = s.account_id "
                           "WHERE s.token = ? AND s.expires > ?", (_digest(token), now))
         if not rows or self.role_of(rows[0]) is None:
             return None
-        return self.public(rows[0])
+        row = rows[0]
+        return self.public(row), {"viewing_as": row["s_viewing_as"], "viewing_back": row["s_viewing_back"]}
+
+    def set_view(self, token: str, account_id: int | None, back: str | None = None, ended: dict | None = None) -> None:
+        """Start (``account_id``), replace or end (None) viewing as someone on this session; ``ended``: why it ended
+        by itself, for ``/api/me`` to say once."""
+        self.connection.execute("UPDATE account_sessions SET viewing_as = ?, viewing_back = ?, view_ended = ? "
+                                "WHERE token = ?", (account_id, back if account_id is not None else None,
+                                                    json.dumps(ended) if ended else None, _digest(token)))
+        self.connection.commit()
+
+    def take_view_ended(self, token: str | None) -> dict | None:
+        """Why viewing as someone ended by itself on this session, once (then forgotten)."""
+        if not token:
+            return None
+        rows = self._rows("SELECT view_ended FROM account_sessions WHERE token = ?", (_digest(token),))
+        if not rows or not rows[0]["view_ended"]:
+            return None
+        self.connection.execute("UPDATE account_sessions SET view_ended = NULL WHERE token = ?", (_digest(token),))
+        self.connection.commit()
+        try:
+            return json.loads(rows[0]["view_ended"])
+        except ValueError:
+            return None
 
     def end_session(self, token: str | None) -> None:
         if token:
@@ -407,6 +470,13 @@ def sees_all(user: dict) -> bool:
 
 def may_see(book: Book, user: dict, dataset: str) -> bool:
     return sees_all(user) or book.recording_of(user["id"]) == dataset
+
+
+def view_allows(method: str, path: str) -> bool:
+    """While viewing as someone: reads, and the calls that store nothing (``VIEW_ONLY_CALLS``)."""
+    if method in READS:
+        return True
+    return any(method in methods and pattern.match(path) for methods, pattern in VIEW_ONLY_CALLS)
 
 
 def may_call(user: dict, method: str, path: str) -> bool:
@@ -560,23 +630,36 @@ class Auth:
         @app.middleware("http")
         async def gate(request: Request, call_next):
             path, method = request.url.path, request.method.upper()
-            request.state.user = None
+            request.state.user = request.state.real_user = request.state.view = None
             api = path.startswith("/api/")
             if api and method not in ("GET", "HEAD", "OPTIONS") and request.headers.get(HEADER, "") != HEADER_VALUE:
                 return response(403, "error.forbidden_origin")
             if self.dev:
-                request.state.user = dict(LOCAL)
+                request.state.user = request.state.real_user = dict(LOCAL)
+                request.state.view = None
                 return headers(await call_next(request), path)
             if PUBLIC.match(path):
                 return headers(await call_next(request), path)
             with self.book() as book:
-                user = book.session_user(request.cookies.get(COOKIE))
-            if user is None:
+                who = self.resolve(book, request.cookies.get(COOKIE))
+            if who is None:
                 return refuse(api, path, 401, "auth.required")
-            request.state.user = user
-            if api and not may_call(user, method, path):
-                return headers(response(403, "auth.admin_only"), path)
-            return headers(await call_next(request), path)
+            real, user, view = who
+            request.state.user, request.state.real_user, request.state.view = user, real, view
+            if api and VIEW_AS_API.match(path):  # the banner's list, start and Exit: the REAL user's, an admin's
+                if real["role"] != "admin":
+                    return viewing(headers(response(403, "auth.admin_only"), path), view)
+            elif view is not None and api and not view_allows(method, path):  # nothing is saved while viewing
+                return viewing(headers(response(403, "view_as.read_only", name=view["name"]), path), view)
+            elif api and not may_call(user, method, path):
+                return viewing(headers(response(403, "auth.admin_only"), path), view)
+            return viewing(headers(await call_next(request), path), view)
+
+        def viewing(result, view):
+            """Every signed-in API answer says whom this session views (a page compares it with what it drew: another
+            tab may have started or ended the mode)."""
+            result.headers["X-De2-Viewing"] = str(view["id"]) if view else "-"
+            return result
 
         def refuse(api: bool, path: str, status: int, code: str):
             if api:
@@ -737,7 +820,68 @@ class Auth:
 
         @app.get("/api/me")
         def me(request: Request) -> dict:
-            return {"user": request.state.user, "dev": self.dev}
+            """The effective user (the account viewed, while viewing as someone); ``view``: whom the admin views and
+            the admin's own name and language (the banner's, nothing else of the admin); ``view_ended``: once, why the
+            mode ended by itself."""
+            out = {"user": request.state.user, "dev": self.dev, "view": None, "view_ended": None}
+            if self.dev:
+                return out
+            view, real = request.state.view, request.state.real_user
+            if view is not None:
+                out["view"] = {**view, "real": {"name": real["display"], "language": real.get("language")}}
+            else:
+                with self.book() as book:
+                    out["view_ended"] = book.take_view_ended(request.cookies.get(COOKIE))
+            return out
+
+        # ------------------------------------------------------------------ viewing as someone (admins only)
+        @app.get("/api/view-as/users")
+        def view_as_users(request: Request) -> dict:
+            """The accounts an admin may view as (the header's search box): every account that has signed in or been
+            added, except the admin's own. E-mail addresses reach admins only (the gate)."""
+            if self.dev:
+                raise AppError(409, "auth.dev_mode")
+            real = request.state.real_user
+            with self.book() as book:
+                found = book.accounts()
+            return {"users": [{"id": a["id"], "email": a["email"], "role": a["role"]} for a in found
+                              if a["id"] is not None and a["id"] != real["id"]]}
+
+        @app.post("/api/view-as")
+        def view_as_start(request: Request, body: dict = Body(...)) -> dict:
+            """Start viewing as account ``{"id": n}`` (or replace the one viewed; no nesting). ``back``: the admin's
+            page, where Exit returns (kept from the first start while one view replaces another). Answers where to
+            go: the account's landing, the Recordings page."""
+            if self.dev:
+                raise AppError(409, "auth.dev_mode")
+            real, token = request.state.real_user, request.cookies.get(COOKIE)
+            try:
+                target_id = int(body.get("id"))
+            except (TypeError, ValueError):
+                raise AppError(422, "error.invalid", field="id") from None
+            if target_id == real["id"]:
+                raise AppError(409, "view_as.self")
+            with self.book() as book:
+                target = book.user(user_id=target_id)
+                if target is None:
+                    raise AppError(404, "view_as.unknown")
+                old = request.state.view
+                back = old["back"] if old else safe_next(body.get("back"))
+                book.set_view(token, target_id, back)
+            LOGGER.info("view as: %s started viewing as %s", real["name"], target["name"])
+            return {"to": "/"}
+
+        @app.post("/api/view-as/exit")
+        def view_as_exit(request: Request) -> dict:
+            """Stop viewing as someone; answers the admin's page from before it started."""
+            if self.dev:
+                raise AppError(409, "auth.dev_mode")
+            view = request.state.view
+            with self.book() as book:
+                book.set_view(request.cookies.get(COOKIE), None)
+            if view is not None:
+                LOGGER.info("view as: %s stopped viewing as %s", request.state.real_user["name"], view["name"])
+            return {"to": view["back"] if view else "/"}
 
         @app.post("/api/me")
         def update_me(request: Request, body: dict = Body(...)) -> dict:
@@ -786,6 +930,28 @@ class Auth:
             admin(request)
             with self.book() as book:
                 return {"removed": book.remove(account_id)}
+
+    # ------------------------------------------------------------------ who a request is
+    def resolve(self, book: Book, token: str | None) -> tuple[dict, dict, dict | None] | None:
+        """THE answer to "who is this request's user": (real, effective, view) or None for no valid session. ``real``
+        is the session's account; ``effective`` the account viewed while the admin views as someone (its identity,
+        role, language: everything a page or route reads), else ``real``; ``view`` {id, name, role, back} or None.
+        Checked here at every request: the real user must still be an admin and the account viewed must still exist,
+        else the mode ends now (said once by /api/me)."""
+        found = book.session(token)
+        if found is None:
+            return None
+        real, held = found
+        if held["viewing_as"] is None:
+            return real, real, None
+        target = book.user(user_id=held["viewing_as"])
+        if real["role"] != "admin" or target is None:
+            book.set_view(token, None, ended={"code": "view_as.ended.not_admin" if real["role"] != "admin"
+                                              else "view_as.ended.gone"})
+            LOGGER.info("view as: %s no longer views as account %s", real["name"], held["viewing_as"])
+            return real, real, None
+        return real, target, {"id": target["id"], "name": target["display"], "role": target["role"],
+                              "back": held["viewing_back"] or "/users"}
 
     # ------------------------------------------------------------------ used by recording routes
     def check(self, request: Request, dataset: str, known: list[str]) -> None:

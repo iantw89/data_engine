@@ -360,7 +360,9 @@ def create_app(data_root: Path | str | None = None, dev: bool = False, warm: boo
             scope = str(body.get("scope") or "page")
         except (KeyError, TypeError, ValueError):
             raise AppError(422, "error.invalid", field="items") from None
-        return images.prefetch.hint(dataset, request.state.user["id"], scope, items)
+        # the hint is the browser's: keyed by the session's own account, also while an admin views as someone (their
+        # hints never replace the viewed person's own)
+        return images.prefetch.hint(dataset, request.state.real_user["id"], scope, items)
 
     @app.get("/api/r/{dataset}/prefetch")
     def prefetch_status(request: Request, dataset: str) -> dict:

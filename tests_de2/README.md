@@ -76,7 +76,14 @@ Tests enforce the principle, not the instance. Examples:
 - a backup restores to the same evidence and identities (`test_backup.py`);
 - the state at the scale of a real recording: 2 million detections, 26 thousand tracklets (`test_state_scale.py`);
 - the labelers' guide renders to safe HTML only (raw HTML escaped, no `javascript:` link, images only from its own
-  folder), every role and nobody else reads it, and `guide-publish` copies only guide files (`test_guide.py`).
+  folder), every role and nobody else reads it, and `guide-publish` copies only guide files (`test_guide.py`);
+- viewing as someone: only a real admin starts it and a non-admin is granted nothing; every route that is not a read
+  (scanned, included routers too) is refused while viewing and nothing is recorded; reads return exactly what the
+  person's own session gets; another labeler's recording stays refused; Exit restores the admin; a removed account
+  ends the mode; no session of the person is created; it survives a restart and reaches every tab (`test_view_as.py`).
+  The route scans of `test_web_shell.py` and `test_view_as.py` walk included routers as well (FastAPI keeps their
+  routes behind an `_IncludedRouter`; before 2026-12-08 the shell's scan saw only the 34 routes of `app.py` and
+  `auth.py`).
 
 The suite does not read the READMEs or `docs/`, except that `test_guide.py` renders the real `docs/labeler_guide/`. It does read `src/de2/**/*.py` and `src/de2/web/static/**`.
 

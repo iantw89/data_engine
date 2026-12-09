@@ -27,6 +27,8 @@ CODES = (
     "auth.required", "auth.admin_only", "auth.manager_only", "auth.dev_mode",
     "login.bad_email", "login.bad_code", "login.wait", "login.google_unavailable", "login.google_failed",
     "login.unknown_account",
+    # viewing as someone (auth.py): every call that would save something, refused; start refused
+    "view_as.read_only", "view_as.self", "view_as.unknown",
     # accounts (the Users page)
     "account.bad_email", "account.bad_role", "account.is_admin", "account.exists", "account.unknown",
     # recordings and who works on them
@@ -113,8 +115,10 @@ def install(app: FastAPI, log_dir=None) -> None:
             return response(422, "error.invalid", field="body")
         if not isinstance(data, dict):
             return response(422, "error.invalid", field="body")
-        user = getattr(request.state, "user", None) or {}
-        who = str(user.get("name") or "?")[:80]
+        # the browser's person: the admin, also while viewing as someone (then said with whom)
+        user = getattr(request.state, "real_user", None) or {}
+        view = getattr(request.state, "view", None)
+        who = (str(user.get("name") or "?") + (f" viewing as {view['name']}" if view else ""))[:160]
         now = time.time()
         with _client_lock:
             sent = [x for x in _client_sent.get(who, []) if now - x < 60]

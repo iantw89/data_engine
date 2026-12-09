@@ -108,7 +108,9 @@ get in. The behaviour and the roles are described in [web/](../src/de2/web/READM
   loopback and sends `X-Forwarded-Proto: https`, so the session cookie is marked Secure. `--dev` turns sign-in off
   and makes everybody who reaches the port the admin: never run it while the tunnel routes to 8610.
 - Codes live in the server's memory, so a restart discards codes that were sent but not used. Sessions are kept in
-  `app.sqlite3` and survive restarts.
+  `app.sqlite3` and survive restarts, with an admin's "viewing as someone" on them
+  ([web](../src/de2/web/README.md#viewing-as-someone-admins)); the session table's three columns for it are added in
+  place the first time a server with that feature opens the database.
 
 ## Data root and workspaces
 

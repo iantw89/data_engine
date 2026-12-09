@@ -19,7 +19,7 @@ Do not add files to `static/` that are not part of the application. `static/*` i
 | Log | The record | Every statement with who, when, what it changed, and undo | Opening a person from here uses a dialog, the one place a dialog hosts a viewer |
 | Guide (**Guide** / **Guía** in the header of every page, for every role; `/guide`, or `/r/{dataset}/guide` beside a recording's tabs) | How a labeler works: the labelers' guide | The guide in the interface's language (Spanish: `guia.md`, English: `guide.en.md`; the other one, said, when only that exists), a table of contents from its headings, a Print button | Read from `<data root>/_guide` at each request (`guide.py`, filled by `guide-publish`, [operations](../../../docs/operations.md#the-labelers-guide)), so a corrected guide shows without a release; "The guide is not available yet" without it. Rendered on the server to safe HTML (raw HTML escaped; only http, https, mailto or relative links; images only from `_guide/images`). Static reading: it reads nothing of a recording (no progress in the header), opens no tool, takes no lock; image keys do nothing there, `?` and K C L work, Z (Ctrl+Z) says where answers are undone, as on every page without Recent answers |
 | Help | The four words, and the way to the guide | A link to the Guide at the top, the glossary, the keyboard | How to work is the guide's, not Help's |
-| Users (admin only; the **Users** button beside the name in the header, on every page) | The accounts | Every account with its role and recording; add a manager or labeler by e-mail, switch between the two, remove | Admins are listed but cannot be changed here; removing signs the person out at once |
+| Users (admin only; the **Users** button beside the name in the header, on every page) | The accounts | Every account with its role and recording; add a manager or labeler by e-mail, switch between the two, remove | Admins are listed but cannot be changed here; removing signs the person out at once. To see the application as one of them: the header's "View as…" box ([viewing as someone](#viewing-as-someone-admins)) |
 | Admin (admin only) | Preparing and finishing a recording | Sections: **Pipeline** (stages and progress), **Alignment** (confirm a generation stretch by stretch, or correct it), **Calibration** (a pipeline recording's camera decisions; for an imported recording, its version and "Active differs", switch by version), **Reconcile** (plan, then apply; the same-time rule over every person), **Publish** ([publishing](../../../docs/publishing.md)) | Every plan is shown before it is applied, and applied exactly as shown |
 
 **Common to all pages.**
@@ -61,6 +61,82 @@ Do not add files to `static/` that are not part of the application. `static/*` i
   or changing its role applies to its open sessions at once. A removed person's answers stay in the logs under their
   e-mail address, which is the name the statement log records.
 - **Accounts** are added and removed on the Users page or with `python -m de2 user add|remove|list`.
+
+### Viewing as someone (admins)
+
+The owner (2026-12-08): "a mode for admins only where i can impersonate a user to see what they see ... i should be
+able to exit the impersonation, but otherwise everything else will look to me as it would for that user." For
+supporting a labeler: the admin sees that person's recordings, tabs, language, answers ("Recent answers"), "Set aside by
+you" and everything else per person, refused where they are refused, and saves nothing.
+
+- **One resolution.** The admin's own session carries "viewing as <account>" (`account_sessions.viewing_as` in
+  `app.sqlite3`; the cookie never changes, no session of the person is created, their sessions and sign-in codes are
+  untouched). `auth.Auth.resolve` is the one place that says who a request is: the real user (the session's) and the
+  effective user (the account viewed, else the real user). The gate puts the effective one in `request.state.user`,
+  which every route reads; no page or route knows about the mode. `GET /api/me` returns the effective user, plus
+  `view` (whom, and the admin's own name and language, for the banner only).
+- **Nothing is saved.** While viewing, the gate refuses every call that is not a read (`GET`/`HEAD`/`OPTIONS`) with
+  `view_as.read_only` ("You are viewing as <name>: nothing is saved. Exit to make changes.", in the admin's language),
+  before any role check, so a route added later is refused too (`tests_de2/test_view_as.py` scans every route). The
+  exceptions store nothing: `POST edit/preview` (the preview before a confirm, so the admin sees what the person would
+  see), `POST crops` and `POST prefetch` (images into the cache; a hint is keyed by the session's own account, so the
+  admin's hints never replace the person's), `POST /api/client-error` (logged under the admin, "viewing as <name>") and
+  `POST /api/logout` (`auth.VIEW_ONLY_CALLS`). No GET stores anything a person said: the prompt, edit and publish reads
+  only compute (the questions engine's per-person reference changes only on an answer or a skip, both POST; `GET
+  admin/alignment/check` writes only its derived cache). The person's language cannot be changed: the language
+  switch then changes this page only.
+- **Admins only, judged on the real user.** `GET /api/view-as/users` (the list; e-mail addresses reach admins only),
+  `POST /api/view-as {id, back}` (start, or replace the account viewed: no nesting) and `POST /api/view-as/exit` are
+  the real user's (`auth.VIEW_AS_API`) and always reachable while viewing. An admin may view as another admin: their
+  view, still read-only. At every request the real user must still be an admin and the account viewed must still be
+  able to sign in, else the mode ends there and `GET /api/me` says why once (`view_as.ended.*`). Signing out ends it.
+  It survives a reload, navigation and a server restart (it is on the session, which is in `app.sqlite3`).
+- **The control** (`static/viewas.js`): for an admin not viewing, a "View as…" search box in the header beside the
+  Users button: a dropdown of every account (e-mail, role), filtered as one types, arrows to move, Enter to choose,
+  Esc to close; while typing, page keys do nothing (keys.js ignores typing). Choosing loads the person's landing (the
+  Recordings page). No name or address is ever put in an address: the account goes by id in the request's body.
+- **While viewing**, the header shows what the person sees (their language, their name and role, their tabs, no Users
+  button or Admin tab), under a striped banner that is the admin's, in the admin's language, on every page, never
+  dismissed: "Viewing as <name> (<role>) · nothing is saved · their current state, not their screen live", the same
+  search box (to view as someone else instead) and **Exit**, which returns to the admin's page from before the start.
+  A frame round the window keeps the mode in sight while scrolling. There is no Exit key (every free letter is a page
+  key); Exit is reached with Tab.
+- **Every API answer says whom the session views** (`X-De2-Viewing`: an account id or `-`). A page drawn for someone
+  else (another tab started, replaced or ended the mode, or it ended by itself) says "This page is out of date" with
+  Reload at the top, at its next request (`api.js` → `viewas.js` `outOfDate`).
+- **Honest limits** (also in the banner's tooltip): what is shown is the person's current state on the server, not
+  their screen in real time. What this browser keeps (image size, folded panels, first-visit boxes, skeletons on or
+  off) is the admin's browser's, not the person's. A person who never chose a language is shown in this browser's.
+- **Record.** No log of admin actions exists (the accounts table keeps only who added an account); starting and
+  ending are written to the server's own log (`de2.web.auth`, "view as: ...": who, whom, when), not to a store.
+
+The person's states and events:
+
+| Event | Admin, not viewing | Viewing as P |
+|---|---|---|
+| Choose a person in the box | Viewing as P, on P's landing (Recordings) | Viewing as the new person (no nesting); Exit still returns to the page before the first start |
+| Navigate, reload | As always | Still viewing as P; every page drawn for P |
+| Open a recording P may not open | Opens | "This recording does not exist", as for P |
+| An admin page or the Users page | Opens | Refused or absent as for P (unless P is an admin) |
+| A write key or button (an answer, undo, verdict, skip, not sure, rename, set aside, language, accounts, publish) | Saved | Refused in place: "You are viewing as P: nothing is saved. Exit to make changes."; the page stays as it was |
+| A preview before a confirm | Shown | Shown, as P would see it; its confirm is refused |
+| Exit | – | Admin again, on the page before the start |
+| Sign out | Signed out | Signed out; the mode ends with the session |
+| P removed or can no longer sign in | – | At the next request: the admin again; the page says it is out of date; after Reload "Viewing as another user has ended: that account was removed or can no longer sign in" |
+| The admin is taken off `admin_emails` | Signed out (as before) | Signed out; the mode ends with the session |
+| The session expires | Sign-in page | Sign-in page; the mode is gone with the session |
+| A second tab of the same browser (one session) | Starting in one tab makes the other say "This page is out of date · Reload" at its next request | Exit or a new person in one tab: the same in the other |
+
+The copy of the truth this adds is "viewing as" on the session row (`viewing_as`, `viewing_back`, `view_ended`):
+
+| Reader / event | How it stays exact |
+|---|---|
+| Every request (the gate) | Read afresh from `app.sqlite3` with the session; the account viewed is read afresh too (role, language, recording), so a change of P's role, recording or language applies at once |
+| P removed or unable to sign in; the real user no longer an admin | Checked by `resolve` at every request; the mode ends there (`view_ended` set, said once by `/api/me`) |
+| Exit, a new start, sign-out, session expiry | Exit and start write the row; sign-out deletes it; an expired session is no session |
+| A page's copy (what it was drawn for) | `X-De2-Viewing` on every API answer; a different value makes the page say it is out of date |
+| A server restart | The row is in `app.sqlite3`: the mode survives, as the session does |
+| Removing P's account | Deletes P's own sessions only; the admin's row keeps `viewing_as` until the next request ends it |
 
 An activity timeline editor and clip player on the Person page are planned, not built
 ([labelling tools](../../../docs/activity.md#labelling-tools)).
@@ -437,7 +513,8 @@ chain view, split session, edit bar, prompt, viewer, page.
 
 | File | Purpose |
 |---|---|
-| `app.py`, `auth.py`, `errors.py`, `images.py` | The application and routes; sign-in, accounts, roles, assignment; the error format; crops and frames from the shared video |
+| `app.py`, `auth.py`, `errors.py`, `images.py` | The application and routes; sign-in, accounts, roles, assignment, viewing as someone; the error format; crops and frames from the shared video |
+| `static/viewas.js` | Viewing as someone: the header's search box, the banner, Exit, "This page is out of date" |
 | `static/tools/totop.js` | "Back to top": a button at the top centre while the person scrolls up a long page; gone 4 s after the scrolling stops |
 | `prefetch.py`, `static/prefetch.js`, `static/tools/linkhints.js` | Images (and a person's data) prepared before they are opened |
 | `api_state.py`, `api_edit.py`, `api_admin.py`, `api_publish.py` | Reads (People, Log, the State's version); the edit path and prompts; reconcile, recalibration, same-time; done and publishing |
@@ -449,6 +526,10 @@ chain view, split session, edit bar, prompt, viewer, page.
 | `guide.py`, `static/pages/guide.js` | The Guide page: reading `<data root>/_guide`, the Markdown renderer, the image route, `guide-publish`'s copy. The guide's text is in `docs/labeler_guide/`, never in `static/` |
 
 ## Known issues
+
+- Viewing as someone: the banner, the frame and the search box have not been looked at on screen yet (built
+  2026-12-08 from tests only). Starting the mode loses an unsaved edit of the admin's own only after the page's
+  unsaved-edit question.
 
 - "Not a person" stretches can over-reach onto a seated real person.
 - The "Where do these go?" card does not offer taking a tracklet out first: a placement that meets a same-time

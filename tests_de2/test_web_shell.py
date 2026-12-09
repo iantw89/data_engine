@@ -89,11 +89,19 @@ def concrete(path: str) -> str:
             .replace("{rest}", "work").replace("{name}", "x"))
 
 
-def routes(app):
-    for route in app.routes:
+def every_route(routes, prefix=""):
+    """Every APIRoute, also those of included routers (FastAPI keeps those behind an ``_IncludedRouter``)."""
+    for route in routes:
         if isinstance(route, APIRoute):
-            for method in sorted(route.methods - {"HEAD"}):
-                yield method, concrete(route.path)
+            yield prefix + route.path, route.methods
+        elif hasattr(route, "original_router"):
+            yield from every_route(route.original_router.routes, prefix + route.include_context.prefix)
+
+
+def routes(app):
+    for path, methods in every_route(app.routes):
+        for method in sorted(methods - {"HEAD"}):
+            yield method, concrete(path)
 
 
 def is_error(r, status: int, code: str) -> None:
