@@ -435,8 +435,13 @@ export async function render(main, context) {
   async function postSkip() {
     W.justSaved = false;
     if (W.prompt.kind === 'detection') { await load(); return; }
-    const reply = await post('/prompt/skip', { prompt: W.prompt.id }, { quiet: true }).catch(() => null);
-    if (R && reply) R.aside += 1;
+    // a skip the server did not record is said as such and noted nowhere (the same as "not sure")
+    const reply = await post('/prompt/skip', { prompt: W.prompt.id }, { quiet: true }).catch((err) => {
+      if (describe(err).code !== 'view_as.read_only') toast(t(describe(err).code, err.values || {}), 'error'); // that one is always said by the shell
+      return null;
+    });
+    if (!reply) return;
+    if (R) R.aside += 1;
     asideMoveOn();
     noteRecent({ code: 'tools.work.noted_skip', values: { sentence: say(W.prompt.sentence) } });
     await load(A ? null : reply);
