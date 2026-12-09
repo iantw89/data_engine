@@ -120,6 +120,8 @@ def warm_all(data_root, state_of_) -> None:
 _RECORDING_API = re.compile(r"^/api/r/([^/]+)/")
 _REBUILD_ROUTES = re.compile(r"^/api/r/([^/]+)/(?!admin/(pipeline|alignment|calibration|change))")
 
+_RELEASE_RECORD = threading.Lock()  # one writer of a release record at a time (release_recording)
+
 
 def release_recording(data_root: Path, dataset: str, images: Images) -> bool:
     """Close what this process holds open on ``dataset``'s files; True when something was open."""
@@ -152,16 +154,22 @@ def release_recording(data_root: Path, dataset: str, images: Images) -> bool:
         held = True
     _INSTANTS.pop(str(ws.root), None)
     marker = ws.root / "pipeline" / RELEASED
-    try:
-        since = json.loads((ws.root / "pipeline" / "rebuild.json").read_text(encoding="utf-8")).get("since", "")
-        done = json.loads(marker.read_text(encoding="utf-8")).get("at", "") if marker.is_file() else ""
-    except (OSError, ValueError):
-        since, done = "", ""
-    if held or not done or done < since:
-        tmp = marker.with_name(marker.name + f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"pid": os.getpid(), "at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())}),
-                       encoding="utf-8")
-        os.replace(tmp, marker)
+    # Every request to a released recording comes through here, several threads of this process at once. One at a
+    # time: with a temporary name shared by the threads, one thread's rename took the file of another (a 500 instead
+    # of "being prepared"; seen in the container under six readers, 2026-12-08), and on Windows two renames onto one
+    # name refuse each other.
+    with _RELEASE_RECORD:
+        try:
+            since = json.loads((ws.root / "pipeline" / "rebuild.json").read_text(encoding="utf-8")).get("since", "")
+            done = json.loads(marker.read_text(encoding="utf-8")).get("at", "") if marker.is_file() else ""
+        except (OSError, ValueError):
+            since, done = "", ""
+        if held or not done or done < since:
+            tmp = marker.with_name(marker.name + f".{os.getpid()}.tmp")
+            tmp.write_text(json.dumps({"pid": os.getpid(),
+                                       "at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())}),
+                           encoding="utf-8")
+            os.replace(tmp, marker)
     return held
 
 

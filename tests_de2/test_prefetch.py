@@ -5,6 +5,7 @@ requests, and the hint route (checked input, who may send it, the release of a r
 Throwaway accounts and recordings in a temporary data root."""
 from __future__ import annotations
 
+import json
 import threading
 import time
 from pathlib import Path
@@ -163,6 +164,37 @@ def test_a_warm_up_never_opens_or_reopens_a_recording(root):
         assert release_recording(root, "rec_a", images)
         assert images.prefetch.status("rec_a")["queued"] == 0
         assert images.warm("rec_a", "crop", 1, 256) is False and not images.is_open("rec_a")
+    finally:
+        images.close()
+
+
+def test_many_requests_release_a_recording_at_once(root):
+    """Every request to a recording the pipeline (or a reset) asked for comes through release_recording, on several
+    threads of one process: each must write the release record without taking another's temporary file."""
+    import threading
+    images = Images(root)
+    try:
+        pipeline = root / "rec_a" / "pipeline"
+        pipeline.mkdir()
+        (pipeline / "rebuild.json").write_text('{"since": "2026-12-08T00:00:00+00:00"}', encoding="utf-8")
+        errors, start = [], threading.Barrier(16)
+
+        def one():
+            try:
+                start.wait()
+                release_recording(root, "rec_a", images)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(repr(exc))
+
+        for _ in range(20):  # each round: no release record yet, 16 threads arrive together
+            (pipeline / "released.json").unlink(missing_ok=True)
+            start.reset()
+            threads = [threading.Thread(target=one) for _ in range(16)]
+            [t.start() for t in threads]
+            [t.join() for t in threads]
+            assert not errors, errors[:3]
+            assert json.loads((pipeline / "released.json").read_text(encoding="utf-8"))["at"]
+        assert not list(pipeline.glob("*.tmp"))
     finally:
         images.close()
 
