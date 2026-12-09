@@ -50,7 +50,7 @@ from fastapi.staticfiles import StaticFiles
 from .. import workspace as workspaces
 from ..config import SYNC_HZ
 from ..workspace import Workspace
-from . import api_admin, api_state, errors
+from . import api_admin, api_state, errors, timespent
 from .auth import Auth, sees_all
 from .errors import AppError
 from .images import MAX_W, MIN_W, PAD, Images
@@ -272,6 +272,7 @@ def create_app(data_root: Path | str | None = None, dev: bool = False, warm: boo
     api_admin.install(app)  # refuses changes while a recording is locked; runs after the sign-in gate
     auth.install(app)
     app.state.images, app.state.auth, app.state.data_root = images, auth, data_root
+    timespent.install(app, auth, data_root)  # the page's activity signal and the admin's time table
 
     def recording(request: Request, dataset: str) -> Workspace:
         auth.check(request, dataset, workspaces.datasets(data_root))

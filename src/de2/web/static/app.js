@@ -12,6 +12,7 @@ import './tools/answers.js';
 import './report.js'; // browser-side errors: reported to the server and said truthfully (never "the server")
 import './tools/totop.js'; // "Back to top" while scrolling up a long page
 import './tools/linkhints.js'; // a person's page prepared while the pointer rests on a link to it (prefetch.js)
+import './presence.js'; // the page's activity signal, for the admin's time spent (only on the person's own input)
 
 // user: whom every page is drawn for - the account an admin views as while viewing as someone (auth.py), else the
 // signed-in person; view: {id, name, role, real: {name, language}} while viewing, the banner's only (no page reads it)

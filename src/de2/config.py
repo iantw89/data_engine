@@ -852,6 +852,19 @@ SIGNIN_MAX_CODES_PER_HOUR = 30
 SIGNIN_EMAIL_SESSION_H = 24
 SIGNIN_GOOGLE_SESSION_H = 720
 
+# Time spent (web/timespent.py): a person's active time in a recording is the sum of the pauses between their
+# consecutive activity there (answers, undos, skips / not sure, and the page's activity signal) that are shorter than
+# ACTIVITY_IDLE_S; a longer pause counts nothing. Source: the five mock labelers on the labeler-onboarding scratch root
+# (2026-12-07/08; initiatives/labeler-onboarding/designs/time-spent.md): the longest pause inside a run was 285 s, no
+# pause fell between 5 and 30 min, and every threshold below 5 min cut real work (2 min kept 49-96 % of it, 1 min
+# 17-55 %). The mocks were agents, not people: re-measure on the labelers' first week.
+# The page sends at most one signal per tab every 30 s (static/presence.js EVERY_MS) while the person uses it; the
+# server keeps at most one row per person per recording every ACTIVITY_COALESCE_S (two tabs, a page that misbehaves).
+ACTIVITY_IDLE_S = 300
+ACTIVITY_COALESCE_S = 10
+# the page kinds the signal may name (nothing else about the page is sent or kept)
+ACTIVITY_PAGES = ("people", "person", "suggested", "log", "guide", "help", "admin", "recordings", "users")
+
 # Kinematic activity prelabeler (de2.activity_kin; dormant: census and first prelabels only, not the activity model).
 # Names start with ACTIVITY_KIN_ so that no stage's recorded settings include them. Every value below is a first
 # guess (census 2026-12-03), not measured, unless its comment says otherwise.

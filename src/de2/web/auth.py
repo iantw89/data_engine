@@ -91,6 +91,7 @@ _R = r"/api/r/[^/]+"
 LABELER_API = [(methods.split(), re.compile(f"^{path}$")) for methods, path in (
     ("GET POST", r"/api/me"), ("POST", r"/api/logout"), ("GET", r"/api/recordings"),
     ("POST", r"/api/client-error"),  # a browser-side error report (errors.py)
+    ("POST", r"/api/presence"),  # the page's activity signal (timespent.py); GET /api/time-spent is the admin's
     ("GET", r"/api/guide"), ("GET", r"/api/guide/images/[^/]+"),  # the labelers' guide (guide.py)
     ("GET", _R + r"/(summary|crop|room|dets|frame|activity)"),
     ("POST", _R + r"/(crops|prefetch)"),  # prefetch: a hint of images to make ahead of time (GET: the admin's)
@@ -148,6 +149,15 @@ CREATE TABLE IF NOT EXISTS recording_labeler (
     by TEXT NOT NULL,
     updated REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS user_activity (  -- the page's activity signal, append-only (timespent.py)
+    id INTEGER PRIMARY KEY,
+    user TEXT NOT NULL,                 -- the signed-in person's e-mail, the name the statement log records (kept
+                                        -- when the account is removed; never a viewed-as user)
+    dataset TEXT NOT NULL,              -- the recording in the page's address; '' outside a recording
+    page TEXT NOT NULL,                 -- config.ACTIVITY_PAGES; nothing else about the page
+    ts REAL NOT NULL                    -- the server's clock (epoch s)
+);
+CREATE INDEX IF NOT EXISTS user_activity_key ON user_activity(user, dataset, ts);
 """
 
 # Viewing as someone, on the admin's own session row: the account viewed (accounts.id; NULL: not viewing), the page
@@ -428,6 +438,23 @@ class Book:
         if token:
             self.connection.execute("DELETE FROM account_sessions WHERE token = ?", (_digest(token),))
             self.connection.commit()
+
+    # ------------------------------------------------------------------ the page's activity signal (timespent.py)
+    def activity_add(self, user: str, dataset: str, page: str, ts: float, coalesce_s: float) -> bool:
+        """Append one signal unless this person already has one for this recording less than ``coalesce_s`` before
+        (two tabs, a page that misbehaves). Returns whether a row was written."""
+        last = self.connection.execute("SELECT MAX(ts) FROM user_activity WHERE user = ? AND dataset = ?",
+                                       (user, dataset)).fetchone()[0]
+        if last is not None and abs(ts - last) < coalesce_s:
+            return False
+        self.connection.execute("INSERT INTO user_activity(user, dataset, page, ts) VALUES (?, ?, ?, ?)",
+                                (user, dataset, page, ts))
+        self.connection.commit()
+        return True
+
+    def activity_rows(self) -> list[tuple]:
+        """Every signal as (user, dataset, page, ts)."""
+        return [tuple(r) for r in self.connection.execute("SELECT user, dataset, page, ts FROM user_activity")]
 
     # ------------------------------------------------------------------ one labeler per recording
     def labeler_of(self, dataset: str) -> dict | None:

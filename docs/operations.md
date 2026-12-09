@@ -116,7 +116,7 @@ get in. The behaviour and the roles are described in [web/](../src/de2/web/READM
 ## Data root and workspaces
 
 - de2's data root is `C:\data_engine_data\_next` (`DE2_DATA_ROOT` overrides it; `src/de2/workspace.py`). It holds one
-  workspace per recording (`<data root>\<dataset>`; golden's is `golden_20250505071549_20250505080000@refix`), the accounts database `app.sqlite3`, the
+  workspace per recording (`<data root>\<dataset>`; golden's is `golden_20250505071549_20250505080000@refix`), the accounts database `app.sqlite3` (accounts, sessions, assignments and the pages' activity signal for [time spent](../src/de2/web/README.md#time-spent)), the
   private sign-in settings `signin.toml` ([signing in](#signing-in)), `_backups\`, `_logs\`, `_dm_cache\` and
   `_guide\` (the labelers' guide the Guide page shows, [below](#the-labelers-guide)). A recording in preparation is hidden from labelers.
 - The retired engine's workspaces under `C:\data_engine_data\<dataset>` are read only. Two recordings still read from

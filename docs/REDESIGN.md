@@ -474,6 +474,45 @@ user and minute on the server, 5 per minute and 20 per page load on the page; on
 `route`, `recording`, `prompt`, `saved` are kept, clipped; no cookie or header is written) appends them to
 `<data root>/_logs/errors.log` with the marker `CLIENT`, beside the server's own unhandled errors.
 
+**Time spent (owner, 2026-12-08: "instrument user activity so that as an admin i can see how much time a labeler has
+spent on a project ... check if there are any blind spots"; built on branch `build-time-spent`, `de2/web/timespent.py`,
+`static/presence.js`).** A project is a recording. Before, only answers were recorded per person (the statement log and
+the `asked` rows, in the recording's state); nothing a person read or looked at was, and sessions keep no last-seen. The
+finding, with the measurement on the five mock labelers, is
+`initiatives/labeler-onboarding/designs/time-spent.md`.
+- *Definition (one function, `timespent.active_seconds`).* A person's moments in a recording are their answers, undos,
+  skips / not sure (`evidence` with `source='human'`, `asked` rows) and the page's activity signal. Active time = the
+  sum of the pauses between consecutive moments shorter than `config.ACTIVITY_IDLE_S` (5 min); a longer pause counts
+  nothing. Two tabs or devices are one list. Server clock only. Computed on every read from the stored events, so it is
+  never a counter that drifts (26 ms for the real data root's three recordings, 2026-12-08).
+- *The signal.* `POST /api/presence {recording, page, ago_ms}`, at most once per 30 s per tab, only on the person's own
+  input (key, pointer down or move, wheel, scroll, a field or slider) and only while the tab is visible; an open tab
+  nobody uses, polling and prefetch send nothing. Appended to `user_activity` in `app.sqlite3` (person's e-mail,
+  recording or '' outside one, page kind, time), never under a recording's lock; at most one row per person and
+  recording every `config.ACTIVITY_COALESCE_S` (10 s): about 120 rows per hour of work, at most 360 (188 bytes a row
+with its index: about 45 MB per full-time labeler-year; one write 3 ms, measured 2026-12-08). Nothing in dev
+  mode, nothing for a signed-out page, nothing while an admin views as a user (`timespent.viewing_as`, the one hook for
+  the view-as mode).
+- *Admin only.* `GET /api/time-spent?tz=` and a section on the Users page: per person per recording the active time,
+  per day, first and last activity, answers / undone / skipped, and how much of the time answers alone show; a day with
+  answers and no signal says "answers only, undercounts" (every day before the signal existed). Labelers see nothing.
+
+| Person's state | Signal | Counted |
+|---|---|---|
+| Using a visible tab of the recording | ≤ 1 per 30 s | yes, pauses < 5 min |
+| Tab visible, untouched (reading without touching, away) | none | the pause, only if the next moment comes within 5 min |
+| Tab hidden or minimised | none | as above |
+| Two tabs / two devices in use | one per tab, coalesced to ≤ 1 per 10 s | once (one list) |
+| Signed out, session expired | refused (401), dropped | no |
+| Offline | lost, never retried | no |
+| An admin viewing as a user | not recorded | no, for nobody |
+| Recordings list, Users, Guide or Help outside a recording | recorded with no recording | in its own row, never added to a recording |
+
+| Copy | Commit / undo | Retry rolled back | Detection change | Restart | Another tab or process | Account removed |
+|---|---|---|---|---|---|---|
+| `user_activity` rows | not touched (answers are read where they are) | not touched | not touched | kept (sqlite) | appended, coalesced by the stored last row | kept under the e-mail |
+| The time table | computed on read from both | a rolled-back answer has no row | answers keep their moment | nothing kept | read afresh | the person's row stays, without a role |
+
 ## 10. CLI  (`python -m de2 ...`)
 
 `python -m de2 --help` lists them: `new` / `pipeline` (a new recording), `status`, `verify`, `warm`,

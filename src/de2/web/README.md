@@ -19,7 +19,7 @@ Do not add files to `static/` that are not part of the application. `static/*` i
 | Log | The record | Every statement with who, when, what it changed, and undo | Opening a person from here uses a dialog, the one place a dialog hosts a viewer |
 | Guide (**Guide** / **Guía** in the header of every page, for every role; `/guide`, or `/r/{dataset}/guide` beside a recording's tabs) | How a labeler works: the labelers' guide | The guide in the interface's language (Spanish: `guia.md`, English: `guide.en.md`; the other one, said, when only that exists), a table of contents from its headings, a Print button | Read from `<data root>/_guide` at each request (`guide.py`, filled by `guide-publish`, [operations](../../../docs/operations.md#the-labelers-guide)), so a corrected guide shows without a release; "The guide is not available yet" without it. Rendered on the server to safe HTML (raw HTML escaped; only http, https, mailto or relative links; images only from `_guide/images`). Static reading: it reads nothing of a recording (no progress in the header), opens no tool, takes no lock; image keys do nothing there, `?` and K C L work, Z (Ctrl+Z) says where answers are undone, as on every page without Recent answers |
 | Help | The four words, and the way to the guide | A link to the Guide at the top, the glossary, the keyboard | How to work is the guide's, not Help's |
-| Users (admin only; the **Users** button beside the name in the header, on every page) | The accounts | Every account with its role and recording; add a manager or labeler by e-mail, switch between the two, remove | Admins are listed but cannot be changed here; removing signs the person out at once. To see the application as one of them: the header's "View as…" box ([viewing as someone](#viewing-as-someone-admins)) |
+| Users (admin only; the **Users** button beside the name in the header, on every page) | The accounts, and how long each person worked | Every account with its role and recording; add a manager or labeler by e-mail, switch between the two, remove. Below, **Time spent** ([time spent](#time-spent)) | Admins are listed but cannot be changed here; removing signs the person out at once. To see the application as one of them: the header's "View as…" box ([viewing as someone](#viewing-as-someone-admins)) |
 | Admin (admin only) | Preparing and finishing a recording | Sections: **Pipeline** (stages and progress), **Alignment** (confirm a generation stretch by stretch, or correct it), **Calibration** (a pipeline recording's camera decisions; for an imported recording, its version and "Active differs", switch by version), **Reconcile** (plan, then apply; the same-time rule over every person), **Publish** ([publishing](../../../docs/publishing.md)) | Every plan is shown before it is applied, and applied exactly as shown |
 
 **Common to all pages.**
@@ -137,6 +137,34 @@ The copy of the truth this adds is "viewing as" on the session row (`viewing_as`
 | A page's copy (what it was drawn for) | `X-De2-Viewing` on every API answer; a different value makes the page say it is out of date |
 | A server restart | The row is in `app.sqlite3`: the mode survives, as the session does |
 | Removing P's account | Deletes P's own sessions only; the admin's row keeps `viewing_as` until the next request ends it |
+
+## Time spent
+
+How long a person worked on a recording, for the admin (owner, 2026-12-08: the labelers are paid for their time).
+`timespent.py` (the definition and the routes), `static/presence.js` (the page's signal), the Users page's section;
+the design and its measurement: [REDESIGN 9](../../../docs/REDESIGN.md), the person and system tables there.
+
+- **What counts.** A person's moments in a recording: their answers, undos, skips and not sure (already in the
+  recording's statement log and `asked` rows), and the page's **activity signal**. Active time is the sum of the pauses
+  between consecutive moments shorter than `config.ACTIVITY_IDLE_S` (5 minutes, measured on the mock labelers); a
+  longer pause counts nothing. Two tabs or devices are one timeline. It is computed on each read, never kept.
+- **What is recorded, and why** (the labelers are told in the guide). While a person uses a page (a key, a click,
+  scrolling, moving the pointer, a slider), the page sends at most every 30 seconds per tab: the recording in its
+  address and the page kind (people, person, suggested, log, guide, help, admin, recordings, users), stamped with the
+  server's time. Nothing about what is on the page, no keys, no pointer positions. Only while the tab is visible; an
+  open tab nobody uses sends nothing; polling and images prepared ahead never count. Stored in `app.sqlite3`
+  (`user_activity`, one row per person and recording at most every 10 s), kept like the statement log.
+- **What it cannot see.** Reading or looking without touching the page for longer than 5 minutes, work on paper or
+  another screen, time offline. Days before the signal existed, or any day with answers and no signal, are marked
+  "answers only, undercounts".
+- **Recordings list, Users, and the Guide or Help outside a recording** are recorded without a recording and shown in
+  a row of their own, never added to a recording. The Guide and Help inside a recording's tabs count for it. A
+  recording still being prepared is hidden from labelers; a page of the recording waiting for its first prompt counts
+  only while the person uses it.
+- **Who sees it.** Admins only: the Users page's **Time spent** (per person per recording: active time, per day, first
+  and last activity, answers / undone / skipped, and how much of the time answers alone show), in the admin's own time
+  zone, named. Labelers and managers see nothing; the signal is written for every signed-in role, never in `--dev`
+  mode, never for a signed-out page, and never while an admin views the application as another user.
 
 An activity timeline editor and clip player on the Person page are planned, not built
 ([labelling tools](../../../docs/activity.md#labelling-tools)).
@@ -517,6 +545,7 @@ chain view, split session, edit bar, prompt, viewer, page.
 | `static/viewas.js` | Viewing as someone: the header's search box, the banner, Exit, "This page is out of date" |
 | `static/tools/totop.js` | "Back to top": a button at the top centre while the person scrolls up a long page; gone 4 s after the scrolling stops |
 | `prefetch.py`, `static/prefetch.js`, `static/tools/linkhints.js` | Images (and a person's data) prepared before they are opened |
+| `timespent.py`, `static/presence.js` | Time spent: the definition, the admin's table, the page's activity signal |
 | `api_state.py`, `api_edit.py`, `api_admin.py`, `api_publish.py` | Reads (People, Log, the State's version); the edit path and prompts; reconcile, recalibration, same-time; done and publishing |
 | `static/pages/*.js` | One module per page (`publish.js` is the Admin → Publish section) |
 | `static/tools/*.js` | The shared tools, key map and preview |
@@ -541,6 +570,9 @@ chain view, split session, edit bar, prompt, viewer, page.
 - Splitting several tracklets of one lane together was removed with the single split session; whole-track split
   remains.
 - The Publish button does not say beside it why it is disabled (roadmap).
+- Time spent's 5-minute pause limit (`config.ACTIVITY_IDLE_S`) was measured on mock labelers who were agents, not
+  people (no pause between 5 and 30 min, so the data cannot argue for more): re-measure on the labelers' first week
+  with the page signal.
 - The person chooser's 1 s wait (`SUGGEST_WAIT_MS`) is the owner's figure, not measured: how long `GET edit/suggest`
   takes on felix and golden is still to be measured. The reserved card row is one row high: a narrow chooser whose
   first cards wrap onto a second row still moves what is below it.
