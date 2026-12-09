@@ -228,6 +228,24 @@ def test_grouping_self_check_against_a_windowed_generation(p):
     assert v["per_camera"]["cam1"]["flags"][0]["explained"] is True
 
 
+def test_self_check_takes_a_half_frame_camera_from_its_stretch(p):
+    """A block whose only window holds a half-frame camera at one of its two offsets (a recording's short last
+    block) is explained by a shift of one instant, as the library's stretch says; a shift of two is not."""
+    alignment.propose(p)
+    alignment.confirm(p, 1, None, "boss")
+    alignment.confirm(p, 1, ["cam1:4-5"], "boss")
+    stages.run_align(p)
+    d = alignment.gen_dir(p, 1)
+    raw = json.loads((d / "stretches.json").read_text(encoding="utf-8"))
+    last = max(r["last_window"] for r in raw["cam0"])
+    raw["cam0"] = [{**raw["cam0"][0], "first_window": 0, "last_window": last, "offsets": [0, 1], "flags": []}]
+    (d / "stretches.json").write_text(json.dumps(raw), encoding="utf-8")
+    one = stages.alignment_agreement(p, {"cam0": [{"t0": 0, "best_shift": -1, "flag": True}]})
+    assert one["disagree"] == [] and one["per_camera"]["cam0"]["flags"][0]["explained"] is True
+    two = stages.alignment_agreement(p, {"cam0": [{"t0": 0, "best_shift": 2, "flag": True}]})
+    assert two["disagree"] == [{"camera": "cam0", "t0_s": 0.0, "shift": 2}]
+
+
 def _old_format_generation(p, n=3):
     """A generation this code cannot read (an earlier aligner's, as felix's gen_003 was): a per-segment status, no
     stretches; in use by the recording (source.json)."""

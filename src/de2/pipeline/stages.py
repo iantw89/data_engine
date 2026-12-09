@@ -403,14 +403,24 @@ def alignment_agreement(p: Pipeline, check: dict) -> dict:
     the self-check flags (shifting the camera by s instants agrees clearly better than 0) disagrees with the
     generation when, over that block, the generation holds the camera at ONE offset in solved (or manual: set by the
     admin) windows - unless
-    |s| = 1 and the camera alternates between two neighbouring offsets there (a half-frame camera). A block with a
-    step, carried or unresolved windows is reported but not held against the generation (the admin saw it)."""
+    |s| = 1 and the camera alternates between two neighbouring offsets there (a half-frame camera). "There" is the
+    library's STRETCH the block's windows belong to (``alignment.stretches``: a camera alternating between two
+    neighbouring integers is ONE stretch), not only the windows inside the block: a recording's last block can hold a
+    single window (golden's first 6100 frames: 10 s after 600 s, one window at 4 of a camera between 3 and 4), which
+    alone looks constant. A block with a step, carried or unresolved windows is reported but not held against the
+    generation (the admin saw it)."""
     g = alignment.confirmed(p)
     if g is None:  # nothing confirmed: nothing to compare against
         return {"per_camera": {}, "disagree": [], "generation": None}
     a = alignment.alignment_dict(p, g["gen"])
     with np.load(alignment.gen_dir(p, g["gen"]) / "sync_table.npz") as z:
         aligned = z["aligned_time"].astype(float)
+    half_frame = {}  # (camera, window index) -> its stretch alternates between two neighbouring offsets
+    for st in alignment.stretches(alignment.gen_dir(p, g["gen"])):
+        o = [x for x in st["offsets"] if x is not None]
+        if len(o) == 2 and abs(o[0] - o[1]) == 1:
+            for i in range(int(st["first_window"]), int(st["last_window"]) + 1):
+                half_frame[(st["camera"], i)] = True
     per_camera, disagree = {}, []
     for c, blocks in check.items():
         flagged = [b for b in blocks if b.get("flag")]
@@ -418,12 +428,17 @@ def alignment_agreement(p: Pipeline, check: dict) -> dict:
         for b in flagged:
             t0 = float(aligned[min(int(b["t0"]), len(aligned) - 1)])
             t1 = t0 + config.GROUP_ALIGN_BLOCK_S
-            cws = [w["cameras"].get(c) or {} for w in a["windows"] if w["span"][0] < t1 and w["span"][1] > t0]
+            ws = [w for w in a["windows"] if w["span"][0] < t1 and w["span"][1] > t0]
+            cws = [w["cameras"].get(c) or {} for w in ws]
             offsets = {x.get("offset") for x in cws}
             statuses = {x.get("status") for x in cws}
             constant = len(offsets) == 1 and None not in offsets and statuses <= {"solved", "manual"}
             alternating = len(offsets) == 2 and None not in offsets and max(offsets) - min(offsets) == 1
-            explained = not constant and not (alternating and abs(b["best_shift"]) > 1)
+            in_half_frame = bool(ws) and all(half_frame.get((c, w["index"])) for w in ws)
+            if in_half_frame or alternating:  # a half-frame camera: either neighbour is right, nothing further is
+                explained = abs(b["best_shift"]) <= 1
+            else:
+                explained = not constant
             rows.append({"t0_s": round(t0, 1), "shift": b["best_shift"], "offsets": sorted(o for o in offsets if
                                                                                           o is not None),
                          "statuses": sorted(s for s in statuses if s), "explained": explained})

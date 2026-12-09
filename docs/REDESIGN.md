@@ -89,7 +89,9 @@ for a camera the version already gives a per-dataset pose; section 18) -> `align
 data_management's `solve_recording` (2026-11-29: one solver, windows); gated on the solver's own evidence (flagged stretches: unresolved, long carried, weak, a step not at a file join); confirmed by the admin stretch by stretch or as a whole when nothing is flagged, or
 corrected - a new generation; `config.ALIGN_AUTO_CONFIRM` False) -> `tracklets` -> `autofit` (on the confirmed
 generation) -> `group` (`de2.grouping` from `inputs/`; creates the State; its alignment self-check must agree with the
-generation) -> `reid` (optional; CPU prepare, then fine-tune and embed as queue jobs) -> `warm` (positions, proposers,
+generation: a flagged block is held against it where the camera is at one solved offset; a camera the library's stretch
+gives as between two neighbouring offsets is explained by a shift of one instant, even where a short last block holds
+one window of it, `stages.alignment_agreement`) -> `reid` (optional; CPU prepare, then fine-tune and embed as queue jobs) -> `warm` (positions, proposers,
 first prompts; then READY: only then do labelers see the recording - `workspace.datasets()`; admins see it as
 preparing). A stage waiting for the admin or for a GPU job stops what depends on it; independent stages go on.
 
