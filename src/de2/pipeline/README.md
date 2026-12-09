@@ -58,7 +58,7 @@ makes that stage stale on every recording. Downstream stages then rerun too wher
 | ingest | `src/data_engine/workers/ingest_dm.py`, `src/data_engine/stages/ingest.py` |
 | calibration | `src/data_engine/workers/calibration_dm.py` |
 | align | `src/de2/pipeline/workers/align_worker.py` |
-| tracklets | `src/data_engine/stages/tracklets.py`; outside this repository `cvat_labeling/prelabel_policy.json` |
+| tracklets | `src/data_engine/stages/tracklets.py`, `src/data_engine/adopted_cvat/prelabel_policy.json` (kept byte for byte: [why](../../data_engine/adopted_cvat/README.md)) |
 | autofit | `src/data_engine/workers/autofit_tracks.py`, `src/de2/pipeline/workers/autofit_shim.py`; outside, Autofit's native worker when built |
 | group | every `src/de2/grouping/*.py` (the directory as a whole, by `glob("*.py")`) |
 | decide | `src/de2/grouping/decide.py` |

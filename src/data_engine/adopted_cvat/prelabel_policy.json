@@ -1,0 +1,213 @@
+{
+  "schema_version": 1,
+  "policy_id": "single-view-v6-botsort-posesuppress-20261109",
+  "decision": "user_adopted_score_floor_and_near_identical_pose_suppression_after_offline_tracking_check",
+  "supersedes": "single-view-v6-botsort-20261102",
+  "runtime": "cvat_workflow.labeling_campaign",
+  "reference_run": "C:\\cvat_labeling_data\\20250505071549\\external_labeling_20261101",
+  "adoption_manifest": "C:\\cvat_labeling_data\\20250505071549\\botsort_adoption_20261102\\run_manifest.json",
+  "calibration": null,
+  "media": {
+    "resolution": [
+      1280,
+      960
+    ],
+    "normalization_fps": 10,
+    "tracking_fps": 2,
+    "labeling_fps": 2,
+    "seconds": 600,
+    "job_images": 60,
+    "job_overlap": 0,
+    "sampling": "Leading-frame drops from campaign_manifest.json; timestamp-normalize at 10 fps; select every fifth frame"
+  },
+  "models": {
+    "native": null,
+    "yolo": "finetuning\\runs\\curated_v6\\weights\\best.pt",
+    "yolo_sha256": "83a7b40254ee5c4d740479e385a75d9f0c724b94f1471e3c877db845eee40f4c",
+    "vitpose": "C:\\cvat_labeling_data\\20250505071549\\pilot\\vitpose_curated_v6_20261101\\training\\best",
+    "vitpose_sha256": "73c5940215b7c6e42f97f5c28a8ff190be3877f4607e4c0938e4267aae4bc686"
+  },
+  "image_inference": {
+    "augmentation": [],
+    "imgsz": 1280,
+    "score_floor": 0.1,
+    "nms_iou": 0.7,
+    "color": "OpenCV BGR for Ultralytics YOLO; explicit RGB conversion for ViTPose"
+  },
+  "detection_postprocess": {
+    "enabled": true,
+    "adopted": "2026-11-09",
+    "order": "after YOLO .1/.7 and ViTPose on all YOLO boxes; before tracking",
+    "score_floor": 0.2,
+    "pose_suppression": {
+      "tau": 0.06,
+      "gate_iou": 0.3,
+      "gate_containment": 0.6,
+      "min_raw_peak": 0.3,
+      "min_common_body_joints": 6,
+      "joints": "COCO body joints 5-16",
+      "distance": "median common body-joint distance / smaller box height <= tau",
+      "greedy": "descending YOLO score; only kept boxes suppress"
+    },
+    "implementation": "cvat_workflow.detection_postprocess.keep_indices",
+    "note": "Removed detections are not written, refined or tracked; tracker thresholds unchanged"
+  },
+  "tracking": {
+    "implementation": "ultralytics.trackers.bot_sort.BOTSORT",
+    "track_high_thresh": 0.25,
+    "track_low_thresh": 0.1,
+    "new_track_thresh": 0.45,
+    "track_buffer": 150,
+    "frame_rate": 2,
+    "effective_lost_buffer_frames": 10,
+    "effective_lost_buffer_seconds": 5,
+    "match_thresh": 0.8,
+    "fuse_score": true,
+    "gmc_method": "none",
+    "proximity_thresh": 0.5,
+    "appearance_thresh": 0.8,
+    "with_reid": false,
+    "model": "auto",
+    "identity_scope": "per_camera_provisional_not_cross_camera",
+    "confirmation": "Retain only activated track IDs; may backfill previously observed tentative first appearances"
+  },
+  "association_tracking": {
+    "policy_id": "association-botsort-continuity-20261110",
+    "adopted": "2026-11-10",
+    "scope": "association workflow only; external campaign tracking and tasks 64-70 unchanged",
+    "implementation": "ultralytics.trackers.bot_sort.BOTSORT",
+    "parameters": {
+      "track_high_thresh": 0.25,
+      "track_low_thresh": 0.1,
+      "new_track_thresh": 0.6,
+      "track_buffer": 1800,
+      "match_thresh": 0.95,
+      "fuse_score": true,
+      "gmc_method": "none",
+      "proximity_thresh": 0.5,
+      "appearance_thresh": 0.8,
+      "with_reid": false,
+      "model": "auto"
+    },
+    "frame_rate": 10,
+    "effective_lost_buffer_frames": 600,
+    "effective_lost_buffer_seconds": 60,
+    "adoption_evidence": "C:\\cvat_labeling_data\\20250505071549\\tracker_fragmentation_sweep_20261110_v2\\run_manifest.json",
+    "detection_filter": "detection_postprocess before every tracking update"
+  },
+  "association_matching": {
+    "adopted": "2026-11-13",
+    "scope": "association proposals and review only; external campaign and native Autofit unchanged",
+    "physical_veto": {
+      "implementation": "cvat_workflow.association_tracklets.enrich_pair_physical_evidence",
+      "world_units": "inches; z-up; floor z=0",
+      "floor_tolerance_inches": 30,
+      "min_common_body_joints": 6,
+      "min_common_torso_joints": 3,
+      "all_available_torso_below_floor": true,
+      "body_below_fraction": 0.75,
+      "positive_depth_required": true,
+      "min_ray_angle_degrees": 8,
+      "min_assessable_frames": 3,
+      "short_overlap": "all available measurements when fewer than3",
+      "min_assessable_coverage": 0.5,
+      "min_below_floor_frame_fraction": 0.75,
+      "above_floor_veto": false,
+      "effect": "reject association proposal, retain detections and explicit unresolved provenance; not human different-person GT"
+    },
+    "review": {
+      "organization": "standalone personal tasks with task-owned labels and task/job guides",
+      "continuity_labels": ["continuous", "track_break", "unclear_crops"],
+      "association_labels": ["group_review"],
+      "format": "fixed reference A and up to4 candidate rows; <=4 measured crops per row",
+      "label": "group_review",
+      "quality": "independent row/cell problem locations and types",
+      "uncertain_reference": "uncertain_rows=A leaves all candidate comparisons unresolved and quarantines the displayed reference observations",
+      "same_camera": "not allowed in cross-camera association review; duplicate cleanup and temporal reidentification are separate",
+      "camera_scope": "different cameras at synchronized times only; retain same-camera conflict evidence offline without claiming resolution"
+    },
+    "temporal_reid_review": {
+      "adopted": "2026-11-14",
+      "scope": "human-review candidate filter for nonoverlapping provisional multiview segments; not automatic identity assignment",
+      "max_speed_m_per_second": 12,
+      "combined_endpoint_position_margin_m": 0.5,
+      "formula": "retain when measured torso endpoint displacement in metres <= max speed * actual measured elapsed seconds + combined position margin",
+      "missing_geometry": "retain for review; do not infer plausible or implausible motion",
+      "measurement": "nearest usable measured 3D torso endpoints; per-frame calibrated pair checks used for this trial",
+      "excluded_candidates": "preserve as filtered evidence, not human-different labels",
+      "limitations": "3D endpoints are provisional estimates and the error margin is a user-selected assumption, not a proven bound"
+    },
+    "ground_truth_scope": {
+      "adopted": "2026-11-13",
+      "objective": "usable3D person ground truth and persistent identity, not exhaustive2D detection assignment",
+      "review_reduction_audit": "C:\\cvat_labeling_data\\20250505071549\\three_d_support_negative_key_correction_20261113_v1",
+      "reviewed_negative_keys": "established reviewed identity component, otherwise unique refined-tracklet key; never collapse unknown IDs",
+      "redundancy": "qualified measured evidence from at least two independent other cameras for every plausible target; exclude unresolved/conflicted and pending-continuity parents from support",
+      "witness_geometry": "existing10px/.05height residuals, positive depth, ray angle>=8, physical assessed_no_veto and no opposing human identity constraint",
+      "continuity": "preserve conflict repairs and require alternate local tracklet spanning/bracketing omitted pages",
+      "omissions": "retain originals and explicit provenance; quarantine omitted measurements and invalidate continuity/association reuse through them",
+      "unusable_evidence": "unmatched untracked singletons and known mixed poses need not be repaired for exhaustive assignment; exclusion is not a false-person verdict",
+      "implementation": "cvat_workflow.association_3d_review_reduction",
+      "identity_export": "cvat_workflow.association_identity_export consumes the task-required detection_exclusions mask"
+    }
+  },
+  "human_inputs": {
+    "production": false,
+    "evaluation": false,
+    "note": "No human-anchor injection or human-label interpolation"
+  },
+  "pose": {
+    "coordinates": "ViTPose refined YOLO-box coordinates; no projected replacements",
+    "confidence": "clipped ViTPose heatmap peak times YOLO person score",
+    "head_center": "Existing head_center helper over COCO head5"
+  },
+  "visibility": {
+    "occluded_below": 0.7,
+    "outside": "Off-image or missing observation; missing samples are not extrapolated",
+    "note": "Confidence-based occlusion suggestion, not geometric scene-occlusion measurement"
+  },
+  "guided_preference": {
+    "enabled": false
+  },
+  "fusion": {
+    "enabled": false
+  },
+  "cleanup": {
+    "multiview_phantom_cleanup": false,
+    "extra_temporal_suppression": false,
+    "geometric_occlusion": false,
+    "note": "Single-view baseline plus the adopted detection_postprocess; no other extra filters",
+    "near_identical_pose_suppression": true
+  },
+  "publication": {
+    "project": 7,
+    "organization": "autofit",
+    "existing_task_ids": [
+      64,
+      65,
+      66,
+      67,
+      68,
+      69,
+      70
+    ],
+    "jobs_unassigned": true,
+    "preserve_supervisor_assignment": true,
+    "historical_project": 1,
+    "replacement_requires_explicit_authorization": true,
+    "calibrated_replacement": "cancelled_by_user_recipe_selection"
+  },
+  "experiments": "Historical multiview runs remain immutable evidence, not the approved default; no automatic adoption or publication",
+  "adoption_evidence": [
+    "C:\\cvat_labeling_data\\20250505071549\\duplicate_suppression_analysis_20261109_v2\\run_manifest.json",
+    "C:\\cvat_labeling_data\\20250505071549\\suppression_tracking_check_20261109\\run_manifest.json"
+  ],
+  "adoption_scope": {
+    "runtimes": [
+      "cvat_workflow.labeling_campaign",
+      "cvat_workflow.association_inference baseline proposals"
+    ],
+    "applies_to": "future generations only; existing CVAT tasks/annotations unchanged and not regenerated",
+    "validated_at": "10 fps continuity tracking; 2 fps campaign tracking adopted by user without separate retest"
+  }
+}

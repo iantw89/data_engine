@@ -45,7 +45,8 @@ SITE_DEFAULTS: dict[str, Any] = {
     "data_root": r"C:\data_engine_data",
     "repos": {
         "data_management": str(GIT_ROOT / "data_management"),
-        "cvat_labeling": str(GIT_ROOT / "cvat_labeling"),
+        # the adopted policy and post-filter, in this repository (adopted_cvat/README.md), not a checkout
+        "cvat_labeling": str(REPO_ROOT / "src" / "data_engine" / "adopted_cvat"),
         "autofit": str(GIT_ROOT / "Autofit"),
         "fast_reid": str(GIT_ROOT / "fast-reid"),  # optional: appearance cue of the swap check
     },

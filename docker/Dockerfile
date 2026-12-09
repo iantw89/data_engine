@@ -18,11 +18,16 @@ FROM ${BASE}
 
 USER root
 # The workstation venv's versions (data_engine/.venv, 2026-12-04), headless OpenCV.
+# The tracklets stage tracks with ultralytics' BoT-SORT (CPU torch; --no-deps keeps headless OpenCV and numpy).
 RUN python3 -m venv /app/data_engine/.venv \
     && /app/data_engine/.venv/bin/pip install \
          numpy==2.5.5 scipy==1.18.1 opencv-python-headless==5.1.0.95 av==19.0.2 \
          fastapi==0.165.0 starlette==1.10.0 pydantic==2.14.3 uvicorn==0.54.0 httpx==0.28.1 \
          jinja2==3.1.6 jsonschema==4.26.0 networkx==3.7 pandas==3.1.1 pillow==13.0.0 lap==0.5.14 tqdm==4.70.1 \
+    && /app/data_engine/.venv/bin/pip install torch==2.9.1 torchvision==0.24.1 \
+         --index-url https://download.pytorch.org/whl/cpu \
+    && /app/data_engine/.venv/bin/pip install --no-deps ultralytics==8.3.228 pyyaml==6.0.3 \
+    && /app/data_engine/.venv/bin/python -c "from ultralytics.trackers.bot_sort import BOTSORT" \
     && ln -sfn /opt/venv /app/data_management/.venv
 
 WORKDIR /app/data_engine

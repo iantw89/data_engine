@@ -1,1 +1,2 @@
 docker/*.sh text eol=lf
+src/data_engine/adopted_cvat/** -text
