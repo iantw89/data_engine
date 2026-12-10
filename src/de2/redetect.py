@@ -37,8 +37,10 @@ Only detections read from the shared stores (``det['store'] == 0``) are matched;
 store 1, idx >= ``RECOVER_IDX_BASE``) are left as they are. See the "Detection stores" section of ``de2.state``.
 
 Rollback: ``rollback_replace(state, ident)`` retracts that statement (State restores the previous table and
-source.json) while nothing has been stated since the replace; the caches it rewrote are kept in ``arrays/gen<G>/``
-and put back. What cannot be undone: once a statement was made after the replace (it may name new detections), the
+source.json), after the same-time statements the replace caused (``follow_ups`` in its record), while nothing else
+has been stated since; the caches it rewrote are kept in ``arrays/gen<G>/`` and put back. The state is verified
+after the replace is written: when that fails, the replace is undone the same way at once and the error raised.
+What cannot be undone: once anything else was stated after the replace (it may name new detections), the
 generation is kept and only a further replace can change it.
 """
 from __future__ import annotations
@@ -335,13 +337,19 @@ def plan_replace(state: State, new_store_dir, progress=None) -> ReplacePlan:
 # --------------------------------------------------------------------------- new detections into tracklets
 def _join_new(c, cam_plan, det_cols, tl_of, flags, new_ids, boxes_of):
     """Tracklet of each new detection of one camera (kept ones only): the tracklet it continues, else -1 (a
-    tracklet of its own is made by the caller). boxes_of(dets) -> boxes in the new table."""
+    tracklet of its own is made by the caller). boxes_of(dets) -> boxes in the new table.
+
+    A new detection continues a tracklet only through usable neighbours (no ``OUT`` flag): one beside detections a
+    verdict put out (not an object, mixed, unusable) or retired is left to a tracklet of its own. So the replace never
+    revives a tracklet that has no usable detection: such a tracklet is in no identity and its `same` edges join
+    nothing, and one usable detection in it would let them join identities a human said are different (felix 12-22,
+    2026-12-09)."""
     rows = cam_plan["new_rows"]
     kept = cam_plan["kept"][rows]
     out = np.full(len(rows), -1, np.int64)
     if not kept.any():
         return out, kept
-    member = np.flatnonzero((det_cols["cam"] == c) & (tl_of >= 0) & ((flags & RETIRED) == 0))
+    member = np.flatnonzero((det_cols["cam"] == c) & (tl_of >= 0) & ((flags & OUT) == 0))
     frames = det_cols["frame"][member]
     order = np.argsort(frames, kind="stable")
     member, frames = member[order], frames[order]
@@ -487,15 +495,52 @@ def apply_replace(state: State, plan: ReplacePlan, author: str, ident: str | Non
         _rewrite_caches(state, new_boxes, new_kps, changed, np.concatenate(keep_vec) if keep_vec else changed[:0])
         # new observations change what a camera shows: the same-time rule over every person (docs/REDESIGN.md 14)
         from . import sametime
-        sametime.enforce(state, None, author=sametime.AUTHOR)
-        state.verify()
+        try:
+            sametime.enforce(state, None, author=sametime.AUTHOR)
+            follow = _follow_ups(state, outcome.evidence_id)
+            state.verify()
+        except BaseException:
+            # the statement is written before it can be checked: a replace that leaves the state inconsistent (or
+            # fails after writing) is undone at once, the same-time statements it caused first
+            _undo(state, outcome.evidence_id, _follow_ups(state, outcome.evidence_id), back,
+                  {"replace": ident, "rollback": "failed_apply"})
+            raise
         ranges = _ranges(cols["t"], np.concatenate([changed, np.arange(n, len(cols["cam"]))]))
-        record = {"id": ident, "author": author, "ts": _now(), "evidence": outcome.evidence_id, "counts": counts,
-                  "previous": str(back), "reconcile_scope": ranges, "apply_s": round(time.perf_counter() - started, 3)}
+        record = {"id": ident, "author": author, "ts": _now(), "evidence": outcome.evidence_id, "follow_ups": follow,
+                  "counts": counts, "previous": str(back), "reconcile_scope": ranges,
+                  "apply_s": round(time.perf_counter() - started, 3)}
         rec = Path(ws.root) / "replace" / f"{ident}.json"
         rec.parent.mkdir(exist_ok=True)
         rec.write_text(json.dumps(record, indent=1), encoding="utf-8")
         return record
+
+
+def _follow_ups(state: State, eid: int) -> list:
+    """The live statements after the replace `eid`, oldest first. Only the same-time rule's (what the replace itself
+    causes) can be undone with it: ``_undo`` refuses (``Stale``) when another is among them."""
+    rows = [r for r in state.log(limit=10_000) if r["id"] > eid and r["status"] != "retracted"]
+    return sorted(int(r["id"]) for r in rows)
+
+
+def _undo(state: State, eid: int, follow: list, back: Path, context: dict, author: str = SOURCE) -> None:
+    """Retract the replace `eid` after its follow-up statements (newest first) and put back the caches it rewrote."""
+    from . import sametime
+    ws = state.ws
+    for f in sorted(follow, reverse=True):
+        row = state.evidence(f) or {}
+        if row.get("author") != sametime.AUTHOR:
+            raise Stale()
+        state.retract(f, author, source=SOURCE, context=context)
+    state.retract(eid, author, source=SOURCE, context=context)
+    seed = Path(ws.imported) / "tracks3d.gen0.npz"
+    if seed.is_file():
+        os.replace(seed, Path(ws.imported) / "tracks3d.npz")
+    for sub in ("positions", "appearance"):
+        for p in (back / sub).glob("*.npy") if (back / sub).is_dir() else ():
+            shutil.copyfile(p, Path(ws.cache) / sub / p.name)
+    pos = Path(ws.cache) / "positions" / "detections.json"
+    if pos.is_file():
+        pos.unlink()  # rebuilt from the previous generation's store on next use
 
 
 class _GenView:
@@ -570,20 +615,11 @@ def rollback_replace(state: State, ident: str, author: str) -> dict:
     ws = state.ws
     rec = json.loads((Path(ws.root) / "replace" / f"{ident}.json").read_text(encoding="utf-8"))
     with hold(state, author, "replace-rollback"):
+        follow = [int(x) for x in rec.get("follow_ups", [])]
         newest = state.log(limit=1)[0]
-        if newest["id"] != rec["evidence"]:
+        if newest["id"] != (follow[-1] if follow else rec["evidence"]) or                 _follow_ups(state, rec["evidence"]) != follow:
             raise Stale()
-        back = Path(rec["previous"])
-        state.retract(rec["evidence"], author, source=SOURCE, context={"replace": ident, "rollback": True})
-        seed = Path(ws.imported) / "tracks3d.gen0.npz"
-        if seed.is_file():
-            os.replace(seed, Path(ws.imported) / "tracks3d.npz")
-        for sub in ("positions", "appearance"):
-            for p in (back / sub).glob("*.npy") if (back / sub).is_dir() else ():
-                shutil.copyfile(p, Path(ws.cache) / sub / p.name)
-        pos = Path(ws.cache) / "positions" / "detections.json"
-        if pos.is_file():
-            pos.unlink()  # rebuilt from the generation-0 store on next use
+        _undo(state, rec["evidence"], follow, Path(rec["previous"]), {"replace": ident, "rollback": True}, author)
         state.verify()
         rec["rolled_back"] = {"by": author, "ts": _now()}
         (Path(ws.root) / "replace" / f"{ident}.json").write_text(json.dumps(rec, indent=1), encoding="utf-8")

@@ -182,3 +182,60 @@ def test_matching_is_one_to_one_and_reports_ambiguity():
     assert sorted(mo.tolist()) == [0, 1] and len(set(mn.tolist())) == 2
     assert dict(zip(mo.tolist(), mn.tolist())) == {0: 1, 1: 0}
     assert amb.all()
+
+
+def test_a_new_detection_does_not_revive_a_rejected_tracklet(tmp_path):
+    """A rejected tracklet (every detection not_object) is in no identity, so its machine `same` edges join nothing.
+    A new detection beside its detections does not join it (it is a tracklet of its own): the tracklet stays out, and
+    the identities a human said are different stay apart (felix 12-22, where reviving three rejected tracklets merged
+    them)."""
+    ws, st, old, person = scene(tmp_path)
+    first = lambda t: int(np.flatnonzero(st.tracklet_of == t)[0])  # noqa: E731
+    st.reject(tracklet=1, reason="not_object", author="ana")  # person 1 at cam0: the tracklet with the hole
+    st.say_same([first(1)], [first(5)], "ana", source="machine:assoc")  # bridge 1-5 besides the import's 1-4
+    st.say_different([first(4)], [first(5)], "ana")
+    assert st.identity_of(1) is None and st.identity_of(4) != st.identity_of(5)
+    plan = redetect.plan_replace(st, perturbed(tmp_path, old))
+    redetect.apply_replace(st, plan, "boss")
+    filled = st.n_det - 2 + int(np.flatnonzero(st.det["frame"][st.n_det - 2:] == 30)[0])
+    assert st.tracklet_of[filled] >= 6  # not joined to the rejected tracklet
+    assert st.identity_of(1) is None and st.identity_of(4) != st.identity_of(5)
+    st.verify()
+
+
+def _same_time_cut(st):
+    """Stand-in for the same-time rule after a replace: one machine statement by its author."""
+    from de2 import sametime
+    machine = next(e for e in st._edges.values() if e.active and e.kind == "same" and e.source != "human")
+    st.retract_edges([machine.id], sametime.AUTHOR, source="machine:same_time")
+    return {"withdrawn": [1]}
+
+
+def test_a_replace_that_fails_its_check_is_undone(tmp_path, monkeypatch):
+    from de2 import sametime
+    ws, st, old, person = scene(tmp_path)
+    n, idents = st.n_det, {t: st.identity_of(t) for t in range(6)}
+    plan = redetect.plan_replace(st, perturbed(tmp_path, old))
+    monkeypatch.setattr(sametime, "enforce", lambda state, *a, **k: _same_time_cut(state))
+    real = State.verify
+    monkeypatch.setattr(State, "verify", lambda self: (_ for _ in ()).throw(AssertionError("injected")))
+    with pytest.raises(AssertionError, match="injected"):
+        redetect.apply_replace(st, plan, "boss")
+    monkeypatch.setattr(State, "verify", real)
+    assert st.n_det == n and not (st.flags & RETIRED).any()
+    assert {t: st.identity_of(t) for t in range(6)} == idents
+    assert ws.source()["detection_store"]["path"] == str(tmp_path / "old_store")
+    st.verify()
+
+
+def test_rollback_undoes_the_same_time_statements_of_the_replace(tmp_path, monkeypatch):
+    from de2 import sametime
+    ws, st, old, person = scene(tmp_path)
+    n, idents = st.n_det, {t: st.identity_of(t) for t in range(6)}
+    plan = redetect.plan_replace(st, perturbed(tmp_path, old))
+    monkeypatch.setattr(sametime, "enforce", lambda state, *a, **k: _same_time_cut(state))
+    rec = redetect.apply_replace(st, plan, "boss")
+    assert len(rec["follow_ups"]) == 1
+    redetect.rollback_replace(st, rec["id"], "boss")
+    assert st.n_det == n and {t: st.identity_of(t) for t in range(6)} == idents
+    st.verify()
