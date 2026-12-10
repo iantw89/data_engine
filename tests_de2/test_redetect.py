@@ -239,3 +239,26 @@ def test_rollback_undoes_the_same_time_statements_of_the_replace(tmp_path, monke
     redetect.rollback_replace(st, rec["id"], "boss")
     assert st.n_det == n and {t: st.identity_of(t) for t in range(6)} == idents
     st.verify()
+
+
+def test_autofit_still_reads_after_detections_are_appended(tmp_path):
+    """Autofit's passes are per row of the store the recording was imported from (``raw_<camera>``). Detections a
+    replace (or recovery) appends come after the import's camera-ordered block: the imported ones keep their track,
+    the appended ones have none. (After the felix replace every detection read as untracked: the reader needed the
+    whole table in camera order.)"""
+    from de2.grouping import _autofit_by_det
+    ws, st, old, person = scene(tmp_path)
+    cam = np.asarray(st.det["cam"])
+    labels = {f"raw_{c}": (100 * ci + person[cam == ci]).astype(np.int32) for ci, c in enumerate(CAMS)}
+    np.savez(tmp_path / "labels.npz", **labels)
+    src = json.loads(ws.source_json.read_text(encoding="utf-8"))
+    src["autofit"] = {"forward": {"path": str(tmp_path / "labels.npz")}, "backward": None}
+    ws.source_json.write_text(json.dumps(src), encoding="utf-8")
+    want = 100 * cam + person
+    fwd, bwd = _autofit_by_det(st)
+    assert np.array_equal(fwd, want) and (bwd == -1).all()
+    n = st.n_det
+    redetect.apply_replace(st, redetect.plan_replace(st, perturbed(tmp_path, old)), "boss")
+    assert st.n_det > n and not (np.diff(np.asarray(st.det["cam"])) >= 0).all()
+    fwd, _ = _autofit_by_det(st)
+    assert np.array_equal(fwd[:n], want) and (fwd[n:] == -1).all()

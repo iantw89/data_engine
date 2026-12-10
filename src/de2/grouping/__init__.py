@@ -29,6 +29,7 @@ state as it is; cheap; also whenever the vectors change) -> warm. Without vector
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from pathlib import Path
@@ -42,6 +43,8 @@ from .evidence import alignment_check, clashes, pair_cells, prepare
 from .inputs import Inputs, from_pipeline
 from .partition import partition
 from . import rules
+
+log = logging.getLogger(__name__)
 
 RULES = ("autofit", "geometry", "colocated", "handoff", "attach", "continuation")
 META_KEY = "grouping"
@@ -338,19 +341,30 @@ def persist_memo(g, directory: Path) -> int:
 
 
 def _autofit_by_det(state) -> tuple[np.ndarray, np.ndarray]:
-    """The Autofit passes named in source.json, per detection id (detections the import did not make: -1)."""
-    from .inputs import _autofit
+    """The Autofit passes named in source.json, per detection id (detections the import did not make: -1).
 
+    A pass holds one id per row of the store the recording was imported from (``raw_<camera>``), and the import made
+    one detection per row, camera after camera: detection ids ``0 .. sum of the rows - 1``. Detections appended later
+    (a replace, a recovery) come after that block and have no Autofit id. The block is checked against the table
+    (camera-ordered, the same count per camera); a pass that does not fit it is read as no pass at all."""
     src = state.ws.source()
     n = state.n_det
-    out = []
     cam = np.asarray(state.det["cam"])
-    lengths = np.bincount(cam[: n], minlength=len(state.cameras)).tolist()
+    out = []
     for key in ("forward", "backward"):
         info = (src.get("autofit") or {}).get(key)
         arr = np.full(n, -1, np.int64)
-        if info and Path(info["path"]).is_file() and (np.diff(cam) >= 0).all():
-            arr = _autofit(Path(info["path"]), state.cameras, lengths)
+        if info and Path(info["path"]).is_file():
+            with np.load(info["path"]) as z:
+                given = [z[f"raw_{c}"].astype(np.int64) if f"raw_{c}" in z.files else None for c in state.cameras]
+            lengths = [0 if g is None else len(g) for g in given]
+            m = sum(lengths)
+            block = cam[:m]
+            if m <= n and (np.diff(block) >= 0).all() and                     np.bincount(block, minlength=len(state.cameras)).tolist() == lengths:
+                arr[:m] = np.concatenate([g for g in given if g is not None]) if m else arr[:0]
+            else:
+                log.warning("autofit %s pass does not fit the detection table of %s: read as none", key,
+                            state.ws.dataset)
         out.append(arr)
     return out[0], out[1]
 
