@@ -371,6 +371,11 @@ SUSPECT_ATTACH_SHOWN = 0.5
 SUSPECT_BOTH_SIDES = 0.5
 # Work page splitter: crops per strip (coarse over the whole tracklet, then each zoom step).
 SPLIT_STRIP_CROPS = 24
+# A tracklet's image strip (GET edit/strip): a fold ("N between") never hides fewer than this many images; a smaller
+# gap between two shown images is shown whole. The owner's value (2026-12-10, after a labeler found folds of 3-4
+# images around the place a change prompt points at only added steps): "never fewer than 10 photos between the
+# magnifiers, so that there are no small folded parts".
+STRIP_FOLD_MIN = 10
 
 # ---------------------------------------------------------------------------------------------------------------
 # edits.py / prompts (docs/REDESIGN.md section 12; appended by the edit-tools server builder, 2026-11-27)

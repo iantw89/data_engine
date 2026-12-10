@@ -339,7 +339,8 @@ camera showed two people at the same moments, do not answer **La misma** before 
 (Does this cam-5 tracklet change person? Look near 2:49.5.) The tracklet opens as a strip of images, zoomed to
 that moment. **The moment shown is only a hint:** the change may be elsewhere, or there may be no change. Press
 **Todo el carril** (the whole lane) and go along the whole strip before answering; **🔍 N en medio** zooms in
-between two images. If several people are together, use **Mostrar la pose** to see which one the tracklet follows.
+between two images (it appears only where 10 or more images are hidden; short stretches are shown whole). The image
+of the moment asked about has a border and the label **Se pregunta aquí** (asked about here). If several people are together, use **Mostrar la pose** to see which one the tracklet follows.
 
 - If it is the same person the whole time: **Sin cambios: una sola persona todo el tiempo** (no change, Y).
 - If it changes person: press **✂ Empieza aquí** (starts here) on the first image of the other person. Below

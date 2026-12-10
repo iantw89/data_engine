@@ -944,6 +944,8 @@
   "tools.sp.one_tracklet": {"en": "The marks are in another tracklet of this lane: one tracklet at a time", "es": "Las marcas están en otro tracklet de este carril: un tracklet a la vez"},
   "tools.sp.marked": {"en": "new person", "es": "otra persona"},
   "tools.sp.zoom": {"en": "{count} between", "es": "{count} en medio"},
+  "tools.sp.hint": {"en": "Asked about here", "es": "Se pregunta aquí"},
+  "tools.sp.hint_title": {"en": "The question points at this image. It is only a pointer: the change may be elsewhere, or there may be none.", "es": "La pregunta señala esta imagen. Es solo una pista: el cambio puede estar en otro sitio, o no haber cambio."},
   "tools.sp.zoom_title": {"en": "Look closer between these two images", "es": "Ver de cerca entre estas dos imágenes"},
   "tools.sp.boundary": {"en": "a tracklet ends here (click: look closer)", "es": "aquí termina un tracklet (clic: ver de cerca)"},
   "tools.sp.gap": {"en": "the camera lost the person for {s} s", "es": "la cámara perdió a la persona {s} s"},

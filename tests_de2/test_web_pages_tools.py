@@ -355,6 +355,15 @@ def test_strip_step_split_parts_and_track_instant(rec, monkeypatch):
     c = client(data, "ana")
     s = read(c, "edit/strip?tracklet=0&lo=5&hi=15&n=4")
     assert [x["i"] for x in s["dets"]] == [5, 8, 12, 15]
+    # a strip that folds what lies between two images never folds fewer than STRIP_FOLD_MIN: a short stretch comes
+    # whole, the kept indices (marks, the place a prompt points at) are always there, a long gap stays folded
+    n0 = s["total"]
+    assert [x["i"] for x in read(c, "edit/strip?tracklet=0&lo=5&hi=15&n=4&folds=1")["dets"]] == list(range(5, 16))
+    got = [x["i"] for x in read(c, f"edit/strip?tracklet=0&lo=0&hi={n0 - 1}&n=2&folds=1&keep=3,{n0 + 5}")["dets"]]
+    gaps = [b - a - 1 for a, b in zip(got, got[1:]) if b - a > 1]
+    assert {0, 1, 2, 3, n0 - 1} <= set(got) and max(got) == n0 - 1, got  # (3 kept, 1-2 unfolded; a keep outside: ignored)
+    assert all(g >= config.STRIP_FOLD_MIN for g in gaps), (got, gaps)
+    assert len(got) < n0 or n0 - 5 < config.STRIP_FOLD_MIN, (got, n0)
     assert read(c, f"edit/step?det={d[0][3]}&by=2")["det"] == d[0][5]
     fake_vectors(monkeypatch, st, groups={0: "x"})
     parts = read(c, f"edit/split-parts?tracklet=0&at={d[0][10]},{d[0][20]}")

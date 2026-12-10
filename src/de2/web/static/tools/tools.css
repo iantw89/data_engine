@@ -508,6 +508,8 @@ body.has-recent.recent-folded { padding-right: 2.6rem; }
 .ss-strip { display: flex; flex-wrap: nowrap; gap: .3rem; overflow-x: auto; list-style: none; margin: .3rem 0 0; padding: 0 0 .2rem; align-items: flex-start; }
 .ss-slot { flex: 0 0 auto; display: flex; flex-direction: column; gap: .15rem; min-width: calc(var(--img-thumb, 140px) * .45); padding: .1rem; border-radius: 6px; }
 .ss-slot.empty { min-height: calc(var(--img-thumb, 140px) + 2.2rem); width: calc(var(--img-thumb, 140px) * .5); background: repeating-linear-gradient(90deg, transparent 0 6px, color-mix(in srgb, var(--line) 30%, transparent) 6px 7px); }
+.ss-slot.hinted { position: relative; }
+.ss-hint { position: absolute; left: .3rem; top: .3rem; z-index: 1; padding: 0 .3rem; border-radius: 4px; background: var(--focus); color: #fff; font-size: .68rem; font-weight: 600; white-space: nowrap; pointer-events: none; }
 .ss-slot.marked { box-shadow: inset 4px 0 0 var(--warn); }
 .ss-slot.painted-out { outline: 2px dashed var(--warn); outline-offset: -2px; }
 .ss-slot.painted-out de-crop { opacity: .5; }

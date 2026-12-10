@@ -1046,8 +1046,12 @@ same verdict on a painted stretch takes it back, another repaints it, Fine takes
 that image on: a new label B, unanswered; the person parts of the same
 person up to the next change take B; a verdict stretch among them stays painted, positionally in B's part). The first
 image shows "tracklet starts here". One confirm = ONE answer (cuts where the person changes, who each part is, a range
-verdict per painted stretch), one undo, the prompt context like any commit. Fixed slots: the strip is one row of 12
-images that scrolls sideways, so zooming never changes its height.
+verdict per painted stretch), one undo, the prompt context like any commit. One row: the strip is one row that scrolls
+sideways (12 images spread over what it shows, at least 12 slots), so zooming never changes its height. A fold ("N
+between") never hides fewer than `config.STRIP_FOLD_MIN` images - `GET edit/strip?folds=1` returns a smaller gap whole,
+and the session's marks and the place a prompt points at (`keep`) are always among the images. That place (`zoomAt`)
+is ringed and labelled "Asked about here", in the middle of the strip when the session opens; it is a pointer for the
+eye, never a mark, a paint or part of the answer.
 
 No pre-chosen label (owner, 2026-12-08). Only what the person asserted is a human statement, so no label of the session
 starts with a choice: every part starts unanswered, and `choose()` (the chooser's pick, the suggestion's button) is the
@@ -1234,7 +1238,7 @@ LINK, what it was based on and, per TRACKLET, more than one image. Modules: `too
   first grouping; else "the rule's measurements were not kept for this link"), and the same for every other machine
   link between the same two tracklets.
 * **A tracklet in context**: "Show this tracklet" opens, inside the chain, the read-only strip of the viewer's "Over time"
-  (`session.lookStrip`, 12 spread images with camera and time, zoomable); a part the answer itself cuts off shows its
+  (`session.lookStrip`, 12 spread images with camera and time, zoomable, the same fold rule); a part the answer itself cuts off shows its
   parent with a line saying which part. "Find it in the list" where an open viewer of the page lists it
   (`registry.viewerHolding` over the hosts every viewer registers): the viewer reveals and scrolls to it, the pending
   edit, its preview and the chain's state stay (the edit bar no longer re-fetches a preview when the same selection is

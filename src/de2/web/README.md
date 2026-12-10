@@ -354,8 +354,13 @@ edit bar, never as a dialog over a task, and never two at once. Opening it scrol
 panel's head, never past the tracklet's own row. A change prompt shows its tracklet whole and the rest of the person
 one line, as a pre-selection does ([one-line folds](../../../docs/REDESIGN.md)).
 
-- A strip of 12 image slots in one row that scrolls sideways. Zooming between two images, or out to the whole
-  tracklet, never changes its height.
+- A strip of images in one row that scrolls sideways: 12 spread over what it shows, with "🔍 N between" between two
+  of them to look closer. A fold never hides fewer than `STRIP_FOLD_MIN` (10) images: a smaller gap is shown whole,
+  so a short stretch is simply all its images (`GET edit/strip` with `folds`). Zooming between two images, or out to
+  the whole tracklet, never changes the strip's height.
+- Opened from a prompt that points at a place ("Look around 6:22.1"), the strip shows the 49 images around it with
+  that image in the middle, ringed and labelled "Asked about here". The label is a pointer for the eye only: it
+  marks nothing and nothing about it is saved. It stays among the images when the person zooms out.
 - It always has parts, starting with one whole part whose person is not said yet ("who? (not said yet)"). With no cut
   that part says nothing: "one person all the way" and verdict paints work on it as they are.
 - No label is pre-chosen. Each part shows the server's suggestion for it (stays this person, another person, or

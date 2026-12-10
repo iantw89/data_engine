@@ -318,7 +318,9 @@ sacado antes el tracklet equivocado (sección 7, «Una persona mezclada»).
 
 El tracklet se abre como una tira de imágenes, acercada a ese momento. **El momento indicado es solo una pista:**
 el cambio puede estar en otro sitio, o no haber cambio. Pulse **Todo el carril** y recorra la tira entera antes de
-responder; **🔍 N en medio** acerca la vista entre dos imágenes. Si hay varias personas juntas, use **Mostrar la
+responder; **🔍 N en medio** acerca la vista entre dos imágenes (solo aparece donde hay 10 o más imágenes
+ocultas; los tramos cortos se muestran enteros). La imagen del momento indicado lleva un borde y la etiqueta **Se
+pregunta aquí**. Si hay varias personas juntas, use **Mostrar la
 pose** para ver a cuál sigue el tracklet.
 
 - Si es la misma persona todo el rato: **Sin cambios: una sola persona todo el tiempo** (Y).

@@ -18,8 +18,13 @@
 //   NEIGH_PRESELECT_MAX images it is offered ("Paint all N"), not pre-selected; on a painted stretch the same verdict
 //   or Fine takes it back, another one repaints it (Fine on an image with a verdict in force paints it fine). "Someone else" (O) is a mark: from that image on it is someone else (on
 //   the first image: that image alone). The tracklet's first image carries a fixed label "tracklet starts here".
-// * The strip has fixed slots (SLOTS images in one row that scrolls sideways): zooming in or out never changes its
-//   height, so the page does not jump; keys are keys.js's (document level), so a refill never loses them.
+// * The strip is ONE row that scrolls sideways (SLOTS images spread over what it shows, at least SLOTS slots): zooming
+//   in or out never changes its height, so the page does not jump; keys are keys.js's (document level), so a refill
+//   never loses them. A fold (🔍 N between) never hides fewer than config.STRIP_FOLD_MIN images: the server (GET
+//   edit/strip) returns a smaller gap whole, so a short stretch is simply all its images. The marks and the place a
+//   prompt points at (S.hint) are always among the images (`keep`).
+// * The place a prompt points at (zoomAt) is shown: its image has a ring and says "Asked about here", and the strip
+//   opens with it in the middle. It is a pointer for the eye only: no mark, no paint, nothing sent.
 // lookStrip(row) -> element: the same strip, read only ("Over time", T).
 import { clock, commit, count, ctx, fill, get, guardLeave, h, kbd, nameOf, placeAt, preview, say, scrollNote, span, t, thumbImg } from './kit.js';
 import { imageCell, verdictOf } from './detection.js';
@@ -41,11 +46,11 @@ const outPaint = (p) => p === '!P' || p === '!M' || p === '!U';
 // ------------------------------------------------------------------ the strip (fixed slots), shared with lookStrip
 function makeStrip(row, S, opts) {
   const box = h('div', { class: 'ss-strip-box' });
-  async function fetchRange(lo, hi, k) {
-    const key = `${lo}:${hi}:${k}`;
+  async function fetchRange(lo, hi, k, keep = []) {
+    const key = `${lo}:${hi}:${k}:${keep.join(',')}`;
     if (S.loaded.has(key)) return S.loaded.get(key);
     let data = null;
-    try { data = await get(`/edit/strip?tracklet=${row.id}&lo=${lo}&hi=${hi}&n=${Math.max(1, Math.min(60, k))}`, { quiet: true }); } catch (_) { data = null; }
+    try { data = await get(`/edit/strip?tracklet=${row.id}&lo=${lo}&hi=${hi}&n=${Math.max(1, Math.min(60, k))}&folds=1${keep.length ? `&keep=${keep.join(',')}` : ''}`, { quiet: true }); } catch (_) { data = null; }
     const list = data ? data.dets : [];
     if (data) S.loaded.set(key, list);
     for (const d of list) { S.dets.set(d.i, d); S.byDet.set(d.det, d.i); }
@@ -62,18 +67,20 @@ function makeStrip(row, S, opts) {
   async function draw(place = null) {
     const w = S.window;
     const len = w.hi - w.lo + 1;
-    let list = await fetchRange(w.lo, w.hi, Math.min(SLOTS, len));
-    const marks = opts.marks ? S.marks.filter((m) => m.i >= w.lo && m.i <= w.hi && !list.some((d) => d.i === m.i)) : [];
-    if (marks.length) list = [...list, ...marks.map((m) => S.dets.get(m.i) || { det: m.det, i: m.i, t: m.t })].sort((a, b) => a.i - b.i);
+    const hint = S.hint ?? null;
+    const keep = [...new Set([...(opts.marks ? S.marks.map((m) => m.i) : []), ...(hint !== null ? [hint] : [])])]
+      .filter((i) => i >= w.lo && i <= w.hi).sort((a, b) => a - b);
+    const list = await fetchRange(w.lo, w.hi, Math.min(SLOTS, len), keep);
     const slots = [];
     list.forEach((d, k) => {
       const next = list[k + 1];
       const j = opts.marks ? S.partOf(d.i) : -1;
       const p = j >= 0 ? S.paint[j] : null;
       const marked = opts.marks && S.marks.some((m) => m.i === d.i);
-      const li = h('li', { class: `ss-slot${isVerdict(p) ? (outPaint(p) ? ' painted-out' : ' painted') : ''}${marked ? ' marked' : ''}`, 'data-slot': `${row.id}:${d.i}` });
+      const li = h('li', { class: `ss-slot${isVerdict(p) ? (outPaint(p) ? ' painted-out' : ' painted') : ''}${marked ? ' marked' : ''}${d.i === hint ? ' hinted' : ''}`, 'data-slot': `${row.id}:${d.i}` });
       if (j >= 0) li.style.setProperty('--lc', S.colorOf(p));
-      li.append(imageCell(d.det, 'thumb', opts.look ? { look: true } : { row: row.id }));
+      li.append(imageCell(d.det, 'thumb', opts.look ? { look: true } : { row: row.id, ring: d.i === hint }));
+      if (d.i === hint) li.append(h('span', { class: 'ss-hint', title: t('tools.sp.hint_title') }, t('tools.sp.hint')));
       const foot = h('div', { class: 'ss-foot' });
       if (opts.marks) {
         if (d.i === 0) foot.append(h('span', { class: 'ss-start', title: t('tools.sp.starts_title') }, t('tools.sp.starts')));
@@ -100,6 +107,11 @@ function makeStrip(row, S, opts) {
         h('button', { type: 'button', class: 'button small', disabled: !zoomed, onclick: () => { const from = S.window; S.window = { lo: 0, hi: row.n - 1 }; S.stack = []; draw(around(from)); } }, t('tools.sp.whole'))),
       h('ol', { class: 'ss-strip', 'data-scroll': `${opts.marks ? 'session' : 'look'}:${row.id}:${w.lo}-${w.hi}` }, slots));
     // (the key names the window: a redraw keeps the strip where it was, a zoom does not carry one window's place to another)
+    // once, when the session opens at the place a prompt points at: that image in the middle (kit's one mechanism)
+    if (!place && S.centerHint && hint !== null && list.some((d) => d.i === hint)) {
+      S.centerHint = false;
+      place = { left: 0, top: 0, anchors: [{ key: `s:${row.id}:${hint}`, dx: Math.max(0, (box.clientWidth || 600) / 2 - 70), dy: 0 }] };
+    }
     if (place) placeAt(box.querySelector('.ss-strip'), place);
   }
   return { box, draw };
@@ -650,7 +662,7 @@ export function openSession(o) {
       }
     } else if (o.zoomAt !== undefined && o.zoomAt !== null) {
       const i = await indexOf(Number(o.zoomAt));
-      if (i !== null) { S.stack = [{ lo: 0, hi: n - 1 }]; S.window = { lo: Math.max(0, i - 24), hi: Math.min(n - 1, i + 24) }; }
+      if (i !== null) { S.stack = [{ lo: 0, hi: n - 1 }]; S.window = { lo: Math.max(0, i - 24), hi: Math.min(n - 1, i + 24) }; S.hint = i; S.centerHint = true; }
     }
     redraw();
   };

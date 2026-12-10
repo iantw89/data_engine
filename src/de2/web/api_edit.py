@@ -37,8 +37,9 @@ Reads the tools fold away or open on demand
 Reads of the tools' pages (``de2.looks``; no score for a labeler, ``details`` for an admin)
 * ``GET edit/verdicts?dets=`` -> ``{verdicts: {det: verdict | null}, tracklet: {det: id | null}}``: the verdict in force
   on each detection. A page draws every badge from this (after a commit or an undo it asks again), never from a toggle.
-* ``GET edit/step?det=&by=`` (earlier / later along the tracklet), ``GET edit/strip?tracklet=&lo=&hi=&n=`` (a stretch of
-  a tracklet sampled evenly).
+* ``GET edit/step?det=&by=`` (earlier / later along the tracklet), ``GET edit/strip?tracklet=&lo=&hi=&n=&keep=&folds=`` (a
+  stretch of a tracklet sampled evenly, the indices in ``keep`` always among them; with ``folds`` - a strip that
+  folds what lies between two images - a gap of fewer than ``config.STRIP_FOLD_MIN`` images comes whole).
 * ``GET edit/thumbs?identities=&k=`` -> ``{people: {id: brief}}``; brief = ``{identity, label, n, n_clear, t0, t1,
   cameras, tracklets, thumbs}`` (``looks.thumbs``: nearest the person's mean appearance, per camera, over time).
 * ``GET edit/agreement?identity=`` -> ``{identity, scored, look_first: [{tracklet, reasons}]}``.
@@ -360,9 +361,13 @@ def edit_step(request: Request, dataset: str, det: int = Query(..., ge=0), by: i
 
 @router.get("/edit/strip")
 def edit_strip(request: Request, dataset: str, tracklet: int = Query(..., ge=0), lo: int = Query(0, ge=0),
-               hi: int | None = Query(None, ge=0), n: int = Query(24, ge=1, le=60)) -> dict:
-    """A stretch [lo, hi] (indices along the tracklet) sampled evenly with n images: {tracklet, lo, hi, total,
-    consecutive, dets: [{det, i, t}]}."""
+               hi: int | None = Query(None, ge=0), n: int = Query(24, ge=1, le=60),
+               keep: str = Query("", max_length=4000), folds: bool = False) -> dict:
+    """A stretch [lo, hi] (indices along the tracklet) sampled evenly with n images, plus the indices in ``keep`` that
+    lie in it (a session's marks, the place a prompt points at): {tracklet, lo, hi, total, consecutive, dets: [{det,
+    i, t}]}. ``folds``: the caller folds what lies between two neighbours of that list ("N between"), and a fold
+    never hides fewer than ``config.STRIP_FOLD_MIN`` images: where fewer lie between two neighbours they are returned
+    too (so a short stretch comes whole). Without it the list is the sample (a row's fixed slots)."""
     st = api_state._state(request, dataset)
     with st.lock:
         try:
@@ -374,7 +379,12 @@ def edit_strip(request: Request, dataset: str, tracklet: int = Query(..., ge=0),
             raise AppError(404, "tracklet.unknown")
         hi = len(d) - 1 if hi is None else min(hi, len(d) - 1)
         lo = min(lo, hi)
-        idx = np.unique(np.linspace(lo, hi, min(n, hi - lo + 1)).round().astype(int))
+        idx = np.linspace(lo, hi, min(n, hi - lo + 1)).round().astype(int)
+        kept = [k for k in (_id_list(keep, "keep") if keep.strip() else []) if lo <= k <= hi]
+        idx = np.unique(np.concatenate([idx, np.asarray(kept, int)]))
+        if folds:
+            idx = np.unique(np.concatenate([idx] + [np.arange(a + 1, b) for a, b in zip(idx[:-1], idx[1:])
+                                                     if b - a - 1 < config.STRIP_FOLD_MIN]))
         return {"tracklet": {"id": s["id"], "camera": s["camera"], "t0": s["t0"], "t1": s["t1"], "n": int(len(d)),
                              "identity": s["identity"]},
                 "lo": int(lo), "hi": int(hi), "total": int(len(d)), "consecutive": len(idx) == hi - lo + 1,
