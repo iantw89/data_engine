@@ -24,7 +24,7 @@ host's values are in the services repository (`stacks/de2/compose.yml`, `hosts/i
 
 **A recording can be built inside the container** (since 2026-12-08), with the same CPU stages as on the workstation:
 the image adds BoT-SORT (`ultralytics`, CPU torch) for tracklets, and Autofit's `debug` package and NATIVE tracker
-(built for Linux from the Autofit checkout, build context `autofit`) for the autofit stage. Measured on the 5-minute
+(built for Linux from Autofit's committed `main`, build context `autofit`, never the checkout's current branch) for the autofit stage. Measured on the 5-minute
 golden clip against a Windows-native build: tracklets byte-identical; Autofit's track assignments identical, its 3D
 poses within 0.003 in (floating point). GPU stages still run natively through the queue. The image takes Autofit's
 native source at build time: after a change in `Autofit/native`, rebuild the image (a release does).

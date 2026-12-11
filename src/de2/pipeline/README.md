@@ -213,8 +213,9 @@ has the keys and the states-and-transitions tables; `de2/media.py`).
   `group` and `warm` stale on every recording. Do not re-checkout those files; a clone is not a place to judge
   staleness from.
 
-- The de2 image builds Autofit's native tracker from whatever branch the Autofit checkout (`AUTOFIT_REPO`) has checked
-  out at release time, not from a pinned commit.
+- The de2 image takes Autofit (native tracker, `debug` package) from Autofit's `main` as committed at release time
+  (services `hosts/<host>/de2-release.sh` archives it; the image records the commit as `AUTOFIT_GIT_COMMIT`). A
+  commit to Autofit's `main` is not a release: it reaches the server with the next de2 release.
 
 - The data_management containers still run the previous calibration until their configuration is switched (a
   data_management task).

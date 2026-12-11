@@ -5,7 +5,7 @@
 # stacks/de2/compose.yml, which builds it. Build contexts:
 #   main context = this folder (data_engine/docker)
 #   de           = the data_engine checkout to package (the owner's server: data_engine-live)
-#   autofit      = the Autofit checkout (its debug package and native tracker, built below)
+#   autofit      = Autofit's `main` as committed (a git archive the release makes; debug package, native tracker)
 #
 # Base: data_management's fitcam-gpu image (built by the services repo's fitcam stack). de2 never imports
 # data_management: it runs it in data_management's own interpreter (de2/dm_adapter.py), and the pipeline runs Autofit
@@ -33,7 +33,7 @@ RUN python3 -m venv /app/data_engine/.venv \
 
 # Autofit as the pipeline's autofit stage runs it on the workstation: the NATIVE tracker (Autofit/native, a C++
 # module built for Autofit's interpreter) and the `debug` package its worker imports. The base image holds only the
-# live pipeline's part of Autofit. Build context `autofit` = the Autofit checkout (services: stacks/de2/compose.yml).
+# live pipeline's part of Autofit. Build context `autofit` = Autofit's committed `main` (services: de2-release.sh).
 # The module's name carries no Windows build: a *.pyd from the checkout is removed.
 RUN apt-get update && apt-get install -y --no-install-recommends cmake && rm -rf /var/lib/apt/lists/*
 COPY --from=autofit --chown=1000:1000 debug /app/Autofit/debug
@@ -61,11 +61,12 @@ COPY --chmod=0755 entrypoint.sh /usr/local/bin/de2-entrypoint
 ARG DE2_GIT_COMMIT=""
 ARG DE2_GIT_DIRTY=""
 ARG DE2_GIT_REPOSITORY="data_engine"
+ARG AUTOFIT_GIT_COMMIT=""
 USER app
 ENV PATH=/app/data_engine/.venv/bin:$PATH PYTHONPATH=/app/data_engine/src PYTHONIOENCODING=utf-8 \
     CUDA_VISIBLE_DEVICES="" \
     DE2_DATA_ROOT=/data_engine_data/_next DE2_GIT_COMMIT=${DE2_GIT_COMMIT} DE2_GIT_DIRTY=${DE2_GIT_DIRTY} \
-    DE2_GIT_REPOSITORY=${DE2_GIT_REPOSITORY}
+    DE2_GIT_REPOSITORY=${DE2_GIT_REPOSITORY} AUTOFIT_GIT_COMMIT=${AUTOFIT_GIT_COMMIT}
 EXPOSE 8610
 ENTRYPOINT ["tini", "--", "de2-entrypoint"]
 CMD ["serve"]
