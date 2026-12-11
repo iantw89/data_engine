@@ -121,6 +121,16 @@ def test_from_with_until_keeps_the_later_manifests(tmp_path, fakes):
     assert p.manifest("group") is not None and p.manifest("warm") is not None  # kept: stale only if autofit's output moved
 
 
+def test_from_runs_that_stage_even_when_an_earlier_one_reads_stale(tmp_path, fakes):
+    run(tmp_path, no_reid=True)
+    fakes.settings["ingest"] = "v2"  # e.g. the ingest fingerprint changed form: everything after reads stale
+    fakes.calls.clear()
+    run(tmp_path, from_="autofit", until="autofit")
+    assert fakes.calls == ["autofit"]  # ingest .. tracklets are taken as they are, not rerun
+    p = Pipeline("rec_20250101000000_20250101010000", tmp_path)
+    assert p.manifest("autofit") is not None and core.state_of(p, "ingest")["state"] == "stale"
+
+
 def test_until_stops_after_that_stage(tmp_path, fakes):
     run(tmp_path, no_reid=True, until="calibration")
     assert fakes.calls == ["ingest", "detect", "calibration"]

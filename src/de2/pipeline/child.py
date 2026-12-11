@@ -15,10 +15,11 @@ def main() -> int:
     parser.add_argument("dataset")
     parser.add_argument("stage")
     parser.add_argument("--data-root", type=Path, default=None)
+    parser.add_argument("--upstream-as-is", action="store_true", help="new --from: earlier stages count as they are")
     args = parser.parse_args()
     from .core import Pipeline, run_stage_here, write_json
     p = Pipeline(args.dataset, args.data_root)
-    result = run_stage_here(p, args.stage)
+    result = run_stage_here(p, args.stage, args.upstream_as_is)
     write_json(p.dir / "results" / f"{args.stage}.json", asdict(result))
     sys.stdout.flush()
     return 0

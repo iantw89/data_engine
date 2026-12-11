@@ -307,12 +307,13 @@ def code_identity() -> dict:
         return {"error": f"{type(exc).__name__}: {exc}"}
 
 
-def fingerprint(p: Pipeline, stage: str) -> dict | None:
-    """What the stage's result depends on now; None when an upstream stage is not done."""
+def fingerprint(p: Pipeline, stage: str, upstream_as_is: bool = False) -> dict | None:
+    """What the stage's result depends on now; None when an upstream stage is not done (``upstream_as_is``: an upstream
+    stage that has a manifest counts as it is, ``new --from``)."""
     from . import stages
     s = BY_NAME[stage]
     for up in s.requires:
-        if state_of(p, up)["state"] != "done":
+        if state_of(p, up)["state"] != "done" and not (upstream_as_is and p.manifest(up) is not None):
             return None
     fp = getattr(stages, f"fingerprint_{stage}")(p)
     fp["version"] = s.version
@@ -479,10 +480,10 @@ class _Lock:
             self.p.lock_path.unlink(missing_ok=True)
 
 
-def run_stage_here(p: Pipeline, stage: str) -> Result:
+def run_stage_here(p: Pipeline, stage: str, upstream_as_is: bool = False) -> Result:
     """Run one stage in this process and write its manifest when done (the child process's body; tests call it)."""
     from . import stages
-    fp = fingerprint(p, stage)
+    fp = fingerprint(p, stage, upstream_as_is)
     if fp is None:
         return Result("failed", f"pipeline.blocked: an earlier stage of {stage} is not done")
     started = time.time()
@@ -494,17 +495,18 @@ def run_stage_here(p: Pipeline, stage: str) -> Result:
         p.log(stage, traceback.format_exc())
         result = Result("failed", f"{type(exc).__name__}: {exc}")
     if result.status == "done":
-        fp = fingerprint(p, stage) or fp  # a stage may record a decision it made (e.g. automatic confirmation)
+        fp = fingerprint(p, stage, upstream_as_is) or fp  # a stage may record a decision it made (e.g. automatic confirmation)
         p.write_manifest(stage, json.loads(json.dumps(fp, default=_plain)), result, started, code_identity())
     p.progress(stage, result.status, result.message, evidence=result.evidence or None)
     return result
 
 
-def run_stage_child(p: Pipeline, stage: str) -> Result:
+def run_stage_child(p: Pipeline, stage: str, upstream_as_is: bool = False) -> Result:
     """Run one stage in a child process with its wall-clock limit (config.PIPELINE_TIMEOUT_S)."""
     out = p.dir / "results" / f"{stage}.json"
     out.unlink(missing_ok=True)
-    cmd = [sys.executable, "-m", "de2.pipeline.child", p.dataset, stage, "--data-root", str(p.data_root)]
+    cmd = [sys.executable, "-m", "de2.pipeline.child", p.dataset, stage, "--data-root", str(p.data_root)] + (
+        ["--upstream-as-is"] if upstream_as_is else [])
     env = child_env(PYTHONPATH=os.pathsep.join(x for x in (str(SRC), os.environ.get("PYTHONPATH", "")) if x),
                     DE2_PIPELINE_CHILD="1")
     timeout = float(config.PIPELINE_TIMEOUT_S.get(stage, 3600))
@@ -525,7 +527,8 @@ def run(dataset: str, data_root=None, until: str | None = None, from_: str | Non
         log=print, **options) -> dict:
     """``python -m de2 new DATASET [--until S] [--from S]``: every stage that is not done, in order, until one stops
     (failed / needs the admin / waits for a GPU job) or ``until`` is done. ``from_`` reruns that stage and every later
-    one up to ``until`` (the manifests of later stages are kept). Returns ``status(p)`` plus ``stopped``."""
+    one up to ``until`` (the manifests of later stages are kept); the stages before it are taken as they are, even when
+    they read stale (e.g. a fingerprint that changed form), and are not run. Returns ``status(p)`` plus ``stopped``."""
     p = Pipeline(dataset, data_root)
     p.dir.mkdir(parents=True, exist_ok=True)
     p.set_options(**options)
@@ -539,13 +542,22 @@ def run(dataset: str, data_root=None, until: str | None = None, from_: str | Non
             for name in ORDER[ORDER.index(from_):last + 1]:
                 p.drop_manifest(name)
         opts = p.options()
+        rerun = set(ORDER[ORDER.index(from_):]) if from_ is not None else set()
         held: set = set()  # stages that did not finish in this run: what needs them waits, the others go on
         for s in STAGES:
             if until is not None and ORDER.index(s.name) > ORDER.index(until):
                 break
             if s.optional and opts.get("no_reid"):
                 continue
+            if from_ is not None and s.name not in rerun:
+                log(f"{s.name}: kept as it is (--from {from_})")
+                continue
             st = state_of(p, s.name)["state"]
+            as_is = s.name in rerun and st in ("blocked", "stale") and p.manifest(s.name) is None and all(
+                (up not in rerun and p.manifest(up) is not None) or state_of(p, up)["state"] == "done"
+                for up in s.requires)
+            if as_is:
+                st = "pending"  # its own inputs are there; what reads stale is upstream of --from, taken as it is
             if st == "done":
                 log(f"{s.name}: done")
                 continue
@@ -554,7 +566,7 @@ def run(dataset: str, data_root=None, until: str | None = None, from_: str | Non
                 log(f"{s.name}: waits for {', '.join(up for up in s.requires if up in held) or 'an earlier stage'}")
                 continue
             log(f"{s.name}: {st} -> running")
-            result = run_stage_here(p, s.name) if in_process else run_stage_child(p, s.name)
+            result = run_stage_here(p, s.name, as_is) if in_process else run_stage_child(p, s.name, as_is)
             log(f"{s.name}: {result.status} {result.message}")
             if result.status != "done":
                 held.add(s.name)

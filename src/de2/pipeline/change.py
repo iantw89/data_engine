@@ -303,7 +303,7 @@ def rebase(p: Pipeline, author: str, log=print, plan_fingerprint: str | None = N
         exact = recalibrate.digest(st) == kept["digest"]
         (p.dir / "changes" / PREVIEW).unlink(missing_ok=True)
     # the group stage is now up to date with its inputs (rebased, not regrouped)
-    fp = core.fingerprint(p, "group")
+    fp = core.fingerprint(p, "group", upstream_as_is=True)  # earlier stages as they are (stale by form only)
     if fp is not None:
         p.write_manifest("group", fp, core.Result(outputs={"rebased": now(), "evidence": outcome.evidence_id},
                                                   message="rebased on new inputs with the statements kept"),
