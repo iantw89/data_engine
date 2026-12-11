@@ -203,8 +203,9 @@ and caught no switch Autofit missed, and no machine rule can rejoin the pieces o
 needs it: two detections of one camera at one instant in what is, or would become, one person. Each conflicting
 detection of the cheaper side must lie in a piece of at most `GROUP_TRIM_MAX_PIECE` (20) detections costing at most
 `GROUP_TRIM_SHARE` of that side; a longer stretch is two people side by side, and nothing is cut. Trims run in the
-grouping (on links refused for a clash, up to `GROUP_TRIM_ROUNDS` times) and after every answer, before the same-time
-rule. A trim never links, and a human `same` that saw both sides refuses it.
+grouping (on links refused for a clash and on every conflict inside an identity, up to `GROUP_TRIM_ROUNDS` times) and
+after every answer, before the same-time rule. A trim never links, and a human `same` that saw both sides refuses it.
+Reconcile's rerun of the rules does not trim.
 
 **Rules produce evidence; one decision acts on it** (`grouping/rules.py`, `grouping/decide.py`). The rules:
 - both Autofit passes agree;
@@ -214,6 +215,24 @@ rule. A trim never links, and a human `same` that saw both sides refuses it.
 - attaching a tracklet to a person whose projected 3D pose it matches;
 - a unique continuation across a gap;
 - a lone small fragment that fits one person in 3D with nobody stacked (below).
+
+**Two people at once.** The commit step's `clash` (two groups that may never be joined) needs one camera to show a
+detection of each at >= `APART_MIN_INSTANTS` (5) common instants that are not a double detection - the count the
+State's two-poses check and the same-time rule use. Fewer instants are a moment the tracker took the neighbour: the
+groups may join, and the trims cut that moment out. Unlike those two, the clash does not also ask for a hip-centre gap
+above `VIEW_APART_HEIGHTS`: people stacked one behind the other in a camera are close in the image and still two
+people (adding the gap test measured worse on golden: wrong person 0.201% -> 0.218%). Until 2026-12-11 the commit step refused at one
+instant; a rerun of the rules (reconcile, the change path) then split people the first grouping had joined, because
+its order of joins differed (felix 12-22: 52 people of 1000+ detections instead of 37).
+
+**Order of joins.** The hand-off and continuation rules test where identities begin and end. A rerun joins the long
+identities first, so a piece that belongs in a gap of one lies inside its span, and identity ends never meet it. The
+two rules therefore also test the identities' measured *segments* (`rules.segments`: an identity's measured instants
+split where they jump by more than `GROUP_SEGMENT_GAP`, 1 s); a link between two segments of one identity is dropped.
+Measured 2026-12-11 (scratch, both changes with the trims above): golden @labeler-a against its truth, wrong person
+0.287% -> 0.201% with fragments per person unchanged (1.347); felix 12-22 with the owner's 639 answers hidden from the
+machine, his `same` pairs reproduced 18.4% -> 24.2%, his `different` pairs kept apart 91.2% -> 90.6% (one continuation
+link joined a pair he had separated).
 
 **Small fragments** (`grouping/fragments.py`, `python -m de2 fragments DATASET [--apply]`). A lone tracklet of at most
 `FRAGMENT_MAX_DETS` (4) detections - an unassigned person on its own - joins the person whose projected 3D pose it

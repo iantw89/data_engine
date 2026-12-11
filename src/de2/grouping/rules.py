@@ -15,7 +15,7 @@ One sentence per rule (what a person is told):
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -233,7 +233,68 @@ def _ends(tr: Tracks3D, k: int = 3, min_measured: int = 3):
     return out
 
 
+def segments(tr: Tracks3D) -> tuple[Tracks3D, np.ndarray]:
+    """The identities' measured SEGMENTS as a Tracks3D of their own: an identity's measured instants split where they
+    jump by more than GROUP_SEGMENT_GAP. Returns (segments, identity row of each segment). The across-time rules
+    (handoff, continuation) test identity ends; an identity's segments also begin and end where it was not measured,
+    so a piece that belongs in such a gap is tested where it begins and ends - which no longer depends on the order in
+    which the groups grew (a rerun joins the long identities first, and the piece is then inside one's span)."""
+    order = np.lexsort((tr.rows_t, tr.rows_id))
+    gid = tr.rows_id[order]
+    tt = tr.rows_t[order]
+    brk = np.r_[True, (gid[1:] != gid[:-1]) | (np.diff(tt) > config.GROUP_SEGMENT_GAP)]
+    seg_sorted = np.cumsum(brk) - 1
+    seg = np.empty(len(order), np.int64)
+    seg[order] = seg_sorted
+    n = int(seg_sorted[-1]) + 1 if len(order) else 0
+    t0 = np.full(n, np.iinfo(np.int64).max, np.int64)
+    t1 = np.full(n, -1, np.int64)
+    np.minimum.at(t0, seg, tr.rows_t.astype(np.int64))
+    np.maximum.at(t1, seg, tr.rows_t.astype(np.int64))
+    ident = gid[brk]
+    return replace(tr, ids=np.arange(n), t0=t0, t1=t1, rows_id=seg), ident
+
+
+def _det_identity(tr: Tracks3D) -> dict:
+    return dict(zip(tr.rows_det.tolist(), tr.rows_id.tolist()))
+
+
+def _union(rule: str, x: Candidates, y: Candidates, tr: Tracks3D) -> Candidates:
+    """x (identity ends) plus y (segment ends) without y's links inside one identity or already in x."""
+    if len(y):
+        of = _det_identity(tr)
+        have = set(zip(x.a.tolist(), x.b.tolist()))
+        keep = np.array([of.get(int(a), -1) != of.get(int(b), -2) and (int(a), int(b)) not in have
+                         for a, b in zip(y.a, y.b)], bool)
+        y = y.take(np.flatnonzero(keep))
+    if not len(y):
+        return x
+    if not len(x):
+        return y
+    return Candidates(rule, np.r_[x.a, y.a], np.r_[x.b, y.b], np.r_[x.ta, y.ta], np.r_[x.tb, y.tb],
+                      np.r_[x.score, y.score], {n: np.r_[x.measures[n], y.measures[n]] for n in x.measures})
+
+
 def handoff(tr: Tracks3D) -> Candidates:
+    """``_handoff`` on the identities' ends and on their measured segments' ends (``segments``)."""
+    return _union("handoff", _handoff(tr), _handoff(segments(tr)[0]), tr)
+
+
+def continuation(tr: Tracks3D, n_measured_min: int | None = None, ambiguous: list | None = None) -> Candidates:
+    """``_continuation`` on the identities and on their measured segments (``segments``); the segments' suspicions
+    (`ambiguous`) only between different identities."""
+    x = _continuation(tr, n_measured_min, ambiguous)
+    seg_amb = [] if ambiguous is not None else None
+    y = _continuation(segments(tr)[0], n_measured_min, seg_amb)
+    if seg_amb:
+        of = _det_identity(tr)
+        have = {(int(o[0]), int(o[1])) for o in ambiguous}
+        ambiguous.extend(o for o in seg_amb if of.get(int(o[0]), -1) != of.get(int(o[1]), -2)
+                         and (int(o[0]), int(o[1])) not in have)
+    return _union("continuation", x, y, tr)
+
+
+def _handoff(tr: Tracks3D) -> Candidates:
     """An identity whose first measured position is within GROUP_HANDOFF_M of where another was last measured, from
     GROUP_HANDOFF_OVERLAP instants before to GROUP_HANDOFF_GAP after its end, unique both ways within
     GROUP_HANDOFF_CLEAR_M (old recover.merge_handoffs, position test)."""
@@ -278,7 +339,7 @@ def handoff(tr: Tracks3D) -> Candidates:
                       {"distance_m": dm, "gap_s": np.array(gs, np.float64)})
 
 
-def continuation(tr: Tracks3D, n_measured_min: int | None = None, ambiguous: list | None = None) -> Candidates:
+def _continuation(tr: Tracks3D, n_measured_min: int | None = None, ambiguous: list | None = None) -> Candidates:
     """The unique continuation across a gap (old solve/identity.link_components, one pass; commit repeats it):
     identities with >= GROUP_CONT_MIN_MEASURED measured instants; X's successor Y begins after X ends (spans do not
     overlap); 'tight': gap <= GROUP_CONT_GAP_S and distance <= GROUP_CONT_RADIUS_M + GROUP_CONT_SPEED_MPS x gap; linked

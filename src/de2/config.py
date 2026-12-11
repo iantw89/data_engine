@@ -647,6 +647,10 @@ GROUP_HANDOFF_OVERLAP = 15
 GROUP_HANDOFF_GAP = 10
 GROUP_HANDOFF_M = 0.508
 GROUP_HANDOFF_CLEAR_M = 1.016
+# handoff and continuation also test the identities' measured segments (grouping.rules.segments): an identity's
+# measured instants split where they jump by more than GROUP_SEGMENT_GAP sync instants (1 s); a link between two
+# segments of one identity is dropped.
+GROUP_SEGMENT_GAP = 10
 # attach: propose.attach's vote and propose.decisive (ATTACH_*), for tracklets alone in their identity with at least
 # ATTACH_MIN_INSTANTS usable instants; the identity's pose also from up to GROUP_ATTACH_REACH instants earlier / later
 # where it has none of its own (old refine.temporal_reach_frames).

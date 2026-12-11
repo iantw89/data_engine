@@ -3013,3 +3013,34 @@ no fit 4,285, stacked 679, rival 305, crowded 301, tracker 155.
   `edit.why.recheck`. A group it did not place still gets the follow-up's own decisive attach.
 - *Cost* (scratch copy of felix 12-22, CPU, one "not this person" each on eight people of 4 to 828 tracklets):
   2.5-8.5 s per answer in the background job, focus 21-398 s of recording; the lone-fragment gate is about half.
+
+## 21. Reruns that do not depend on the order of joins (2026-12-11; `grouping/commit.py`, `grouping/rules.py`)
+
+- *Why*: the 12-22 refresh preview (Autofit identity mode + look-ahead, 2026-12-10) left more people in pieces than the
+  State it would replace: 52 people of 1000+ detections against 37, 5.6% of detections outside them against 4.9%. The
+  passes were not the cause (the same rerun with the old passes split people as much). The rules' rerun joined in a
+  different order from the first grouping, and two rules depended on that order:
+  1. the commit step refused two groups that showed one camera's detections at ONE instant (`clash`), while the State's
+     two-poses check and the same-time rule need `APART_MIN_INSTANTS` (5). A join the first grouping made before a
+     moment of tracker overlap entered a group was refused in the rerun;
+  2. hand-off and continuation tested identity ends only. After the long identities were joined, 82 of the 168 pieces
+     the first grouping had joined by a hand-off lay inside the span of the identity they belong to.
+- *What*: `clash` counts `APART_MIN_INSTANTS` instants; hand-off and continuation also run on the identities' measured
+  segments (split at gaps over `GROUP_SEGMENT_GAP`), never linking two segments of one identity; the grouping's trim
+  rounds also cut conflicts inside identities (the short overlaps the commit step now joins across).
+- *Measured* (scratch `_scratch/refresh_1222`, `exp.py`; rerun = every machine link withdrawn, kept rules re-added,
+  rules rerun, as reconcile does):
+
+  | | golden @labeler-a wrong person | fragments / person | 12-22 people 1000+ | outside them | 12-22 owner's answers hidden: `same` together / `different` apart |
+  |---|---|---|---|---|---|
+  | State today | 0.287% | 1.347 | 37 | 4.9% | - |
+  | rerun, 1-instant clash | 0.202% | 1.541 | 63 | 6.1% | 18.4% / 91.2% |
+  | rerun, these changes | 0.201% | 1.347 | 37 | 5.2% (new passes) | 24.2% / 90.6% |
+
+  Not adopted: the clash with the same-time rule's hip-gap test as well (a pair less than `VIEW_APART_HEIGHTS` apart
+  in the image is no clash): 12-22 outside 5.2% -> 4.8%, but golden wrong person 0.201% -> 0.218% and the owner's
+  hidden `different` pairs apart 90.6% -> 90.2% - stacked rowers are close in the image and two people.
+
+  The one extra wrong join under the hidden answers is a continuation link (tracklets 7750 -> 5095 of 12-22) that joins
+  a person the owner had separated (answer evidence 1065); with his answers in place the State refuses it.
+

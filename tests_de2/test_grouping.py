@@ -142,21 +142,21 @@ def test_partition_cuts_where_either_pass_changes(tmp_path):
 
 def test_trims_clear_a_followed_switch(tmp_path, monkeypatch):
     """A tracker switch Autofit follows is not cut by the partition; the tracklet's few detections of the neighbour
-    then conflict with P0's restarted raw tracklet and keep it out of P0. A trim cuts that tail out at the remembered
-    jump - at the grouping, and after an answer that puts the two in one person."""
+    (4 instants) then conflict with P0's restarted raw tracklet. Fewer than APART_MIN_INSTANTS instants do not keep the
+    two apart (the commit step's clash), so P0 is one identity holding the neighbour's moment; a trim cuts that tail
+    out at the remembered jump - at the grouping (conflicts inside identities), and after an answer (enforce)."""
     monkeypatch.setattr(config, "GROUP_TRIM_ROUNDS", 0)
     st0, rep0, person, inp = group_tmp(tmp_path, "no", tail=True)
     tail = np.flatnonzero((inp.raw == 100) & (person == 1))
+    assert 0 < len(np.unique(inp.det["t"][tail])) < config.APART_MIN_INSTANTS
     tl0 = np.asarray(st0.tracklet_of)
     assert len(np.unique(person[tl0 == tl0[tail[0]]])) == 2  # not cut by the partition
     restarted = int(np.flatnonzero(inp.raw == 150)[0])
     p0 = int(np.flatnonzero(inp.raw == 101)[0])
-    assert st0.identity_of(int(tl0[restarted])) != st0.identity_of(int(tl0[p0]))
+    assert st0.identity_of(int(tl0[restarted])) == st0.identity_of(int(tl0[p0]))
+    assert st0.identity_of(int(tl0[tail[0]])) == st0.identity_of(int(tl0[p0]))  # the neighbour's moment inside P0
     assert (tmp_path / "no" / "grouping" / "cut_points.npy").is_file()
-    # after an answer: the person says the restarted tracklet is P0; the conflict inside the person is trimmed
     from de2.grouping import trim
-    out = st0.say_same([p0], [restarted], "tester")
-    assert out.status == "applied"
     rep = trim.enforce(st0, None)
     assert rep["cuts"] >= 1
     tl0 = np.asarray(st0.tracklet_of)
@@ -218,6 +218,27 @@ def test_colocated_handoff_and_continuation_rules():
     # identities whose spans overlap are never continued
     rows3 = [(0, t, (0.0, 0.0, 0.9)) for t in range(0, 20)] + [(1, t, (0.0, 0.1, 0.9)) for t in range(18, 40)]
     assert len(rules.continuation(_tracks(rows3))) == 0
+
+
+def test_handoff_and_continuation_also_test_segment_ends():
+    """A piece that belongs in a gap of a longer identity (the long one was joined first, so the piece lies inside its
+    span) is tested where it begins and ends: identity 0 measured at t 0..29 and 61..99 at x = 0, 1 m away; piece 1 at
+    t 31..59 begins where 0 was last measured. Two segments of one identity are never linked to each other."""
+    rows = [(0, t, (0.0, 0.0, 0.9)) for t in list(range(0, 30)) + list(range(61, 100))]
+    rows += [(1, t, (0.1, 0.0, 0.9)) for t in range(31, 60)]
+    rows += [(5, t, (-3.0, 3.0, 0.9)) for t in range(0, 100)]
+    tr = _tracks(rows)
+    seg, ident = rules.segments(tr)
+    assert len(seg.ids) == 4 and sorted(ident.tolist()) == [0, 0, 1, 2]
+    h = rules.handoff(tr)
+    ends = {int(a): int(b) for a, b in zip(h.a, h.b)}
+    det_id = dict(zip(tr.rows_det.tolist(), tr.ids[tr.rows_id].tolist()))
+    assert ends and all(det_id[a] != det_id[b] for a, b in ends.items())
+    assert {(det_id[a], det_id[b]) for a, b in ends.items()} >= {(0, 1)}
+    cont = rules.continuation(tr)
+    assert all(det_id[int(a)] != det_id[int(b)] for a, b in zip(cont.a, cont.b))
+    # identity ends only (the rule before segments): nothing - 1 lies inside 0's span
+    assert len(rules._handoff(tr)) == 0
 
 
 # --------------------------------------------------------------------------- end to end

@@ -227,7 +227,7 @@ def propose_and_commit(state, g, forward: np.ndarray, backward: np.ndarray, kp, 
         log(f"grouping: {name} {reports3d[name].as_dict()}")
     return {"rules": {k: cm.reports[k].as_dict() for k in RULES if k in cm.reports}, "timings": timings,
             "evidence": cell_stats, "links": cm.log, "ambiguous": cm.left,
-            "clash_pairs": int(sum(1 for v in clash.values() if v[1] >= 1)), "alignment": alignment}
+            "clash_pairs": int(sum(1 for v in clash.values() if v[1] >= config.APART_MIN_INSTANTS)), "alignment": alignment}
 
 
 def _summary(state) -> dict:
@@ -285,7 +285,12 @@ def group(inputs: Inputs, workspace, log=print) -> dict:
         if r == config.GROUP_TRIM_ROUNDS:
             break
         mark = time.perf_counter()
+        # between groups a candidate refused for a clash (>= APART_MIN_INSTANTS instants); inside an identity every
+        # conflict, also the shorter ones the commit step joined across (a moment the tracker took the neighbour)
         cut_at, st_ = trim.for_refused(state, refused, part["cut_points"], inputs.kp, inputs.boxes)
+        cut_in, st_in = trim.for_identities(state, None, part["cut_points"], inputs.kp, inputs.boxes)
+        cut_at = set(cut_at) | set(cut_in)
+        st_ = {k: st_.get(k, 0) + st_in.get(k, 0) for k in set(st_) | set(st_in)}
         made = trim.apply(state, cut_at, author="grouping") if cut_at else {"cuts": 0}
         trims.append({**st_, **made, "seconds": round(time.perf_counter() - mark, 2)})
         log(f"grouping: trims, round {r + 1}: {trims[-1]}")

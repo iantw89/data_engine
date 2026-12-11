@@ -4,8 +4,9 @@ every merge: an active ``different``, seen apart, two poses, inconsistent).
 The planner keeps, for the groups as they stand (the State's identities, then its own merges of the pass), the pooled
 two-view evidence between every two groups and which groups clash. A candidate is judged when its turn comes:
 
-* conflict (refused for good - groups only grow): the two groups hold tracklets of one camera at the same instant that
-  are not a double detection (``clash``), or their pooled two-view evidence contradicts (``contradicted``: >=
+* conflict (refused for good - groups only grow): the two groups hold tracklets of one camera at the same instants
+  that are not a double detection, at >= APART_MIN_INSTANTS of them (``clash``: the State's own two-poses test and the
+  same-time rule count the same way; fewer is a tracker's overlap at a handoff, not two people), or their pooled two-view evidence contradicts (``contradicted``: >=
   GROUP_MIN_SAMPLES samples, at most CONSISTENT_CONTRADICT within 4 accept units);
 * geometry only - pooled support: every cross-camera pair of the two groups, pooled, must still have >= GROUP_SUPPORT
   within 2 units (N-view consistency: three agreeing views must not hide a fourth that is someone else); else
@@ -165,7 +166,7 @@ class Committer:
         self.st = state
         self.follows = follows  # the answer these commits follow up (undoing it withdraws them); None: none
         self.cells = cells
-        ck = sorted(k for k, v in clash.items() if v[1] >= 1)
+        ck = sorted(k for k, v in clash.items() if v[1] >= config.APART_MIN_INSTANTS)
         self.clash_a = np.array([k[0] for k in ck], np.int64)
         self.clash_b = np.array([k[1] for k in ck], np.int64)
         self.n_tl = n_tracklets
