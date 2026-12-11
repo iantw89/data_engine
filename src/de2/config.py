@@ -516,6 +516,32 @@ LOOK_PARTS_SAME = 0.8
 LOOK_PARTS_CANDIDATES = 12
 
 # ---------------------------------------------------------------------------------------------------------------
+# lookalikes.py: the Person page's "Add look-alike pieces" (a labeler's button; owner's decision 2026-12-11)
+# ---------------------------------------------------------------------------------------------------------------
+# A FRAGMENT (an identity with < LOOKALIKE_FRAGMENT_MAX_DETS usable detections that no human `same` link holds) joins
+# the PERSON (>= LOOKALIKE_FRAGMENT_MAX_DETS) whose look it is closest to, when that is the page's person, the cosine is
+# >= LOOKALIKE_MIN_COS and the two are never seen at one instant in one camera. Looks are compared on STRICT views
+# only: a clear view (the clear-view rule: not cut by the border, tall enough, no other kept box covering more than
+# LINK_RANKING max_overlap = 20% of it, which also bounds the IoU with every other box at 0.2) with ALL
+# LOOKALIKE_MIN_JOINTS joints at peak >= LOOKALIKE_JOINT_PEAK (a full pose, no occlusion), and a vector of the
+# GENERIC model (pretrained; nothing learned from the recording, so the measured thresholds hold everywhere). A
+# fragment needs >= LOOKALIKE_MIN_VIEWS strict views; a person's look is the mean over the strict views of the
+# tracklets a labeler's `same` statement holds (what a person confirmed; at most LOOKALIKE_PERSON_VIEWS of them,
+# spread), so a person nobody answered about attracts nothing. Measured on golden @refix (2026-12-11, scratch
+# refresh_1222/lk_cos.py, this module on the State): 10 / 25 / 50% of the human answers kept at random, the rest
+# hidden: at cosine >= 0.80 2,408 / 2,357 / 887 detections joined, NONE to a wrong person; at 0.70 246 / 16 / 16 of
+# 3,366 / 3,685 / 1,381 went to a wrong person (one piece of 237 detections at 0.78 at 10%). IoU 0.1 instead of the
+# clear-view rule's 20% coverage changed nothing; without the full-pose filter (scratch app_amp.py) 19 of 5,394 at 0.70.
+LOOKALIKE_FRAGMENT_MAX_DETS = 1000
+LOOKALIKE_MIN_COS = 0.80
+LOOKALIKE_MIN_JOINTS = 17
+LOOKALIKE_JOINT_PEAK = 0.3
+LOOKALIKE_MIN_VIEWS = 3
+LOOKALIKE_PERSON_VIEWS = 600
+LOOKALIKE_MODEL = "generic"
+LOOKALIKE_THUMBS = 4
+
+# ---------------------------------------------------------------------------------------------------------------
 # reid_train.py (the recording's own re-identification model trained from the de2 state; appended by the re-id
 # builder, 2026-11-28). Positives are cross-camera pairs of detections at one instant that can hardly be a
 # mis-association (owner, 2026-11-28), within parts that geometry or a person vouches for; every filter is counted.

@@ -59,7 +59,14 @@ def requests(st, d) -> dict:
     out[("identity", "rename")] = {"level": "identity", "action": "rename", "targets": [x], "label": " Ana  B "}
     out[("identity", "not_sure")] = {"level": "identity", "action": "not_sure", "targets": [x], "seen": [d[0][1]],
                                      "other": {"identity": y, "seen": [d[4][1]]}}
+    out[("identity", "lookalikes")] = {"level": "identity", "action": "lookalikes", "targets": [x], "fragments": [y]}
     return out
+
+
+def alike(monkeypatch, st, d):
+    """Appearance for the look-alike action on this scene (test_lookalikes.install): 4 looks like X, X confirmed."""
+    from test_lookalikes import E1, E2, install
+    install(monkeypatch, st, d, {0: E1, 1: E1, 2: E1, 3: E1, 4: E1, 5: E2})
 
 
 # --------------------------------------------------------------------------- the catalogue
@@ -72,7 +79,7 @@ def test_catalogue_is_complete_and_has_one_implementation_per_action():
     assert {a["id"] for a in cat["actions"]["detection"]} == set(VERDICTS) | {"someone_else"}
     assert [a["id"] for a in cat["actions"]["tracklet"]] == ["not_this", "belongs", "not_person", "split",
                                                             "split_track", "one_person", "not_sure", "all_this"]
-    assert [a["id"] for a in cat["actions"]["identity"]] == ["same_as", "apart", "rename", "not_sure"]
+    assert [a["id"] for a in cat["actions"]["identity"]] == ["same_as", "apart", "rename", "not_sure", "lookalikes"]
     for lv in cat["levels"]:
         hot = [a["key"] for a in cat["actions"][lv] if a["key"] is not None]  # a step reached via another: no key
         assert len(set(hot)) == len(hot)
@@ -91,6 +98,7 @@ OLD_PATH = ("say_same", "say_different", "cut", "reject", "retract", "retry", "r
 @pytest.mark.parametrize("key", sorted(edits.STATE_ACTIONS))
 def test_each_action_reaches_exactly_one_state_path(tmp_path, monkeypatch, key):
     st, d = scene(tmp_path)
+    alike(monkeypatch, st, d)
     req = requests(st, d)[key]
     for name in OLD_PATH:  # the old operations are never used by the edit path
         monkeypatch.setattr(State, name, lambda *a, **k: (_ for _ in ()).throw(AssertionError("old path")))
@@ -118,8 +126,9 @@ def test_each_action_reaches_exactly_one_state_path(tmp_path, monkeypatch, key):
     st.verify()
 
 
-def test_preview_never_changes_anything(tmp_path):
+def test_preview_never_changes_anything(tmp_path, monkeypatch):
     st, d = scene(tmp_path)
+    alike(monkeypatch, st, d)
     reqs = requests(st, d)
     f = fingerprint(st)
     for key, req in reqs.items():

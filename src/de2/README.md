@@ -163,6 +163,19 @@ same-time result and the suggestions for detached pieces come first, and its lin
 (`recheck_pending`). A piece still waiting for an answer in "Where do these go?" that the re-check joined is shown as
 placed.
 
+**Add look-alike pieces** (`lookalikes.py`, edit action `identity.lookalikes`; owner's decision 2026-12-11). A
+labeler's button on the Person page, used at their discretion. It lists the small unassigned pieces (fewer than 1,000
+usable detections, none placed by a person's "same") whose look is closest to this person's, compared only on full,
+unoccluded views: the clear-view rule (not cut by the border, tall enough, no other box covering more than 20% of it)
+plus all 17 joints found, with the generic re-id model. A person's look is taken only from the tracklets a labeler's
+"same" holds, so a person nobody confirmed attracts nothing. A piece is never listed when it is seen at the same moment
+as the person, when it is closer to another person, or when a person said it is not this one. The labeler unticks what
+looks wrong and adds the rest as ONE answer: a `lookalikes` row says what was asked, and the links are its machine
+follow-up (rule `lookalike`, never a human `same`), so Undo in Recent answers takes them all back and redo gives them
+again. Measured on golden @refix with 10, 25 and 50% of the answers kept: 5,652 detections joined, none to a wrong
+person (`config.LOOKALIKE_*`). A grouping rerun (reconcile) keeps its links as a kept rule, re-added without the answer:
+after one, Undo no longer takes them (the same holds for the re-check's links).
+
 **What the server is working on** (`activity.py`, `GET /api/r/{dataset}/activity`). Long work says what it is on,
 with progress: the questions' warm-up, the People page's check of every person, an answer's follow-up and re-check.
 The requests in flight are counted too. Each task of an answer's follow-up names the answer, from the commit until

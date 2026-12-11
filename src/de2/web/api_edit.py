@@ -483,6 +483,18 @@ def edit_gap(request: Request, dataset: str, identity: int = Query(..., ge=0), t
         raise AppError(404, "person.unknown") from None
 
 
+@router.get("/edit/person/{identity}/lookalikes")
+def edit_lookalikes(request: Request, dataset: str, identity: int) -> dict:
+    """The Person page's "Add look-alike pieces": the fragments that look like this person on full, unoccluded views
+    (de2.lookalikes.find); the button commits them as the edit action ``identity.lookalikes``."""
+    from .. import lookalikes
+    st = api_state._state(request, dataset)
+    try:
+        return lookalikes.find(st, identity, _admin(request))
+    except KeyError:
+        raise AppError(404, "person.unknown") from None
+
+
 @router.get("/edit/unassigned")
 def edit_unassigned(request: Request, dataset: str, t0: int | None = Query(None), t1: int | None = Query(None),
                     camera: str | None = Query(None, max_length=80), singles: bool = Query(False),

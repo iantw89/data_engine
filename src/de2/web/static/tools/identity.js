@@ -88,7 +88,8 @@ export function identityTool(V, o = {}) {
     const actions = T.renaming ? renameRow() : h('div', { class: 'id-actions' },
       h('button', { type: 'button', class: 'button', onclick: startSame }, t('edit.identity.same_as'), kbd('J')),
       h('button', { type: 'button', class: 'button', onclick: startRename }, t('edit.identity.rename'), kbd('R')),
-      h('button', { type: 'button', class: 'button', onclick: () => openGap(null) }, t('tools.id.missing')));
+      h('button', { type: 'button', class: 'button', onclick: () => openGap(null) }, t('tools.id.missing')),
+      h('button', { type: 'button', class: 'button', 'aria-expanded': String(A.open), onclick: () => (A.open ? closeAlike() : openAlike()) }, t('tools.alike.open')));
     fill(T.el,
       h('div', { class: 'id-top' },
         h('div', { class: 'id-name' },
@@ -98,6 +99,7 @@ export function identityTool(V, o = {}) {
       // the timeline across the whole width (the track row, the camera rows, the slider), the floor view under it
       timeline(), S.floor,
       h('div', { class: 'id-panel' }, panel()),
+      A.open ? A.el : null,
       G.open ? G.el : null);
   }
   // after a commit or an undo (or a change made elsewhere): everything read again (the timeline follows the viewer's
@@ -105,6 +107,7 @@ export function identityTool(V, o = {}) {
   // (the panel open on a 3D-row stretch stays on that stretch and reads it again)
   T.refresh = () => {
     loadReps(); S.refresh();
+    if (A.open) loadAlike();
     if (!G.open) return;
     if (G.cur && G.cur.kind) { loadGap(); return; }
     const L = gaps(); select(L, G.cur ? reselect(L, G.cur) : defaultGap(L, total()));
@@ -155,7 +158,7 @@ export function identityTool(V, o = {}) {
   function startRename() { T.pending = null; T.renaming = true; paint(); T.el.querySelector('#rename-input')?.focus(); }
   T.startSame = startSame;
   T.startRename = startRename;
-  T.cancel = () => { if (T.pending || T.renaming) { T.pending = null; T.renaming = false; paint(); return true; } if (G.open) { closeGap(); return true; } return false; };
+  T.cancel = () => { if (T.pending || T.renaming) { T.pending = null; T.renaming = false; paint(); return true; } if (A.open) { closeAlike(); return true; } if (G.open) { closeGap(); return true; } return false; };
   function renameRow() {
     const input = h('input', { id: 'rename-input', type: 'text', value: person().label || '', maxlength: '60', 'aria-label': t('tools.id.name') });
     const save = async () => {
@@ -488,6 +491,66 @@ export function identityTool(V, o = {}) {
     { keys: ['N'], label: 'tools.gap.key_next', why: () => gapEnd(1), at: () => G.el.querySelector('.gap-next'), run: () => moveGap(1) },
     { keys: ['Shift+N'], label: 'tools.gap.key_previous', why: () => gapEnd(-1), at: () => G.el.querySelector('.gap-prev'), run: () => moveGap(-1) },
   ] });
+
+  // ---------------------------------------------------------------- look-alike pieces (de2.lookalikes)
+  // "Add look-alike pieces": the small unassigned pieces whose full, unoccluded views look like what labelers confirmed
+  // of this person (GET edit/person/{id}/lookalikes), as cards (all chosen; a tick or a click leaves one out). The
+  // button adds the chosen ones as ONE answer (identity lookalikes): Undo in Recent answers takes them all back. When to
+  // use it, in the panel's own words: after this person's tracklets have been checked, not on a person that may still
+  // be two people (a piece goes to the look the person HAS).
+  const A = { open: false, data: null, error: false, out: new Set(), saving: false, looks: { open: new Set(), data: new Map() },
+    el: h('section', { class: 'gap-panel alike-panel', 'aria-label': t('tools.alike.title') }) };
+  const alikeLoads = latest();
+  function openAlike() { A.open = true; A.data = null; A.error = false; A.out = new Set(); loadAlike(); paint(); A.el.scrollIntoView({ block: 'nearest' }); }
+  function closeAlike() { A.open = false; A.data = null; alikeLoads.take(); paint(); }
+  async function loadAlike() {
+    const id = person().id;
+    const ticket = alikeLoads.take();
+    let data = null;
+    try { data = await get(`/edit/person/${id}/lookalikes`, { quiet: true }); A.error = false; } catch (_) { A.error = true; }
+    if (!alikeLoads.current(ticket) || person().id !== id || !A.open) return;
+    A.data = data;
+    if (data) { // a listed piece starts chosen; one the person left out stays out while it is listed (also after an add)
+      const now = new Set(data.fragments.map((f) => f.identity));
+      for (const f of [...A.out]) if (!now.has(f)) A.out.delete(f);
+    }
+    drawAlike();
+  }
+  function drawAlike() {
+    if (!A.open) return;
+    const P = person();
+    const head = h('div', { class: 'gap-head' }, h('h3', {}, t('tools.alike.title')),
+      h('button', { type: 'button', class: 'linkish', onclick: () => closeAlike() }, t('crop.close')));
+    const about = h('div', { class: 'alike-about small-text' },
+      h('p', {}, t('tools.alike.what', { name: nameOf(P) })),
+      h('p', {}, t('tools.alike.when')),
+      h('p', { class: 'muted' }, t('tools.alike.undo')));
+    if (A.error) { fill(A.el, head, about, h('p', { class: 'error' }, t('error.internal'))); return; }
+    const data = A.data;
+    if (!data) { fill(A.el, head, about, h('p', { class: 'muted', role: 'status' }, t('tools.alike.loading'))); return; }
+    if (!data.ready) { fill(A.el, head, about, h('p', { class: 'muted' }, t(`tools.alike.not_ready.${data.reason}`, { name: nameOf(P) }))); return; }
+    if (!data.fragments.length) { fill(A.el, head, about, h('p', { class: 'muted' }, t('tools.alike.none', { name: nameOf(P) }))); return; }
+    const chosen = data.fragments.filter((f) => !A.out.has(f.identity));
+    const n = chosen.reduce((a, f) => a + f.n, 0);
+    const add = h('button', { type: 'button', class: 'button primary', disabled: !chosen.length || A.saving, onclick: () => addAlike() },
+      t('tools.alike.add', { count: chosen.length, dets: n, name: nameOf(P) }));
+    fill(A.el, head, about,
+      h('p', { class: 'muted small-text' }, t('tools.alike.found', { count: data.fragments.length, name: nameOf(P) })),
+      h('div', { class: 'gap-bar' }, add),
+      h('div', { class: 'frag-list' }, data.fragments.map((f) => fragmentCard(f, {
+        selectable: true, selected: !A.out.has(f.identity), looks: A.looks,
+        onToggle: (x, on) => { if (on) A.out.delete(x.identity); else A.out.add(x.identity); drawAlike(); },
+      }))));
+  }
+  async function addAlike() {
+    const fragments = A.data.fragments.filter((f) => !A.out.has(f.identity)).map((f) => f.identity);
+    if (!fragments.length) return;
+    A.saving = true;
+    drawAlike();
+    await commit({ level: 'identity', action: 'lookalikes', targets: [person().id], fragments }, { toastErrors: true });
+    A.saving = false;
+    drawAlike(); // after an add the page reads the person again, and this list with it (T.refresh)
+  }
 
   layer({ scope: 'page', el: T.el, keys: [
     { keys: ['J'], label: 'edit.identity.same_as', run: () => { startSame(); return true; } },

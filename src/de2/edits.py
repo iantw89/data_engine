@@ -27,6 +27,8 @@ identity    same_as J                            belong(identity | other)
             apart X                              not_belong(identity | other)
             rename R                             rename
             not_sure Q                           none (asked; with ``other``: a ``same.pair`` row)
+            lookalikes (via the Person page's    lookalikes (one row of the answer; its links are the answer's machine
+            "Look-alike pieces" panel)           follow-up, rule ``lookalike``: de2.lookalikes)
 
 Request (what the PAGE knows; one request, or ``{requests: [...], ...}`` = several requests as ONE edit = one answer):
 ``{level, action, targets: [tracklet ids | detection ids | [identity id]], seen: {"<target>": [det, ...]} | [det, ...]
@@ -39,7 +41,8 @@ at: [det] (split), label: str | null (rename), cause: evidence id | null (the an
 prompt: prompt id | null (the prompt open on the page: stored as the answer's ``context.prompt`` for the log and undo,
 and a compare's reference stays sticky; it marks nothing answered - a prompt ends when its question is settled,
 ``questions.prompt_status``), version: int | null, accept: true | [evidence id | "geometry"], give_way: [evidence id],
-at_t: instant (split_track), parts: [{seen: [det], paint: label}] with paints: {label: {kind: stays | person | new |
+at_t: instant (split_track), fragments: [identity] (lookalikes: the pieces the panel showed and the person kept
+chosen), parts: [{seen: [det], paint: label}] with paints: {label: {kind: stays | person | new |
 unknown | not_object | mixed | unusable, identity?, seen?}} (a painted split)}``.
 
 A painted split (``split`` with ``parts``: one per part the cuts ``at`` make, in time order, each with the detections
@@ -190,6 +193,7 @@ CATALOGUE = {
         _a("identity", "apart", "X", needs=("other",), multi=False),
         _a("identity", "rename", "R", needs=("label",), multi=False),
         _a("identity", "not_sure", "Q", multi=False, records="asked"),
+        _a("identity", "lookalikes", None, needs=("fragments",), multi=False, hint=True, via="person_page"),
     ],
 }
 
@@ -207,10 +211,12 @@ STATE_ACTIONS = {**{("detection", v): ("verdict", "verdict_range") for v in VERD
                  ("identity", "same_as"): ("belong",),
                  ("identity", "apart"): ("not_belong",),
                  ("identity", "rename"): ("rename",),
-                 ("identity", "not_sure"): ()}
+                 ("identity", "not_sure"): (),
+                 ("identity", "lookalikes"): ("lookalikes",)}
 
 # machine rules said in plain words
 RULE_REASONS = {"machine:import:assoc": "edit.reason.assoc", "machine:import:link": "edit.reason.link",
+                "machine:lookalike": "edit.reason.lookalike",
                 "machine:attach": "edit.reason.attach"}
 LABEL_MAX = 60
 # requests in one edit (one answer): a suggested group of unassigned people is accepted as one request per member, and
@@ -310,7 +316,8 @@ def _parse_one(body: dict) -> dict:
             "card": _ints(body.get("card"), "card", config.EDIT_CARD_MAX),
             "left_open": _ints(body.get("left_open"), "left_open", config.EDIT_MAX_TARGETS),
             "at": _ints(body.get("at"), "at", config.EDIT_MAX_DETS), "label": label,
-            "at_t": _opt_int(body.get("at_t"), "at_t"), "parts": parts, "paints": paints, "range": rng}
+            "at_t": _opt_int(body.get("at_t"), "at_t"), "parts": parts, "paints": paints, "range": rng,
+            "fragments": _ints(body.get("fragments"), "fragments", config.EDIT_MAX_TARGETS)}
 
 
 PAINT_KINDS = ("stays", "person", "new", "unknown", "not_object", "mixed", "unusable")
@@ -771,6 +778,18 @@ def _unsure(st, r) -> list:
     return []
 
 
+def _lookalikes(st, r) -> list:
+    """The Person page's "Add look-alike pieces" (de2.lookalikes): the fragments the page showed that still look like
+    the person (each fragment's link computed now); none left -> stale."""
+    from . import lookalikes
+    if not r["fragments"]:
+        raise EditError("edit.needs_fragments")
+    links = lookalikes.edges(st, r["targets"][0], r["fragments"])
+    if not links:
+        raise Stale(identity=r["targets"][0])
+    return [{"action": "lookalikes", "identity": r["targets"][0], "edges": links}]
+
+
 HANDLERS = {**{("detection", v): _verdict for v in VERDICT_ACTIONS},
             ("detection", "someone_else"): _route,
             ("tracklet", "not_this"): _not_this, ("tracklet", "belongs"): _belongs,
@@ -779,7 +798,7 @@ HANDLERS = {**{("detection", v): _verdict for v in VERDICT_ACTIONS},
             ("tracklet", "one_person"): _one_person, ("tracklet", "not_sure"): _unsure,
             ("tracklet", "all_this"): _all_this,
             ("identity", "same_as"): _same_as, ("identity", "apart"): _apart, ("identity", "rename"): _rename,
-            ("identity", "not_sure"): _unsure}
+            ("identity", "not_sure"): _unsure, ("identity", "lookalikes"): _lookalikes}
 
 
 def translate(st: State, reqs: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -893,6 +912,8 @@ def describe_statement(row: dict) -> dict:
         return {"code": "edit.said.rename", "values": {"label": p.get("label") or ""}}
     if kind == "undo":
         return {"code": "edit.said.undo", "values": {"target": p.get("target")}}
+    if kind == "lookalikes":
+        return {"code": "edit.said.lookalikes", "values": {"count": len(p.get("edges") or [])}}
     if kind == "unlink" and isinstance((p.get("context") or {}).get("same_time"), dict):  # the same-time rule (14)
         m = p["context"]["same_time"].get("measurement") or {}
         return {"code": "edit.said.same_time", "values": {"count": len(p.get("edges") or []),
@@ -953,6 +974,9 @@ def _sentence(st, reqs, plan, done: bool, moved: dict | None = None) -> tuple[di
         elif a in ("same_as", "apart"):
             code = f"{stem}{a}"
             v = {"identity": r["targets"][0], "target": (r["other"] or {}).get("identity"), "dets": dets}
+        elif a == "lookalikes":
+            code = f"{stem}lookalikes"
+            v = {"identity": r["targets"][0], "count": len(r["fragments"]), "dets": dets}
         elif a == "rename":
             code = f"{stem}rename" if r["label"] else f"{stem}unname"
             v = {"identity": r["targets"][0], "label": r["label"]}

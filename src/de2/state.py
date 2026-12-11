@@ -271,8 +271,8 @@ OUT = NOT_OBJECT | MIXED | RETIRED | UNUSABLE  # THE mask of flags that put a de
 REASONS = {"not_object": NOT_OBJECT, "mixed": MIXED, "bad_pose": BAD_POSE, "unusable": UNUSABLE}
 VERDICTS = {**REASONS, "fine": 0}  # detection verdicts of an edit; the latest one on a detection wins
 EDIT_ACTIONS = ("verdict", "verdict_range", "tracklet_not_object", "cut", "one_object", "belong", "not_belong",
-                "rename")
-EDIT_KINDS = ("verdict", "tracklet_cut", "one_object", "member", "label", "undo")  # evidence kinds of edits
+                "rename", "lookalikes")
+EDIT_KINDS = ("verdict", "tracklet_cut", "one_object", "member", "label", "undo", "lookalikes")  # evidence kinds of edits
 HUMAN_SOURCES = ("human", "import:human")
 DET_COLUMNS = {"cam": np.int16, "frame": np.int32, "idx": np.int32, "t": np.int32, "gen": np.int16,
                "clear": np.bool_, "kept": np.bool_, "store": np.int8}
@@ -3987,6 +3987,23 @@ class State:
                 if not stale and isinstance(a.get("_others_z"), dict):  # a redo: the recorded direction
                     out["_others_z"] = dict(a["_others_z"])
             return out
+        if kind == "lookalikes":  # de2.lookalikes: the labeler's request; the links are its machine follow-up
+            identity = a.get("identity")
+            raw = a.get("edges")
+            if isinstance(identity, bool) or not isinstance(identity, int) or not isinstance(raw, list) or not raw:
+                raise EditError("edit.bad_request", field="edges")
+            lst = []
+            for e in raw:
+                if not isinstance(e, (list, tuple)) or len(e) != 3:
+                    raise EditError("edit.bad_request", field="edges")
+                lst.append([int(e[0]), int(e[1]), float(e[2])])
+            self._dets_arg([x for e in lst for x in e[:2]], tracked=True)
+            if stale:  # every link from outside the person to the person, as the page drew it
+                members = set(self._members.get(int(identity), ()))
+                for fa, pb, _ in lst:
+                    if int(self._tl_of[pb]) not in members or int(self._tl_of[fa]) in members:
+                        raise Stale(identity=int(identity))
+            return {"action": kind, "identity": int(identity), "edges": lst}
         if kind == "rename":
             identity = a.get("identity")
             anchor = None if stale else a.get("anchor")
@@ -4820,11 +4837,37 @@ class State:
         ctx["labels"].append(identity)
         return eid, "applied", {"previous": previous}
 
+    def _do_lookalikes(self, ctx, act):
+        """The labeler's "Add look-alike pieces" (de2.lookalikes): one row of the answer saying what was asked, and
+        the links as the answer's MACHINE follow-up (rule ``lookalike``, ``follows`` = the answer): they are the
+        machine's appearance links, never a person's statement (no human `same`, nothing a later rule treats as
+        vouched), and undoing the answer withdraws them (``_undo_apply``); the State's checks refuse a link a human
+        "not the same" or a measured conflict stands against (``changes['skipped']``). On a redo the undone answer's
+        follow-up is committed again by ``_redo`` itself."""
+        ctx["cur_seen"] = [int(e[1]) for e in act["edges"]]
+        eid = self._new_row(ctx, "lookalikes", {"identity": act["identity"], "edges": act["edges"], "action": act,
+                                                "version": ctx["version"], "context": ctx["context"]})
+        if (ctx.get("context") or {}).get("redo") is not None:
+            return eid, "applied", {}
+        src = "machine:lookalike"
+        payload = {"rule": "lookalike", "edges": act["edges"], "checks": True, "context": {"answer": ctx["answer"]},
+                   "no_bridge": False, "follows": ctx["answer"]}
+        mid = self._conn.execute(
+            "INSERT INTO evidence(ts, author, source, kind, payload, status, result, retracts, follows) "
+            "VALUES (?,?,?,?,?,?,?,?,?)", (ctx["ts"], ctx["author"], src, "same", json.dumps(payload), "pending",
+                                           None, None, ctx["answer"])).lastrowid
+        lst = [(int(a), int(b), float(sc)) for a, b, sc in act["edges"]]
+        status, ch, _, _ = self._plan_machine(mid, src, lst, True, False)
+        self._conn.execute("UPDATE evidence SET status=?, result=? WHERE id=?",
+                           (status, json.dumps(ch, default=_jsonable), mid))
+        skipped = [[int(x[0]), int(x[1]), str(x[3])] for x in ch.get("skipped") or []]
+        return eid, status, {"machine": int(mid), "skipped": skipped}
+
     def _apply_edit(self, acts, ctx) -> None:
         handlers = {"verdict": self._do_verdict, "tracklet_not_object": self._do_verdict,
                     "verdict_range": self._do_verdict, "cut": self._do_cut,
                     "one_object": self._do_one_object, "belong": self._do_member, "not_belong": self._do_member,
-                    "rename": self._do_rename}
+                    "rename": self._do_rename, "lookalikes": self._do_lookalikes}
         if self.BATCH and self._apply_batch(acts, ctx):
             return
         for k, raw in enumerate(acts):
