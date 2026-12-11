@@ -234,7 +234,7 @@ detection of each at >= `APART_MIN_INSTANTS` (5) common instants that are not a 
 State's two-poses check and the same-time rule use. Fewer instants are a moment the tracker took the neighbour: the
 groups may join, and the trims cut that moment out. Unlike those two, the clash does not also ask for a hip-centre gap
 above `VIEW_APART_HEIGHTS`: people stacked one behind the other in a camera are close in the image and still two
-people (adding the gap test measured worse on golden: wrong person 0.201% -> 0.218%). Until 2026-12-11 the commit step refused at one
+people (whether to add the gap test is open: docs/REDESIGN.md section 21). Until 2026-12-11 the commit step refused at one
 instant; a rerun of the rules (reconcile, the change path) then split people the first grouping had joined, because
 its order of joins differed (felix 12-22: 52 people of 1000+ detections instead of 37).
 
@@ -242,8 +242,9 @@ its order of joins differed (felix 12-22: 52 people of 1000+ detections instead 
 identities first, so a piece that belongs in a gap of one lies inside its span, and identity ends never meet it. The
 two rules therefore also test the identities' measured *segments* (`rules.segments`: an identity's measured instants
 split where they jump by more than `GROUP_SEGMENT_GAP`, 1 s); a link between two segments of one identity is dropped.
-Measured 2026-12-11 (scratch, both changes with the trims above): golden @labeler-a against its truth, wrong person
-0.287% -> 0.201% with fragments per person unchanged (1.347); felix 12-22 with the owner's 639 answers hidden from the
+Measured 2026-12-11 (scratch, both changes with the trims above): golden @refix rerun with its answers hidden from
+the machine, detections outside the 18 people 2.60% -> 2.46% at unchanged wrong person (0.594%) and fragments per
+person (1.813), its `same` pairs reproduced 20.2% -> 24.0%; with its answers in place it stays as it is; felix 12-22 with the owner's 639 answers hidden from the
 machine, his `same` pairs reproduced 18.4% -> 24.2%, his `different` pairs kept apart 91.2% -> 90.6% (one continuation
 link joined a pair he had separated).
 

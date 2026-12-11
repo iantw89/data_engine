@@ -3031,15 +3031,21 @@ no fit 4,285, stacked 679, rival 305, crowded 301, tracker 155.
 - *Measured* (scratch `_scratch/refresh_1222`, `exp.py`; rerun = every machine link withdrawn, kept rules re-added,
   rules rerun, as reconcile does):
 
-  | | golden @labeler-a wrong person | fragments / person | 12-22 people 1000+ | outside them | 12-22 owner's answers hidden: `same` together / `different` apart |
-  |---|---|---|---|---|---|
-  | State today | 0.287% | 1.347 | 37 | 4.9% | - |
-  | rerun, 1-instant clash | 0.202% | 1.541 | 63 | 6.1% | 18.4% / 91.2% |
-  | rerun, these changes | 0.201% | 1.347 | 37 | 5.2% (new passes) | 24.2% / 90.6% |
+  | | golden @refix, answers hidden: wrong person / outside the 18 / fragments per person / `same` together | 12-22 people 1000+ | outside them | 12-22 owner's answers hidden: `same` together / `different` apart |
+  |---|---|---|---|---|
+  | State today | 0% / 1.21% / 1.0 / - | 37 | 4.9% | - |
+  | rerun, 1-instant clash | 0.594% / 2.60% / 1.813 / 20.2% | 63 | 6.1% | 18.4% / 91.2% |
+  | rerun, these changes | 0.594% / 2.46% / 1.813 / 24.0% | 37 | 5.2% (new passes) | 24.2% / 90.6% |
 
-  Not adopted: the clash with the same-time rule's hip-gap test as well (a pair less than `VIEW_APART_HEIGHTS` apart
-  in the image is no clash): 12-22 outside 5.2% -> 4.8%, but golden wrong person 0.201% -> 0.218% and the owner's
-  hidden `different` pairs apart 90.6% -> 90.2% - stacked rowers are close in the image and two people.
+  With golden's answers in place the rerun keeps it as it is (wrong person 0%, outside 1.21% -> 1.20%). Golden's
+  hidden `different` pairs stay apart at 88.7% in both reruns. (An earlier version of this table measured golden on
+  the @labeler-a workspace; measurements use @refix.)
+
+  Not adopted yet: the clash with the same-time rule's hip-gap test as well (a pair less than `VIEW_APART_HEIGHTS`
+  apart in the image is no clash). 12-22 outside 5.2% -> 4.8%, but the owner's hidden `different` pairs apart
+  90.6% -> 90.2% - stacked rowers are close in the image and two people. On golden @refix (answers hidden) it measured
+  better: outside 2.46% -> 2.33%, fragments per person 1.813 -> 1.746, wrong person unchanged; open until 12-22 is
+  resampled with it.
 
   The one extra wrong join under the hidden answers is a continuation link (tracklets 7750 -> 5095 of 12-22) that joins
   a person the owner had separated (answer evidence 1065); with his answers in place the State refuses it.
