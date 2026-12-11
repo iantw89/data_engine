@@ -264,13 +264,17 @@ def identity_settings() -> dict:
     return {"gate": float(config.AUTOFIT_IDENTITY_GATE), "reanchor_after": int(config.AUTOFIT_IDENTITY_REANCHOR_AFTER)}
 
 
+def lookahead_settings() -> dict:
+    return {"frames": int(config.AUTOFIT_LOOKAHEAD_FRAMES), "delta": float(config.AUTOFIT_LOOKAHEAD_DELTA)}
+
+
 def fingerprint_autofit(p: Pipeline) -> dict:
     """The State's identities are NOT part of it (every answer would make Autofit and the grouping stale): the passes
     are refreshed with them deliberately (``new DATASET --from autofit --until autofit``, then ``pipeline --change``)."""
     site, settings, native, backward = _autofit_setup()
     cal = calibration.in_use(p) or {}
     return {"settings": settings, "native": native is not None, "backward": backward,
-            "identities": identity_settings(), "generation": autofit_store(p)[1],
+            "identities": identity_settings(), "lookahead": lookahead_settings(), "generation": autofit_store(p)[1],
             "calibration": [cal.get("version"), cal.get("sha256")], "shim": file_sha256(WORKERS / "autofit_shim.py"),
             "native_worker": file_sha256(native[0]) if native else None}
 
@@ -402,6 +406,9 @@ def run_autofit(p: Pipeline) -> Result:
         ["--tracker-config", str(settings_path)] if settings else [])
     if state_inputs and state_inputs["hints"]:
         inputs += ["--hints", state_inputs["hints"]["path"]]
+    lookahead = lookahead_settings()
+    if lookahead["frames"] > 0:
+        inputs += ["--lookahead", str(lookahead["frames"]), "--lookahead-delta", str(lookahead["delta"])]
     shim = [str(interpreter), str(WORKERS / "autofit_shim.py"), "--store", str(store)] + (
         ["--tracklets", state_inputs["tracklets"]] if state_inputs else []) + ["--"]
     env = autofit_env()
@@ -422,7 +429,7 @@ def run_autofit(p: Pipeline) -> Result:
                for name, target, _ in passes}
     entry = {"forward": entries["forward"], "backward": entries.get("backward"), "store": str(store),
              "generation": generation, "rows": (state_inputs or {}).get("rows"),
-             "hints": (state_inputs or {}).get("hints")}
+             "hints": (state_inputs or {}).get("hints"), "lookahead": lookahead}
     p.use_source(autofit=entry)
     message = " and ".join(f"{k} {v['seconds']} s" for k, v in used.items())
     if statements:

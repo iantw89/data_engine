@@ -144,6 +144,9 @@ fails.
   while the identity appears later. Measured on golden against the refix truth: the wrong-person share of the labelled
   detections halves (0.29% -> 0.14%) at -0.4 points of coverage; felix 12-22: 411 -> 114 track ids forward
   ([config](../config.py)).
+- **Look-ahead at close calls** (`config.AUTOFIT_LOOKAHEAD_*`, both passes): where a match was a close call Autofit
+  also tries the frame without it and keeps the branch that rolls out cheaper over the next 10 frames. Felix 12-22,
+  both passes combined, held-out blocks: disagreement with de2's identities 0.183% -> 0.164%; ~2.7x the CPU time.
 - **The State's identities are not part of the stage's fingerprint**: every answer would make Autofit and the
   grouping stale. They are read when the stage runs. With human statements the new passes go to
   `inputs/autofit/run-<time>/` and wait as `pending` while the passes in use stay in use; the change path applies

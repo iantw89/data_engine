@@ -699,7 +699,7 @@ DESCRIPTORS_BYTES = 96 * 2**20  # the proposers' appearance descriptors next to 
 # ---------------------------------------------------------------------------------------------------------------
 # Wall-clock limit of each stage's child process (seconds; killed with its workers when exceeded, the stage is then
 # `failed` with the message). Measured (felix hour, CPU): ingest 1-6 min (Drive catalog scan), calibration 1-3 min,
-# align 2-3 min, tracklets 1-2 min, autofit 3-4 min, group 6-12 min, warm 2-5 min.
+# align 2-3 min, tracklets 1-2 min, autofit 3-4 min (with look-ahead ~15 min per pass), group 6-12 min, warm 2-5 min.
 PIPELINE_TIMEOUT_S = {"ingest": 3600, "detect": 600, "calibration": 2400, "align": 3600, "tracklets": 2400,
                       "autofit": 5400, "group": 7200, "reid": 3600, "warm": 3600}
 # The library's check of an admin's corrected offset (check_correction: the changed windows), seconds.
@@ -712,6 +712,14 @@ PIPELINE_VERIFY_TIMEOUT_S = 1800
 # labelled detections at -0.4 points of coverage; 12-22 track ids 411 -> 114 (forward).
 AUTOFIT_IDENTITY_GATE = 3.0
 AUTOFIT_IDENTITY_REANCHOR_AFTER = 1
+# Autofit's look-ahead at close calls (the native LookaheadTracker; both passes): at a match whose margin is below
+# DELTA it also tries the frame without that match and keeps whichever of the two rolls out cheaper over FRAMES frames.
+# FRAMES = 0: off. Measured 2026-12-10 with identity mode (gate 3 + 1 frame), both passes as the grouping combines them,
+# against de2's identities in held-out 60 s blocks of felix 12-22: disagreement 0.183% -> 0.164% at the same coverage
+# (golden, no identities: 0.19% -> 0.14%); about 2.7x the CPU time of a pass (12-22: ~6 -> ~16 min per pass, five at a
+# time). C:/data_engine_data/_scratch/autofit_hints/RESULTS.md.
+AUTOFIT_LOOKAHEAD_FRAMES = 10
+AUTOFIT_LOOKAHEAD_DELTA = 0.10
 # The group stage replaces a recording's state.sqlite3 and arrays: how long it waits for a running server to release
 # them (de2.web.app checks for the rebuild marker on every request to the recording and every
 # PIPELINE_RELEASE_CHECK_S seconds), in seconds.
