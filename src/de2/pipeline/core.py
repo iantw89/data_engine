@@ -524,7 +524,8 @@ def run_stage_child(p: Pipeline, stage: str) -> Result:
 def run(dataset: str, data_root=None, until: str | None = None, from_: str | None = None, in_process: bool = False,
         log=print, **options) -> dict:
     """``python -m de2 new DATASET [--until S] [--from S]``: every stage that is not done, in order, until one stops
-    (failed / needs the admin / waits for a GPU job) or ``until`` is done. Returns ``status(p)`` plus ``stopped``."""
+    (failed / needs the admin / waits for a GPU job) or ``until`` is done. ``from_`` reruns that stage and every later
+    one up to ``until`` (the manifests of later stages are kept). Returns ``status(p)`` plus ``stopped``."""
     p = Pipeline(dataset, data_root)
     p.dir.mkdir(parents=True, exist_ok=True)
     p.set_options(**options)
@@ -533,8 +534,9 @@ def run(dataset: str, data_root=None, until: str | None = None, from_: str | Non
             raise ValueError(f"unknown stage {name!r}; stages: {', '.join(ORDER)}")
     stopped = None
     with _Lock(p):
-        if from_ is not None:
-            for name in ORDER[ORDER.index(from_):]:
+        if from_ is not None:  # with --until: only the stages from .. until run again (later ones go stale by digest)
+            last = ORDER.index(until) if until is not None else len(ORDER) - 1
+            for name in ORDER[ORDER.index(from_):last + 1]:
                 p.drop_manifest(name)
         opts = p.options()
         held: set = set()  # stages that did not finish in this run: what needs them waits, the others go on

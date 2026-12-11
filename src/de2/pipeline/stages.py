@@ -247,15 +247,31 @@ def _autofit_setup():
     from data_engine.config import RECIPE
     from data_engine.stages import autofit as old
     site = _site()
-    return site, old, old.tracker_settings(), old.native_worker(site), bool(RECIPE["autofit_replay"].get("backward"))
+    return site, old.tracker_settings(), old.native_worker(site), bool(RECIPE["autofit_replay"].get("backward"))
+
+
+def autofit_store(p: Pipeline) -> tuple[Path, int]:
+    """The detection store Autofit tracks and its generation: the recording's current store (``source.json``
+    ``detection_store`` after a replace, ``de2.redetect``), else the store the pipeline detected or adopted
+    (generation 0)."""
+    cur = p.source().get("detection_store") or {}
+    if cur.get("path") and int(cur.get("generation") or 0) > 0:
+        return Path(cur["path"]), int(cur["generation"])
+    return store_of(p), 0
+
+
+def identity_settings() -> dict:
+    return {"gate": float(config.AUTOFIT_IDENTITY_GATE), "reanchor_after": int(config.AUTOFIT_IDENTITY_REANCHOR_AFTER)}
 
 
 def fingerprint_autofit(p: Pipeline) -> dict:
-    site, old, settings, native, backward = _autofit_setup()
+    """The State's identities are NOT part of it (every answer would make Autofit and the grouping stale): the passes
+    are refreshed with them deliberately (``new DATASET --from autofit --until autofit``, then ``pipeline --change``)."""
+    site, settings, native, backward = _autofit_setup()
     cal = calibration.in_use(p) or {}
-    return {"settings": settings, "native": native is not None, "backward": backward, "hints": None,
-            "calibration": [cal.get("version"), cal.get("sha256")],
-            "worker": file_sha256(OLD_WORKERS / "autofit_tracks.py"), "shim": file_sha256(WORKERS / "autofit_shim.py"),
+    return {"settings": settings, "native": native is not None, "backward": backward,
+            "identities": identity_settings(), "generation": autofit_store(p)[1],
+            "calibration": [cal.get("version"), cal.get("sha256")], "shim": file_sha256(WORKERS / "autofit_shim.py"),
             "native_worker": file_sha256(native[0]) if native else None}
 
 
@@ -275,44 +291,145 @@ def autofit_env() -> dict:
     return env
 
 
+def store_row_starts(store: Path, camera: str, frame_count: int) -> np.ndarray:
+    """(frame_count + 1,) first store row of each frame of one camera (``data_engine.store.load_camera``'s ``start``),
+    from the shards' frame counts only."""
+    counts = np.zeros(frame_count, np.int64)
+    for path in sorted((Path(store) / camera).glob("[0-9]*.npz")):
+        if ".tmp" in path.name:
+            continue
+        with np.load(path) as shard:
+            frames = shard["frames"]
+            ok = frames < frame_count
+            counts[frames[ok]] = shard["counts"][ok]
+    return np.concatenate(([0], np.cumsum(counts)))
+
+
+def autofit_state_inputs(p: Pipeline, store: Path, generation: int, directory: Path) -> dict | None:
+    """What Autofit takes from the State (None without one), per row of ``store`` (generation ``generation``):
+    ``rows.npz`` (``det_<camera>``: the detection id of each row, -1 none; how ``grouping._autofit_by_det`` reads the
+    passes), ``tracklets/<camera>.npz`` (``kept``: the State's kept mask, given to the worker in place of the tracklets
+    stage's, which belongs to the store the recording was imported from) and, while the State holds human statements,
+    ``hints.npz`` (identity mode: ``identity_<camera>``, the identity of every usable detection - flags & OUT == 0, in
+    a tracklet - else -1; ``identity_gate``, ``identity_reanchor_after``)."""
+    if not p.ws.db.is_file():
+        return None
+    from data_engine.dataset import Dataset
+
+    from ..state import OUT, State
+    st = State.open(p.ws)
+    with st.lock:
+        det = st.det
+        cam, frame, idx, gen, kept = (np.asarray(det[k]).copy() for k in ("cam", "frame", "idx", "gen", "kept"))
+        tl = np.asarray(st.tracklet_of).copy()
+        flags = np.asarray(st.flags).copy()
+        ident = dict(st._ident)
+    with_identities = bool(len(st.statements()))
+    person = np.full(len(cam), -1, np.int64)
+    if with_identities:
+        uniq = np.unique(tl[tl >= 0])
+        of_tl = np.array([-1 if ident.get(int(t)) is None else int(ident[int(t)]) for t in uniq], np.int64)
+        lookup = np.full(int(uniq.max()) + 1 if len(uniq) else 0, -1, np.int64)
+        lookup[uniq] = of_tl
+        usable = (tl >= 0) & ((flags & OUT) == 0)
+        person[usable] = lookup[tl[usable]]
+    dataset = Dataset.load(p.dataset_json)
+    rows, kept_of, hints, labelled = {}, {}, {}, 0
+    for c, name in enumerate(st.cameras):
+        starts = store_row_starts(store, name, dataset.cameras[name].frame_count)
+        mine = np.flatnonzero((cam == c) & (gen == generation))
+        f, k = frame[mine], idx[mine]
+        counts = np.diff(starts)
+        bad = (f >= len(counts)) | (k >= counts[np.minimum(f, len(counts) - 1)])
+        if bad.any():
+            raise ValueError(f"autofit: {int(bad.sum())} detections of generation {generation} on {name} are not rows "
+                             f"of {store}")
+        row = starts[f] + k
+        n = int(starts[-1])
+        if len(np.unique(row)) != len(row):
+            raise ValueError(f"autofit: two detections of generation {generation} share a row of {store} ({name})")
+        d = np.full(n, -1, np.int64)
+        d[row] = mine
+        rows[f"det_{name}"] = d
+        kk = np.zeros(n, bool)
+        kk[row] = kept[mine]
+        kept_of[name] = kk
+        if with_identities:
+            given = np.full(n, -1, np.int64)
+            given[row] = person[mine]
+            hints[f"identity_{name}"] = given
+            labelled += int((given >= 0).sum())
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "tracklets").mkdir(exist_ok=True)
+    for name, kk in kept_of.items():
+        np.savez(directory / "tracklets" / f"{name}.npz", kept=kk)
+    np.savez(directory / "rows.npz", **rows)
+    out = {"rows": {"path": str(directory / "rows.npz"), "sha256": file_sha256(directory / "rows.npz")},
+           "tracklets": str(directory / "tracklets"), "hints": None}
+    if with_identities:
+        settings = identity_settings()
+        np.savez(directory / "hints.npz", **hints, identity_gate=np.float64(settings["gate"]),
+                 identity_reanchor_after=np.int64(settings["reanchor_after"]))
+        out["hints"] = {"path": str(directory / "hints.npz"), "sha256": file_sha256(directory / "hints.npz"),
+                        "identities": int(len(np.unique(person[person >= 0]))), "detections": labelled, **settings}
+    return out
+
+
 def run_autofit(p: Pipeline) -> Result:
-    """Autofit forward + backward with NO reviewer hints, on the confirmed alignment generation (its sync table in
-    ``inputs/alignment``) and the decided calibration: the old stage's command lines, through the shim (the store is
-    read in place). CPU, Autofit's interpreter, from its repository."""
-    site, old, settings, native, backward = _autofit_setup()
+    """Autofit forward + backward with Autofit's native tracker (the Python tracker is retired) on the confirmed
+    alignment generation, the decided calibration and the recording's current detection store, through the shim (the
+    store is read in place). With a State, the worker takes the State's kept mask and the passes name their
+    detections (``autofit_state_inputs``); with human statements also the State's identities, and the new passes
+    wait under ``source.json`` ``pending`` for ``pipeline --change`` (the State's machine links were made from the
+    passes in use). CPU, Autofit's interpreter, from its repository."""
+    site, settings, native, backward = _autofit_setup()
     repo, interpreter = site.repo("autofit"), site.interpreter("autofit")
-    if not (repo / "trackers" / "human_bot_sort.py").is_file() or not Path(interpreter).is_file():
-        return Result("failed", "pipeline.autofit_unavailable: Autofit's repository or interpreter is not here")
-    out = p.inputs / "autofit"
+    if not Path(interpreter).is_file():
+        return Result("failed", "pipeline.autofit_unavailable: Autofit's interpreter is not here")
+    if native is None:
+        return Result("failed", "pipeline.autofit_unavailable: Autofit's native tracker is not built here (or its "
+                                "ray-net weights are missing); the Python tracker is retired")
+    store, generation = autofit_store(p)
+    statements = human_statements(p)
+    base = p.inputs / "autofit"
+    out = base / f"run-{time.strftime('%Y%m%d-%H%M%S')}" if statements else base  # in use stays in use meanwhile
     out.mkdir(parents=True, exist_ok=True)
     settings_path = out / "tracker_config.json"
     if settings:
         write_json(settings_path, settings)
+    state_inputs = autofit_state_inputs(p, store, generation, out)
     inputs = ["--workspace", str(p.inputs), *autofit_calibration_args(p), "--variant", "kept"] + (
         ["--tracker-config", str(settings_path)] if settings else [])
-    shim = [str(interpreter), str(WORKERS / "autofit_shim.py"), "--store", str(store_of(p)), "--"]
+    if state_inputs and state_inputs["hints"]:
+        inputs += ["--hints", state_inputs["hints"]["path"]]
+    shim = [str(interpreter), str(WORKERS / "autofit_shim.py"), "--store", str(store)] + (
+        ["--tracklets", state_inputs["tracklets"]] if state_inputs else []) + ["--"]
     env = autofit_env()
+    tool, weights = native
     passes = [("forward", out / "forward", [])] + ([("backward", out / "reverse", ["--reverse"])] if backward else [])
     used = {}
     for name, target, direction in passes:
         tick = time.time()
         (target / "labels.npz").unlink(missing_ok=True)
-        if native is not None:
-            tool, weights = native
-            cmd = [*shim, str(tool), *inputs, *direction, "--weights", str(weights), "--out", str(target)]
-        else:
-            cmd = [*shim, str(OLD_WORKERS / "autofit_tracks.py"), *inputs, "--no-merger", *direction, "--out",
-                   str(target), "--progress", str(p.dir / "progress" / "autofit_worker.json")]
-        p.progress("autofit", "running", f"{name} pass ({'native' if native else 'python'} tracker)")
+        cmd = [*shim, str(tool), *inputs, *direction, "--weights", str(weights), "--out", str(target)]
+        p.progress("autofit", "running", f"{name} pass" + (" with identities" if state_inputs and state_inputs["hints"]
+                                                           else ""))
         code, last = run_process(cmd, p.log_path("autofit"), config.PIPELINE_TIMEOUT_S["autofit"], cwd=repo, env=env)
         if code != 0 or not (target / "labels.npz").is_file():
             return Result("failed", f"Autofit worker ({name} pass) exited with code {code}: {last}")
-        used[name] = {"tracker": "native" if native else "python", "seconds": round(time.time() - tick, 1)}
+        used[name] = {"seconds": round(time.time() - tick, 1)}
     entries = {name: {"path": str(target / "labels.npz"), "sha256": file_sha256(target / "labels.npz")}
                for name, target, _ in passes}
-    p.update_source(autofit={"forward": entries["forward"], "backward": entries.get("backward"), "hints": None})
-    return Result(outputs={k: v["sha256"] for k, v in entries.items()}, metrics={"passes": used},
-                  message=" and ".join(f"{k} {v['seconds']} s" for k, v in used.items()))
+    entry = {"forward": entries["forward"], "backward": entries.get("backward"), "store": str(store),
+             "generation": generation, "rows": (state_inputs or {}).get("rows"),
+             "hints": (state_inputs or {}).get("hints")}
+    p.use_source(autofit=entry)
+    message = " and ".join(f"{k} {v['seconds']} s" for k, v in used.items())
+    if statements:
+        message += (f"; with {entry['hints']['identities']} identities; the new passes wait as pending: "
+                    f"`python -m de2 pipeline {p.dataset} --change`")
+    return Result(outputs={k: v["sha256"] for k, v in entries.items()},
+                  metrics={"passes": used, "generation": generation, "hints": entry["hints"]}, message=message)
 
 
 # --------------------------------------------------------------------------- g. group

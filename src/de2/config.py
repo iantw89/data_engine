@@ -704,6 +704,14 @@ PIPELINE_TIMEOUT_S = {"ingest": 3600, "detect": 600, "calibration": 2400, "align
                       "autofit": 5400, "group": 7200, "reid": 3600, "warm": 3600}
 # The library's check of an admin's corrected offset (check_correction: the changed windows), seconds.
 PIPELINE_VERIFY_TIMEOUT_S = 1800
+# Autofit's identity mode (the native tracker's AssignmentHints; measured 2026-12-10 on golden against the refix truth
+# and on felix 12-22, C:/data_engine_data/_scratch/autofit_hints/RESULTS.md). On a recording with human statements the
+# autofit stage gives Autofit every usable detection's identity: a detection is forced onto its identity's track within
+# GATE x Autofit's match threshold, or anyway after REANCHOR_AFTER frames in which that track took none of them; a
+# track never takes another identity's detection. Gate 3 + 1 frame: golden wrong-person share 0.29% -> 0.14% of the
+# labelled detections at -0.4 points of coverage; 12-22 track ids 411 -> 114 (forward).
+AUTOFIT_IDENTITY_GATE = 3.0
+AUTOFIT_IDENTITY_REANCHOR_AFTER = 1
 # The group stage replaces a recording's state.sqlite3 and arrays: how long it waits for a running server to release
 # them (de2.web.app checks for the rebuild marker on every request to the recording and every
 # PIPELINE_RELEASE_CHECK_S seconds), in seconds.

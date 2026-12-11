@@ -341,30 +341,51 @@ def persist_memo(g, directory: Path) -> int:
 
 
 def _autofit_by_det(state) -> tuple[np.ndarray, np.ndarray]:
-    """The Autofit passes named in source.json, per detection id (detections the import did not make: -1).
+    """The Autofit passes named in source.json, per detection id (detections no pass row names: -1).
 
-    A pass holds one id per row of the store the recording was imported from (``raw_<camera>``), and the import made
-    one detection per row, camera after camera: detection ids ``0 .. sum of the rows - 1``. Detections appended later
-    (a replace, a recovery) come after that block and have no Autofit id. The block is checked against the table
-    (camera-ordered, the same count per camera); a pass that does not fit it is read as no pass at all."""
+    A pass holds one id per row of the store it tracked (``raw_<camera>``). Passes the pipeline made with a State name
+    the detection of every row (``autofit.rows``: ``det_<camera>``, -1 none; ``pipeline.stages.autofit_state_inputs``).
+    Older passes are per row of the store the recording was imported from, where the import made one detection per
+    row, camera after camera: detection ids ``0 .. sum of the rows - 1``; detections appended later (a replace, a
+    recovery) have no Autofit id. That block is checked against the table (camera-ordered, the same count per camera).
+    A pass that does not fit is read as no pass at all."""
     src = state.ws.source()
     n = state.n_det
     cam = np.asarray(state.det["cam"])
+    entry = src.get("autofit") or {}
+    rows = None
+    if (entry.get("rows") or {}).get("path") and Path(entry["rows"]["path"]).is_file():
+        with np.load(entry["rows"]["path"]) as z:
+            rows = [z[f"det_{c}"].astype(np.int64) if f"det_{c}" in z.files else None for c in state.cameras]
     out = []
     for key in ("forward", "backward"):
-        info = (src.get("autofit") or {}).get(key)
+        info = entry.get(key)
         arr = np.full(n, -1, np.int64)
         if info and Path(info["path"]).is_file():
             with np.load(info["path"]) as z:
                 given = [z[f"raw_{c}"].astype(np.int64) if f"raw_{c}" in z.files else None for c in state.cameras]
             lengths = [0 if g is None else len(g) for g in given]
-            m = sum(lengths)
-            block = cam[:m]
-            if m <= n and (np.diff(block) >= 0).all() and                     np.bincount(block, minlength=len(state.cameras)).tolist() == lengths:
-                arr[:m] = np.concatenate([g for g in given if g is not None]) if m else arr[:0]
+            if rows is not None:
+                fits = all((g is None) or (r is not None and len(r) == len(g) and int(r.max(initial=-1)) < n)
+                           for g, r in zip(given, rows))
+                if fits:
+                    for g, r in zip(given, rows):
+                        if g is not None:
+                            named = r >= 0
+                            arr[r[named]] = g[named]
+                else:
+                    log.warning("autofit %s pass does not fit its rows file on %s: read as none", key,
+                                state.ws.dataset)
             else:
-                log.warning("autofit %s pass does not fit the detection table of %s: read as none", key,
-                            state.ws.dataset)
+                m = sum(lengths)
+                block = cam[:m]
+                fits = m <= n and (np.diff(block) >= 0).all() and \
+                    np.bincount(block, minlength=len(state.cameras)).tolist() == lengths
+                if fits:
+                    arr[:m] = np.concatenate([g for g in given if g is not None]) if m else arr[:0]
+                else:
+                    log.warning("autofit %s pass does not fit the detection table of %s: read as none", key,
+                                state.ws.dataset)
         out.append(arr)
     return out[0], out[1]
 

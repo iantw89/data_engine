@@ -1,10 +1,9 @@
 """Autofit's tracker settings and native worker, as de2's autofit stage uses them (``de2.pipeline.stages``).
 
-de2 runs ``workers/autofit_tracks.py`` (Autofit's Python tracker) or Autofit's native port
-(``native/tools/run_native_worker.py``, same inputs and outputs, about eight times faster) through
+de2 runs Autofit's native tracker (``native/tools/run_native_worker.py``; the Python tracker is retired) through
 ``de2/pipeline/workers/autofit_shim.py`` in Autofit's interpreter, CPU only, forward and backward. ``tracker_settings``
 is the recipe's tracker settings with RF-DETR's score thresholds (``detector.py``); ``native_worker`` says whether the
-native tracker is usable here (``RECIPE["autofit_replay"]["native"] = False`` keeps the Python reference).
+native tracker is usable here (built, with its ray-net weights).
 """
 
 from __future__ import annotations
@@ -41,5 +40,4 @@ def native_worker(site) -> tuple[Path, Path] | None:
     except KeyError:
         return None
     built = module.is_dir() and any(module.glob("_core*.pyd")) or any(module.glob("_core*.so"))
-    wanted = (RECIPE.get("autofit_replay") or {}).get("native", True)  # False: always the Python reference
-    return (tool, weights) if wanted and tool.is_file() and built and weights.is_file() else None
+    return (tool, weights) if tool.is_file() and built and weights.is_file() else None

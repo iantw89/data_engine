@@ -80,7 +80,7 @@ def test_rebase_retimes_detections_keeps_statements_and_reconciles(ws, monkeypat
     from de2 import reconcile
     from de2.geometry3d import Geometry
     monkeypatch.setattr(reconcile, "plan", lambda s, scope=None, progress=None: calls.append("plan") or "PLAN")
-    monkeypatch.setattr(reconcile, "apply", lambda s, plan, author: calls.append(("apply", plan, author)) or
+    monkeypatch.setattr(reconcile, "apply", lambda s, plan, author, ident=None: calls.append(("apply", plan, author)) or
                         {"id": "r1", "accepted": [], "effect": {}})
     monkeypatch.setattr(Geometry, "of", classmethod(lambda cls, s: None))
     out = change.run(p, apply=True, author="boss")

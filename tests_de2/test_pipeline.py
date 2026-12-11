@@ -112,6 +112,15 @@ def test_from_reruns_that_stage_and_everything_after(tmp_path, fakes):
     assert fakes.calls == ["autofit", "group", "decide", "warm"]
 
 
+def test_from_with_until_keeps_the_later_manifests(tmp_path, fakes):
+    run(tmp_path, no_reid=True)
+    p = Pipeline("rec_20250101000000_20250101010000", tmp_path)
+    fakes.calls.clear()
+    run(tmp_path, from_="autofit", until="autofit")
+    assert fakes.calls == ["autofit"]
+    assert p.manifest("group") is not None and p.manifest("warm") is not None  # kept: stale only if autofit's output moved
+
+
 def test_until_stops_after_that_stage(tmp_path, fakes):
     run(tmp_path, no_reid=True, until="calibration")
     assert fakes.calls == ["ingest", "detect", "calibration"]

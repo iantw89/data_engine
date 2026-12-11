@@ -11,8 +11,8 @@ Back to the [root README](../../README.md). What each file is used by: [REDESIGN
 
 **What a builder must know.**
 
-- **Five files are fingerprinted**: `stages/ingest.py`, `stages/tracklets.py`, `workers/ingest_dm.py`,
-  `workers/calibration_dm.py`, `workers/autofit_tracks.py`. An edit (even a comment) makes that pipeline stage stale on
+- **Four files are fingerprinted**: `stages/ingest.py`, `stages/tracklets.py`, `workers/ingest_dm.py`,
+  `workers/calibration_dm.py`. An edit (even a comment) makes that pipeline stage stale on
   every recording ([full list](../de2/pipeline/README.md#fingerprints)).
 - `config.py` holds the site settings (`SITE_DEFAULTS`, `load_site`, `engine.local.json`;
   [operations](../../docs/operations.md#settings)) and the inherited `RECIPE` sections de2 reads.
@@ -26,6 +26,6 @@ Back to the [root README](../../README.md). What each file is used by: [REDESIGN
 
 ## Known issues
 
-- `stages/ingest.py` keeps an unused old `run` that reads a removed setting, and `workers/autofit_tracks.py`'s
-  docstring names a removed script. Both wait for the next deliberate fingerprint change (roadmap).
+- `stages/ingest.py` keeps an unused old `run` that reads a removed setting. It waits for the next deliberate
+  fingerprint change (roadmap).
 </content>

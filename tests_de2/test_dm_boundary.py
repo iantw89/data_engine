@@ -171,8 +171,7 @@ FORBIDDEN = [
 ]
 # the old-engine code de2 runs or imports for the boundary (workers in other interpreters, the calibration helpers)
 OLD_CODE = ["src/data_engine/config.py", "src/data_engine/workers/ingest_dm.py",
-            "src/data_engine/workers/calibration_dm.py", "src/data_engine/workers/autofit_tracks.py",
-            "src/data_engine/workers/publish_dm.py", "src/data_engine/geometry.py", "src/data_engine/dataset.py"]
+            "src/data_engine/workers/calibration_dm.py", "src/data_engine/workers/publish_dm.py", "src/data_engine/geometry.py", "src/data_engine/dataset.py"]
 ALLOWED = {  # (file, pattern): why it may stay
     ("src/data_engine/workers/ingest_dm.py", "video_root"): "the old engine's stages pass a folder; de2 never does",
     ("src/data_engine/workers/calibration_dm.py", "video_root"): "the old engine's stages pass a folder; de2 never does",

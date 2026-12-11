@@ -18,7 +18,8 @@ workspaces.
    Unchanged cameras are confirmed automatically, the rest by the admin.
 4. **Alignment** (`align`): data_management's solver proposes a generation; the admin confirms it stretch by stretch,
    or corrects it into a new generation.
-5. **Tracklets** (`tracklets`), then the two **Autofit** passes (`autofit`) on the confirmed alignment.
+5. **Tracklets** (`tracklets`), then the two **Autofit** passes (`autofit`) on the confirmed alignment
+   ([Autofit](#autofit)).
 6. **Group** (`group`): the machine's rules produce evidence; the join decision commits what it is confident of. This
    creates the state.
 7. **Re-id** (`reid`, optional, GPU queue): train the recording's model on strictly vouched pairs, then embed every
@@ -64,7 +65,7 @@ makes that stage stale on every recording. Downstream stages then rerun too wher
 | calibration | `src/data_engine/workers/calibration_dm.py` |
 | align | `src/de2/pipeline/workers/align_worker.py` |
 | tracklets | `src/data_engine/stages/tracklets.py`, `src/data_engine/adopted_cvat/prelabel_policy.json` (kept byte for byte: [why](../../data_engine/adopted_cvat/README.md)) |
-| autofit | `src/data_engine/workers/autofit_tracks.py`, `src/de2/pipeline/workers/autofit_shim.py`; outside, Autofit's native worker when built |
+| autofit | `src/de2/pipeline/workers/autofit_shim.py`; outside, Autofit's native worker (`native/tools/run_native_worker.py`) |
 | group | every `src/de2/grouping/*.py` (the directory as a whole, by `glob("*.py")`) |
 | decide | `src/de2/grouping/decide.py` |
 | warm | `src/de2/questions.py` |
@@ -86,9 +87,14 @@ human confirmation.
   produces a new generation. `python -m de2 align-confirm` does what the confirm button does. Nothing is confirmed
   automatically (`config.ALIGN_AUTO_CONFIRM` is False). Only the current format is supported; older generations are
   not read.
-- **Change path** (`change.py`). A new confirmed generation on a recording that has human statements re-times every
-  detection in one machine statement, rebuilds geometry, and runs reconcile as a plan to accept. Without human
-  statements the recording is simply regrouped.
+- **Change path** (`change.py`). New inputs on a recording that has human statements (a confirmed generation, a
+  calibration decision, [Autofit passes](#autofit)) wait under `source.json` `pending`. `python -m de2 pipeline DATASET
+  --change --preview` computes on a copy what applying them does, split into what any re-run of the machine rules does
+  today and what the new inputs cause, and prints a fingerprint; `--change --apply --plan FINGERPRINT` applies exactly
+  that plan after a backup (`<data root>/_backups/<recording>.before_change-<time>`), refuses when a statement came in
+  since, and reports whether the result is the planned one. Applying is one machine statement that names the inputs
+  (and re-times every detection for a new generation), the geometry rebuilt when instants or cameras moved, then
+  reconcile and the same-time rule. Without human statements the recording is simply regrouped.
 - **Write-back** (`writeback.py`). The confirmed generation is written back to data_management at publication
   ([publishing](../../../docs/publishing.md)).
 - Improvements to alignment are made in data_management, correctly and from scratch, not preserved for compatibility.
@@ -118,6 +124,31 @@ data_management ([boundary](../../../docs/publishing.md#boundary-with-data_manag
   (roadmap).
 - Recordings made before the data_management boundary are moved from file paths to versions with
   `python -m de2 dm-migrate [--apply]` (dry run first; never writes data_management).
+
+## Autofit
+
+The `autofit` stage runs Autofit's native tracker forward and backward (CPU, Autofit's interpreter, through
+`workers/autofit_shim.py`). The Python tracker is retired: without the native build or its ray-net weights the stage
+fails.
+
+- **The store**: the recording's current detection store (`source.json` `detection_store`, after a replace its new
+  generation), else the store the pipeline detected or adopted.
+- **With a State** (`stages.autofit_state_inputs`) the worker takes the State's `kept` mask for that store (the shim's
+  `--tracklets`), and the passes come with `rows.npz` (`det_<camera>`: the detection of every row), through which
+  `grouping._autofit_by_det` reads them. Passes without it are read as the import's block: one detection per row,
+  camera after camera.
+- **Identity mode, with human statements.** Autofit gets the identity of every detection that is in a tracklet and not
+  flagged out (`hints.npz`). Within `config.AUTOFIT_IDENTITY_GATE` x its match threshold a detection goes to its
+  identity's track, or anyway once that track has taken none of them for `AUTOFIT_IDENTITY_REANCHOR_AFTER` frames; a
+  track never takes another identity's detection; an identity with a track starts no second one; its track is kept
+  while the identity appears later. Measured on golden against the refix truth: the wrong-person share of the labelled
+  detections halves (0.29% -> 0.14%) at -0.4 points of coverage; felix 12-22: 411 -> 114 track ids forward
+  ([config](../config.py)).
+- **The State's identities are not part of the stage's fingerprint**: every answer would make Autofit and the
+  grouping stale. They are read when the stage runs. With human statements the new passes go to
+  `inputs/autofit/run-<time>/` and wait as `pending` while the passes in use stay in use; the change path applies
+  them. To refresh a recording's passes with its current identities: `python -m de2 new DATASET --from autofit --until
+  autofit`, then `pipeline DATASET --change --preview` and `--change --apply --plan FINGERPRINT`.
 
 ## Re-identification
 
@@ -178,6 +209,9 @@ has the keys and the states-and-transitions tables; `de2/media.py`).
   in the `data_engine` checkout while a fresh checkout on Windows (`core.autocrlf=true`) gives CRLF, which makes
   `group` and `warm` stale on every recording. Do not re-checkout those files; a clone is not a place to judge
   staleness from.
+
+- The de2 image builds Autofit's native tracker from whatever branch the Autofit checkout (`AUTOFIT_REPO`) has checked
+  out at release time, not from a pinned commit.
 
 - The data_management containers still run the previous calibration until their configuration is switched (a
   data_management task).

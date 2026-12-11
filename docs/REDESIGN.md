@@ -70,13 +70,13 @@ makes a workspace from the recording's videos with no dependency on the old engi
 
 | Path | What |
 |---|---|
-| `source.json` | `origin: pipeline`; names what other modules read: `dataset_json`, `frame_index`, `videos`, `detection_store` (read in place: the workspace's own `detections/raw`, or SHARED with an old workspace by `--detections-from`, then also `detections_from`), `calibration` (a data_management calibration VERSION descriptor, or a de2 candidate: section 18), `calibration_decision`, `sync_table` (the confirmed generation's own table) and `alignment_generation`, `tracklets`, `autofit`; `pending` holds a newly confirmed generation / calibration while the State has human statements (2.2) |
+| `source.json` | `origin: pipeline`; names what other modules read: `dataset_json`, `frame_index`, `videos`, `detection_store` (read in place: the workspace's own `detections/raw`, or SHARED with an old workspace by `--detections-from`, then also `detections_from`), `calibration` (a data_management calibration VERSION descriptor, or a de2 candidate: section 18), `calibration_decision`, `sync_table` (the confirmed generation's own table) and `alignment_generation`, `tracklets`, `autofit`; `pending` holds a newly confirmed generation / calibration / pair of Autofit passes while the State has human statements (2.2) |
 | `inputs/dataset.json`, `inputs/frame_index/` | ingest: data_management's catalog, verified chunk layout, exact frame times |
 | `inputs/detect.json` (+ `inputs/detections/pose_model.json`) | detect: the store used, its fingerprint, coverage, the pose model |
 | `inputs/calibration/` | `mount_check.json`, `decision.json` (its `base`: the pinned data_management version; per camera: check numbers, choice, state, who / when), `decision_note.json`, `statements.jsonl`, `calibration_<check>_<choices>.json` (only for a decision that corrects or excludes a camera: the de2 candidate source.json then names) and `calibration.json` (a copy for the old tools; nothing in de2 reads it) |
 | `inputs/alignment/gen_NNN/` | an alignment generation: `alignment.json` (data_management's `Alignment.to_dict()`: per camera and 30 s window the offset, status solved / carried / unresolved, the objective's curve), `sync_table.npz`, `timeline.npz` (frame indices and clock times: what `alignment_record.save_confirmed` needs), `settings.json`, `library.json` (data_management's commit), `run.json`, `status.json` (gate and state per STRETCH - runs of equal offset, an alternation near a half frame being one stretch - parent), `check/` (the visual check's moments); `statements.jsonl` beside them; `sync_table.npz`, `alignment.json`, `provenance.json` of the generation in use (the old workers' and the drafts' format) |
 | `inputs/tracklets/` | the old tracklets stage's output (post-filter + BoT-SORT, cvat_labeling's policy) |
-| `inputs/autofit/forward/`, `reverse/` | Autofit's two passes, no reviewer hints |
+| `inputs/autofit/forward/`, `reverse/` (or `run-<time>/` while pending) | Autofit's two passes (native tracker); with a State also `rows.npz` (the detection of every store row), `tracklets/` (the State's kept mask) and, with human statements, `hints.npz` (identity mode; [pipeline README](../src/de2/pipeline/README.md#autofit)) |
 | `pipeline/manifests/<stage>.json` | written atomically when a stage completes: its inputs' fingerprint (upstream output digests, settings, decisions, code version), outputs and their digest, metrics, code identity, timings |
 | `pipeline/progress/<stage>.json`, `logs/`, `gpu/<job>.json` + `.done`, `first_prompts.json`, `ready.json` | progress for the web; logs; GPU queue lines and completion markers; the first 20 prompts; READY |
 
@@ -95,13 +95,16 @@ one window of it, `stages.alignment_agreement`) -> `reid` (optional; CPU prepare
 first prompts; then READY: only then do labelers see the recording - `workspace.datasets()`; admins see it as
 preparing). A stage waiting for the admin or for a GPU job stops what depends on it; independent stages go on.
 
-### 2.2 A new generation on a workspace that already has a State (`pipeline/change.py`)
+### 2.2 New inputs on a workspace that already has a State (`pipeline/change.py`)
 
-Without human statements: regroup from scratch (the group and warm stages). With them: one
-`State.change_detections` statement (source `machine:generation`) sets every detection's sync instant from the new
-table and names the new inputs in source.json, the geometry is rebuilt, and `de2.reconcile` plan / apply reruns the
-grouping rules with the statements fixed (under the recording lock). The plan lists statements made on detections
-whose instant moved. At a confirmed publication `pipeline/writeback.py` writes the confirmed alignment generation back to
+New inputs are a confirmed alignment generation, a calibration decision or a pair of Autofit passes. Without human
+statements: regroup from scratch (the group and warm stages). With them: one `State.change_detections` statement
+(source `machine:generation`) names the new inputs in source.json (and sets every detection's sync instant from a new
+table), the geometry is rebuilt when instants or cameras moved, and `de2.reconcile` plan / apply reruns the grouping
+rules with the statements fixed, then the same-time rule (under the recording lock). The plan lists statements made on
+detections whose instant moved. It is shown first (`--change --preview`: computed on a copy, with a baseline of the
+same rules without the new inputs, kept with a fingerprint) and applied exactly (`--change --apply --plan`) after a
+backup. At a confirmed publication `pipeline/writeback.py` writes the confirmed alignment generation back to
 data_management through the store publication opened (section 18). It does not write the calibration: a calibration
 is registered and activated only by the publisher's explicit choice in that confirmation (17).
 
@@ -2743,16 +2746,13 @@ import `data_engine.*` from `src/` by their own path, and because the pipeline f
 | `workers/publish_dm.py` | export formats and provenance records (`de2.publish`, `compare_ref`), run inside data_management's interpreter for validation |
 | `workers/ingest_dm.py`, `calibration_dm.py` | ingest and the mount check (data_management's interpreter) |
 | `workers/detect_rfdetr_trt.py` (+ `detect_rfdetr_boxes.py`, `detect_rfdetr_pose.py`, `detect_trt.py`), `recover_trt.py` | the `detect` GPU job and the recovery's pose reads (data_management's interpreter; the two-phase box worker in `models.rfdetr.interpreter`; only under gpuq) |
-| `workers/autofit_tracks.py` | Autofit's Python tracker (Autofit's interpreter, through `de2/pipeline/workers/autofit_shim.py`) |
 
 ### 19.1 Fingerprinted files
 
 `de2/pipeline/stages.py` hashes the contents of `data_engine/stages/ingest.py`, `stages/tracklets.py`,
-`workers/ingest_dm.py`, `workers/calibration_dm.py` and `workers/autofit_tracks.py` into its stage fingerprints. Any
-edit makes that stage stale on every recording. `stages/ingest.py` still holds the old stage's `run`, which reads the
-removed site setting `video_root` and is never called: it is to be removed at the next deliberate fingerprint change,
-together with the stale usage line in `workers/autofit_tracks.py`'s docstring (it names a script of the retired
-engine's experiments).
+`workers/ingest_dm.py` and `workers/calibration_dm.py` into its stage fingerprints. Any edit makes that stage stale on
+every recording. `stages/ingest.py` still holds the old stage's `run`, which reads the removed site setting
+`video_root` and is never called: it is to be removed at the next deliberate fingerprint change.
 
 ### 19.2 Inherited decisions that still hold (from the old decision log)
 
@@ -2772,9 +2772,10 @@ engine's experiments).
 * **GPU decoding gives the CPU reader's frames** (2026-11-23): NVDEC's planes equal libavcodec's and the colour
   conversion is libswscale's own table; a damaged picture is reported and the worker falls back to the CPU (exit 3).
   `throughput.decode` defaults to `"cpu"`.
-* **Autofit** (2026-11-21, 2026-11-25): forward and backward passes, no global merger (its ids were never used); the
-  native C++ tracker wherever it is built (parity is Autofit's own `native/tests`), `RECIPE["autofit_replay"]["native"]
-  = False` keeps the Python reference.
+* **Autofit** (2026-11-21, 2026-11-25, 2026-12-10): forward and backward passes, no global merger (its ids were never
+  used); Autofit's native C++ tracker only (the Python tracker is retired, owner 2026-12-10); its ray-net
+  triangulation prior has no height ceiling (ropes and high bars); with human statements it gets the State's
+  identities (identity mode, [pipeline README](../src/de2/pipeline/README.md#autofit)).
 * **File boundaries** (2026-11-18): a camera file that repeats the previous file's last frames is measured by pixels
   (exact, unique repeat of >= 2 frames, `Part.overlap`); the frames stay in the frame index and are taken off the
   timeline. A catalog that mixes main and sub stream is rebuilt from channel 0.

@@ -743,8 +743,9 @@ GROUP = {"group": _group, "fragments": _fragments}
 #   new DATASET [--until STAGE] [--from STAGE] [--detections-from OLD] [--no-reid] [--limit-frames N]
 #       the staged, resumable pipeline of a new recording (de2.pipeline); stops where the admin is needed or a GPU job
 #       must run through the queue; rerun to go on
-#   pipeline DATASET [--change [--apply] [--author A]] [--json]
-#       status per stage; --change: a new alignment / calibration generation on a workspace that already has a state
+#   pipeline DATASET [--change [--preview [--no-baseline]] [--apply [--plan FINGERPRINT]] [--author A]] [--json]
+#       status per stage; --change: a new alignment / calibration generation or new Autofit passes on a workspace that
+#       already has a state (with human statements: --preview shows and keeps the plan, --apply --plan applies it)
 #   gpu-stage DATASET detect|reid-finetune|embed    the GPU side of a pipeline stage (only under gpuq run)
 #   align-confirm DATASET [--generation N] --by NAME --note TEXT [--stretch KEY ...] [--all]
 #       confirm an alignment generation as the Alignment page does (every unflagged stretch; --all: flagged ones too)
@@ -770,8 +771,15 @@ def _pipeline_parsers(commands, common) -> None:
     command = commands.add_parser("pipeline", parents=[common], help="a pipeline workspace's status per stage")
     command.add_argument("dataset")
     command.add_argument("--change", action="store_true",
-                         help="plan the recomputation after a new alignment or calibration generation")
+                         help="plan the recomputation after a new alignment or calibration generation or new Autofit "
+                              "passes")
+    command.add_argument("--preview", action="store_true",
+                         help="with --change: compute what it would do on a copy and keep that plan")
+    command.add_argument("--no-baseline", action="store_true",
+                         help="with --preview: skip the baseline (the rules re-run without the pending inputs)")
     command.add_argument("--apply", action="store_true", help="with --change: apply it")
+    command.add_argument("--plan", default=None,
+                         help="with --change --apply: the fingerprint --preview printed (needed with human statements)")
     command.add_argument("--author", default="cli")
     command.add_argument("--json", action="store_true")
     command = commands.add_parser("align-confirm", parents=[common],
@@ -821,7 +829,20 @@ def _pipeline(args) -> int:
         print(f"{args.dataset}: not a pipeline workspace ({p.root})", file=sys.stderr)
         return 1
     if args.change:
-        out = change.run(p, apply=args.apply, author=args.author, log=lambda m: print(m, file=sys.stderr))
+        log = lambda m: print(m, file=sys.stderr)  # noqa: E731
+        if args.preview:
+            out = change.preview(p, baseline=not args.no_baseline, log=log)
+            print(json.dumps(out, indent=1, default=str))
+            return 0
+        if args.apply and change.plan(p).get("choice") == "rebase" and not args.plan:
+            print("the recording holds human statements: run --change --preview, review the plan, then "
+                  "--change --apply --plan FINGERPRINT", file=sys.stderr)
+            return 2
+        try:
+            out = change.run(p, apply=args.apply, author=args.author, log=log, plan_fingerprint=args.plan)
+        except change.Stale as exc:
+            print(str(exc), file=sys.stderr)
+            return 3
         print(json.dumps(out, indent=1, default=str))
         return 0
     st = core.status(p)

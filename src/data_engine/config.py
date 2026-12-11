@@ -260,24 +260,17 @@ RECIPE: dict[str, Any] = {
         "enabled": True, "apply": False, "max_laps_per_round": 6,
     },
     # Settings of Autofit's tracker that replace the values of its configs/trackers/botsort_3d.yaml (stages/
-    # autofit.py: TRACKER_SETTINGS; both the native and the Python tracker get them). EMPTY = Autofit's own
+    # autofit.py: TRACKER_SETTINGS; Autofit's native tracker gets them). EMPTY = Autofit's own
     # configuration, which is what is adopted. Searched on golden 2026-11-23 (measured in the retired engine's experiments,
     # git history before the prune): Autofit's values sit on a flat optimum; the one candidate is {"match_thresh": 30} (25 in
     # Autofit) - proposed there, not adopted.
     "autofit_tracker": {},
     "autofit_replay": {
-        # NEW 2026-11-21 (autofit_hints.py, stages/autofit.py, measured in the retired engine's experiments, git history before the prune): Autofit is
-        # replayed whenever reviewer answers change instead of being run once.
-        # hints: rejected detections are left out, and detections reviewers called different people are kept
-        # out of one track - the judged detection and its "safe range" along its single-camera raw tracklet
-        # (while the box overlaps no other box by more than safe_overlap of its area and no gap exceeds
-        # max_gap_frames). Held-out "different" answers Autofit keeps apart: 57% -> 63% forward, 71% -> 78%
-        # backward; in the solve, which applies the answers itself, no effect beyond run-to-run spread.
-        # backward: a second pass from the last frame to the first; the solver then cuts a 2D raw tracklet where
-        # EITHER pass changes person. This is what moves the solve: golden 63 -> 44 wrongly grouped
-        # observations; felix held-out "different" pairs in separate linked tracks 69% -> 94%, for about 50%
-        # more open questions (fragments around the places where the passes disagree).
-        "hints": True, "backward": True, "safe_overlap": 0.2, "max_gap_frames": 5,
+        # backward: a second pass from the last frame to the first; the grouping cuts a 2D raw tracklet where EITHER
+        # pass changes person and links across cameras only where both agree (measured in the retired engine's
+        # experiments: golden 63 -> 44 wrongly grouped observations). What the State tells Autofit (identity mode) is
+        # de2's: de2/pipeline/stages.py, de2/config.py AUTOFIT_IDENTITY_*.
+        "backward": True,
     },
     "task_images": {
         # NEW 2026-11-20 (solve/view_choice.py, measured in the retired engine's experiments, git history before the prune): which frame of a tracklet
