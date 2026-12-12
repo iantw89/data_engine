@@ -196,6 +196,29 @@ def test_the_pass_embeds_every_planned_row_aligned_by_det_and_loads_lazily(tmp_p
     assert again["chunks_todo"] == 0 and again["crops"] == 0
 
 
+def test_a_pass_the_detections_changed_under_is_void_and_set_aside(tmp_path, monkeypatch):
+    """Re-detection gives matched detections new observations: their vectors no longer apply, the pass's share of
+    current vectors drops, and a set-aside pass is planned afresh on the detections as they are (felix 12-22)."""
+    monkeypatch.setattr(config, "EMBED_CHUNK_CROPS", 16)
+    ws, st = make_ws(tmp_path)
+    out = tmp_path / "dense"
+    assert embed.current_share(ws, out) is None  # no pass yet
+    embed.run(ws, out=out, device="cpu", nets=nets(), batch=8, processes=2, log=quiet)
+    assert embed.current_share(ws, out) == 1.0
+    real = embed.read_table
+
+    def redetected(ws_):
+        cols, tl, fl = real(ws_)
+        return {**cols, "gen": np.ones_like(cols["gen"])}, tl, fl
+    monkeypatch.setattr(embed, "read_table", redetected)
+    assert embed.current_share(ws, out) == 0.0
+    gone = embed.set_aside(ws, out, log=quiet)
+    assert gone is not None and gone.is_dir() and not out.exists()
+    monkeypatch.setattr(embed, "read_table", real)  # (the fake generation has no store to cut from)
+    again = embed.run(ws, out=out, device="cpu", nets=nets(), batch=8, processes=2, log=quiet)
+    assert again["crops"] == 4 * FRAMES and embed.current_share(ws, out) == 1.0
+
+
 def test_a_killed_run_continues_without_trusting_half_written_chunks_or_redoing_done_ones(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "EMBED_CHUNK_CROPS", 10)
     monkeypatch.setattr(config, "EMBED_INFLIGHT_CHUNKS", 1)

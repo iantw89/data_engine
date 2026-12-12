@@ -352,6 +352,11 @@ EMBED_BATCH = 256
 EMBED_PROCESSES = 8
 EMBED_CROPS_PER_S_ESTIMATE = 400
 EMBED_GPU_MEM_GB = 6
+# A finished pass whose vectors cover less than this share of the views it would embed now is void (the detections
+# changed under it: de2.redetect gives every matched detection a new observation, which voids its vector): the reid
+# stage sets it aside and queues a fresh pass (found 2026-12-12: felix 12-22 and 12-23 17:30 at 0.1% after their
+# re-detection, unnoticed: the pass's marker stayed).
+EMBED_MIN_CURRENT_SHARE = 0.9
 EMBED_MAX_GPU_GB = 8
 # The pass stops (non-zero exit) when no crop has arrived for this long (a stuck decoder must not hold the queue's slot).
 EMBED_STALL_MINUTES = 10.0
@@ -544,6 +549,7 @@ LOOKALIKE_MIN_VIEWS = 3
 LOOKALIKE_PERSON_VIEWS = 600
 LOOKALIKE_TRACKLET_MIN_COS = 0.70
 LOOKALIKE_TRACKLET_VIEWS = 60
+LOOKALIKE_MIN_VECTOR_SHARE = 0.5  # vectors of fewer of the clear views: "appearance not ready" (embed.py)
 LOOKALIKE_MODEL = "generic"
 LOOKALIKE_THUMBS = 4
 

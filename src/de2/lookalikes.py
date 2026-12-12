@@ -55,6 +55,12 @@ def _vectors(st: State):
             det = np.asarray(det, np.int64)
             order = np.argsort(det, kind="stable") if len(det) > 1 and (np.diff(det) < 0).any() else None
             found = (det if order is None else det[order], vec, order)
+            # vectors of too few of the clear views (missing, or void after the detections changed): none at all,
+            # so the page says appearance is not ready instead of finding too few views of every person
+            want = np.flatnonzero(np.asarray(st.det["clear"], bool) & (np.asarray(st.tracklet_of) >= 0)
+                                  & ((st.flags & OUT) == 0) & (st.det["t"] >= 0))
+            if len(want) and _rows(found, want)[0].mean() < config.LOOKALIKE_MIN_VECTOR_SHARE:
+                found = None
     except Exception:  # no vectors: nothing looks alike
         found = None
     st.derived.put("lookalikes.vectors", (key, found))

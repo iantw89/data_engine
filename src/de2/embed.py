@@ -156,6 +156,35 @@ def plan(ws, chunk_crops: int | None = None) -> dict:
             "n_det": int(len(cols["cam"])), "recovered_skipped": recovered}
 
 
+def current_share(ws, out: Path | None = None) -> float | None:
+    """The share of the views a pass would embed now (``plan(ws)``'s rows) that have a current vector of every
+    model of the pass (``load_dense``: the det still has the observation it was embedded from); None when there is
+    no dense pass. Low after the detections changed under a pass (e.g. ``de2.redetect``: new observations), which
+    leaves the pass's marker in place but its vectors void."""
+    out = Path(out) if out is not None else default_out(ws)
+    if read_manifest(out) is None:
+        return None
+    want = plan(ws)["det"]
+    if not len(want):
+        return 1.0
+    have = load_dense(ws, read_table(ws)[0], out)
+    if not have:
+        return 0.0
+    return float(min(np.isin(want, d).mean() for d, _ in have.values()))
+
+
+def set_aside(ws, out: Path | None = None, log=print) -> Path | None:
+    """Move a void pass out of the way (``dense.stale-<time>``, kept for a look; nothing reads it) so the next run
+    plans afresh on the detections as they are; returns where it went."""
+    out = Path(out) if out is not None else default_out(ws)
+    if not out.exists():
+        return None
+    dest = out.with_name(f"{out.name}.stale-{time.strftime('%Y%m%d-%H%M%S')}")
+    os.replace(out, dest)
+    log(f"embed: the dense pass no longer matches the detections; set aside as {dest.name}")
+    return dest
+
+
 def _plan_file(out: Path) -> Path:
     return Path(out) / "plan.npz"
 

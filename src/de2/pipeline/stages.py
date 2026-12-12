@@ -591,6 +591,13 @@ def run_reid(p: Pipeline) -> Result:
     names = ("reid-finetune", "embed")
     done = {n: gpu.done(p, n) for n in names}
     log = lambda m: p.log("reid", m)  # noqa: E731
+    if done["embed"]:  # a finished pass the detections changed under (re-detection) is void: embed again
+        share = embed.current_share(p.ws)
+        if share is not None and share < config.EMBED_MIN_CURRENT_SHARE:
+            log(f"reid: only {share:.1%} of the views have a current vector; the pass is embedded again")
+            embed.set_aside(p.ws, log=log)
+            gpu.marker(p, "embed").unlink(missing_ok=True)
+            done["embed"] = None
     if not all(done.values()):
         try:
             if not done["reid-finetune"]:

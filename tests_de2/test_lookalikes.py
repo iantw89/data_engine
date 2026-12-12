@@ -139,3 +139,19 @@ def test_a_page_drawn_before_a_change_is_stale(tmp_path, monkeypatch):
     install(monkeypatch, st, d, {0: E1, 1: E1, 2: E1, 3: E1, 4: E2})
     with pytest.raises(edits.Stale):
         edits.commit(st, request(st, [st.identity_of(4)]), "lab")  # no longer looks alike: nothing to add
+
+
+def test_vectors_of_too_few_clear_views_are_no_vectors(tmp_path, monkeypatch):
+    """Vectors that cover too few of the clear views (missing, or void after a re-detection) are "appearance not
+    ready", not "too few views" of every person."""
+    from de2 import appearance
+    st, d = scene(tmp_path)
+    x = st.identity_of(0)
+    vec = np.tile(E1, (st.n_det, 1))
+    some = np.sort(np.concatenate([d[t][:2] for t in range(7)])).astype(np.int64)  # 2 of 10 per tracklet
+    monkeypatch.setattr(appearance, "load", lambda st_: {config.LOOKALIKE_MODEL: (some, vec[some])})
+    assert lookalikes.find(st, x)["reason"] == "no_vectors"
+    every = np.arange(st.n_det, dtype=np.int64)
+    monkeypatch.setattr(appearance, "load", lambda st_: {config.LOOKALIKE_MODEL: (every, vec)})
+    st.derived.put("lookalikes.vectors", None)
+    assert lookalikes.find(st, x)["reason"] != "no_vectors"
