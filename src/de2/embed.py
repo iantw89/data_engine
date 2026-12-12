@@ -180,7 +180,12 @@ def set_aside(ws, out: Path | None = None, log=print) -> Path | None:
     if not out.exists():
         return None
     dest = out.with_name(f"{out.name}.stale-{time.strftime('%Y%m%d-%H%M%S')}")
-    os.replace(out, dest)
+    try:
+        os.replace(out, dest)
+    except PermissionError:  # a handle on the folder itself (seen on felix 12-22 through WSL): move what it holds
+        dest.mkdir()
+        for child in list(out.iterdir()):
+            os.replace(child, dest / child.name)
     log(f"embed: the dense pass no longer matches the detections; set aside as {dest.name}")
     return dest
 
