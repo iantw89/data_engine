@@ -30,7 +30,9 @@ identity    same_as J                            belong(identity | other)
             lookalikes (via the Person page's    lookalikes (one row of the answer; its links are the answer's machine
             "Look-alike pieces" panel)           follow-up, rule ``lookalike``: de2.lookalikes)
 
-Request (what the PAGE knows; one request, or ``{requests: [...], ...}`` = several requests as ONE edit = one answer):
+Request (what the PAGE knows; one request, or ``{requests: [...], ...}`` = several requests as ONE edit = one answer;
+the answer is true all at once, so requests that are only verdicts are applied first - what the answer flags out is
+out before its joins and moves are weighed, docs/REDESIGN.md 12.12):
 ``{level, action, targets: [tracklet ids | detection ids | [identity id]], seen: {"<target>": [det, ...]} | [det, ...]
 (the detections that were on screen per target; taken exactly as sent), identity: id | null (the identity the
 targets were shown in), rest: [det] (detections of that identity outside the targets that were on screen),
@@ -801,15 +803,21 @@ HANDLERS = {**{("detection", v): _verdict for v in VERDICT_ACTIONS},
             ("identity", "not_sure"): _unsure, ("identity", "lookalikes"): _lookalikes}
 
 
+_VERDICT_ACTIONS = ("verdict", "verdict_range", "tracklet_not_object")
+
+
 def translate(st: State, reqs: list[dict]) -> tuple[list[dict], list[dict]]:
     """(State edit actions of all the requests in order, the not-sure requests)."""
-    acts, unsure = [], []
+    first, acts, unsure = [], [], []
     for r in reqs:
         out = HANDLERS[(r["level"], r["action"])](st, r)
         if r["entry"]["records"] == "asked":
             unsure.append(r)
-        acts += out
-    return acts, unsure
+        # One answer is true all at once. What it flags out (a request that is only verdicts) is out BEFORE its
+        # joins and moves are weighed: they meet the earlier answers as those speak with the images flagged
+        # (State._voice), whatever order the page listed the requests in
+        (first if out and all(a["action"] in _VERDICT_ACTIONS for a in out) else acts).extend(out)
+    return first + acts, unsure
 
 
 # --------------------------------------------------------------------------- small reads
@@ -1788,6 +1796,11 @@ def present(st, plan: dict | None, reqs: list[dict], user: str, admin: bool = Fa
         gw = plan.get("gave_way") or [[s] for s in sup]
         code = "edit.note.replaced_repeated" if len(sup) > len(gw) else "edit.note.replaced"
         notes.append({"code": code, "values": {"count": len(gw), "statements": len(sup)}})
+    quiet = plan.get("silent") or []
+    if quiet:  # earlier answers that saw only images now flagged out in a tracklet: they say nothing there any more
+        # (State._voice). Told, never asked: counted per earlier ANSWER
+        answers = {(st.evidence(x["evidence"]) or {}).get("answer") or x["evidence"] for x in quiet}
+        notes.append({"code": "edit.note.silent", "values": {"count": len(answers)}})
     out = {"version": _version(st), "sentence": sentence, "parts": parts if len(parts) > 1 else [],
            "effect": {"dets": int(eff.get("dets") or 0), "merged": len(eff.get("merged") or []),
                       "split": len(eff.get("split") or []), "cut": len(eff.get("cut") or []),
@@ -1802,7 +1815,7 @@ def present(st, plan: dict | None, reqs: list[dict], user: str, admin: bool = Fa
                        for p in fell or []]}
     if admin:
         out["details"] = {"actions": plan.get("actions"), "superseded": plan.get("superseded"),
-                          "against": plan.get("against")}
+                          "against": plan.get("against"), "silent": quiet}
     return out
 
 

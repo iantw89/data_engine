@@ -450,7 +450,7 @@ export function createEditBar(V, o = {}) {
     const body = request(p, rows);
     if (!body) return;
     const key = keyOf(body);
-    const got = await preview(asked({ ...body, accept: false, give_way: [...(p.memo.picks || [])] }, p.memo));
+    const got = await preview(asked({ ...body, accept: false }, p.memo));
     if (key !== keyOf(body)) return; // the State moved meanwhile: the bar asks again (afterChanged)
     p.server = got;
     p.serverKey = key;
@@ -461,7 +461,7 @@ export function createEditBar(V, o = {}) {
     p.busy = true;
     p.saying = pv.sentence;
     render(); // "being saved" from the click on (see render)
-    const reply = await commit(asked({ ...body, accept: pv.accept.length ? pv.accept : false, give_way: v.giveWay,
+    const reply = await commit(asked({ ...body, accept: pv.accept.length ? pv.accept : false,
       ...(v.others ? { others: v.others, others_exact: true, others_seen: v.othersSeen || [] } : {}) }, p.memo));
     p.busy = false;
     if (reply.refused) { p.server = { preview: reply.refused }; p.serverKey = keyOf(body); render(); return; }

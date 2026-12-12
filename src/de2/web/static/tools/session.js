@@ -560,7 +560,7 @@ export function openSession(o) {
   async function doCommit(body, pv, v) {
     if (S.busy) return;
     S.busy = true;
-    const reply = await commit(asked({ ...body, accept: pv.accept.length ? pv.accept : false, give_way: v.giveWay,
+    const reply = await commit(asked({ ...body, accept: pv.accept.length ? pv.accept : false,
       ...(v.others ? { others: v.others, others_exact: true, others_seen: v.othersSeen || [] } : {}) }, S.memo));
     S.busy = false;
     if (reply && reply.refused) { drawPreview(); return; }

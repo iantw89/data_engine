@@ -193,7 +193,7 @@ export function identityTool(V, o = {}) {
       t('tools.id.same_line', { name: nameOf(P), target: nameOf(p.target) })), h('p', { class: 'muted' }, t('tools.thinking')));
     (async () => {
       const body = sameRequest(p);
-      if (p.server === undefined) { p.server = null; p.server = await preview(asked({ ...body, accept: false, give_way: [...(p.memo.picks || [])] }, p.memo)); }
+      if (p.server === undefined) { p.server = null; p.server = await preview(asked({ ...body, accept: false }, p.memo)); }
       if (T.pending !== p) return;
       const got = p.server;
       const out = h('div', { class: 'pv', 'aria-live': 'polite' });
@@ -202,7 +202,7 @@ export function identityTool(V, o = {}) {
       out.append(h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ view: v,
         onCommit: async () => {
           p.saving = true; // (the change bus runs before the reply comes back: this answer is not previewed again)
-          const reply = await commit(asked({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay }, p.memo));
+          const reply = await commit(asked({ ...body, accept: got.preview.accept.length ? got.preview.accept : false }, p.memo));
           p.saving = false;
           if (reply.refused) { p.server = { preview: reply.refused }; paint(); return; }
           if (reply.error) { p.server = { error: reply.error }; paint(); return; }
@@ -431,13 +431,13 @@ export function identityTool(V, o = {}) {
     const body = gapRequests('same_as');
     const ids = new Set(G.sel.keys());
     (async () => {
-      const got = await preview(asked({ ...body, accept: false, give_way: [...(p.memo.picks || [])] }, p.memo));
+      const got = await preview(asked({ ...body, accept: false }, p.memo));
       if (G.pv !== p) return;
       if (got.error) { fill(slot, h('p', { class: 'error' }, t(got.error.code, got.error.values))); return; }
       const v = againstView(got.preview, p.memo, { takeOut: true, onChange: () => { G.pv = { memo: p.memo }; drawGapBar(); } });
       fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ view: v,
         onCommit: async () => {
-          const reply = await commit(asked({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay }, p.memo));
+          const reply = await commit(asked({ ...body, accept: got.preview.accept.length ? got.preview.accept : false }, p.memo));
           if (reply.refused || reply.error) { fill(slot, h('p', { class: 'error' }, reply.error ? t(reply.error.code, reply.error.values) : say(reply.refused.sentence))); return; }
           if (reply.answer) gapAnswered(cur, ids, reply);
         },
@@ -463,14 +463,14 @@ export function identityTool(V, o = {}) {
   // one edit previewed in a card's slot (what it changes, what it opposes, the choices: preview.js), then committed
   function previewInto(slot, body, done) {
     const memo = {};
-    async function draw(give) {
+    async function draw() {
       fill(slot, h('p', { class: 'muted' }, t('tools.thinking')));
-      const got = await preview(asked({ ...body, accept: false, give_way: give || [] }, memo));
+      const got = await preview(asked({ ...body, accept: false }, memo));
       if (got.error) { fill(slot, h('p', { class: 'error' }, t(got.error.code, got.error.values))); return; }
-      const v = againstView(got.preview, memo, { takeOut: true, onChange: () => draw([...memo.picks]) });
+      const v = againstView(got.preview, memo, { takeOut: true, onChange: () => draw() });
       fill(slot, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ view: v,
         onCommit: async () => {
-          const reply = await commit(asked({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay }, memo));
+          const reply = await commit(asked({ ...body, accept: got.preview.accept.length ? got.preview.accept : false }, memo));
           if (reply.answer) done(reply);
         },
         onCancel: () => fill(slot) })));

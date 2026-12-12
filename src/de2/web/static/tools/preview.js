@@ -1,6 +1,6 @@
 // The preview line and what stands against an edit (docs/REDESIGN.md 12.2), drawn from the server's preview
 // (POST edit/preview, or the fresh preview a refused commit carries). One function for every tool:
-// againstView(pv, memo, {onChange, onSplitFirst, takeOut}) -> {el, ready, accept, giveWay, commitText, splitFirst, takeOut}
+// againstView(pv, memo, {onChange, onSplitFirst, takeOut}) -> {el, ready, accept, commitText, splitFirst, takeOut}
 // * nothing: "Nothing stands against it";
 // * machine links: said plainly (they give way by themselves);
 // * ONE earlier answer: a warning near the selection with who, when and the images it saw; "Proceed: my new answer
@@ -27,14 +27,19 @@ import { clock, get, h, kbd, say, t, when } from './kit.js';
 import { imageCell } from './detection.js';
 import { chainView } from './chainview.js';
 
-// the request a page sends, with the take-out the person chose in this pending edit put first (ONE answer: a batch, the
-// top-level fields kept at the top). Every caller of againstView with {takeOut: true} sends preview and commit through it.
-// The choice belongs to the request it was offered for: the first request sent after the choice binds it; a different
-// request (other marks, another target) drops it - it is never put before an edit it was not offered for.
+// THE request a page sends for a pending edit, preview and commit alike: `body` with what the person chose in the
+// preview (kept in `memo`) put in. Every caller of againstView sends both through it, and none adds these itself:
+// * the links marked wrong in a chain (memo.picks) as give_way: the server's next preview is of the edit WITH them, so
+//   it stops blocking when they are enough - a page that left them out of its preview stayed blocked after the pick;
+// * the take-out chosen under a same-time warning, put first (ONE answer: a batch, the top-level fields kept at the
+//   top). It belongs to the request it was offered for: the first request sent after the choice binds it; a different
+//   request (other marks, another target) drops it - it is never put before an edit it was not offered for.
 const TOP = ['accept', 'give_way', 'cause', 'prompt', 'version', 'others', 'others_exact', 'others_seen', 'compare'];
 export function asked(body, memo) {
-  const take = memo && memo.takeOut;
-  if (!take || !body) return body;
+  if (!body || !memo) return body;
+  body = { ...body, give_way: [...(memo.picks || [])] };
+  const take = memo.takeOut;
+  if (!take) return body;
   const top = {};
   const one = {};
   for (const [k, v] of Object.entries(body)) (TOP.includes(k) ? top : one)[k] = v;
@@ -48,7 +53,7 @@ export function asked(body, memo) {
 export function againstView(pv, memo, { onChange, onSplitFirst, onTick, takeOut = false } = {}) {
   memo.picks = memo.picks || new Set();
   const box = h('div', { class: 'server-pv' });
-  const out = { el: box, ready: !pv.blocked, accept: [...(pv.accept || [])], giveWay: [...memo.picks], commitText: null, splitFirst: null, pickText: null, takeOut: null, warned: false };
+  const out = { el: box, ready: !pv.blocked, accept: [...(pv.accept || [])], commitText: null, splitFirst: null, pickText: null, takeOut: null, warned: false };
   if (memo.takeOut) { // the person chose to take the tracklet(s) out first: this preview is of both, said in order
     box.append(h('div', { class: 'pv-takeout-chosen', role: 'note' },
       memo.takeOut.sentences.map((x) => h('p', {}, say(x))),
@@ -206,8 +211,6 @@ export function againstView(pv, memo, { onChange, onSplitFirst, onTick, takeOut 
     if (others.el && n.code.startsWith('edit.note.falloff')) continue;
     box.append(h('p', { class: n.code.startsWith('edit.note.falloff') ? 'warn' : 'muted small-text' }, say(n)));
   }
-  // a pick may already have opened a chain: the server's preview then no longer blocks
-  out.giveWay = [...memo.picks];
   return out;
 }
 

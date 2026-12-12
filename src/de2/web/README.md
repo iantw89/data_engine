@@ -415,6 +415,12 @@ A chain asks which earlier answer is wrong, so every link must be judgeable and 
 - The chain is drawn as a loop closed on the first tracklet; long chains collapse the middle.
 - **Every link on one line**, with its own choice: "This one is wrong" on a person's answer; "gives way by default" or
   "stays" on a machine link.
+- **An earlier answer given about images the edit flags out is not in the chain.** It no longer speaks for that
+  tracklet ([REDESIGN 12.12](../../../docs/REDESIGN.md)); the preview says so in a note (`edit.note.silent`) and asks
+  nothing.
+- **A link marked wrong is part of the pending edit.** It is kept with the edit and sent through `preview.asked` with
+  every preview and the commit, from every tool that draws a preview (no tool adds it to its request itself). So the
+  next preview is of the edit with that answer giving way: it stops blocking, or shows the chain that is left.
 - **Opening a link shows what it was based on.**
   - A person's answer: who, when, where it was given, and the images they saw.
   - A machine link: the rule in words, a strength (strong, medium, weak; never a score), and the rule's anchor images.

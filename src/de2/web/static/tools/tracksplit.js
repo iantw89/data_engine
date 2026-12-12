@@ -130,7 +130,7 @@ export function trackSplitView(o) {
     const onCommit = async () => {
         if (root.busy) return;
         root.busy = true; // (being saved: the edit bar leaves it alone while the change bus runs)
-        const reply = await commit(asked({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay,
+        const reply = await commit(asked({ ...body, accept: got.preview.accept.length ? got.preview.accept : false,
           ...(v.others ? { others: v.others, others_exact: true, others_seen: v.othersSeen || [] } : {}) }, st.memo));
         root.busy = false;
         if (reply && reply.refused) { drawPreview(); return; }

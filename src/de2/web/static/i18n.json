@@ -1615,6 +1615,8 @@
   "tools.pv.conflict_same_parts": {"en": "the same tracklets and answers as before.", "es": "los mismos tracklets y respuestas que antes."},
   "tools.pv.conflict_new_here": {"en": "new here", "es": "nuevo aquí"},
   "tools.pv.pick_first_n": {"en": "Pick the answer that is wrong in conflict {k} of {n} first", "es": "Primero elige la respuesta que está mal en el conflicto {k} de {n}"},
+  "edit.note.silent.one": {"en": "{count} earlier answer no longer applies here: every image it was given about is flagged now (it applies again if a flag is taken off).", "es": "{count} respuesta anterior ya no se aplica aquí: todas las imágenes sobre las que se dio están marcadas ahora (vuelve a aplicarse si se quita una marca)."},
+  "edit.note.silent.other": {"en": "{count} earlier answers no longer apply here: every image they were given about is flagged now (they apply again if a flag is taken off).", "es": "{count} respuestas anteriores ya no se aplican aquí: todas las imágenes sobre las que se dieron están marcadas ahora (vuelven a aplicarse si se quita una marca)."},
   "edit.note.replaced.one": {"en": "It replaces {count} earlier answer (it comes back if you undo).", "es": "Reemplaza {count} respuesta anterior (vuelve si deshaces)."},
   "edit.note.replaced.other": {"en": "It replaces {count} earlier answers (they come back if you undo).", "es": "Reemplaza {count} respuestas anteriores (vuelven si deshaces)."},
   "edit.note.replaced_repeated.one": {"en": "It replaces {count} earlier answer that had been recorded {statements} times (the same each time; it comes back if you undo).", "es": "Reemplaza {count} respuesta anterior que se había registrado {statements} veces (lo mismo cada vez; vuelve si deshaces)."},

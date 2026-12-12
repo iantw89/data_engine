@@ -45,6 +45,11 @@ def test_real_workspace_copy_migrates_and_verifies(tmp_path, name):
     assert st.meta_get("schema_version") == "3"
     assert {"answer", "appended"} <= {r[1] for r in st._conn.execute("PRAGMA table_info(asked)")}
     assert st._conn.execute("SELECT COUNT(*) FROM evidence").fetchone()[0] == n_rows
+    # answers given before the rule of docs/REDESIGN.md 12.12 (an answer speaks through the images it saw) are brought
+    # under it once per recording (`de2 silent-answers`): on the copy here; nothing to do once the recording had it
+    rep = st.silent_answers("test", dry_run=True)
+    assert rep["contradictions"] == []
+    st.silent_answers("test", context={"test": True})
     st.verify()
     h = state_hash(st)
     st.close()

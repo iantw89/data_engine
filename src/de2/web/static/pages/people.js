@@ -641,7 +641,7 @@ export async function render(main, context) {
       if (p.server === undefined) {
         p.server = null;
         const startedAt = performance.now();
-        p.server = await preview(asked({ ...body, accept: false, give_way: [...(p.memo.picks || [])] }, p.memo));
+        p.server = await preview(asked({ ...body, accept: false }, p.memo));
         p.ms = Math.round(performance.now() - startedAt);
       }
       if (view.pending !== p || !p.server) return;
@@ -652,7 +652,7 @@ export async function render(main, context) {
       box.append(h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el, previewButtons({ view: v,
         onCommit: async () => {
           p.saving = true; // (the change bus runs before the reply comes back: this bar's own answer is not re-asked)
-          const reply = await commit(asked({ ...body, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay }, p.memo));
+          const reply = await commit(asked({ ...body, accept: got.preview.accept.length ? got.preview.accept : false }, p.memo));
           p.saving = false;
           if (reply.refused) { p.server = { preview: reply.refused }; drawBar(); return; }
           if (reply.error) { p.server = { error: reply.error }; drawBar(); return; }

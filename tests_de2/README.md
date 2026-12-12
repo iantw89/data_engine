@@ -70,6 +70,12 @@ Tests enforce the principle, not the instance. Examples:
 - no override of a warning ("Same person anyway" over a same-time conflict, other geometry, "they look different") is
   bound to Enter or the primary button, from every way in: preview.js itself run in node on every warning kind, and the
   page sources checked to decide Enter through the one rule (`test_enter_never_overrides.py`);
+- a link the person marked wrong in a chain is sent with every preview and the commit, from every way in, through the
+  one place (`preview.asked`): the button never stays grey on a preview that did not get the choice
+  (`test_pending_choices_sent.py`, node + page sources);
+- an answer speaks for a tracklet through the images it saw there: flagged out by a verdict it is silent (not
+  replaced), unflagged it speaks again and is asked about, at verdicts, cuts, undo, and for answers given before the
+  rule; an answer's verdicts are applied before its joins (`test_answer_speaks_by_images.py`);
 - no data path of data_management in de2 or the old-engine code it runs (`test_dm_boundary.py`);
 - the real label store is never opened, and a confirmed publication cannot be undone (`test_publish.py`,
   `test_export*.py`);

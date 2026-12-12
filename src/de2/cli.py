@@ -315,6 +315,13 @@ def _reconcile_parsers(commands, common) -> None:
     command.add_argument("dataset")
     command.add_argument("--apply", action="store_true")
     command.add_argument("--author", default="cli")
+    # silent-answers DATASET [--apply]   (State.silent_answers: owner's decision 2026-12-12, once per recording)
+    command = commands.add_parser("silent-answers", parents=[common],
+                                  help="answers whose every image in a tracklet is flagged out stop speaking there "
+                                       "(dry run; --apply writes)")
+    command.add_argument("dataset")
+    command.add_argument("--apply", action="store_true")
+    command.add_argument("--author", default="cli")
 
 
 def _reconcile(args) -> int:
@@ -423,7 +430,49 @@ def _narrow_splits(args) -> int:
         st.close()
 
 
-RECONCILE = {"reconcile": _reconcile, "replace-detections": _replace_detections, "recalibrate": _recalibrate,
+def _silent_answers(args) -> int:
+    from .state import State
+    st = State.open(Workspace.of(args.dataset, args.data_root))
+    try:
+        report = st.silent_answers(args.author, dry_run=True)
+
+        def where(t):
+            s = st.tracklet_summary(t) if st.has_tracklet(t) else None
+            if s is None or s["t0"] is None or s["t0"] < 0:
+                return f"tracklet {t}"
+            clock = lambda x: f"{x // 600}:{x % 600 / 10:04.1f}"  # noqa: E731  (10 instants a second)
+            who = st.identity_of(t)
+            return (f"tracklet {t} {s['camera']} {clock(s['t0'])}-{clock(s['t1'])} "
+                    f"({'no person' if who is None else f'person {who}'})")
+
+        for r in report["statements"]:
+            row = st.evidence(r["statement"]) or {}
+            print(f"answer {row.get('answer')} statement {r['statement']} ({row.get('author')}, {row.get('ts')}): "
+                  f"said {r['relation']}")
+            for k, text in (("off", "stops speaking"), ("on", "speaks again"), ("added", "re-linked")):
+                for _edge, ta, tb in r[k]:
+                    print(f"    {text}: {where(ta)}  <->  {where(tb)}")
+        for t, before, after in report["moved"]:
+            print(f"moves: {where(t)}: person {before} -> {after}")
+        for c in report["contradictions"]:
+            print(f"CONTRADICTION: statement {c['statement']} inside person {c['identity']} (link {c['edge']})")
+        print(f"{len(report['statements'])} statements, {len(report['moved'])} tracklets change person, "
+              f"{len(report['contradictions'])} contradictions")
+        if not args.apply:
+            print("dry run: nothing written (--apply writes)")
+            return 0
+        if report["contradictions"]:
+            print("not applied: a person has to decide the contradictions first")
+            return 1
+        out = st.silent_answers(args.author, context={"decided": "owner 2026-12-12"})
+        st.verify()
+        print(f"applied: evidence {out.evidence_id} ({out.status}); verify ok")
+        return 0
+    finally:
+        st.close()
+
+
+RECONCILE = {"silent-answers": _silent_answers, "reconcile": _reconcile, "replace-detections": _replace_detections, "recalibrate": _recalibrate,
              "dm-migrate": _dm_migrate, "narrow-splits": _narrow_splits}
 
 

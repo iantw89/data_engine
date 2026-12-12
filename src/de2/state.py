@@ -112,6 +112,10 @@ now lie in different parts are ``Stale``.
   are kept apart (a human ``different``). A point at the tracklet's first detection is dropped
   (``edit.cut_at_start`` when none is left). A membership statement that saw detections in several parts stays with
   every part holding seen detections (edges are added for it); a part without one carries no human statement.
+  The same rule for verdicts (``_voice``, docs/REDESIGN.md 12.12): a statement speaks for a tracklet through the
+  detections it saw there that carry no ``SILENT`` flag; where all of them are flagged its links are off (the
+  statement stays in force and speaks again when one is unflagged). ``plan['silent']`` = ``[{evidence, tracklets}]``
+  lists the earlier statements an edit leaves silent somewhere (told to the person, never asked).
 * ``{'action': 'one_object', 'tracklet': t, 'seen': [d..]}``: one person all the way (recorded, joins nothing; a later
   cut between its seen detections must supersede it).
 * ``{'action': 'belong' | 'not_belong', 'a': side, 'b': side}``, side = ``{'tracklets': [t..] (optional), 'identity':
@@ -268,6 +272,10 @@ log = logging.getLogger(__name__)
 
 NOT_OBJECT, MIXED, BAD_POSE, RETIRED, UNUSABLE = 1, 2, 4, 8, 16
 OUT = NOT_OBJECT | MIXED | RETIRED | UNUSABLE  # THE mask of flags that put a detection outside every identity
+# The verdicts that say an image shows no one person (not a person, two people in one pose, unusable). A membership
+# statement speaks for a tracklet through the images it saw there that carry none of these (State._voice). RETIRED is
+# not among them: a re-detection retires images, and the machine never takes a person's answer away
+SILENT = NOT_OBJECT | MIXED | UNUSABLE
 REASONS = {"not_object": NOT_OBJECT, "mixed": MIXED, "bad_pose": BAD_POSE, "unusable": UNUSABLE}
 VERDICTS = {**REASONS, "fine": 0}  # detection verdicts of an edit; the latest one on a detection wins
 EDIT_ACTIONS = ("verdict", "verdict_range", "tracklet_not_object", "cut", "one_object", "belong", "not_belong",
@@ -2775,7 +2783,7 @@ class State:
             if conflict:
                 return "conflict", _empty_changes(), conflict, {}
         old_sid = self._det_identity(later_d)
-        c = self._split_tracklet(t, earlier_d, later_d)
+        c = self._split_tracklet(t, earlier_d, later_d, eid)
         if keep_apart:
             self._add_edge("different", prev, at, source, None, eid)
         for e in cut_edges:
@@ -2903,7 +2911,7 @@ class State:
                 break
         changes["retried"] = changes.get("retried", []) + [[i, st] for i, st in sorted(last.items())]
 
-    def _split_tracklet(self, t, earlier_d, later_d) -> int:
+    def _split_tracklet(self, t, earlier_d, later_d, by=None) -> int:
         c = self._next_tracklet
         self._next_tracklet += 1
         self._set_meta("next_tracklet", self._next_tracklet)
@@ -2939,52 +2947,121 @@ class State:
                 self._adj[c].add(eid)
                 moved.append((e.ta, e.tb, eid))
         self._conn.executemany("UPDATE edges SET ta=?, tb=? WHERE id=?", moved)
-        self._follow_seen(t, c)
+        self._follow_seen(t, c, by)
         return c
 
-    def _follow_seen(self, t, c) -> list:
-        """After tracklet t was cut into t and c: every membership statement in force that saw detections in both
-        parts keeps its warrant on each part holding seen detections - a 'same' statement gets an edge that links the
-        part it no longer reached, a 'different' one gets the pairs it lacks (edges owned by that statement).
-        Returns the edges added (also listed in self._followed while an operation runs)."""
-        stmts = {self._edges[i].evidence for x in (t, c) for i in self._adj.get(x, ())
-                 if self._edges[i].active and self._edges[i].evidence in self._member_st}
-        stmts |= {s for s in self._member_st  # all seen in one tracklet: no edge in force (yet, or any more)
-                  if not any(self._edges[i].active for i in self._by_ev.get(s, ()))}
-        stmts = sorted(stmts)
-        added = []
-        for s in stmts:
-            rel, sa, sb = self._member_st[s]
-            own = [self._edges[i] for i in self._by_ev.get(s, ()) if self._edges[i].active]
-            if rel == "same":
-                seen = np.r_[sa, sb]
-                first = {}
-                for d in seen.tolist():
-                    first.setdefault(int(self._tl_of[d]), int(d))
-                uf = UnionFind()
-                for e in own:
-                    uf.union(e.ta, e.tb)
-                tls = list(first)
-                root = tls[0]
-                for x in tls[1:]:
-                    if uf.find(x) != uf.find(root):
-                        added.append(self._add_edge("same", first[root], first[x], "human", None, s))
-                        uf.union(root, x)
-            else:
-                fa, fb = {}, {}
-                for d in sa.tolist():
-                    fa.setdefault(int(self._tl_of[d]), int(d))
-                for d in sb.tolist():
-                    fb.setdefault(int(self._tl_of[d]), int(d))
-                have = {(min(e.ta, e.tb), max(e.ta, e.tb)) for e in own}
-                for x, dx in fa.items():
-                    for y, dy in fb.items():
-                        if x != y and (min(x, y), max(x, y)) not in have:
-                            added.append(self._add_edge("different", dx, dy, "human", None, s))
-                            have.add((min(x, y), max(x, y)))
+    def _follow_seen(self, t, c, by=None) -> list:
+        """After tracklet t was cut into t and c: every membership statement in force that saw detections there
+        speaks for each part by the images it saw in THAT part (_voice): a 'same' statement gets an edge that links
+        the part it no longer reached, a 'different' one gets the pairs it lacks (edges owned by that statement); a
+        part where every image it saw is flagged out gets none. Returns the edges added (also listed in
+        self._followed while an operation runs)."""
+        _seeds, added = self._voice(self._stmts_on((t, c)), by)
         if added and getattr(self, "_followed", None) is not None:
             self._followed.extend(e.id for e in added)
         return added
+
+    def _stmts_on(self, tracklets) -> set:
+        """The membership statements in force that saw a detection of one of these tracklets (whether or not they
+        have a link there now: one that is silent about a part a cut made has none)."""
+        tls = np.fromiter((int(t) for t in tracklets), np.int64)
+        if not len(tls) or not self._member_st:
+            return set()
+        ids = list(self._member_st)
+        seen = [np.r_[self._member_st[s][1], self._member_st[s][2]] for s in ids]
+        owner = np.repeat(np.asarray(ids, np.int64), [len(x) for x in seen])
+        return set(owner[np.isin(self._tl_of[np.concatenate(seen)], tls)].tolist())
+
+    def _voice(self, stmts, by, ctx=None) -> tuple:
+        """THE rule of where a membership statement speaks (docs/REDESIGN.md 12.12), applied to these statements.
+
+        A person's 'same' / 'different' is a statement about the images they saw. It speaks for a tracklet through
+        the images it saw there that no verdict flags out (SILENT: not a person, two people in one pose, unusable);
+        a tracklet where EVERY image it saw is flagged out is one it says nothing about - what the person looked at
+        there is not a person, so it tells nothing of who the rest of that tracklet is. So, for a statement in force:
+        its human links are ON exactly between the tracklets it speaks for - 'different': every pair (side a, side
+        b); 'same': the tracklets it speaks for are connected by its own links (a star whose centre fell silent is
+        re-linked among the others) - and OFF at a tracklet it is silent about (cut_by = the statement that made the
+        change: a verdict, a cut, an undo). The statement itself is untouched (status, payload): it speaks again the
+        moment an image it saw there is unflagged (the verdict undone, or said Fine), and every caller that changes
+        flags, tracklet membership or the statements in force calls this - one rule, never a second copy.
+
+        Returns (tracklets whose links changed, edges added). With ctx, the statements that fell silent somewhere are
+        noted in ctx['silent'] = [{evidence, tracklets}] (the preview tells the person; nothing is asked)."""
+        seeds, added = set(), []
+        tl_of, flags = self._tl_of, self._flags
+
+        def side(seen):
+            first, speak = {}, {}
+            for d in seen.tolist():
+                t = int(tl_of[d])
+                if t < 0:
+                    continue
+                first.setdefault(t, int(d))
+                if not (flags[d] & SILENT):
+                    speak.setdefault(t, int(d))
+            return first, speak
+
+        def off(e, s):
+            self._set_active(e, False, by)
+            seeds.update((e.ta, e.tb))
+            if ctx is not None and ctx["mode"] != "undo" and s not in ctx["own"]:
+                quiet.update(t for t in (e.ta, e.tb) if t not in spoken)
+
+        def on(e):
+            self._set_active(e, True, None)
+            seeds.update((e.ta, e.tb))
+
+        for s in sorted(x for x in stmts if x in self._member_st):
+            rel, sa, sb = self._member_st[s]
+            own = sorted((self._edges[i] for i in self._by_ev.get(s, ()) if self._edges[i].source == "human"),
+                         key=lambda e: e.id)
+            quiet: set = set()
+            if rel == "same":
+                _first, speak = side(np.r_[sa, sb])
+                spoken = set(speak)
+                uf = UnionFind()
+                want = lambda e: e.ta != e.tb and e.ta in speak and e.tb in speak  # noqa: E731
+                for e in own:
+                    if e.active and want(e):
+                        uf.union(e.ta, e.tb)
+                    elif e.active:
+                        off(e, s)
+                for e in own:  # a link that was off comes back where the statement speaks again and lacks it
+                    if not e.active and want(e) and uf.find(e.ta) != uf.find(e.tb):
+                        on(e)
+                        uf.union(e.ta, e.tb)
+                tls = list(speak)
+                for x in tls[1:]:
+                    if uf.find(x) != uf.find(tls[0]):
+                        added.append(self._add_edge("same", speak[tls[0]], speak[x], "human", None, s))
+                        uf.union(tls[0], x)
+            else:
+                _fa, a = side(sa)
+                _fb, b = side(sb)
+                spoken = set(a) | set(b)
+                have = set()
+                pair = lambda x, y: (min(x, y), max(x, y))  # noqa: E731
+                want = lambda e: e.ta != e.tb and ((e.ta in a and e.tb in b)  # noqa: E731
+                                                   or (e.ta in b and e.tb in a))
+                for e in own:
+                    if e.active and want(e):
+                        have.add(pair(e.ta, e.tb))
+                    elif e.active:
+                        off(e, s)
+                for e in own:
+                    if not e.active and want(e) and pair(e.ta, e.tb) not in have:
+                        on(e)
+                        have.add(pair(e.ta, e.tb))
+                for x, dx in a.items():
+                    for y, dy in b.items():
+                        if x != y and pair(x, y) not in have:
+                            added.append(self._add_edge("different", dx, dy, "human", None, s))
+                            have.add(pair(x, y))
+            if quiet:
+                ctx.setdefault("silent", []).append({"evidence": int(s), "tracklets": sorted(quiet)})
+        seeds.update(x for e in added for x in (e.ta, e.tb))
+        return seeds, added
 
     def _rejoin(self, p, c) -> tuple:
         """Undo a cut: tracklet c (right after p) becomes part of p again. Returns (c's identity, its detections
@@ -3076,7 +3153,8 @@ class State:
         tls = tls[tls >= 0].tolist()
         for t in tls:
             self._refresh_tracklet(t)
-        delta = self._recompute(tls)
+        seeds, _added = self._voice(self._stmts_on(tls), eid)
+        delta = self._recompute(set(tls) | seeds)
         return "applied", self._changes(delta, special, old_sid), None, {}
 
     def add_machine_edges(self, rule: str, edges, ts=None, author="machine", checks=True, context=None,
@@ -3196,6 +3274,56 @@ class State:
             except _DryRun as x:
                 return x.report
             raise RuntimeError("dry run did not stop")
+
+    def silent_answers(self, author, context=None, ts=None, dry_run=False):
+        """Owner's decision 2026-12-12: an answer speaks for a tracklet through the images it saw there that no
+        verdict flags out (_voice). Verdicts given before that rule left links of answers on at tracklets where every
+        image the answer saw is flagged. This applies the rule to every membership statement in force, as ONE logged
+        machine statement (kind ``voice``, source ``machine:silent_answers``; not retractable). Nothing a person said
+        is changed: the statements stay in force and speak again when an image is unflagged. It refuses (nothing
+        written) if applying the rule would put a 'different' inside a person: a person decides that, not this.
+        Idempotent. ``dry_run``: nothing is written; returns the report."""
+        with self._lock:
+            if not dry_run:
+                return self._run("voice", "machine:silent_answers", author, {"context": context}, ts,
+                                 self._plan_voice)
+            try:
+                self._run("voice", "machine:silent_answers", author, {"context": context}, ts,
+                          lambda eid: self._plan_voice(eid, dry=True))
+            except _DryRun as x:
+                return x.report
+            raise RuntimeError("dry run did not stop")
+
+    def _plan_voice(self, eid, dry=False):
+        was = {e.id: e.active for e in self._edges.values() if e.evidence in self._member_st}
+        where = {t: self._ident.get(t) for t in self._tracklets}
+        seeds, added = self._voice(set(self._member_st), eid)
+        report: dict = {}
+        for i, a in sorted(was.items()):
+            e = self._edges[i]
+            if bool(a) != bool(e.active):
+                r = report.setdefault(e.evidence, {"statement": int(e.evidence), "relation": e.kind,
+                                                   "off": [], "on": [], "added": []})
+                r["on" if e.active else "off"].append([e.id, e.ta, e.tb])
+        for e in added:
+            r = report.setdefault(e.evidence, {"statement": int(e.evidence), "relation": e.kind,
+                                               "off": [], "on": [], "added": []})
+            r["added"].append([e.id, e.ta, e.tb])
+        out = [report[k] for k in sorted(report)]
+        if not out:
+            if dry:
+                raise _DryRun({"statements": [], "moved": [], "contradictions": []})
+            return "noop", _empty_changes(), None, {"statements": []}
+        delta = self._recompute({t for t in seeds if t in self._tracklets})
+        viol = self._violations(set(delta["touched"]) | {self._ident.get(t) for t in seeds})
+        moved = sorted([t, where[t], self._ident.get(t)] for t in where
+                       if t in self._tracklets and self._ident.get(t) != where[t])
+        contra = [{"edge": e.id, "statement": e.evidence, "identity": self._ident.get(e.ta)} for e in viol]
+        if dry:
+            raise _DryRun({"statements": out, "moved": moved, "contradictions": contra})
+        if contra:
+            raise ValueError(f"applying the rule would contradict answers: {contra[:10]}")
+        return "applied", self._changes(delta), None, {"statements": out, "moved": moved}
 
     def _split_families(self) -> dict:
         """answer id -> the tracklets the answer's cuts made of its split tracklets (as they are now)."""
@@ -3655,6 +3783,9 @@ class State:
                 raise EditError("publish.no_undo", evidence=int(evidence_id))
             if row["kind"] == "narrow":  # the owner's one-off narrowing of old splits (narrow_split_statements)
                 raise ValueError("narrow.not_retractable: the narrowing applies an owner's decision; restore a backup")
+            if row["kind"] == "voice":  # the rule of where an answer speaks, applied to old answers (silent_answers)
+                raise ValueError("voice.not_retractable: it applies the rule every later answer follows; a person's "
+                                 "answer speaks again when its image is said Fine")
             if row["kind"] == "detections" and row["status"] == "applied":
                 blockers = self._detections_blockers(row)
                 if blockers:
@@ -3838,6 +3969,8 @@ class State:
             self._dirty.add("flags")
             for t in elig_after:
                 self._refresh_tracklet(t)
+            hit = {int(t) for t in np.unique(self._tl_of[d]) if t >= 0}
+            seeds |= self._voice(self._stmts_on(hit), eid)[0]
         if rejoin:
             oc, w = self._rejoin(*rejoin)
             gone, credit = (oc,), ((rejoin[0], oc, w),)
@@ -4657,7 +4790,13 @@ class State:
             tls = [int(t) for t in tls if t >= 0]
             for t in tls:
                 self._refresh_tracklet(t)
-            self._settle(ctx, eid, set(tls))
+            # what the images now say for the answers that saw them (_voice): an answer whose every image in a
+            # tracklet is flagged out stops speaking there; one whose image is Fine again speaks again - and then
+            # meets what was decided meanwhile like any other statement (the settle asks; it never drops silently)
+            seeds, linked = self._voice(self._stmts_on(tls), eid, ctx)
+            self._settle(ctx, eid, set(tls) | seeds)
+            if linked:
+                return eid, "applied", {"followed": [e.id for e in linked]}
         return eid, ("applied" if len(special) or gave else "noop"), {}
 
     def _do_cut(self, ctx, act):
@@ -4694,7 +4833,7 @@ class State:
                 earlier_d, later_d = d[~later].copy(), d[later].copy()
                 self._mark_special(later_d)
                 prev = int(earlier_d[-1])
-                c = self._split_tracklet(t, earlier_d, later_d)
+                c = self._split_tracklet(t, earlier_d, later_d, eid)
                 boundaries.append({"parent": t, "child": c, "prev": prev, "at": int(a)})
                 self._add_edge("different", prev, a, ctx["source"], None, eid)
                 seeds |= {t, c}
@@ -4760,6 +4899,7 @@ class State:
             seeds = set(tls) | {x for e in mdiffs.values() for x in (e.ta, e.tb)}
             self._jk(self._member_st, eid)
             self._member_st[eid] = (rel, np.asarray(sa["seen"], np.int64), np.asarray(sb["seen"], np.int64))
+            seeds |= self._voice([eid], eid)[0]
             self._settle(ctx, eid, seeds)
         else:
             for x, dx in fa.items():
@@ -4767,6 +4907,7 @@ class State:
                     self._add_edge("different", dx, dy, ctx["source"], None, eid)
             self._jk(self._member_st, eid)
             self._member_st[eid] = (rel, np.asarray(sa["seen"], np.int64), np.asarray(sb["seen"], np.int64))
+            self._voice([eid], eid)
             # where the person is (a split's moving part, `person_seen`: the person's other images on the screen): it
             # decides which side of the partition stays the person, exactly as a side b would, but it is NOT a
             # statement - no human link is kept to those images, so a later fix of the person never meets it. During
@@ -5045,6 +5186,7 @@ class State:
                 keeps.append((eid, fa, fb, before))
             self._jk(self._member_st, eid)
             self._member_st[eid] = (rel, np.asarray(sa["seen"], np.int64), np.asarray(sb["seen"], np.int64))
+            seeds |= self._voice([eid], eid)[0]
         moved &= set(range(len(eids)))
         tl0 = {k: norm[k]["a"]["tracklets"][0] for k in moved}
         was = {k: ident.get(t) for k, t in tl0.items()}
@@ -5162,7 +5304,24 @@ class State:
                 "effect": eff, "machine": {"cut": cut, "reactivated": back}, "against": against,
                 "superseded": sup, "gave_way": gave_way, "keeps": ctx["keeps"], "flipped": ctx["flipped"],
                 "needs_accept": needs_accept, "needs_choice": needs_choice, "blocked": bool(ctx["blocked"]),
-                "others": others}
+                "others": others, "silent": self._silent_now(ctx)}
+
+    def _silent_now(self, ctx) -> list:
+        """[{evidence, tracklets}]: the earlier answers (not this answer's own, still in force) that this answer left
+        with nothing to say about a tracklet - every image they saw there is flagged out now (_voice)."""
+        out: dict = {}
+        for x in ctx.get("silent") or ():
+            s = x["evidence"]
+            if s in ctx["own"] or s not in self._member_st:
+                continue
+            rel, sa, sb = self._member_st[s]
+            seen = np.r_[sa, sb]
+            ok = seen[(self._flags[seen] & SILENT) == 0]
+            speaks = set(self._tl_of[ok].tolist())
+            tls = [t for t in x["tracklets"] if t not in speaks]
+            if tls:
+                out.setdefault(s, set()).update(tls)
+        return [{"evidence": s, "tracklets": sorted(t)} for s, t in sorted(out.items())]
 
     def _chain_node(self, ctx, t: int) -> dict:
         """A chain's tracklet as it is INSIDE the answer (a preview is rolled back before a page reads it, and a part
@@ -5480,6 +5639,9 @@ class State:
                 for t in sorted(tls):
                     self._refresh_tracklet(t)
                 seeds |= tls
+        # the flags, the tracklets and the statements in force are as before the answer: every answer that saw images
+        # there speaks by them again (_voice) - one the undone verdict had silenced comes back, with its links
+        seeds |= self._voice(self._stmts_on({t for t in seeds if t in self._tracklets}) | set(restored), eid)[0]
         seeds = {t for t in seeds if t in self._tracklets}
         # the identity the answer's moves named gets its number back: its rest kept it in the answer (15.1)
         keep_back = set()
@@ -5779,6 +5941,32 @@ class State:
                 bad.append("verdicts in force differ from the evidence")
             if set(self._member_st) != live["member"] or set(self._one_obj) != live["one_object"]:
                 bad.append("membership / one-object statements in force differ from the evidence")
+            for s in sorted(self._member_st):  # links are on exactly where the statement speaks (_voice)
+                rel, sa, sb = self._member_st[s]
+                sp = [{int(t) for t in self._tl_of[x[(self._flags[x] & SILENT) == 0]].tolist() if t >= 0}
+                      for x in (sa, sb)]
+                own = [self._edges[i] for i in self._by_ev.get(s, ())
+                       if self._edges[i].active and self._edges[i].source == "human"]
+                if rel == "same":
+                    sp, uf = sp[0] | sp[1], UnionFind()
+                    for e in own:
+                        if e.ta not in sp or e.tb not in sp:
+                            bad.append(f"statement {s}: active link {e.id} at a tracklet it is silent about")
+                        else:
+                            uf.union(e.ta, e.tb)
+                    if len({uf.find(t) for t in sp}) > 1:
+                        bad.append(f"statement {s}: the tracklets it speaks for are not linked")
+                else:
+                    have = set()
+                    for e in own:
+                        if not ((e.ta in sp[0] and e.tb in sp[1]) or (e.ta in sp[1] and e.tb in sp[0])):
+                            bad.append(f"statement {s}: active link {e.id} at a tracklet it is silent about")
+                        have.add((min(e.ta, e.tb), max(e.ta, e.tb)))
+                    if any(x != y and (min(x, y), max(x, y)) not in have for x in sp[0] for y in sp[1]):
+                        bad.append(f"statement {s}: a pair it speaks for has no link")
+            if any("silent about" in b or "speaks for" in b for b in bad):
+                bad.append("answers that saw only flagged images still speak: run `de2 silent-answers DATASET` "
+                           "(dry run), then with --apply")
             live_all = set().union(*live.values()) if live else set()
             for e in self._edges.values():
                 if e.active and e.source == "human" and e.evidence not in live_all:

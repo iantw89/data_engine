@@ -627,7 +627,7 @@ export async function render(main, context) {
         off(t('keys.why.loading'));
         fill(slot, h('p', { class: 'muted small-text' }, t('tools.thinking')));
         const call = (st.pvCall = (st.pvCall || 0) + 1);
-        const got0 = await preview(asked({ ...body2, accept: false, give_way: [...(st.memo.picks || [])] }, st.memo));
+        const got0 = await preview(asked({ ...body2, accept: false }, st.memo));
         if (call !== st.pvCall) return; // the marks changed meanwhile: a newer preview is drawn
         st.pv = got0;
       }
@@ -643,7 +643,7 @@ export async function render(main, context) {
       doneBtn.classList.toggle('primary', !v.warned);
       doneKbd.hidden = Boolean(v.warned);
       if (v.ready) { doneBtn.disabled = false; st.why = null; doneBtn.title = ''; } else off(v.pickText || t('tools.pv.pick_first'));
-      st.body = asked({ ...body2, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay }, st.memo);
+      st.body = asked({ ...body2, accept: got.preview.accept.length ? got.preview.accept : false }, st.memo);
       if (v.commitText) doneBtn.firstChild.textContent = v.commitText;
     }
     async function doCompare() {
@@ -876,14 +876,13 @@ export async function render(main, context) {
       const req = { level: 'tracklet', action: 'not_this', targets: [sus[0]], seen: { [sus[0]]: [da] }, identity: data.person.id, rest: [db], compare: true };
       const memo = {}; // the chain view's picks (which earlier answer is wrong) survive each new preview
       const show = async () => {
-        const give = [...(memo.picks || [])];
-        const got = await preview({ ...req, accept: false, give_way: give, others: memo.others || {} });
+        const got = await preview(asked({ ...req, accept: false, others: memo.others || {} }, memo));
         if (got.error) { fill(pv, h('p', { class: 'error' }, t(got.error.code, got.error.values))); return; }
         const v = againstView(got.preview, memo, { onChange: () => show() });
         fill(pv, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el,
           previewButtons({ view: v, onCommit: async () => {
-            const reply = await commit({ ...req, accept: got.preview.accept.length ? got.preview.accept : false, give_way: v.giveWay,
-              ...(v.others ? { others: v.others, others_exact: true } : {}) });
+            const reply = await commit(asked({ ...req, accept: got.preview.accept.length ? got.preview.accept : false,
+              ...(v.others ? { others: v.others, others_exact: true } : {}) }, memo));
             if (reply.error) fill(pv, h('p', { class: 'error' }, t(reply.error.code, reply.error.values)));
             else fill(pv);
           }, onCancel: () => fill(pv) })));

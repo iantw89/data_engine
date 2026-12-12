@@ -658,7 +658,8 @@ three tools, and one server path per action. Nothing here may be solved by a spe
 Every membership statement stores WHAT THE PERSON SAW: per side the detection ids that were on the screen
 (`seen`), the objects they stood for then (tracklet ids, identity id) and the state version. The statement takes
 effect on whole tracklets, but its warrant is the seen detections: after a later cut it stays with the pieces
-that contain seen detections; a piece without one carries no human statement. The server never substitutes
+that contain seen detections; a piece without one carries no human statement - and neither does a tracklet where
+every detection it saw is flagged out by a verdict (12.12). The server never substitutes
 representative detections the person did not see, and refuses an edit whose seen detections no longer lie in
 the objects named (the page is stale: reload).
 
@@ -1228,6 +1229,9 @@ LINK, what it was based on and, per TRACKLET, more than one image. Modules: `too
   (or "the machine: <rule in words> · strong / medium / weak link"), and the link's OWN choice: "This one is wrong" on a
   person's answer (the only decision, as before: `give_way`), "gives way by default" / "stays" on a machine link. A
   blocking (all-human) chain says plainly that one earlier answer of a person has to give way, and names who gave them.
+  The links marked wrong are the pending edit's (`memo.picks`) and enter every request at ONE place, `preview.asked`
+  (preview and commit alike, with the take-out of 14.5): a tool never writes `give_way` itself
+  (`tests_de2/test_pending_choices_sent.py`).
 * **A link's evidence** (opened by its line or G; collapsed by default; images load only then, after one batch render
   `POST crops`): a person's statement - who, when, where it was given (`origin`: a "same person?" compare, a purity /
   change / person prompt, a split, the edit tools, an imported answer with its old task type), and the images that
@@ -1681,6 +1685,53 @@ shown units -> 413 entries (223 groups, 190 alone) at member purity 1.000, again
 * felix 12-23 has almost no truth for small people (19 units): its precision row is anecdotal; golden is the evidence.
 * Strong suggestions that need 3D are not pulled to the top (the order must not wait for 3D).
 * The 3D of a whole recording is not computed ahead: what a page shows, then the next 120 entries.
+
+### 12.12 An answer speaks through the images it saw (owner's decision 2026-12-12)
+
+**The report.** Splitting a tracklet of felix 12-22, the owner joined its two good ends to Person 45, painted the
+stretch between them "two people in one pose" and the last image "unusable". The preview refused: "you said earlier
+that Person 45 is not the image at 8:11". That earlier "not the same" (a compare prompt) had been given looking at
+three images of the tracklet - all three inside what the same edit flags out.
+
+**Cause.** A membership statement takes effect on whole tracklets, its warrant being the detections seen (12.1). The
+rule for a CUT follows the warrant (a part without a seen detection carries no statement); a VERDICT had no such rule,
+so a statement kept speaking for the whole tracklet after every image it was given about was declared not to show one
+person. And the page listed the split's join before its verdicts, so the join was weighed before the flags existed.
+
+**The rule** (`State._voice`, the one place). A membership statement in force speaks for a tracklet through the
+detections it saw there that no verdict flags out (`SILENT`: not a person, two people in one pose, unusable). Its
+human links are ON exactly between the tracklets it speaks for - `different`: every pair (side a, side b); `same`: the
+tracklets it speaks for are connected by its own links (when the centre of its star falls silent the others are linked
+to each other) - and OFF at a tracklet where every detection it saw is flagged. The cut rule of 12.1 is the same rule:
+a part holds the statement by the usable images seen in THAT part. The statement is never changed by this (status,
+payload, log): it is silent there, not replaced. Images RETIRED by a re-detection do not silence it - the machine never
+takes a person's answer away. `bad_pose` does not either (the image still shows the person).
+
+**One answer is true all at once.** What an answer flags out is out before its joins and moves are weighed
+(`edits.translate` puts requests that are only verdicts first, whatever order the page lists them in).
+
+| Event | What the person sees | The links (system) |
+|---|---|---|
+| A verdict flags the last usable image an earlier answer saw in a tracklet | Preview and result: "1 earlier answer no longer applies here: every image it was given about is flagged now" (a note; nothing is asked, nothing blocks) | That answer's links at the tracklet go off (`cut_by` = the verdict); the identities are recomputed and settled as for any change |
+| The same answer also joins / moves that tracklet | The join is weighed without the silent answer | Verdicts of the answer are applied first |
+| Preview rolled back, reload, restart | Nothing changed | Links are stored state; a rollback restores them like every edge |
+| The verdict is undone | Undo's preview; if a later answer now contradicts the returning one, undo is refused with the reason (as for any undo) | Flags fold back, `_voice` turns the links on again |
+| An image it saw is said Fine | It speaks again. If that contradicts a later answer, the usual "these cannot all be true" is shown and the person picks (12.2) | `_voice`, then the settle asks; nothing is dropped silently |
+| The tracklet is cut / a cut is undone | - | Each part is spoken for by the usable images seen in it; a part without one gets no link |
+| A re-detection retires the images | - | Nothing: the answer still speaks |
+| The answer itself is replaced or undone | As always | All its links go; when it comes back `_voice` decides where it speaks |
+| `verify` | - | For every statement in force: links on exactly where it speaks |
+
+**Answers given before the rule.** `State.silent_answers` (`python -m de2 silent-answers DATASET [--apply]`) applies
+the rule to every statement in force as one logged machine statement (kind `voice`, source `machine:silent_answers`);
+dry run by default, lists each answer and tracklet, which tracklets would change person, and refuses if it would put a
+"different" inside a person. Until it has run on a recording that holds such answers, `verify` fails there and names
+the command. Measured read-only 2026-12-12 (active links at a tracklet the answer is silent about): felix 12-22 6,
+felix 12-23 51, golden @refix 23, @labeler-a 2, @labeler-b 0.
+
+**Tests.** `tests_de2/test_answer_speaks_by_images.py`: the report as one answer; one usable image is enough; undo
+and Fine; a returning answer is asked about, never dropped; the star re-link; cuts; retired images; the one-off;
+verdicts first.
 
 ## 13. Suggested selections: neighbours, look-alikes, purity hints (built 2026-11-29)
 

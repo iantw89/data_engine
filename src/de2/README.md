@@ -118,8 +118,11 @@ person (`person_seen`), so a later fix of the person never meets the answer as a
 against the person's own choice either: a group they send with what moved goes, images on the screen included; only a
 group holding a card image cannot ([REDESIGN 15.2](../../docs/REDESIGN.md)). A comparison of two
 shown things (a same-time prompt's "Not the same") states about those two bodies. Splits made before that rule were
-narrowed once (`python -m de2 narrow-splits`); moves made before 2026-12-07 still hold human links to the rest they showed. It takes effect on whole tracklets. After a later cut it
-stays only with the parts that contain seen detections. An edit whose seen detections no longer lie in the objects
+narrowed once (`python -m de2 narrow-splits`); moves made before 2026-12-07 still hold human links to the rest they showed. It takes effect on whole tracklets, and it speaks for a
+tracklet through the images it saw there: after a later cut it stays only with the parts that contain seen detections,
+and where every image it saw is flagged out by a verdict (not a person, two people in one pose, unusable) it says
+nothing until one of them is unflagged ([REDESIGN 12.12](../../docs/REDESIGN.md); answers given before 2026-12-12 are
+brought under the rule once per recording with `python -m de2 silent-answers`). An edit whose seen detections no longer lie in the objects
 named is refused as stale: reload.
 
 **Preview → commit → undo.**
@@ -142,6 +145,7 @@ named is refused as stale: reload.
 | Measured geometry (seen apart, two poses in one camera, cameras disagreeing) | A warning with the instant and both images. A join's same-time conflict names each pair of tracklets that causes it (camera, time, which person each is in, both images) and offers first to take the suspect tracklet(s) out and then join, as one answer ([REDESIGN 14.3](../../docs/REDESIGN.md)) | Never blocks. "Same person anyway" (the accept) holds: every pair the warning was about is recorded and never cut or asked again |
 | Appearance (the two groups look different) | A warning with example images | Never blocks; only a person's join meets it |
 | Another person's earlier statement | Listed | Applied, and listed for review |
+| An earlier statement that saw only images the answer (or an earlier verdict) flags out | A note: "1 earlier answer no longer applies here" | Not against it: nothing is asked. It is not replaced; it applies again when a flag is taken off |
 
 **Guards.**
 - The preview always states the size of the effect.
