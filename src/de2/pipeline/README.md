@@ -84,7 +84,16 @@ human confirmation.
 
 - One solver proposes a *generation*: per camera and window an offset and a status (solved, carried, unresolved). The
   admin confirms it stretch by stretch on Admin → Alignment, which shows the evidence and a visual check. Correcting it
-  produces a new generation. `python -m de2 align-confirm` does what the confirm button does. Nothing is confirmed
+  produces a new generation.
+- **The visual check** (`alignment.check`) shows, for a stretch, the same instant in the stretch's camera and in
+  another one, with the stretch's camera at the proposed offset and two frames either side. It always shows the best
+  moment the detections allow, and says which kind it is: *fast* (a wrist or ankle moving at least
+  `config.ALIGN_CHECK_MIN_SPEED` box heights per frame on a person two cameras see; the other camera's joints are
+  drawn as epipolar curves, and a wrong offset shows as joints off their curves), else *slow* (the fastest person two
+  cameras see, same picture; neighbouring offsets look almost alike), else *plain* (no person matched in two cameras:
+  the whole frames with their detections, no curves). Nothing is shown only when the camera has no video in the
+  stretch, has no calibration, or no other camera has a frame there. The moments are cached per stretch in
+  `gen_NNN/check/` under `alignment.CHECK_VERSION`; a cache of another version is recomputed. `python -m de2 align-confirm` does what the confirm button does. Nothing is confirmed
   automatically (`config.ALIGN_AUTO_CONFIRM` is False). Only the current format is supported; older generations are
   not read.
 - **Change path** (`change.py`). New inputs on a recording that has human statements (a confirmed generation, a

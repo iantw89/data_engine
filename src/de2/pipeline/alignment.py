@@ -549,19 +549,21 @@ def stored_shift(p: Pipeline, n: int, camera: str, t0: float, t1: float) -> int 
 
 # --------------------------------------------------------------------------- the visual check
 JOINTS = (5, 6, 9, 10, 15, 16)  # shoulders, wrists, ankles: drawn as epipolar curves
+CHECK_VERSION = 2  # of a stretch's cached moments (check/<stretch>.json): a cache of another version is recomputed
 
 
 def check(p: Pipeline, n: int, key: str, center: int = 0) -> dict:
-    """Moments with sharp motion in the stretch's camera during the stretch, seen by another camera: per moment the
-    reference camera's frame and person, and this camera's frames at shifts ``center - ALIGN_CHECK_SHIFT ..
-    center + ALIGN_CHECK_SHIFT`` with its detections and the epipolar curves of the reference person's joints (a wrong
-    offset shows as joints off their curves). Cached in the generation's folder."""
+    """Moments in the stretch's camera during the stretch, seen by another camera: per moment the reference camera's
+    frame and person, and this camera's frames at shifts ``center - ALIGN_CHECK_SHIFT .. center + ALIGN_CHECK_SHIFT``
+    with its detections and the epipolar curves of the reference person's joints (a wrong offset shows as joints off
+    their curves). Which moments, and what a moment without a person holds: ``_find_moments``. Cached in the
+    generation's folder, keyed by CHECK_VERSION."""
     s = _stretch(p, n, key)
     camera = s["camera"]
     d = gen_dir(p, n)
     cache = d / "check" / f"{key.replace(':', '_')}.json"
     moments = read_json(cache)
-    if moments is None:
+    if moments is None or moments.get("version") != CHECK_VERSION:
         with np.load(d / "sync_table.npz") as z:
             t = z["aligned_time"].astype(float)
         rows = np.flatnonzero((t >= s["start"]) & (t < s["end"]))
@@ -569,18 +571,26 @@ def check(p: Pipeline, n: int, key: str, center: int = 0) -> dict:
         write_json(cache, moments)
     shifts = list(range(int(center) - config.ALIGN_CHECK_SHIFT, int(center) + config.ALIGN_CHECK_SHIFT + 1))
     store = _Store.of(p)
+
+    def detections(name: str, f: int) -> tuple[np.ndarray, list]:
+        boxes, kps = store.frame(name, f)
+        return boxes, [{"box": [round(float(x), 1) for x in b[:4]],
+                        "kp": [[round(float(x), 1), round(float(y), 1)] if c >= 0.3 else None for x, y, c in kp]}
+                       for b, kp in zip(boxes, kps)]
+
     out = []
     for m in moments["moments"]:
         frames = []
         for k in shifts:
             f = int(m["frame"]) + k
-            boxes, kps = store.frame(camera, f)
-            person = _match(np.asarray(m["box"], float), boxes[:, :4]) if len(boxes) else None
-            frames.append({"shift": k, "frame": f, "person": person, "detections": [
-                {"box": [round(float(x), 1) for x in b[:4]],
-                 "kp": [[round(float(x), 1), round(float(y), 1)] if c >= 0.3 else None for x, y, c in kp]}
-                for b, kp in zip(boxes, kps)]})
-        out.append({**m, "frames": frames})
+            boxes, found = detections(camera, f)
+            person = _match(np.asarray(m["box"], float), boxes[:, :4]) if len(boxes) and m["box"] else None
+            frames.append({"shift": k, "frame": f, "person": person, "detections": found})
+        m = {**m, "frames": frames}
+        if m["reference"]["box"] is None:  # a plain moment: no matched person, so everyone the reference frame shows
+            m["reference"] = {**m["reference"],
+                              "detections": detections(m["reference"]["camera"], int(m["reference"]["frame"]))[1]}
+        out.append(m)
     sizes = {name: [int(c.width), int(c.height)] for name, c in store.dataset.cameras.items()}
     return {"stretch": key, "camera": camera, "gen": int(n), "center": int(center), "shifts": shifts,
             "stored_shift": stored_shift(p, n, camera, s["start"], s["end"]), "moments": out, "joints": list(JOINTS),
@@ -655,7 +665,18 @@ def _curve_distance(curve: list, point) -> float:
 
 
 def _find_moments(p: Pipeline, n: int, camera: str, rows: np.ndarray) -> dict:
-    """Moments with sharp motion among the sync-table rows ``rows`` (instants of a stretch) of ``camera``."""
+    """The moments to show for the sync-table rows ``rows`` (instants of a stretch) of ``camera``, each with its
+    ``kind``. The first kind that gives any is used:
+
+    - ``fast``: a person whose wrist or ankle moves at least ALIGN_CHECK_MIN_SPEED, matched in another camera.
+    - ``slow``: no such movement in the stretch: the fastest-moving people that another camera matches. Slow movement
+      tells neighbouring shifts apart poorly; the page says so.
+    - ``plain``: no person of this camera is matched in another camera (nobody in view, or too few joints): the whole
+      frames of this camera and of the other camera that sees the most people, at instants spread over the stretch,
+      with detections and no curves.
+
+    No moment at all: ``reason`` ``no_video`` (the camera has no frame in the stretch), ``no_calibration``, or
+    ``no_moment`` (no other camera has a frame at those instants)."""
     d = gen_dir(p, n)
     with np.load(d / "sync_table.npz") as z:
         names = [str(c) for c in z["cameras"]]
@@ -663,11 +684,13 @@ def _find_moments(p: Pipeline, n: int, camera: str, rows: np.ndarray) -> dict:
     store = _Store.of(p)
     cam_c = store.cams.get(camera)
     if cam_c is None:
-        return {"moments": [], "reason": "no_calibration"}
+        return {"moments": [], "reason": "no_calibration", "version": CHECK_VERSION}
     ci = names.index(camera)
     col = native[:, ci]
     instants = np.asarray(rows, np.int64)
     instants = instants[col[instants] >= 1]
+    if not len(instants):
+        return {"moments": [], "reason": "no_video", "version": CHECK_VERSION}
     det_c = store.camera(camera)
     peak = 0.5
     cand = []
@@ -691,10 +714,24 @@ def _find_moments(p: Pipeline, n: int, camera: str, rows: np.ndarray) -> dict:
             if not ok.any():
                 continue
             speed = np.linalg.norm(k2[nxt, limbs, :2] - k0[prev, limbs, :2], axis=1)[ok].max() / 2 / h
-            if speed >= config.ALIGN_CHECK_MIN_SPEED:
-                cand.append((float(speed), t, f, i))
+            cand.append((float(speed), t, f, i))
     cand.sort(reverse=True)
     del det_c
+    fast = [c for c in cand if c[0] >= config.ALIGN_CHECK_MIN_SPEED]
+    moments = _matched_moments(store, names, native, camera, fast, "fast")
+    if not moments:
+        moments = _matched_moments(store, names, native, camera, cand[len(fast):], "slow")
+    if not moments:
+        moments = _plain_moments(store, names, native, camera, instants)
+    return {"moments": moments, "reason": None if moments else "no_moment", "version": CHECK_VERSION}
+
+
+def _matched_moments(store: "_Store", names: list, native: np.ndarray, camera: str, cand: list, kind: str) -> list:
+    """Of the candidates (speed, instant, frame, person of ``camera``), fastest first: the first
+    ALIGN_CHECK_MOMENTS, 30 s apart, whose person another camera sees (torso within ALIGN_CHECK_MATCH_PX of the
+    epipolar curves), with that camera's person and the curves of its joints."""
+    cam_c = store.cams[camera]
+    peak = 0.5
     moments, used_t = [], []
     for speed, t, f, i in cand[:200]:
         if any(abs(t - u) < 300 for u in used_t):  # 30 s apart
@@ -725,11 +762,42 @@ def _find_moments(p: Pipeline, n: int, camera: str, rows: np.ndarray) -> dict:
                                       "kp": [[round(float(x), 1), round(float(y), 1)] if c >= 0.3 else None
                                              for x, y, c in ko[j]]},
                         "torso_px": round(dist, 1), "curves": {str(x): cv for x, cv in zip(joints, curves)},
-                        "box": [round(float(x), 1) for x in b1[i, :4]]})
+                        "box": [round(float(x), 1) for x in b1[i, :4]], "kind": kind})
         used_t.append(t)
         if len(moments) >= config.ALIGN_CHECK_MOMENTS:
             break
-    return {"moments": moments, "reason": None if moments else "no_moment"}
+    return moments
+
+
+def _plain_moments(store: "_Store", names: list, native: np.ndarray, camera: str, instants: np.ndarray) -> list:
+    """Moments without a matched person: up to ALIGN_CHECK_MOMENTS instants of ``instants`` (where ``camera`` has a
+    frame), 30 s apart, those with the most detections in ``camera`` first, each against the other camera that has
+    the most detections at that instant. No person, no box, no curves: the page shows the whole frames."""
+    ci = names.index(camera)
+    rows = []
+    for t in instants[::5].tolist():
+        best = None
+        for oi, other in enumerate(names):
+            if other == camera or native[t, oi] < 0:
+                continue
+            seen = len(store.frame(other, int(native[t, oi]))[0])
+            if best is None or seen > best[0]:
+                best = (seen, other, int(native[t, oi]))
+        if best is not None:
+            rows.append((len(store.frame(camera, int(native[t, ci]))[0]), best[0], -t, best[1], best[2]))
+    rows.sort(reverse=True)
+    moments, used_t = [], []
+    for _, _, neg_t, other, fo in rows:
+        t = -neg_t
+        if any(abs(t - u) < 300 for u in used_t):
+            continue
+        moments.append({"instant": int(t), "frame": int(native[t, ci]), "speed": 0.0, "person": None,
+                        "reference": {"camera": other, "frame": fo, "box": None, "kp": None},
+                        "torso_px": None, "curves": {}, "box": None, "kind": "plain"})
+        used_t.append(t)
+        if len(moments) >= config.ALIGN_CHECK_MOMENTS:
+            break
+    return sorted(moments, key=lambda m: m["instant"])
 
 
 def _match(box, boxes) -> int | None:

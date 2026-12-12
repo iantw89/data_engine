@@ -768,7 +768,9 @@ ALIGN_AUTO_CONFIRM = False
 # The visual check of a stretch: moments with sharp motion (a wrist or ankle moving >= ALIGN_CHECK_MIN_SPEED box
 # heights per frame, seen by two cameras whose torsos agree within ALIGN_CHECK_MATCH_PX of the epipolar lines), the
 # best ALIGN_CHECK_MOMENTS per stretch, shown at shifts -ALIGN_CHECK_SHIFT..+ALIGN_CHECK_SHIFT frames; epipolar curves
-# sampled at ALIGN_CHECK_DEPTHS depths between ALIGN_CHECK_DEPTH_IN (inches).
+# sampled at ALIGN_CHECK_DEPTHS depths between ALIGN_CHECK_DEPTH_IN (inches). A stretch without such a moment shows
+# the fastest matched people below ALIGN_CHECK_MIN_SPEED, and without any matched person the whole frames
+# (alignment._find_moments).
 ALIGN_CHECK_MIN_SPEED = 0.04
 ALIGN_CHECK_MATCH_PX = 25.0
 ALIGN_CHECK_MOMENTS = 3

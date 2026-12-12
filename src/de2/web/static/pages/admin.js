@@ -642,7 +642,8 @@ async function renderAlignment(root, context) {
     const box = h('div', { class: 'statement' }, h('p', { class: 'muted' }, t('alignment.check_loading')));
     const query = new URLSearchParams({ gen: String(data.generation.gen), stretch: key, center: String(center) });
     api(`${path('/check')}?${query}`).then((check) => {
-      const parts = [h('h3', {}, t('alignment.check_title')), h('p', {}, t('alignment.check_how'))];
+      const parts = [h('h3', {}, t('alignment.check_title'))];
+      const how = parts.length; // the explanation of the lines goes here when the moment shown has lines
       const centers = [[0, t('alignment.center.proposed')]];
       if (check.stored_shift) centers.push([check.stored_shift, t('alignment.center.stored', { shift: check.stored_shift })]);
       const input = h('input', { type: 'number', class: 'narrow', step: '1', value: String(center), 'aria-label': t('alignment.center.label') });
@@ -659,13 +660,20 @@ async function renderAlignment(root, context) {
         }, t('alignment.moment', { n: i + 1, time: clock(mm.instant), camera: mm.reference.camera })))));
       }
       if (m) {
+        // A moment's kind (alignment._find_moments): fast, slow (the same picture, weaker evidence) or plain (no
+        // person matched in two cameras: the whole frames, no curves).
+        const plain = m.kind === 'plain';
         const size = check.sizes[check.camera];
-        const win = windowAround(m.box, size);
+        const win = plain ? [0, 0, size[0], size[1]] : windowAround(m.box, size);
         const ref = m.reference;
         const rsize = check.sizes[ref.camera];
-        parts.push(h('p', {}, t('alignment.moment_text', { time: clock(m.instant), camera: check.camera, reference: ref.camera, speed: m.speed })));
-        const tiles = [h('figure', { class: 'crop-cell' }, frameCanvas(context, ref.camera, ref.frame, rsize, windowAround(ref.box, rsize),
-          (g, sc, x0, y0) => drawPose(g, ref.kp, '#ffffff', sc, x0, y0, 3), t('alignment.reference', { camera: ref.camera }), 220),
+        if (!plain) parts.splice(how, 0, h('p', {}, t('alignment.check_how')));
+        if (m.kind === 'slow' || plain) parts.push(h('p', { class: 'badge warn' }, t(`alignment.check_kind.${m.kind}`)));
+        parts.push(h('p', {}, plain ? t('alignment.moment_plain', { time: clock(m.instant), camera: check.camera, reference: ref.camera })
+          : t('alignment.moment_text', { time: clock(m.instant), camera: check.camera, reference: ref.camera, speed: m.speed })));
+        const tiles = [h('figure', { class: 'crop-cell' }, frameCanvas(context, ref.camera, ref.frame, rsize, plain ? [0, 0, rsize[0], rsize[1]] : windowAround(ref.box, rsize),
+          (g, sc, x0, y0) => { drawPose(g, ref.kp, '#ffffff', sc, x0, y0, 3); (ref.detections || []).forEach((d) => drawPose(g, d.kp, '#ffffff', sc, x0, y0, 1)); },
+          t('alignment.reference', { camera: ref.camera }), plain ? 480 : 220),
         h('figcaption', { class: 'muted small-text' }, t('alignment.reference', { camera: ref.camera })))];
         for (const f of m.frames) {
           tiles.push(h('figure', { class: 'crop-cell' }, frameCanvas(context, check.camera, f.frame, size, win, (g, sc, x0, y0) => {
@@ -678,13 +686,13 @@ async function renderAlignment(root, context) {
               g.stroke();
               g.setLineDash([]);
             }
-            f.detections.forEach((d, i) => { if (i !== f.person) drawPose(g, d.kp, 'rgba(255,255,255,0.35)', sc, x0, y0, 1); });
+            f.detections.forEach((d, i) => { if (i !== f.person) drawPose(g, d.kp, plain ? '#ffffff' : 'rgba(255,255,255,0.35)', sc, x0, y0, 1); });
             if (f.person !== null && f.person !== undefined) drawPose(g, f.detections[f.person].kp, '#ffffff', sc, x0, y0, 2);
-          }, t('alignment.shift_label', { shift: f.shift }), 340),
+          }, t('alignment.shift_label', { shift: f.shift }), plain ? 480 : 340),
           h('figcaption', { class: f.shift === 0 ? 'small-text' : 'muted small-text' }, f.shift === 0 ? t('alignment.shift_zero') : t('alignment.shift_label', { shift: f.shift > 0 ? `+${f.shift}` : f.shift }))));
         }
-        parts.push(h('div', { class: 'crops' }, tiles), h('p', { class: 'muted small-text' }, t('alignment.legend')));
-        view.shown = { moment: m.instant, reference: ref.camera, shifts: check.shifts, center, page: 'alignment-check' };
+        parts.push(h('div', { class: 'crops' }, tiles), h('p', { class: 'muted small-text' }, t(plain ? 'alignment.legend_plain' : 'alignment.legend')));
+        view.shown = { moment: m.instant, reference: ref.camera, shifts: check.shifts, center, kind: m.kind || 'fast', page: 'alignment-check' };
       }
       box.replaceChildren(...parts);
     }).catch(() => box.replaceChildren(h('p', { class: 'badge warn' }, t('alignment.check_failed'))));
