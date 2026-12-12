@@ -493,7 +493,7 @@ export function identityTool(V, o = {}) {
   ] });
 
   // ---------------------------------------------------------------- look-alike pieces (de2.lookalikes)
-  // "Add look-alike pieces": the small unassigned pieces whose full, unoccluded views look like what labelers confirmed
+  // "Add look-alike pieces": the small unassigned pieces whose full, unoccluded views look like the tracklets
   // of this person (GET edit/person/{id}/lookalikes), as cards (all chosen; a tick or a click leaves one out). The
   // button adds the chosen ones as ONE answer (identity lookalikes): Undo in Recent answers takes them all back. When to
   // use it, in the panel's own words: after this person's tracklets have been checked, not on a person that may still

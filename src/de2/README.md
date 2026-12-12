@@ -167,12 +167,13 @@ placed.
 labeler's button on the Person page, used at their discretion. It lists the small unassigned pieces (fewer than 1,000
 usable detections, none placed by a person's "same") whose look is closest to this person's, compared only on full,
 unoccluded views: the clear-view rule (not cut by the border, tall enough, no other box covering more than 20% of it)
-plus all 17 joints found, with the generic re-id model. A person's look is taken only from the tracklets a labeler's
-"same" holds, so a person nobody confirmed attracts nothing. A piece is never listed when it is seen at the same moment
+plus all 17 joints found, with the generic re-id model. A person's look comes from the tracklets a labeler's "same"
+holds and every other tracklet of the person that looks like the rest (a tracklet that looks unlike them is left out),
+so it works before any "same" is asked; pressing the button is the labeler's check that the person is one person. A piece is never listed when it is seen at the same moment
 as the person, when it is closer to another person, or when a person said it is not this one. The labeler unticks what
 looks wrong and adds the rest as ONE answer: a `lookalikes` row says what was asked, and the links are its machine
 follow-up (rule `lookalike`, never a human `same`), so Undo in Recent answers takes them all back and redo gives them
-again. Measured on golden @refix with 10, 25 and 50% of the answers kept: 5,652 detections joined, none to a wrong
+again. Measured on golden @refix with 10, 25 and 50% of the answers kept: 7,185 detections joined, none to a wrong
 person (`config.LOOKALIKE_*`). A grouping rerun (reconcile) keeps its links as a kept rule, re-added without the answer:
 after one, Undo no longer takes them (the same holds for the re-check's links).
 

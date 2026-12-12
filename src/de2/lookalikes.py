@@ -1,7 +1,7 @@
 """The Person page's "Add look-alike pieces" (owner's decision 2026-12-11): the machine's fragments that look like the
-person a labeler is reviewing, found by appearance anchored on what labelers confirmed, and joined to that person when
-the labeler presses the button. The amplification of an answer: a labeler confirms a person's tracklets, and the
-pieces nobody reviewed that look exactly like them follow.
+person a labeler is reviewing, found by appearance, and joined to that person when the labeler presses the button
+(pressing it is the labeler's check that the person is one person). The amplification of an answer: a labeler
+checks a person, and the pieces nobody reviewed that look exactly like them follow.
 
 * ``find(st, identity)`` - the fragments that would join: identities with fewer than
   ``config.LOOKALIKE_FRAGMENT_MAX_DETS`` usable detections and no human `same` link, whose closest PERSON (an
@@ -11,10 +11,12 @@ pieces nobody reviewed that look exactly like them follow.
   only (``strict``: the clear-view rule - not cut, tall enough, no other kept box covering more than 20% of it - plus a
   full pose, every one of ``LOOKALIKE_MIN_JOINTS`` joints at peak >= ``LOOKALIKE_JOINT_PEAK``) with vectors of the
   ``LOOKALIKE_MODEL`` (generic: pretrained, so the measured thresholds hold on every recording). A person's look is
-  the mean over the strict views of the tracklets a labeler's `same` statement holds; a person nobody answered about
-  has no look and attracts nothing. A fragment's look is the mean of its strict views (>= ``LOOKALIKE_MIN_VIEWS``).
-  Measured on golden @refix (config: at 10 / 25 / 50% of the answers, none of 5,652 joined detections on a wrong
-  person).
+  the mean over the strict views of its LOOK TRACKLETS (``_look_tracklets``): every tracklet a labeler's `same`
+  holds, and every other tracklet of the person whose own look is within ``LOOKALIKE_TRACKLET_MIN_COS`` of the
+  person's (so a tracklet of someone else inside the person does not shape the look); a person with fewer than
+  ``LOOKALIKE_MIN_VIEWS`` strict views has no look. A fragment's look is the mean of its strict views (>=
+  ``LOOKALIKE_MIN_VIEWS``). Measured on golden @refix (config: at 10 / 25 / 50% of the answers, none of 7,185 joined
+  detections on a wrong person).
 * ``edges(st, identity, fragments)`` - the machine links that join them: one per fragment, from its strict view
   nearest the person's look to the person's view nearest it; committed through the edit path
   (``edits`` action ``identity.lookalikes`` -> State action ``lookalikes``): one answer of the labeler that carries the
@@ -117,6 +119,31 @@ def _held_tracklets(st: State, tracklets) -> list[int]:
             if any(e["source"] == "human" for e in st.edges_of_tracklet(int(t), kind="same"))]
 
 
+def _look_tracklets(st: State, v, tracklets) -> list[int]:
+    """The tracklets a person's look is made from: those a labeler's `same` holds, and every other one whose own
+    look (mean of its strict views, >= LOOKALIKE_MIN_VIEWS of them) is within LOOKALIKE_TRACKLET_MIN_COS of the
+    person's look (the views-weighted mean of the tracklets kept, settled in two rounds)."""
+    held = set(_held_tracklets(st, tracklets))
+    own = []
+    for t in tracklets:
+        d = np.asarray(st.dets_of(int(t)), np.int64)
+        d = d[(st.flags[d] & OUT) == 0]
+        have, _ = _rows(v, d)
+        sv = _spread(strict(st, _spread(d[have], config.LOOKALIKE_TRACKLET_VIEWS * 3)), config.LOOKALIKE_TRACKLET_VIEWS)
+        if len(sv) >= config.LOOKALIKE_MIN_VIEWS:
+            m = _unit_mean(v, _rows(v, sv)[1])
+            if m is not None:
+                own.append((int(t), m, len(sv)))
+    keep = own
+    for _ in range(2):
+        if not keep:
+            break
+        look = np.sum([m * n for _, m, n in keep], axis=0)
+        look = look / (np.linalg.norm(look) or 1.0)
+        keep = [x for x in own if x[0] in held or float(x[1] @ look) >= config.LOOKALIKE_TRACKLET_MIN_COS]
+    return sorted(held | {t for t, _, _ in keep})
+
+
 def _said_apart(st: State, tracklets, person_tracklets) -> bool:
     """Does a person's "not the same" stand between these tracklets and the person's? (never offered, never linked)"""
     mine = {int(t) for t in person_tracklets}
@@ -163,7 +190,7 @@ def _assign(st: State, v) -> dict:
     small = [r["id"] for r in rows if 0 < r["n"] < config.LOOKALIKE_FRAGMENT_MAX_DETS]
     looks, inst = [], []
     for p in big:
-        held = _held_tracklets(st, members[p])
+        held = _look_tracklets(st, v, members[p])
         d = np.concatenate([np.asarray(st.dets_of(t), np.int64) for t in held] or [np.zeros(0, np.int64)])
         d = np.sort(d)
         have, _ = _rows(v, d)
@@ -222,7 +249,7 @@ def find(st: State, identity: int, admin: bool = False) -> dict:
         out["reason"] = "not_a_person"
         return out
     if a["persons"][identity] is None:
-        out["reason"] = "no_answers"
+        out["reason"] = "few_views"
         return out
     out["ready"] = True
     found = sorted(((f, x) for f, x in a["fragments"].items() if x["to"] == identity), key=lambda fx: -fx[1]["cos"])

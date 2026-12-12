@@ -525,9 +525,13 @@ LOOK_PARTS_CANDIDATES = 12
 # LINK_RANKING max_overlap = 20% of it, which also bounds the IoU with every other box at 0.2) with ALL
 # LOOKALIKE_MIN_JOINTS joints at peak >= LOOKALIKE_JOINT_PEAK (a full pose, no occlusion), and a vector of the
 # GENERIC model (pretrained; nothing learned from the recording, so the measured thresholds hold everywhere). A
-# fragment needs >= LOOKALIKE_MIN_VIEWS strict views; a person's look is the mean over the strict views of the
-# tracklets a labeler's `same` statement holds (what a person confirmed; at most LOOKALIKE_PERSON_VIEWS of them,
-# spread), so a person nobody answered about attracts nothing. Measured on golden @refix (2026-12-11, scratch
+# fragment needs >= LOOKALIKE_MIN_VIEWS strict views; a person's look is the mean over the strict views (at most
+# LOOKALIKE_PERSON_VIEWS, spread) of its look tracklets: those a labeler's `same` holds, and every other tracklet whose
+# own look (<= LOOKALIKE_TRACKLET_VIEWS strict views) has cosine >= LOOKALIKE_TRACKLET_MIN_COS with the person's
+# (owner 2026-12-12: the button press is the labeler's check; "same" answers are not always asked). Looks from
+# confirmed tracklets only (until 2026-12-12) gave 12 / 15 / 16 of 23 persons a look and joined 2,408 / 2,357 / 887
+# detections; from these look tracklets (this module) 20 of 23, 3,073 / 3,062 / 1,050, none wrong, and no look took a
+# detection of another person (all tracklets untrimmed: up to 2.1%; scratch refresh_1222/lk_src.py). Measured (confirmed only) on golden @refix (2026-12-11, scratch
 # refresh_1222/lk_cos.py, this module on the State): 10 / 25 / 50% of the human answers kept at random, the rest
 # hidden: at cosine >= 0.80 2,408 / 2,357 / 887 detections joined, NONE to a wrong person; at 0.70 246 / 16 / 16 of
 # 3,366 / 3,685 / 1,381 went to a wrong person (one piece of 237 detections at 0.78 at 10%). IoU 0.1 instead of the
@@ -538,6 +542,8 @@ LOOKALIKE_MIN_JOINTS = 17
 LOOKALIKE_JOINT_PEAK = 0.3
 LOOKALIKE_MIN_VIEWS = 3
 LOOKALIKE_PERSON_VIEWS = 600
+LOOKALIKE_TRACKLET_MIN_COS = 0.70
+LOOKALIKE_TRACKLET_VIEWS = 60
 LOOKALIKE_MODEL = "generic"
 LOOKALIKE_THUMBS = 4
 

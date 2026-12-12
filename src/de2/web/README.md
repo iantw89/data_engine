@@ -476,11 +476,11 @@ On the Person page, under the Tracks row of the timeline, each camera has a row 
   that gap is gone. The rules and states: `tools/gaps.js`, [REDESIGN 12.10](../../../docs/REDESIGN.md).
 - **The look-alike panel** ("Look-alike pieces" beside "What might be missing?"; `tools/identity.js`, server
   `GET edit/person/{id}/lookalikes`, [de2 README](../README.md#what-a-person-can-say-and-the-one-edit-path)) lists
-  the small unassigned pieces that look like what labelers confirmed of this person, on full, unoccluded views, as
+  the small unassigned pieces that look like this person's tracklets, on full, unoccluded views, as
   fragment cards, all ticked. The panel says what it does, when to use it (after the person's tracklets are checked;
   not on a person that may be two people or changes clothes) and that Undo takes it all back. "Add N pieces (M
-  detections) to <name>" commits the ticked ones as one answer (`identity.lookalikes`). Without confirmed tracklets
-  it says to confirm a few first. The list is read again after every save or undo.
+  detections) to <name>" commits the ticked ones as one answer (`identity.lookalikes`). With too few clear views of
+  the person it says so. The list is read again after every save or undo.
 - The rows are asked for again after every save or undo, keeping the slider's time; a reply with the same content is a
   short "same". A labeler sees the same rows.
 

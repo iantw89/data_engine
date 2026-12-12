@@ -1,5 +1,5 @@
-"""de2.lookalikes: the Person page's "Add look-alike pieces" - which fragments are offered (a look only from what a
-labeler confirmed, strict views only, never one seen with the person, never one a person placed), and the commit: one
+"""de2.lookalikes: the Person page's "Add look-alike pieces" - which fragments are offered (a look from the person's
+tracklets that look like the rest of them and those a labeler confirmed, strict views only, never one seen with the person, never one a person placed), and the commit: one
 answer of the labeler whose links are its machine follow-up, refused where a human "not the same" stands, and taken
 back whole by Undo (and given again by redo)."""
 import numpy as np
@@ -43,7 +43,7 @@ def request(st, fragments):
     return {"level": "identity", "action": "lookalikes", "targets": [st.identity_of(0)], "fragments": fragments}
 
 
-def test_offered_only_what_looks_like_what_a_labeler_confirmed(tmp_path, monkeypatch):
+def test_offered_only_what_looks_like_the_person(tmp_path, monkeypatch):
     st, d = scene(tmp_path)
     x = st.identity_of(0)
     install(monkeypatch, st, d, {0: E1, 1: E1, 2: E1, 3: E1, 4: E1, 5: E2, 6: E1})
@@ -57,15 +57,32 @@ def test_offered_only_what_looks_like_what_a_labeler_confirmed(tmp_path, monkeyp
     assert "details" not in lookalikes.find(st, x)["fragments"][0]  # a labeler sees no scores
 
 
-def test_no_answers_no_look_and_strict_views_only(tmp_path, monkeypatch):
+def test_a_look_without_answers_and_strict_views_only(tmp_path, monkeypatch):
     st, d = scene(tmp_path)
     x = st.identity_of(0)
+    # nobody answered about X: its look is its own tracklets'
     install(monkeypatch, st, d, {0: E1, 1: E1, 2: E1, 3: E1, 4: E1}, held=())
-    assert lookalikes.find(st, x) == {"identity": x, "ready": False, "fragments": [], "dets": 0, "reason": "no_answers"}
+    assert [f["identity"] for f in lookalikes.find(st, x)["fragments"]] == [st.identity_of(4)]
+    # no full pose of X at all: no look
+    install(monkeypatch, st, d, {0: E1, 1: E1, 2: E1, 3: E1, 4: E1}, held=(), full=[*d[4]])
+    assert lookalikes.find(st, x) == {"identity": x, "ready": False, "fragments": [], "dets": 0, "reason": "few_views"}
     # A has too few full poses (2 < LOOKALIKE_MIN_VIEWS): never compared
     install(monkeypatch, st, d, {0: E1, 1: E1, 2: E1, 3: E1, 4: E1}, full=[*d[0], *d[1], d[4][0], d[4][1]])
     assert lookalikes.find(st, x)["fragments"] == []
     assert lookalikes.find(st, st.identity_of(4))["reason"] == "not_a_person"
+
+
+def test_a_tracklet_unlike_the_rest_is_left_out_of_the_look(tmp_path, monkeypatch):
+    st, d = scene(tmp_path)
+    x = st.identity_of(0)
+    E3 = np.array([0.6, 0.8, 0, 0], np.float32)  # cos 0.6 with E1: neither with X's look nor with B's
+    # tracklet 3 of X looks like B: left out, X's look stays E1, B is not offered, A is
+    install(monkeypatch, st, d, {0: E1, 1: E1, 2: E1, 3: E2, 4: E1, 5: E2}, held=())
+    assert lookalikes._look_tracklets(st, lookalikes._vectors(st), st.tracklets_of(x)) == [0, 1, 2]
+    assert [f["identity"] for f in lookalikes.find(st, x)["fragments"]] == [st.identity_of(4)]
+    # a tracklet a labeler's "same" holds always counts
+    install(monkeypatch, st, d, {0: E1, 1: E1, 2: E1, 3: E3, 4: E1, 5: E2}, held=(3,))
+    assert lookalikes._look_tracklets(st, lookalikes._vectors(st), st.tracklets_of(x)) == [0, 1, 2, 3]
 
 
 def test_a_placed_fragment_is_never_moved(tmp_path, monkeypatch):
