@@ -187,7 +187,7 @@ def test_every_way_in_decides_enter_through_the_one_rule():
         for m in re.finditer(r"\b(?:p|S|root)\.commitNow = ([^;]+);", src):
             assert m.group(1).strip() in ("null", "enter.run"), (f.name, m.group(0))
     assert users >= 10
-    for f, n in (("people.js", 1), ("work.js", 1)):
+    for f, n in (("people.js", 1), ("work.js", 2)):  # work.js: the purity prompt and the looks question
         assert _code(PAGES / f).count("enterBinding(() =>") == n, f
     assert _code(TOOLS / "identity.js").count("enterBinding(() =>") == 1
     for f in ("editbar.js", "session.js", "tracksplit.js"):

@@ -4,7 +4,7 @@
 // the review closes it. One list per person from ONE source (GET prompt/aside?identity=), split by what each item is:
 // * same (a pair of people): under Complete; a manager may mark a pair two or more people were not sure about
 //   "Nobody can tell" (POST prompt/cant-tell), and take it back (POST prompt/reopen);
-// * purity / change: under Pure; person (is this a person?): its own line;
+// * purity / looks / change: under Pure; person (is this a person?): its own line;
 // * note (a "not sure" in the edit bar with no prompt open): the user's own, "Show" reveals its tracklets in the
 //   viewer, "Remove note" dismisses it (POST prompt/dismiss).
 // Each item says whose it is and when, whether it came back (a person's answer changed what was judged) and whether
@@ -12,7 +12,7 @@
 import { h, nameOf, post, say, t, thumbImg, toast, when } from './kit.js';
 import { viewerHolding } from './registry.js';
 
-const CHECK_OF = { same: 'complete', purity: 'pure', change: 'pure', person: 'asked', note: 'notes' };
+const CHECK_OF = { same: 'complete', purity: 'pure', looks: 'pure', change: 'pure', person: 'asked', note: 'notes' };
 
 // {complete: [li], pure: [li], asked: [li], notes: [li], cantTell: [li]} for one person's page
 export function asideEntries(got, { person, recording, manager, onChanged }) {

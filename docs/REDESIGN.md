@@ -949,6 +949,7 @@ condition per kind (`questions._current`) and the "nothing (more) wrong here" an
 | change | a person answered it ON THE TRACKLET with the suspected point in view (below), or nothing is left on one side of the point, or the point is gone / the tracklet is cut exactly there / it is in no person, or "one person all the way" is in force on it | "One person all the way" (Y, or 5 in the split): `one_object` |
 | person | no longer a lone sizeable tracklet (joined, cut, not a person), or a person's `fine` verdict is in force on at least half of the images the prompt shows, or "one person all the way" is in force on it | "Yes, a person" (Y): `fine` on the images shown |
 | purity | no suspect left that is still in the person and not vouched for (an active human `same` link from it to another tracklet of the person), or the suspects left the person together | "They are all <name>" (Y): `belong` (all_this) |
+| looks | every change it showed is answered (a `looks` answer within LOOKS_SAID_TOL holds for the person), or the person no longer splits there (13.4.1) | "Yes, changed clothes" (Y) / "No, same clothes" (X): identity action `looks`; per look "Someone else": "Not this person" on that look |
 
 **What settles a change prompt (2026-11-30, replaces "a painted stretch does not end it").** A change prompt asks about
 ONE suspected point `at` in one tracklet. It is settled by a person's statement ON THAT TRACKLET made with the point in
@@ -1859,7 +1860,8 @@ vector per person then sits between the outfits, and a tracklet in the second ou
   review bar's "Looks right", purity's "They are all" - and counted as `vouched`); `looks.purity` is empty for a person with looks; `looks.look_thumbs` gives
   a card LOOKS_THUMBS images per look from its core, and `looks.thumbs` takes the looks' images in turn.
 * **Not changed**: the join decision's `two_looks` suspicion and the `looks_different` warning
-  (`grouping/decide.py`, fingerprinted) still compare blended means.
+  (`grouping/decide.py`, fingerprinted) still compare blended means. A person's yes to a looks question (13.4.1) adds a
+  human `same` between the looks, so the decision never withdraws the bridge between looks a person confirmed.
 * **Measured** (felix 12-23, 59 reviewed people, `experiments/reid_outfit_change`): 6 people have looks, checked by eye
   on contact sheets (a jacket and bag on leaving, mid-session changes, one seated at the front desk then walking).
   Splits that fail: a view through a rack (5 tracklets, interleaved), one-camera groups, 3 of 16 tracklets on the wrong
@@ -1867,6 +1869,43 @@ vector per person then sits between the outfits, and a tracklet in the second ou
   others; golden @refix has no look change and is unchanged. "Look at these first" on the 6: second-look tracklets
   flagged fell (person 11: 13 -> 5, 13: 11 -> 6, 34: 4 -> 0) and wrong-side tracklets now come up; the count per person is the
   rule's share as before.
+
+#### 13.4.1 Looks a person answers for (owner, 2026-12-13; `looks.ask`, `looks.said_looks`, questions kind `looks`)
+
+Short looks are the common case the rule above refuses: an arrival jacket worn three minutes is 1-2% of an hour's
+vectors, under LOOKS_MIN_SHARE, which exists so that one wrong piece mixed into a person is never taken for an
+outfit. Measured on the state of 2026-12-13, dropping that floor (and allowing up to 10% on the wrong side) adds 5
+people on 12-22, 8 on 12-23 17:30 (Person 3's arrival jacket, 0.4% + 1.0% of its vectors, among them) and none on
+golden @refix. Some are real changes, some are wrong pieces (12-22 Person 649: a "look" six seconds long). The
+machine cannot tell them apart; a person sees it at once. So the floor stays for what the machine does on its own,
+and the rest is ASKED.
+
+* **The question** (`looks.ask`; `split_looks(ask=True)`): the person's looks with the relaxed test
+  (`_split_once(ask=True)`: no share floor, at most LOOKS_ASK_MAX_MISPLACED on the wrong side; LOOKS_MIN_SEP, the
+  order in time and LOOKS_MIN_TRACKLETS on LOOKS_MIN_CAMERAS still hold), up to LOOKS_MAX_SAID looks, each split made
+  on a whole stretch of time (the stretch's tracklets on the wrong side included: a heavy jacket, then a sweater,
+  then a shirt are three looks, not one look whose jacket tracklets were set aside by the first split). Each look's
+  core is the tracklets of its stretch nearer its mean than another look's. It is asked when one of its changes is
+  neither answered nor one the machine makes on its own. Prompt id `looks:<det>,...` (one detection per look). Every
+  sizeable person is scanned in the background (registry `questions.looks`, an identity cache).
+* **The answers** (Work, `looksPrompt`): Y "Yes, changed clothes" and X "No, same clothes" answer for every change
+  shown (identity action `looks`, the images of each look shown as seen); a yes is also one `belong` between the later
+  looks' images and the first look's (a later regroup never cuts a person a person vouched for between their looks).
+  A look that is someone else: its "Someone else" button selects the look's core tracklets in the viewer and opens
+  "Not this person" at once (owner, 2026-12-13); the look leaving settles the question. Not sure / Skip as for every
+  prompt (set aside under Pure).
+* **What an answer means** (`State` action `looks`, evidence kind `looks`, no membership change): it holds for the
+  identity holding most of its images now (like the interest statement), so it survives merges and renumbering; per
+  change the latest answer within LOOKS_SAID_TOL wins. `split_looks(said=...)`: a confirmed change is a look
+  boundary whatever the tests say (the tracklets cut there by time, each part's core its tracklets nearer its own
+  mean), the tests then split the parts further; a split within LOOKS_SAID_TOL of a change a person said is not one is
+  never made, even one the machine would make on its own; up to LOOKS_MAX_SAID looks once a person confirmed one.
+  Undo takes it back like any answer.
+* **Nothing goes stale**: the answer's commit (and its undo) marks the identity changed, so every identity cache, the
+  link ranking's rows (`propose._Index._set_looks`, read with the same answers) and the 3D row's validity follow; and
+  the answers that hold for an identity (their evidence ids) are part of its content key (`looks.identity_key`), so
+  every content-keyed value (the looks, their cards, "Look at these first", the question itself) is read again.
+  The cards mark a confirmed change ✓ (`look_thumbs`' `said`).
 
 ## 14. The same-time rule: one camera, two people at once (owner's rules R1-R7 of 2026-11-30; `de2/sametime.py`)
 

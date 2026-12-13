@@ -8,10 +8,19 @@ sorted by detection id); nothing here writes.
   picked (a thumbnail must look like the person the name stands for). Without vectors: clear views spread over time
   and cameras (``questions._spread``). Kept by the identity's content key (``identity_key``: its tracklets, their
   detections and flags, the detection table's epoch, the vector set loaded; docs/REDESIGN.md 5a).
-* ``appearances(st, identity)`` - the person's looks (a clothing change: ``appearance.split_looks``), None for one look;
+* ``appearances(st, identity)`` - the person's looks (a clothing change: ``appearance.split_looks`` with what a person
+  answered about them, ``said_looks``), None for one look;
   ``similarity(st, identity, u)`` - how much a unit vector looks like the person: the best of its looks' means, or its
   mean. Every person-level appearance score here and in de2.groups is ``similarity`` (a tracklet in the second outfit
   is compared with the second outfit, not with a blend of both).
+* ``said_looks(st, identity)`` - what people answered about the person's changes of clothes (State action ``looks``,
+  evidence kind ``looks``: each answer holds for the identity that holds most of its images now; per change the latest
+  answer within LOOKS_SAID_TOL wins): {yes: [instant], no: [instant], ids: (evidence ids)} or None. Part of the
+  identity's content key (``identity_key``), so every value kept by it is read again after an answer or its undo (the
+  answer's commit also marks the identity changed: the identity caches and the link ranking follow).
+* ``ask(st, identity)`` - the "Did <name> change clothes?" question about a person, or None: the looks
+  ``split_looks(ask=True)`` finds with the person's answers, when one of its changes is neither answered nor one the
+  machine makes on its own (config.LOOKS_ASK_*, LOOKS_MAX_SAID).
 * ``agreement(st, identity)`` - how little each tracklet agrees with the rest of its person: the cosine distance between
   the tracklet's mean vector and the mean of the rest of the person (with looks: the rest of the look its time falls in,
   so a tracklet on the wrong side of a change stands out); the tracklets far above the person's own spread
@@ -56,8 +65,8 @@ _lock = threading.Lock()
 
 def identity_key(st: State, identity: int) -> tuple:
     """The CONTENT key of an identity for the values here (docs/REDESIGN.md 5a): its tracklets, each one's detections
-    and their flags, the detection table's epoch and the vector set loaded (suspects.token) - never counts or sums.
-    Under the State's lock."""
+    and their flags, the detection table's epoch, the vector set loaded (suspects.token) and the answers about its
+    looks that hold for it (``said_looks``: their evidence ids) - never counts or sums. Under the State's lock."""
     from . import suspects
     # the digest is kept per identity until a commit changes that identity (State.changed_any, the record every
     # identity cache uses): hashing a large person's every detection on each call was most of the Unassigned page's
@@ -75,7 +84,55 @@ def identity_key(st: State, identity: int) -> tuple:
             h.update(np.asarray(st.flags[d], np.uint8).tobytes())
         digest = h.digest()
         c.put(int(identity), digest, st.epoch())
-    return (st.det_epoch(), suspects.token(st), digest)
+    said = said_looks(st, identity)
+    return (st.det_epoch(), suspects.token(st), digest, said["ids"] if said else ())
+
+
+# --------------------------------------------------------------------------- answers about looks
+def _said_all(st: State) -> dict:
+    """identity -> {yes, no, ids} over every looks answer in force, at the State's epoch (read again after any commit:
+    an answer, its undo or a move of its images changes the epoch). Under the State's lock."""
+    import json
+    held = st.derived.object("looks.said", dict)
+    e = st.epoch()
+    if held.get("epoch") == e and not st.in_attempt():
+        return held["value"]
+    rows = st._conn.execute("SELECT id, status, payload FROM evidence WHERE kind='looks' ORDER BY id").fetchall()
+    tol = float(config.LOOKS_SAID_TOL)
+    out: dict = {}
+    for eid, status, payload in rows:
+        if status not in ("applied", "noop"):
+            continue
+        p = json.loads(payload or "{}")
+        votes: dict = {}
+        for d in p.get("seen") or ():
+            if not 0 <= int(d) < st.n_det:
+                continue
+            t = int(st.tracklet_of[int(d)])
+            i = st.identity_of(t) if t >= 0 else None
+            if i is not None:
+                votes[i] = votes.get(i, 0) + 1
+        if not votes:
+            continue  # none of its images is in a person now: it holds for nobody
+        i = max(sorted(votes), key=lambda k: votes[k])
+        new = [float(b) for b in p.get("bounds") or ()]
+        cur = out.setdefault(int(i), {"marks": [], "ids": []})
+        # the latest answer about a change wins: earlier answers within LOOKS_SAID_TOL of one of its changes give way
+        cur["marks"] = [m for m in cur["marks"] if all(abs(m[0] - b) > tol for b in new)] + \
+            [(b, p.get("said")) for b in new]
+        cur["ids"].append(int(eid))
+    value = {i: {"yes": sorted(b for b, v in c["marks"] if v == "yes"),
+                 "no": sorted(b for b, v in c["marks"] if v == "no"), "ids": tuple(c["ids"])}
+             for i, c in out.items()}
+    if not st.in_attempt():
+        held.update(epoch=e, value=value)
+    return value
+
+
+def said_looks(st: State, identity: int) -> dict | None:
+    """What people answered about this person's changes of clothes (see the module docstring), or None."""
+    with st.lock:
+        return _said_all(st).get(int(identity))
 
 
 def _cached(st: State, name: str, identity: int, compute):
@@ -283,13 +340,51 @@ def appearances(st: State, identity: int) -> list[dict] | None:
             return None
         ids = sorted(stats)
         got = split_looks(ids, np.stack([stats[t][0] for t in ids]), [stats[t][1] for t in ids],
-                          [stats[t][2] for t in ids], [stats[t][3] for t in ids], [cam[t] for t in ids])
+                          [stats[t][2] for t in ids], [stats[t][3] for t in ids], [cam[t] for t in ids],
+                          said=said_looks(st, identity))
         if got is None:
             return None
         for g in got:
             g["centre"] = _unit(sum(stats[t][0] for t in g["core"])).astype(np.float32)
         return got
     return _cached(st, "appearances", identity, compute)
+
+
+def ask(st: State, identity: int) -> dict | None:
+    """The "Did <name> change clothes?" question (see the module docstring): {looks: [{core, tracklets, t0, t1, share,
+    bound, said, seen: [det] (LOOKS_THUMBS images of its core), n_clear}], bounds: [instant], open: [instant] (the
+    changes nobody answered and the machine does not make on its own)} or None. Kept by the identity's content key
+    (answers included)."""
+    def compute():
+        from .appearance import split_looks
+        with st.lock:
+            tls = list(st.tracklets_of(int(identity)))
+            cam = {t: st.tracklet_summary(t)["camera"] for t in tls}
+        stats = _raw_tracklet_stats(st, tls)
+        if len(stats) < config.LOOKS_MIN_PERSON_TRACKLETS:
+            return None
+        ids = sorted(stats)
+        said = said_looks(st, identity) or {}
+        args = (ids, np.stack([stats[t][0] for t in ids]), [stats[t][1] for t in ids],
+                [stats[t][2] for t in ids], [stats[t][3] for t in ids], [cam[t] for t in ids])
+        got = split_looks(*args, said=said, ask=True)
+        if got is None:
+            return None
+        own = [g["bound"] for g in (split_looks(*args, said=said) or [])[1:]]
+        tol = float(config.LOOKS_SAID_TOL)
+        answered = list(said.get("yes") or ()) + list(said.get("no") or ())
+        bounds = [g["bound"] for g in got[1:]]
+        open_ = [b for b in bounds if all(abs(b - m) > tol for m in answered + own)]
+        if not open_:
+            return None
+        for g in got:  # what the question shows of each look: LOOKS_THUMBS images of its core, its clear detections
+            with st.lock:
+                d = np.concatenate([np.asarray(st.dets_of(t), np.int64) for t in g["core"] if st.has_tracklet(t)]
+                                   or [np.zeros(0, np.int64)])
+                g["n_clear"] = int((st.det["clear"][d] & ((st.flags[d] & OUT) == 0)).sum())
+            g["seen"] = [int(x) for x in _medoid_thumbs(st, d, config.LOOKS_THUMBS)]
+        return {"looks": got, "bounds": bounds, "open": open_}
+    return _cached(st, "ask", identity, compute)
 
 
 def similarity(st: State, identity: int, u) -> float | None:
@@ -302,8 +397,9 @@ def similarity(st: State, identity: int, u) -> float | None:
 
 
 def look_thumbs(st: State, identity: int) -> list[dict] | None:
-    """[{t0, t1, share, thumbs: [det]}] per look in time order (LOOKS_THUMBS images from the look's core each), or None
-    for one look. What a card shows of a person who changed clothes (de2.web: one row per look)."""
+    """[{t0, t1, share, said, thumbs: [det]}] per look in time order (LOOKS_THUMBS images from the look's core each),
+    or None for one look. What a card shows of a person who changed clothes (de2.web: one row per look; ``said``
+    "yes": a person confirmed the change into this look)."""
     got = appearances(st, identity)
     if not got:
         return None
@@ -314,7 +410,7 @@ def look_thumbs(st: State, identity: int) -> list[dict] | None:
             with st.lock:
                 d = np.concatenate([np.asarray(st.dets_of(t), np.int64) for t in g["core"] if st.has_tracklet(t)]
                                    or [np.zeros(0, np.int64)])
-            out.append({"t0": g["t0"], "t1": g["t1"], "share": g["share"],
+            out.append({"t0": g["t0"], "t1": g["t1"], "share": g["share"], "said": g.get("said"),
                         "thumbs": _medoid_thumbs(st, d, config.LOOKS_THUMBS)})
         return out
     return _cached(st, "look_thumbs", identity, compute)

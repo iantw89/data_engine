@@ -5,7 +5,7 @@ only, one row per answer, per user) and from the state, and is derived again whe
 State epoch and number of rows, ``snapshot``):
 
 * an ITEM is the latest row of one user for one question: a pair of people (a Compare card, shape ``same.pair``,
-  mapped through its detections to the people they are in now), a prompt (``object`` / ``change`` / ``purity``, keyed by
+  mapped through its detections to the people they are in now), a prompt (``object`` / ``change`` / ``purity`` / ``looks``, keyed by
   the prompt's id), or a note to oneself (``edit.unsure``: "not sure" in the edit bar with no prompt open, keyed by the
   detections that were selected). A compare prompt's own key row (shape ``same``) sets nothing aside: its pairs do;
 * SETTLED items are not items: a pair whose people are one now, or that a person said are not the same, or one of them
@@ -34,7 +34,7 @@ from . import config
 
 ASIDE = ("unsure", "skipped")
 PAIR = "same.pair"
-PROMPT_SHAPES = ("object", "change", "purity")
+PROMPT_SHAPES = ("object", "change", "purity", "looks")
 NOTE = "edit.unsure"
 STAKE_SEEN = 4  # images of each side an item carries for the page
 

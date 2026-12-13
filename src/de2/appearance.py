@@ -142,9 +142,10 @@ def two_groups(x: np.ndarray, w: np.ndarray, iters: int = 25):
     return lab, c, float(1.0 - c[0] @ c[1]), float(w[lab == 1].sum() / w.sum())
 
 
-def _split_once(x, w, tmid, cams):
+def _split_once(x, w, tmid, cams, ask: bool = False):
     """One look change in these tracklets (rows in time order): (before positions, after positions, misplaced
-    positions) or None - see config.LOOKS_*."""
+    positions) or None - see config.LOOKS_*. ``ask``: the test of a change a person is asked about (no floor on the
+    smaller side's share, at most LOOKS_ASK_MAX_MISPLACED on the wrong side; config.LOOKS_ASK_MAX_MISPLACED)."""
     from . import config
     g = two_groups(x, w)
     if g is None:
@@ -162,14 +163,15 @@ def _split_once(x, w, tmid, cams):
     agree, k, first = best
     expect = np.r_[np.full(k, first), np.full(n - k, 1 - first)]
     mis = np.flatnonzero(lab != expect)
-    if len(mis) > config.LOOKS_MAX_MISPLACED * n or sep < config.LOOKS_MIN_SEP:
+    most = config.LOOKS_ASK_MAX_MISPLACED if ask else config.LOOKS_MAX_MISPLACED
+    if len(mis) > most * n or sep < config.LOOKS_MIN_SEP:
         return None
     a = np.setdiff1d(np.arange(k), mis)
     b = np.setdiff1d(np.arange(k, n), mis)
     if not len(a) or not len(b) or tmid[a].max() >= tmid[b].min():
         return None  # one person never wears two looks at one instant: the looks are apart in time
     wa, wb = float(w[a].sum()), float(w[b].sum())
-    if min(wa, wb) < config.LOOKS_MIN_SHARE * (wa + wb):
+    if not ask and min(wa, wb) < config.LOOKS_MIN_SHARE * (wa + wb):
         return None
     for side in (a, b):
         if len(side) < config.LOOKS_MIN_TRACKLETS or len(set(cams[side].tolist())) < config.LOOKS_MIN_CAMERAS:
@@ -177,53 +179,117 @@ def _split_once(x, w, tmid, cams):
     return a, b, mis
 
 
-def split_looks(tracklets, sums, counts, t0, t1, cams) -> list[dict] | None:
+def _near(t: float, marks, tol: float) -> bool:
+    return any(abs(float(t) - float(m)) <= tol for m in marks)
+
+
+def split_looks(tracklets, sums, counts, t0, t1, cams, said: dict | None = None, ask: bool = False) -> list[dict] | None:
     """A person's looks (a clothing change, a jacket and bag on arriving or leaving), or None for one look.
 
     Inputs per tracklet of the person: id, the float64 sum of its usable unit vectors, their number, the first and last
     instant of those vectors and its camera. Only tracklets with >= LOOK_MIN_VECTORS vectors take part. Their means are
     split by appearance (``two_groups``) and the split is a look change only when it is ordered in time, the two sides
     apart (never two looks at one instant; config.LOOKS_*);
-    each look is split again the same way up to LOOKS_MAX looks. Returns the looks in time order:
-    ``[{core: tracklet ids, tracklets: tracklet ids, t0, t1, share}]`` - ``core`` the tracklets that make the look (its
-    images and its mean come from them), ``tracklets`` every tracklet of the person whose middle instant falls in the look
-    (the boundary is half way between two looks' cores), ``t0``/``t1`` when the look was worn: the span of the core,
-    where two consecutive looks' spans overlap (seen changed in one camera before another) both ending at the middle of
-    the overlap, ``share`` the core's share of the cores' vectors. Tracklets that took part but are in no core are on the wrong side of a change (``misplaced``,
-    the tracklets of the look that are not in its core): never a look's image, and still looked at (looks.agreement).
+    each look is split again the same way up to LOOKS_MAX looks.
+
+    ``said``: what a person answered about this person's looks (``looks.said_looks``: {"yes": [instant], "no":
+    [instant]}). A change a person confirmed is a look boundary whatever the tests say - the tracklets are first cut
+    there by time, each part's core the tracklets nearer its own mean than another part's - and the tests then split
+    the parts further; a split within LOOKS_SAID_TOL of a change a person said is not one is never made; up to
+    LOOKS_MAX_SAID looks once a person confirmed one. ``ask``: the looks a person would be ASKED about - the same with
+    the relaxed test of ``_split_once(ask=True)``, up to LOOKS_MAX_SAID looks, each split made on a whole stretch of
+    time (its tracklets on the wrong side included: a jacket, a sweater and a shirt are three looks, not one look with
+    the jacket's tracklets set aside) and each look's core the tracklets of its stretch nearer its mean than another
+    look's - exactly what a yes to those changes then gives (``looks.ask``).
+
+    Returns the looks in time order: ``[{core: tracklet ids, tracklets: tracklet ids, t0, t1, share, bound, said}]``
+    - ``core`` the tracklets that make the look (its images and its mean come from them), ``tracklets`` every tracklet
+    of the person whose middle instant falls in the look (the boundary is half way between two looks' cores, or the
+    instant a person confirmed), ``t0``/``t1`` when the look was worn: the span of the core, where two consecutive
+    looks' spans overlap (seen changed in one camera before another) both ending at the middle of the overlap,
+    ``share`` the core's share of the cores' vectors, ``bound`` the instant the look begins (None for the first),
+    ``said`` "yes" when a person confirmed that change (else None). Tracklets that took part but are in no core are on
+    the wrong side of a change (``misplaced``, the tracklets of the look that are not in its core): never a look's
+    image, and still looked at (looks.agreement).
     The one implementation of looks: the person pages (de2.looks) and the link ranking (de2.propose) both call it, with
-    sums of the same stored vectors (exact in float64), so both see the same looks."""
+    sums of the same stored vectors (exact in float64) and the same answers, so both see the same looks."""
     from . import config
     tracklets = np.asarray(tracklets, np.int64)
     counts = np.asarray(counts, np.int64)
     t0, t1 = np.asarray(t0, np.float64), np.asarray(t1, np.float64)
     cams = np.asarray(cams)
     tmid = (t0 + t1) / 2.0
+    yes = sorted(float(b) for b in (said or {}).get("yes") or ())
+    no = [float(b) for b in (said or {}).get("no") or ()]
+    tol = float(config.LOOKS_SAID_TOL)
     ok = np.flatnonzero(counts >= config.LOOK_MIN_VECTORS)
     if len(ok) < config.LOOKS_MIN_PERSON_TRACKLETS:
         return None
     ok = ok[np.lexsort((tracklets[ok], tmid[ok]))]  # time order (ties by id: one order whatever the input order)
     x = _unit_rows(np.asarray(sums, np.float64)[ok])
     w = counts[ok].astype(np.float64)
-    cores = [np.arange(len(ok))]  # positions into ok, each core in time order
-    changed = True
-    while changed and len(cores) < config.LOOKS_MAX:
-        changed = False
-        for j, core in enumerate(cores):
-            if len(core) < 2 * config.LOOKS_MIN_TRACKLETS:
-                continue
-            got = _split_once(x[core], w[core], tmid[ok][core], cams[ok][core])
-            if got is None:
-                continue
-            a, b, _mis = got
-            cores[j:j + 1] = [core[a], core[b]]
-            changed = True
-            break
+    tm, cm = tmid[ok], cams[ok]
+    # the changes a person confirmed: the tracklets cut there by time (a part with no tracklet is no look)
+    seg = np.searchsorted(np.asarray(yes), tm, side="right") if yes else np.zeros(len(ok), np.int64)
+    parts = [(np.flatnonzero(seg == j), j) for j in range(len(yes) + 1)]
+    parts = [(c, j) for c, j in parts if len(c)]
+    cores = [c for c, _ in parts]
+    starts = [None if j == 0 or k == 0 else yes[j - 1] for k, (_c, j) in enumerate(parts)]
+    most = config.LOOKS_MAX_SAID if (yes or ask) else config.LOOKS_MAX
+
+    def blocked(bound):  # a person said there is no change there (or already put it where they saw it)
+        return _near(bound, no, tol) or _near(bound, yes, tol)
+
+    if ask:
+        # a question is about changes in TIME: each part is split as a whole (its tracklets on the wrong side
+        # included), so a jacket, then a sweater, then a shirt are found as three looks rather than the jacket's
+        # tracklets being set aside as misplaced in the first split; a confirmed answer cuts the same parts
+        changed = True
+        while changed and len(cores) < most:
+            changed = False
+            for j, part in enumerate(cores):
+                if len(part) < 2 * config.LOOKS_MIN_TRACKLETS:
+                    continue
+                got = _split_once(x[part], w[part], tm[part], cm[part], True)
+                if got is None:
+                    continue
+                a, b, _mis = got
+                bound = (float(tm[part[a]].max()) + float(tm[part[b]].min())) / 2.0
+                if blocked(bound):
+                    continue
+                cores[j:j + 1] = [part[tm[part] < bound], part[tm[part] >= bound]]
+                starts[j:j + 1] = [starts[j], bound]
+                changed = True
+                break
+    if len(cores) > 1:  # each time part's core: its tracklets nearer its own mean than another part's
+        cen = _unit_rows(np.stack([(x[c] * w[c, None]).sum(0) for c in cores]))
+        near = np.argmax(x @ cen.T, axis=1)
+        cores = [c[near[c] == j] if (near[c] == j).any() else c for j, c in enumerate(cores)]
+    if not ask:
+        changed = True
+        while changed and len(cores) < most:
+            changed = False
+            for j, core in enumerate(cores):
+                if len(core) < 2 * config.LOOKS_MIN_TRACKLETS:
+                    continue
+                got = _split_once(x[core], w[core], tm[core], cm[core])
+                if got is None:
+                    continue
+                a, b, _mis = got
+                if blocked((float(tm[core[a]].max()) + float(tm[core[b]].min())) / 2.0):
+                    continue
+                cores[j:j + 1] = [core[a], core[b]]
+                starts[j:j + 1] = [starts[j], "auto"]
+                changed = True
+                break
     if len(cores) < 2:
         return None
     total = float(sum(w[c].sum() for c in cores))
-    mids = [(float(tmid[ok][c].min()), float(tmid[ok][c].max())) for c in cores]
-    bounds = [(mids[j][1] + mids[j + 1][0]) / 2.0 for j in range(len(cores) - 1)]
+    # a machine's change is half way between the two looks' cores (as they end up), a person's where they put it
+    for j in range(1, len(cores)):
+        if starts[j] == "auto":
+            starts[j] = (float(tm[cores[j - 1]].max()) + float(tm[cores[j]].min())) / 2.0
+    bounds = [float(b) for b in starts[1:]]
     look_of = np.searchsorted(np.asarray(bounds), tmid, side="right")
     spans = [[int(t0[ok][c].min()), int(t1[ok][c].max())] for c in cores]
     for j in range(len(spans) - 1):  # a change seen in one camera before another: both meet at the overlap's middle
@@ -232,8 +298,11 @@ def split_looks(tracklets, sums, counts, t0, t1, cams) -> list[dict] | None:
     out = []
     for j, c in enumerate(cores):
         ids = tracklets[ok][c]
+        b = starts[j]
         out.append({"core": sorted(int(t) for t in ids),
                     "tracklets": sorted(int(t) for t in tracklets[look_of == j]),
                     "t0": spans[j][0], "t1": spans[j][1],
-                    "share": round(float(w[c].sum()) / total, 4)})
+                    "share": round(float(w[c].sum()) / total, 4),
+                    "bound": None if b is None else int(round(b)),
+                    "said": "yes" if b is not None and _near(b, yes, 0.5) else None})
     return out

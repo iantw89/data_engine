@@ -10,6 +10,8 @@
 // Kinds: compare (Same / Not the same / Not sure per card; "None of the others is <name>"), change (the split session
 // on the tracklet, zoomed at the suggested place; "One person all the way"), person ("Yes, a person" / "Not a
 // person"), purity (the person view with the suspect tracklets pre-selected; "They are all <name>" / Not this person),
+// looks ("Did <name> change clothes?": each look's images and time; Y Yes / X No for all of them; a look that is
+// someone else: its tracklets selected and Not this person opened),
 // one detection (?det=<id>, for testing). A prompt by id: ?prompt=<id> (GET prompt/show).
 // Set-aside questions (de2/aside.py): a prompt that came back says why (`returned`), and one this user said "not sure"
 // to or skipped before says when (`set_aside`). A REVIEW RUN (?aside=1, of one person with &person=N) goes through what this
@@ -276,7 +278,7 @@ export async function render(main, context) {
     fill(body, h('p', { class: 'muted' }, t('app.loading')));
     const seq = W.seq;
     try {
-      const make = { compare: comparePrompt, change: changePrompt, person: personPrompt, purity: purityPrompt, detection: detectionPrompt }[p.kind];
+      const make = { compare: comparePrompt, change: changePrompt, person: personPrompt, purity: purityPrompt, looks: looksPrompt, detection: detectionPrompt }[p.kind];
       const view = await make(p);
       if (seq !== W.seq) return;
       W.view = view;
@@ -303,7 +305,7 @@ export async function render(main, context) {
     const seq = W.seq;
     // the people the page shows: a compare's cards, a purity prompt's person (it stays about that person)
     const people = p.kind === 'compare' ? [p.targets.identity, ...p.targets.candidates.map((c) => c.identity)].join(',')
-      : p.kind === 'purity' ? String(subjectOf(p).identity) : '';
+      : p.kind === 'purity' || p.kind === 'looks' ? String(subjectOf(p).identity) : '';
     let got;
     const since = A && A.since ? `&since=${encodeURIComponent(A.since)}` : '';
     try { got = await get(`/prompt/status?id=${encodeURIComponent(p.id)}${people ? `&people=${people}` : ''}${since}`, { quiet: true }); } catch (_) { return; }
@@ -341,6 +343,7 @@ export async function render(main, context) {
     const text = { change: () => t('tools.work.about.change', { camera: v.camera, time: v.time }),
       person: () => t('tools.work.about.person'),
       purity: () => t('tools.work.about.purity', { count: s.tracklets.length }),
+      looks: () => t('tools.work.about.looks', { count: (W.prompt.targets.looks || []).length }),
       // (Not sure and Skip are about the whole question; with card marks held they ask about the marks first: the gate)
       compare: () => {
         const marked = W.view && W.view.marked ? W.view.marked() : 0;
@@ -924,6 +927,68 @@ export async function render(main, context) {
         why: () => (chosen().length ? null : t('keys.why.select_suspects')), run: () => { allThem(); return true; } },
       // its preview's "Do it" (a disabled one says why: the text the button shows)
       enterBinding(() => pv)],
+    };
+  }
+
+  // ---------------------------------------------------------------- (f) looks: did this person change clothes?
+  // questions kind looks: the person's looks in time order, each with when it was worn and its images (the look's
+  // core: what makes the look). Y "Yes, these are their outfits" / X "No, one outfit" answer for every change shown
+  // (edit action looks, with each look's images as seen - a yes also holds the looks together as one person); a
+  // look that is someone else (any but the largest): its tracklets selected in the viewer below and "Not this person"
+  // opened at once (owner, 2026-12-13), which ends the question when the look leaves.
+  async function looksPrompt(p) {
+    const data = await personData(p.targets.identity);
+    const V = promptViewer(data, { openTracks: [] });
+    const how = h('p', { class: 'muted small-text' });
+    const rows = h('div', { class: 'look-question' });
+    const pv = h('div', { class: 'pv-slot' });
+    const yesBtn = h('button', { type: 'button', class: 'button big primary', onclick: () => answer('yes') }, kbd('Y'), t('tools.work.looks_yes'));
+    const noBtn = h('button', { type: 'button', class: 'button big', onclick: () => answer('no') }, kbd('X'), t('tools.work.looks_no'));
+    const cur = () => W.prompt && W.prompt.kind === 'looks' ? W.prompt : p;
+    function drawRows() {
+      const lk = cur().targets.looks;
+      fill(how, t('tools.work.looks_how', { name: nameOf(V.person), count: lk.length }));
+      fill(rows, looksRows(lk.map((x) => ({ ...x, thumbs: x.seen })), (d) => imageCell(d, 'small'), 4,
+        (x, j) => (x.main ? null : h('button', { type: 'button', class: 'button', onclick: () => someoneElse(j) }, t('tools.work.look_someone_else')))));
+    }
+    function someoneElse(j) {
+      const tls = (cur().targets.looks[j].tracklets || []).filter((x) => V.byId(x));
+      if (!tls.length) return;
+      V.subject = new Set(tls);
+      V.revealMany(tls, true);
+      V.sel = new Set(tls);
+      V.paintSelection();
+      V.bar.selectionChanged();
+      V.bar.choose('not_this');
+      V.el.querySelector(`.trk-row[data-row="${tls[0]}"]`)?.scrollIntoView({ block: 'center' });
+    }
+    async function answer(said) {
+      const q = cur();
+      const req = { level: 'identity', action: 'looks', targets: [q.targets.identity], identity: q.targets.identity,
+        looks: { said, looks: q.targets.looks.map((x) => x.seen), bounds: q.targets.bounds } };
+      const got = await preview({ ...req, accept: false });
+      if (got.error) { fill(pv, h('p', { class: 'error' }, t(got.error.code, got.error.values))); return; }
+      const v = againstView(got.preview, {}, { onChange: () => {} });
+      fill(pv, h('div', { class: 'pv' }, h('p', { class: 'pv-will' }, say(got.preview.sentence)), v.el,
+        previewButtons({ view: v, onCommit: async () => {
+          const reply = await commit({ ...req, accept: got.preview.accept.length ? got.preview.accept : false });
+          if (reply.error) fill(pv, h('p', { class: 'error' }, t(reply.error.code, reply.error.values)));
+          else fill(pv);
+        }, onCancel: () => fill(pv) })));
+    }
+    drawRows();
+    fill(body, sentence(p), how, rows, pv, bottom([noBtn, yesBtn]), V.el);
+    return {
+      viewers: () => [V],
+      refresh: async (q) => {
+        if (subjectOf(q).identity !== V.person.id) { await draw(); return; } // the person has another id now
+        try { V.setData(await personData(V.person.id)); } catch (_) { return; }
+        drawRows();
+      },
+      subject: () => drawRows(),
+      keys: [{ keys: ['X'], label: 'tools.work.looks_no', at: () => noBtn, run: () => { answer('no'); return true; } },
+        { keys: ['Y'], label: 'tools.work.looks_yes', at: () => yesBtn, run: () => { answer('yes'); return true; } },
+        enterBinding(() => pv)],
     };
   }
 

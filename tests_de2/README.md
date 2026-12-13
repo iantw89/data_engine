@@ -77,6 +77,9 @@ Tests enforce the principle, not the instance. Examples:
   replaced), unflagged it speaks again and is asked about, at verdicts, cuts, undo, and for answers given before the
   rule; an answer's verdicts are applied before its joins (`test_answer_speaks_by_images.py`);
 - no data path of data_management in de2 or the old-engine code it runs (`test_dm_boundary.py`);
+- a short look is asked, never used on its own; a person's yes makes it a look everywhere (up to LOOKS_MAX_SAID, a
+  jacket, a sweater, a shirt), a no keeps the machine from that change, and the cards, suggestions, "look at these
+  first", the link ranking's rows and the question follow the answer and its undo (`test_looks_said.py`);
 - the real label store is never opened, and a confirmed publication cannot be undone (`test_publish.py`,
   `test_export*.py`);
 - a backup restores to the same evidence and identities (`test_backup.py`);

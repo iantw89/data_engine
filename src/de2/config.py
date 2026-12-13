@@ -483,6 +483,18 @@ LOOKS_MIN_CAMERAS = 2
 LOOKS_MAX = 3
 LOOKS_MIN_PERSON_TRACKLETS = 4
 LOOKS_THUMBS = 4
+# Looks a person answers for (appearance.split_looks ``said`` / ``ask``; looks.said_looks; questions kind ``looks``):
+# a split the tests above refuse only for its size or a few tracklets on the wrong side (the smaller side's share has
+# no floor, at most LOOKS_ASK_MAX_MISPLACED on the wrong side; LOOKS_MIN_SEP, the order in time and LOOKS_MIN_TRACKLETS
+# on LOOKS_MIN_CAMERAS still hold) is not used until a person answers it: it is asked ("Did <name> change clothes?").
+# Measured 2026-12-13 on the state then: 12-22 +5 people (2 automatic), 12-23 17:30 +8 (7 automatic; Person 3's arrival
+# jacket among them, 0.4% + 1.0% of its vectors), golden @refix none. A person's yes makes each change a look boundary
+# (LOOKS_MAX_SAID looks at most: a heavy jacket, a sweater, a shirt, the jacket again); a no keeps the machine from
+# making a change within LOOKS_SAID_TOL instants of it. Answers about one change are matched within LOOKS_SAID_TOL
+# (a boundary is the middle between two looks' tracklets, so it moves a little as tracklets join or are cut).
+LOOKS_ASK_MAX_MISPLACED = 0.10
+LOOKS_MAX_SAID = 4
+LOOKS_SAID_TOL = 600
 # "Look at these first": a tracklet with >= LOOK_FIRST_MIN_DETS detections and >= LOOK_MIN_VECTORS vectors whose
 # mean is far from the rest of its person: cosine distance >= max(LOOK_FIRST_MIN_DIST, median + LOOK_FIRST_MAD x MAD of
 # the person's tracklets; with looks, the rest of the look its time falls in); at most LOOK_FIRST_SHARE of them; the 3D

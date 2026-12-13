@@ -29,6 +29,8 @@ identity    same_as J                            belong(identity | other)
             not_sure Q                           none (asked; with ``other``: a ``same.pair`` row)
             lookalikes (via the Person page's    lookalikes (one row of the answer; its links are the answer's machine
             "Look-alike pieces" panel)           follow-up, rule ``lookalike``: de2.lookalikes)
+            looks (via the "Did <name> change    yes: belong(later looks | first look, the images shown) + looks;
+            clothes?" prompt)                    no: looks (de2.looks.said_looks)
 
 Request (what the PAGE knows; one request, or ``{requests: [...], ...}`` = several requests as ONE edit = one answer;
 the answer is true all at once, so requests that are only verdicts are applied first - what the answer flags out is
@@ -44,7 +46,7 @@ prompt: prompt id | null (the prompt open on the page: stored as the answer's ``
 and a compare's reference stays sticky; it marks nothing answered - a prompt ends when its question is settled,
 ``questions.prompt_status``), version: int | null, accept: true | [evidence id | "geometry"], give_way: [evidence id],
 at_t: instant (split_track), fragments: [identity] (lookalikes: the pieces the panel showed and the person kept
-chosen), parts: [{seen: [det], paint: label}] with paints: {label: {kind: stays | person | new |
+chosen), looks: {said: yes | no, looks: [[det] per look shown, in time order], bounds: [instant]} (looks), parts: [{seen: [det], paint: label}] with paints: {label: {kind: stays | person | new |
 unknown | not_object | mixed | unusable, identity?, seen?}} (a painted split)}``.
 
 A painted split (``split`` with ``parts``: one per part the cuts ``at`` make, in time order, each with the detections
@@ -196,6 +198,7 @@ CATALOGUE = {
         _a("identity", "rename", "R", needs=("label",), multi=False),
         _a("identity", "not_sure", "Q", multi=False, records="asked"),
         _a("identity", "lookalikes", None, needs=("fragments",), multi=False, hint=True, via="person_page"),
+        _a("identity", "looks", None, needs=("looks",), multi=False, via="prompt"),
     ],
 }
 
@@ -214,7 +217,8 @@ STATE_ACTIONS = {**{("detection", v): ("verdict", "verdict_range") for v in VERD
                  ("identity", "apart"): ("not_belong",),
                  ("identity", "rename"): ("rename",),
                  ("identity", "not_sure"): (),
-                 ("identity", "lookalikes"): ("lookalikes",)}
+                 ("identity", "lookalikes"): ("lookalikes",),
+                 ("identity", "looks"): ("belong", "looks")}
 
 # machine rules said in plain words
 RULE_REASONS = {"machine:import:assoc": "edit.reason.assoc", "machine:import:link": "edit.reason.link",
@@ -319,7 +323,18 @@ def _parse_one(body: dict) -> dict:
             "left_open": _ints(body.get("left_open"), "left_open", config.EDIT_MAX_TARGETS),
             "at": _ints(body.get("at"), "at", config.EDIT_MAX_DETS), "label": label,
             "at_t": _opt_int(body.get("at_t"), "at_t"), "parts": parts, "paints": paints, "range": rng,
-            "fragments": _ints(body.get("fragments"), "fragments", config.EDIT_MAX_TARGETS)}
+            "fragments": _ints(body.get("fragments"), "fragments", config.EDIT_MAX_TARGETS),
+            "looks": _parse_looks(body.get("looks"))}
+
+
+def _parse_looks(v) -> dict | None:
+    if v is None:
+        return None
+    if not isinstance(v, dict) or v.get("said") not in ("yes", "no") or not isinstance(v.get("looks"), list) \
+            or not 2 <= len(v["looks"]) <= config.LOOKS_MAX_SAID:
+        raise EditError("edit.bad_request", field="looks")
+    return {"said": v["said"], "looks": [_ints(x, "looks", config.EDIT_MAX_DETS) for x in v["looks"]],
+            "bounds": _ints(v.get("bounds"), "looks", config.LOOKS_MAX_SAID)}
 
 
 PAINT_KINDS = ("stays", "person", "new", "unknown", "not_object", "mixed", "unusable")
@@ -792,6 +807,28 @@ def _lookalikes(st, r) -> list:
     return [{"action": "lookalikes", "identity": r["targets"][0], "edges": links}]
 
 
+def _looks(st, r) -> list:
+    """"Did <name> change clothes?" (questions kind ``looks``): the looks the prompt showed, each with the images of it
+    that were on the screen. Yes - these are this person's changes of clothes: one membership statement holding the
+    looks together (side a the later looks' images, side b the first look's: a later regroup never cuts a person a
+    person vouched for between them) and the answer about the changes; no - only the answer (the machine makes no
+    change within LOOKS_SAID_TOL of them). A look that is someone else is not this answer: the prompt opens "Not this
+    person" on that look's tracklets."""
+    lk = r["looks"]
+    if lk is None:
+        raise EditError("edit.needs_looks")
+    if any(not x for x in lk["looks"]) or len(lk["bounds"]) != len(lk["looks"]) - 1:
+        raise EditError("edit.bad_request", field="looks")
+    identity = r["targets"][0]
+    out = []
+    if lk["said"] == "yes":
+        out.append({"action": "belong", "a": _side_seen(identity, [d for x in lk["looks"][1:] for d in x]),
+                    "b": _side_seen(identity, lk["looks"][0])})
+    out.append({"action": "looks", "identity": identity, "said": lk["said"], "looks": lk["looks"],
+                "bounds": lk["bounds"]})
+    return out
+
+
 HANDLERS = {**{("detection", v): _verdict for v in VERDICT_ACTIONS},
             ("detection", "someone_else"): _route,
             ("tracklet", "not_this"): _not_this, ("tracklet", "belongs"): _belongs,
@@ -800,7 +837,7 @@ HANDLERS = {**{("detection", v): _verdict for v in VERDICT_ACTIONS},
             ("tracklet", "one_person"): _one_person, ("tracklet", "not_sure"): _unsure,
             ("tracklet", "all_this"): _all_this,
             ("identity", "same_as"): _same_as, ("identity", "apart"): _apart, ("identity", "rename"): _rename,
-            ("identity", "not_sure"): _unsure, ("identity", "lookalikes"): _lookalikes}
+            ("identity", "not_sure"): _unsure, ("identity", "lookalikes"): _lookalikes, ("identity", "looks"): _looks}
 
 
 _VERDICT_ACTIONS = ("verdict", "verdict_range", "tracklet_not_object")
@@ -888,6 +925,8 @@ def seen_of(row: dict) -> list[int]:
         out = [p["at"]] if p.get("at") is not None else []
     elif kind == "reject":
         out = list(p.get("dets") or [])
+    elif kind == "looks":
+        out = list(p.get("seen") or [])
     return [int(d) for d in dict.fromkeys(out)]
 
 
@@ -922,6 +961,9 @@ def describe_statement(row: dict) -> dict:
         return {"code": "edit.said.undo", "values": {"target": p.get("target")}}
     if kind == "lookalikes":
         return {"code": "edit.said.lookalikes", "values": {"count": len(p.get("edges") or [])}}
+    if kind == "looks":
+        return {"code": f"edit.said.looks_{'yes' if p.get('said') == 'yes' else 'no'}",
+                "values": {"count": len(p.get("looks") or [])}}
     if kind == "unlink" and isinstance((p.get("context") or {}).get("same_time"), dict):  # the same-time rule (14)
         m = p["context"]["same_time"].get("measurement") or {}
         return {"code": "edit.said.same_time", "values": {"count": len(p.get("edges") or []),
@@ -985,6 +1027,9 @@ def _sentence(st, reqs, plan, done: bool, moved: dict | None = None) -> tuple[di
         elif a == "lookalikes":
             code = f"{stem}lookalikes"
             v = {"identity": r["targets"][0], "count": len(r["fragments"]), "dets": dets}
+        elif a == "looks":
+            code = f"{stem}looks_{r['looks']['said']}"
+            v = {"identity": r["targets"][0], "count": len(r["looks"]["looks"])}
         elif a == "rename":
             code = f"{stem}rename" if r["label"] else f"{stem}unname"
             v = {"identity": r["targets"][0], "label": r["label"]}
@@ -1782,7 +1827,7 @@ def present(st, plan: dict | None, reqs: list[dict], user: str, admin: bool = Fa
     notes = []
     statuses = [a.get("status") for a in plan.get("actions") or []]
     # "They are all <name>" changes no membership by design (noop) but IS recorded: no "nothing changes" note
-    if statuses and all(s == "noop" for s in statuses) and not all(r["action"] == "all_this" for r in reqs):
+    if statuses and all(s == "noop" for s in statuses) and not all(r["action"] in ("all_this", "looks") for r in reqs):
         notes.append({"code": "edit.note.no_change", "values": {}})
     if unsure:
         notes.append({"code": "edit.note.not_sure", "values": {"count": len(unsure)}})

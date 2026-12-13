@@ -60,6 +60,8 @@ def requests(st, d) -> dict:
     out[("identity", "not_sure")] = {"level": "identity", "action": "not_sure", "targets": [x], "seen": [d[0][1]],
                                      "other": {"identity": y, "seen": [d[4][1]]}}
     out[("identity", "lookalikes")] = {"level": "identity", "action": "lookalikes", "targets": [x], "fragments": [y]}
+    out[("identity", "looks")] = {"level": "identity", "action": "looks", "targets": [x], "identity": x,
+                                  "looks": {"said": "yes", "looks": [[d[0][1]], [d[2][1]]], "bounds": [5]}}
     return out
 
 
@@ -79,7 +81,8 @@ def test_catalogue_is_complete_and_has_one_implementation_per_action():
     assert {a["id"] for a in cat["actions"]["detection"]} == set(VERDICTS) | {"someone_else"}
     assert [a["id"] for a in cat["actions"]["tracklet"]] == ["not_this", "belongs", "not_person", "split",
                                                             "split_track", "one_person", "not_sure", "all_this"]
-    assert [a["id"] for a in cat["actions"]["identity"]] == ["same_as", "apart", "rename", "not_sure", "lookalikes"]
+    assert [a["id"] for a in cat["actions"]["identity"]] == ["same_as", "apart", "rename", "not_sure", "lookalikes",
+                                                             "looks"]
     for lv in cat["levels"]:
         hot = [a["key"] for a in cat["actions"][lv] if a["key"] is not None]  # a step reached via another: no key
         assert len(set(hot)) == len(hot)

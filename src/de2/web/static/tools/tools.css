@@ -19,8 +19,9 @@ main:has(> .tools) { max-width: 92rem; }
 
 /* identity tool */
 .id-tool { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: .5rem .8rem; margin-bottom: .75rem; }
-.id-top { display: flex; gap: .5rem 1.2rem; align-items: flex-start; justify-content: space-between; }
-.id-name { flex: 1; min-width: 0; }
+/* the looks (up to LOOKS_MAX_SAID of them) go below the name when they do not fit beside it, never over it */
+.id-top { display: flex; flex-wrap: wrap; gap: .5rem 1.2rem; align-items: flex-start; justify-content: space-between; }
+.id-name { flex: 1 1 18rem; min-width: min(18rem, 100%); }
 .id-name h1 { margin: 0; font-size: 1.45rem; }
 .id-number { font-size: 1rem; font-weight: 400; }
 .id-reps { display: flex; gap: .25rem; flex: none; }
@@ -31,6 +32,12 @@ main:has(> .tools) { max-width: 92rem; }
 .look-when { font-size: .8rem; color: var(--muted); white-space: nowrap; }
 .look-when strong { color: var(--ink); font-weight: 600; }
 .look-thumbs { display: flex; gap: .25rem; }
+.look-said { color: var(--accent); font-weight: 600; }
+/* the "Did <name> change clothes?" question: one look per line, its button after its images */
+.look-question .looks { flex-direction: column; align-items: flex-start; gap: .5rem; margin: .5rem 0; }
+.look-question .look { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.look-question .look-when { min-width: 9rem; }
+.look-question .look + .look { border-left: none; padding-left: 0; border-top: 1px solid var(--line); padding-top: .5rem; }
 .cand > .looks { padding: .2rem 0 .1rem 2rem; }
 /* the pinned reference card stays one row high: the looks shrink (their images clip) rather than wrap below */
 .ref-card > .looks { flex: 1 1 0; min-width: 0; flex-wrap: nowrap; }

@@ -534,8 +534,11 @@ class _Index:
         """Replace the pooled mean of each identity in `members` that has looks (a change of clothes:
         ``appearance.split_looks`` over its tracklets, in the first model of LOOK_MODELS that has vectors, the one the
         person pages use) by one unit mean per look per model, over the look's core tracklets. The tracklet sums are
-        float64 sums of the stored vectors (exact whatever the order), as de2.looks makes them: the same looks."""
+        float64 sums of the stored vectors (exact whatever the order), as de2.looks makes them, with the same answers
+        about the person's looks (``looks.said_looks``; an answer marks the identity changed, so it is read again
+        here): the same looks."""
         from .appearance import split_looks
+        from .looks import said_looks
         pm = next((m for m in ("recording", "generic") if m in self.vectors), None)
         if pm is None:
             return
@@ -555,7 +558,7 @@ class _Index:
             sums = np.add.reduceat(np.asarray(vec[r], np.float64), first, axis=0)
             tt = t[r]
             looks = split_looks(ids, sums, counts, np.minimum.reduceat(tt, first), np.maximum.reduceat(tt, first),
-                                cam[r][first])
+                                cam[r][first], said=said_looks(self.st, i))
             if looks is None:
                 continue
             for model in self.vectors:

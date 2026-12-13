@@ -15,6 +15,8 @@ Kinds (the prompt id spells its anchor detections, so it survives state changes)
   ``config.PROMPT_CHANGE_*``), shown in the split view at ``at``; after a cut that did not answer it, re-formed on the
   part that still holds ``at`` (a new id).
 * ``person:<first>,<last>`` - is this a person? A lone tracklet with no attach candidate.
+* ``looks:<det>,...`` - did this person change clothes? (``looks.ask``: looks the machine does not make on its own;
+  one detection per look). Yes / No for all the looks shown; a look that is someone else opens "Not this person".
 
 Order: leverage = (clear detections expected to be settled) / (expected seconds) (``config.QUESTION_*``). ``asked``
 rows are per answer (append only); not sure and skip are per user. A prompt ends when its question is SETTLED in the
@@ -759,8 +761,8 @@ def _exists(st: State, identity: int) -> bool:
 # old rule are ignored; nothing writes them now). Prompt rows have anchors ``{key, prompt}``; ``anchors.key`` is the question id the Engine sets aside by
 # (``same:...`` for compare, ``object:...`` for person, the prompt id for change), so that the old Work page and the
 # prompts set aside the same things while both exist.
-PROMPT_KINDS = ("compare", "change", "person", "purity")
-_PROMPT_SHAPE = {"compare": "same", "person": "object", "change": "change", "purity": "purity"}
+PROMPT_KINDS = ("compare", "change", "person", "purity", "looks")
+_PROMPT_SHAPE = {"compare": "same", "person": "object", "change": "change", "purity": "purity", "looks": "looks"}
 
 
 def _prompt_kind(prompt_id: str) -> tuple[str, str]:
@@ -772,7 +774,7 @@ def _prompt_kind(prompt_id: str) -> tuple[str, str]:
 
 def _prompt_key(prompt_id: str) -> str:
     kind, rest = _prompt_kind(prompt_id)
-    return {"compare": "same:", "person": "object:", "change": "change:", "purity": "purity:"}[kind] + rest
+    return {"compare": "same:", "person": "object:", "change": "change:", "purity": "purity:", "looks": "looks:"}[kind] + rest
 
 
 def _compare_prompt(q: dict) -> dict:
@@ -917,6 +919,125 @@ def _purity_options(eng: Engine, user, aside: set) -> list[dict]:
                 continue
             out.append(p)
     return out
+
+
+# --------------------------------------------------------------------------- looks (did this person change clothes?)
+# A person whose tracklets split into looks apart in time that the machine does not use on its own (looks.ask: the
+# smaller look below LOOKS_MIN_SHARE, or up to LOOKS_ASK_MAX_MISPLACED tracklets on the wrong side, up to
+# LOOKS_MAX_SAID looks) is asked: the Person view with each look's images and when it was worn. "Yes" (these are their
+# changes of clothes: edit action ``looks`` said yes - the looks are used from then on, and one membership statement
+# holds them together) / "No" (said no: the machine makes no change there) / per look "Someone else" (the look's core
+# tracklets selected, "Not this person" opened) / Not sure / Skip. Settled when every change it showed is answered, or
+# the person no longer splits there. Every sizeable person is scanned in a background thread (looks.ask keeps each by
+# the person's content, answers included; the registry's ``questions.looks`` by identity, valid while it is not in
+# changed_since); prompt/next uses what is ready. id ``looks:<det>,...``: the first detection of the first core
+# tracklet of each look, in time order (the person is the one holding most of them now).
+def _looks_prompt(eng: Engine, identity: int, got: dict) -> dict:
+    st = eng.st
+    big = max(range(len(got["looks"])), key=lambda j: got["looks"][j]["share"])
+    out, anchors, about, clear = [], [], [], 0
+    for j, g in enumerate(got["looks"]):
+        core = [t for t in g["core"] if st.has_tracklet(t)]
+        anchors.append(int(st.dets_of(core[0])[0]) if core else -1)
+        if j != big:
+            about += core
+            clear += int(g["n_clear"])
+        out.append({"t0": int(g["t0"]), "t1": int(g["t1"]), "time": f"{_clock(int(g['t0']))}–{_clock(int(g['t1']))}",
+                    "share": g["share"], "bound": g["bound"], "said": g["said"], "main": j == big,
+                    "tracklets": core, "seen": list(g["seen"])})
+    lev = round(clear / config.PURITY_SECONDS, 3)
+    n = len(out)
+    return {"id": "looks:" + ",".join(str(a) for a in anchors), "kind": "looks", "tool": "person",
+            "sentence": {"code": "prompt.looks", "values": {"identity": int(identity), "count": n}},
+            "targets": {"identity": int(identity), "looks": out, "bounds": list(got["bounds"]),
+                        "open": list(got["open"]), "seen": [x for lk in out for x in lk["seen"][:2]]},
+            "subject": {"identity": int(identity), "tracklets": sorted(about), "candidates": [], "at": None},
+            "remains": {"code": "prompt.remains.looks", "values": {"identity": int(identity), "count": n}},
+            "focus": None, "cause": None, "leverage": lev,
+            "details": {"leverage": lev, "settles": clear, "seconds": config.PURITY_SECONDS,
+                        "bounds": list(got["bounds"]), "open": list(got["open"]),
+                        "shares": [lk["share"] for lk in out]}}
+
+
+def _looks_scan(eng: Engine) -> None:
+    """Background: looks.ask for every sizeable person not known at the State's epoch."""
+    from . import looks
+    st = eng.st
+    cache = st.derived.identity_cache("questions.looks", config.IDENTITY_CACHE_KEPT)
+    try:
+        with st.lock:
+            ids = [r["id"] for r in st.identities(config.PEOPLE_MIN_CLEAR)]
+        for i in ids:
+            if cache.entry(i) is not None:
+                continue
+            e = st.epoch()
+            try:
+                got = looks.ask(st, i)
+            except KeyError:
+                continue
+            cache.put(i, got, e)
+    finally:
+        with eng._lock:
+            eng._looks_running = False
+
+
+def _looks_options(eng: Engine, user, aside: set) -> list[dict]:
+    from . import looks
+    st = eng.st
+    if not looks.vectors_ready(st):
+        return []
+    cache = st.derived.identity_cache("questions.looks", config.IDENTITY_CACHE_KEPT)
+    with st.lock:
+        ids = [r["id"] for r in st.identities(config.PEOPLE_MIN_CLEAR)]
+    known = {i: cache.stale_value(i) for i in ids}
+    stale = any(cache.entry(i) is None for i in ids)
+    with eng._lock:
+        start = stale and not getattr(eng, "_looks_running", False)
+        if start:
+            eng._looks_running = True
+    if start:
+        if Engine.background:
+            threading.Thread(target=_looks_scan, args=(eng,), name="de2-looks-ask", daemon=True).start()
+        else:
+            _looks_scan(eng)
+            known = {i: cache.stale_value(i) for i in ids}
+    out = []
+    with st.lock:
+        for i, got in known.items():
+            if not got or not _exists(st, i) or any(not st.has_tracklet(t) or st.identity_of(t) != i
+                                                    for g in got["looks"] for t in g["core"]):
+                continue  # (a stale value whose tracklets moved meanwhile: the scan reads it again)
+            p = _looks_prompt(eng, i, got)
+            if _prompt_key(p["id"]) in aside:
+                continue
+            out.append(p)
+    return out
+
+
+def _resolve_looks(eng: Engine, prompt_id: str, rest: str, shown: int | None = None) -> dict:
+    """The looks prompt about the person holding most of its anchors now (``shown``: the person the page asked about,
+    while it holds one of them); Stale when that person is no longer asked about its looks."""
+    from . import looks
+    st = eng.st
+    try:
+        dets = [d for d in _ints(rest) if d >= 0]
+    except ValueError:
+        raise BadAnswer("prompt") from None
+    with st.lock:
+        if not dets or any(d >= st.n_det for d in dets):
+            raise BadAnswer("prompt")
+        ids = [st.identity_of(int(st.tracklet_of[d])) for d in dets if int(st.tracklet_of[d]) >= 0]
+        ids = [i for i in ids if i is not None]
+        if not ids or (shown is not None and shown not in ids):
+            raise Stale(prompt_id)
+        identity = shown if shown is not None else max(sorted(set(ids)), key=ids.count)
+    got = looks.ask(st, identity)
+    if not got:
+        raise Stale(prompt_id)
+    with st.lock:
+        p = _looks_prompt(eng, identity, got)
+    p["id"] = prompt_id
+    return p
 
 
 # --------------------------------------------------------------------------- same-time purity (docs/REDESIGN.md 14)
@@ -1189,6 +1310,7 @@ def _options(eng: Engine, user, t0, scan: bool = True) -> list[dict]:
     changes = _change_options(eng, user, aside, scan)
     falloffs = _falloff_options(eng, aside, user)
     purities = _purity_options(eng, user, aside)
+    lookqs = _looks_options(eng, user, aside)
     measured = _same_time_options(eng, user, aside)
     same_time = {p["targets"]["identity"] for p in measured}
     # one purity prompt per person: the measured one (a camera shows two people at once) before the appearance one
@@ -1198,8 +1320,8 @@ def _options(eng: Engine, user, t0, scan: bool = True) -> list[dict]:
     ids = {p["id"] for p in falloffs}
     suspects = [p for p in _suspect_options(eng, aside, user) if p["id"] not in ids]  # the join decision's suspicions
     ids |= {p["id"] for p in suspects}
-    rest = sorted(falloffs + suspects + [p for p in compares if p["id"] not in ids] + persons + changes + purities,
-                  key=lambda p: -(p["leverage"] or 0.0))
+    rest = sorted(falloffs + suspects + [p for p in compares if p["id"] not in ids] + persons + changes + purities
+                  + lookqs, key=lambda p: -(p["leverage"] or 0.0))
     if sticky is not None and sticky["id"] not in aside and rest and sticky["reference"]["identity"] not in held:
         sp = _compare_prompt(sticky)
         if sp["leverage"] >= config.QUESTION_STICKY_SHARE * (rest[0]["leverage"] or 0.0):
@@ -1238,6 +1360,8 @@ def resolve_prompt(state: State, prompt_id: str) -> dict:
         return _person_prompt(eng.resolve("object:" + rest))
     if kind == "purity":
         return _resolve_purity(eng, prompt_id, rest)
+    if kind == "looks":
+        return _resolve_looks(eng, prompt_id, rest)
     tl, at = _change_subject(state, prompt_id, rest)
     if tl is None:
         raise Stale(prompt_id)
@@ -1859,6 +1983,11 @@ def _current(state: State, prompt_id: str, user, people=None) -> tuple[dict | No
         if q["tracklet"] in _one_object_tracklets(state):  # "one person all the way" said of it: it is a person
             return None, "prompt.settled.one_person"
         return _person_prompt(q), ""
+    if kind == "looks":  # open while the person still splits into looks a person has not answered
+        try:
+            return _resolve_looks(eng, prompt_id, rest, int(people[0]) if people else None), ""
+        except Stale:
+            return None, "prompt.settled.looks"
     if kind == "purity" and ";" in rest:  # same-time: open while the pair is in one person, measured, not accepted
         try:
             return _resolve_same_time(eng, prompt_id, rest, int(people[0]) if people else None), ""

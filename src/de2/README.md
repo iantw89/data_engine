@@ -79,8 +79,12 @@ Layout: [REDESIGN 2](../../docs/REDESIGN.md); where workspaces live: [operations
   looks. Every appearance score against a person uses its best look, not a blend of all of them: suggestions, the link
   ranking, "Look at these first" (a tracklet against the rest of the look its time falls in) and the person cards (a
   row of images per look). A person with looks gets no "looks like two people" prompt. Tracklets on the wrong side of
-  a change are never a look's image and stay in "Look at these first". The rule and its measurement:
-  `config.LOOKS_*`, [REDESIGN 13.4](../../docs/REDESIGN.md).
+  a change are never a look's image and stay in "Look at these first". A shorter look (an arrival jacket worn a few
+  minutes, under the share the machine needs to use it on its own) is ASKED, never used until answered: "Did <name>
+  change clothes?" on Suggested. A yes makes the changes looks everywhere (up to four: a jacket, a sweater, a shirt,
+  the jacket again) and holds the looks together as one person; a no keeps the machine from making that change; a
+  look that is someone else opens "Not this person" on it. The rule and its measurement: `config.LOOKS_*`,
+  [REDESIGN 13.4](../../docs/REDESIGN.md) and 13.4.1.
 - **Appearance vectors are current or say they are not** (`embed.status`, the appearance section of `embed.py`). A
   dense vector applies only while its detection keeps the observation it was cut from, so a pass is judged by what is
   there now, whatever made it (the pipeline, a requested re-embed, a hand run): current (a finished pass covers at

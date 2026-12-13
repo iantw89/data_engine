@@ -128,6 +128,12 @@ now lie in different parts are ``Stale``.
   (cut it first). When the separation is done by a minimum cut the side ``a`` is the one that detaches on a tie;
   which side keeps the identity id (and label) follows the usual rule (larger overlap in detections): ``plan['keeps']``.
 * ``{'action': 'rename', 'identity': id, 'label': str | None}``.
+* ``{'action': 'looks', 'identity': id, 'said': 'yes' | 'no', 'looks': [[d..] per look, in time order], 'bounds':
+  [instant] (one per change, between consecutive looks)}``: "this person changed clothes there" / "these are not
+  changes of clothes" (de2.looks.said_looks reads it; the "Did <name> change clothes?" prompt). It changes no
+  membership: its row (evidence kind ``looks``) holds for the identity that holds its seen detections, and the commit
+  marks that identity changed (every identity cache and the link ranking read its looks again). Stale when a seen
+  detection is no longer in the identity named.
 
 Stale page: a seen detection outside the tracklets named for it, a named tracklet or identity that is gone, or a
 tracklet that is no longer in the identity named -> ``Stale`` (``EditError`` with code ``edit.stale``). Other invalid
@@ -279,8 +285,8 @@ SILENT = NOT_OBJECT | MIXED | UNUSABLE
 REASONS = {"not_object": NOT_OBJECT, "mixed": MIXED, "bad_pose": BAD_POSE, "unusable": UNUSABLE}
 VERDICTS = {**REASONS, "fine": 0}  # detection verdicts of an edit; the latest one on a detection wins
 EDIT_ACTIONS = ("verdict", "verdict_range", "tracklet_not_object", "cut", "one_object", "belong", "not_belong",
-                "rename", "lookalikes")
-EDIT_KINDS = ("verdict", "tracklet_cut", "one_object", "member", "label", "undo", "lookalikes")  # evidence kinds of edits
+                "rename", "lookalikes", "looks")
+EDIT_KINDS = ("verdict", "tracklet_cut", "one_object", "member", "label", "undo", "lookalikes", "looks")  # evidence kinds of edits
 HUMAN_SOURCES = ("human", "import:human")
 DET_COLUMNS = {"cam": np.int16, "frame": np.int32, "idx": np.int32, "t": np.int32, "gen": np.int16,
                "clear": np.bool_, "kept": np.bool_, "store": np.int8}
@@ -4137,6 +4143,26 @@ class State:
                     if int(self._tl_of[pb]) not in members or int(self._tl_of[fa]) in members:
                         raise Stale(identity=int(identity))
             return {"action": kind, "identity": int(identity), "edges": lst}
+        if kind == "looks":  # de2.looks.said_looks: a person's answer about the person's changes of clothes
+            identity = a.get("identity")
+            raw, bounds = a.get("looks"), a.get("bounds")
+            if isinstance(identity, bool) or not isinstance(identity, int) or a.get("said") not in ("yes", "no") \
+                    or not isinstance(raw, list) or not isinstance(bounds, list) or len(raw) < 2 \
+                    or len(raw) > config.LOOKS_MAX_SAID or len(bounds) != len(raw) - 1:
+                raise EditError("edit.bad_request", field="looks")
+            try:
+                bounds = [int(b) for b in bounds]
+            except (TypeError, ValueError):
+                raise EditError("edit.bad_request", field="looks") from None
+            if bounds != sorted(bounds):
+                raise EditError("edit.bad_request", field="looks")
+            looks = [self._edit_seen(x, "looks") for x in raw]
+            if stale:  # every image of every look in the person the page showed
+                members = set(self._members.get(int(identity), ()))
+                for d in (d for x in looks for d in x):
+                    if int(self._tl_of[d]) not in members:
+                        raise Stale(identity=int(identity), det=d)
+            return {"action": kind, "identity": int(identity), "said": a["said"], "looks": looks, "bounds": bounds}
         if kind == "rename":
             identity = a.get("identity")
             anchor = None if stale else a.get("anchor")
@@ -4978,6 +5004,24 @@ class State:
         ctx["labels"].append(identity)
         return eid, "applied", {"previous": previous}
 
+    def _do_looks(self, ctx, act):
+        """A person's answer about the person's changes of clothes (de2.looks.said_looks reads the rows): one row,
+        no membership change; the identity holding its images is marked changed (the journal names it), so every
+        identity cache and the link ranking read the person's looks again."""
+        seen = [d for x in act["looks"] for d in x]
+        ctx["cur_seen"] = seen
+        eid = self._new_row(ctx, "looks", {"identity": act["identity"], "said": act["said"], "looks": act["looks"],
+                                           "bounds": act["bounds"], "seen": seen, "action": act,
+                                           "version": ctx["version"], "context": ctx["context"]})
+        self._touch_seen(seen)
+        return eid, "applied", {}
+
+    def _touch_seen(self, dets) -> None:
+        """Mark the identities holding these detections changed by the current operation (nothing in them moves)."""
+        for i in sorted({self._ident.get(int(self._tl_of[d])) for d in dets if int(self._tl_of[d]) >= 0} - {None}):
+            if i in self._identities:
+                self._jk(self._identities, i)
+
     def _do_lookalikes(self, ctx, act):
         """The labeler's "Add look-alike pieces" (de2.lookalikes): one row of the answer saying what was asked, and
         the links as the answer's MACHINE follow-up (rule ``lookalike``, ``follows`` = the answer): they are the
@@ -5008,7 +5052,7 @@ class State:
         handlers = {"verdict": self._do_verdict, "tracklet_not_object": self._do_verdict,
                     "verdict_range": self._do_verdict, "cut": self._do_cut,
                     "one_object": self._do_one_object, "belong": self._do_member, "not_belong": self._do_member,
-                    "rename": self._do_rename, "lookalikes": self._do_lookalikes}
+                    "rename": self._do_rename, "lookalikes": self._do_lookalikes, "looks": self._do_looks}
         if self.BATCH and self._apply_batch(acts, ctx):
             return
         for k, raw in enumerate(acts):
@@ -5578,6 +5622,8 @@ class State:
                     d.pop(r["id"])
             if r["kind"] == "verdict":
                 vdets.append(statement_dets(r["payload"]))
+            if r["kind"] == "looks":  # the person's looks are read again without it
+                self._touch_seen(r["payload"].get("seen") or [])
             if r["kind"] == "label" and r["status"] == "applied":
                 t = int(self._tl_of[r["payload"]["anchor"]])
                 i = self._ident.get(t) if t >= 0 else None
