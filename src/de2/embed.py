@@ -158,9 +158,8 @@ def plan(ws, chunk_crops: int | None = None) -> dict:
 
 def current_share(ws, out: Path | None = None) -> float | None:
     """The share of the views a pass would embed now (``plan(ws)``'s rows) that have a current vector of every
-    model of the pass (``load_dense``: the det still has the observation it was embedded from); None when there is
-    no dense pass. Low after the detections changed under a pass (e.g. ``de2.redetect``: new observations), which
-    leaves the pass's marker in place but its vectors void."""
+    model of the pass (``load_dense``: complete models only, the det still has the observation it was embedded from);
+    None when there is no finished pass."""
     out = Path(out) if out is not None else default_out(ws)
     if read_manifest(out) is None:
         return None
@@ -171,6 +170,33 @@ def current_share(ws, out: Path | None = None) -> float | None:
     if not have:
         return 0.0
     return float(min(np.isin(want, d).mean() for d, _ in have.values()))
+
+
+def plan_share(ws, out: Path | None = None) -> float | None:
+    """The share of the views a pass would embed now that the pass's own plan holds with the same observation
+    (``content_key``), finished or not; None when there is no plan. Below ``EMBED_MIN_CURRENT_SHARE`` the pass is
+    void: the detections changed under it (``de2.redetect`` gives every matched detection a new observation) and its
+    vectors, made or still to make, are of crops that no longer exist."""
+    out = Path(out) if out is not None else default_out(ws)
+    held = load_plan(out)
+    if held is None:
+        return None
+    want = plan(ws)["det"]
+    if not len(want):
+        return 1.0
+    return float(np.isin(want, held["det"][_current(held, read_table(ws)[0])]).mean())
+
+
+def _current(p: dict, cols: dict) -> np.ndarray:
+    """Per row of plan `p`: its det still has the observation the plan was made for."""
+    from .detstore import content_key
+
+    det, n = p["det"], len(cols["cam"])
+    current = det < n
+    if current.any():
+        current[current] = content_key({**cols, "store": cols.get("store", np.zeros(n, np.int8))},
+                                       det[current]) == p["key"][current]
+    return current
 
 
 def set_aside(ws, out: Path | None = None, log=print) -> Path | None:
@@ -188,6 +214,78 @@ def set_aside(ws, out: Path | None = None, log=print) -> Path | None:
             os.replace(child, dest / child.name)
     log(f"embed: the dense pass no longer matches the detections; set aside as {dest.name}")
     return dest
+
+
+# --------------------------------------------------------------------------- the recording's appearance, for the admin
+# Who owns "a recording people work on has current vectors": this section. A pass can be made by the pipeline, by a
+# requested re-embed or by hand, and the detections can change under it (de2.redetect); ``status`` judges what is
+# there now, whatever made it, and ``request`` writes the queue lines of a re-embed (nothing is submitted here).
+def request_path(ws) -> Path:
+    return default_out(ws).parent / "embed.request.json"
+
+
+def request(ws, why: str, by: str) -> dict:
+    """Ask for the recording's pass to be made again: ``embed.request.json`` with the gpuq lines of ``de2 embed``
+    (``pipeline.gpu.queue_lines``), why and by whom. The job sets a void pass aside itself (``run``) and the request
+    goes when a pass is complete (``_finish``)."""
+    from .pipeline import gpu
+    data_root = Path(ws.root).parent
+    value = {"why": why, "by": by, "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+             **gpu.queue_lines(f"embed {ws.dataset}", f"de2 re-embed {ws.dataset}", data_root,
+                               config.EMBED_GPU_MEM_GB, config.EMBED_MINUTES, str(Path(ws.cache) / "appearance"),
+                               "re-embed")}
+    request_path(ws).parent.mkdir(parents=True, exist_ok=True)
+    _write_json(request_path(ws), value)
+    return value
+
+
+def status(ws, compute: bool = True) -> dict | None:
+    """The recording's appearance vectors as the admin sees them: ``state`` current (a finished pass covers at least
+    ``EMBED_MIN_CURRENT_SHARE`` of the views it would embed now), stale (a pass whose detections changed under it),
+    partial (a pass started on the current detections and not finished: running, or stopped), missing (none);
+    ``share`` (views with a current vector), ``made`` (when the finished pass was last written), ``prelabel_only``
+    (missing on a recording made with --no-reid: on purpose), ``requested`` (a re-embed asked for and not done yet).
+    Kept in ``status.json`` beside the pass while the files it reads are unchanged (a few seconds to make on an hour of
+    recording); ``compute=False`` returns None instead of making it."""
+    out = default_out(ws)
+    options = Path(ws.root) / "pipeline" / "options.json"
+    read = [Path(ws.det_npz), out / "manifest.json", out / "plan.npz", request_path(ws), options]
+    key = [x.stat().st_mtime_ns if x.is_file() else None for x in read]
+    cache = out.parent / "status.json"
+    try:
+        held = json.loads(cache.read_text(encoding="utf-8"))
+        if held.get("key") == key:
+            return held["status"]
+    except (OSError, ValueError, KeyError):
+        pass
+    if not compute:
+        return None
+    manifest = read_manifest(out) or {}
+    models = list(manifest.get("models") or [])
+    finished = bool(models) and all((manifest.get("complete") or {}).get(m) for m in models)
+    made, share = None, None
+    if finished:
+        share = current_share(ws, out)
+        state = "current" if share is not None and share >= config.EMBED_MIN_CURRENT_SHARE else "stale"
+        made = manifest.get("updated")
+    else:
+        planned = plan_share(ws, out)
+        state = "missing" if planned is None else (
+            "partial" if planned >= config.EMBED_MIN_CURRENT_SHARE else "stale")
+    try:
+        no_reid = bool(json.loads(options.read_text(encoding="utf-8")).get("no_reid")) if options.is_file() else False
+    except ValueError:
+        no_reid = False
+    try:
+        req = json.loads(request_path(ws).read_text(encoding="utf-8")) if request_path(ws).is_file() else None
+    except ValueError:
+        req = None
+    value = {"state": state, "share": None if share is None else round(share, 4), "made": made,
+             "prelabel_only": state == "missing" and no_reid,
+             "requested": {k: req.get(k) for k in ("why", "by", "ts")} if req and state != "current" else None}
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    _write_json(cache, {"key": key, "status": value})
+    return value
 
 
 def _plan_file(out: Path) -> Path:
@@ -784,7 +882,12 @@ def run(ws, models=MODELS, out: Path | None = None, limit: int | None = None, ba
     processes = int(processes or config.EMBED_PROCESSES)
     started = time.perf_counter()
 
-    # ---- the plan (written once) and what is left
+    # ---- the plan (written once) and what is left. A pass the detections changed under is void: set aside first, so
+    # every route that embeds (the pipeline's job, a requested re-embed, a hand run) plans on the detections as they are
+    planned = None if trial else plan_share(ws, out)
+    if planned is not None and planned < config.EMBED_MIN_CURRENT_SHARE:
+        log(f"embed: only {planned:.1%} of the views are in the pass's plan with their current observation")
+        set_aside(ws, out, log=log)
     p = load_plan(out)
     if p is None:
         p = plan(ws)
@@ -1145,6 +1248,8 @@ def _finish(ws, out: Path, p: dict, models, identities: dict, summary: dict, log
             publish_vectors(ws, out, p, m, log)
     if complete:
         shutil.rmtree(out / "_context", ignore_errors=True)
+        if Path(out) == default_out(ws):
+            request_path(ws).unlink(missing_ok=True)  # a requested re-embed is done
     manifest = read_manifest(out) or manifest
     log(f"embed: {json.dumps(manifest.get('counts', {}))}")
 
@@ -1437,8 +1542,6 @@ def load_dense(ws, cols: dict | None = None, out: Path | None = None, reduced: b
     it was embedded from; D = the ranking copy's dimension when it exists (and ``reduced``), else 2048. Only models
     whose pass is complete (a pass still running or stopped half-way leaves the sparse vectors in use), unless
     ``complete_only`` is False. {} when there is no dense output."""
-    from .detstore import content_key
-
     out = Path(out) if out is not None else default_out(ws)
     manifest = read_manifest(out)
     p = load_plan(out) if manifest else None
@@ -1447,11 +1550,7 @@ def load_dense(ws, cols: dict | None = None, out: Path | None = None, reduced: b
     if cols is None:
         cols = read_table(ws)[0]
     det = p["det"]
-    n = len(cols["cam"])
-    current = det < n
-    if current.any():
-        current[current] = content_key({**cols, "store": cols.get("store", np.zeros(n, np.int8))},
-                                       det[current]) == p["key"][current]
+    current = _current(p, cols)
     result = {}
     for m in (manifest.get("models") or {}):
         path, red_path = vector_files(ws, out, manifest, m)

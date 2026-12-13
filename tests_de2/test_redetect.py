@@ -158,6 +158,22 @@ def test_replace_keeps_ids_retires_and_joins(tmp_path):
     st.verify()
 
 
+def test_a_replace_that_voids_the_appearance_pass_requests_it_again(tmp_path, monkeypatch):
+    """The dense pass is keyed by observation: a replace leaves it void, and nothing else would notice (felix 12-22,
+    12-23 17:30 on 2026-12-10). The replace asks for it again; without a pass it asks for nothing."""
+    from de2 import embed
+    ws, st, old, _ = scene(tmp_path)
+    rec = redetect.apply_replace(st, redetect.plan_replace(st, perturbed(tmp_path, old)), "boss")
+    assert rec["appearance"] is None and not embed.request_path(ws).exists()  # no pass: nothing to redo
+    ws, st, old, _ = scene(tmp_path / "b")
+    asked = []
+    monkeypatch.setattr(embed, "plan_share", lambda ws_, out=None: 0.02)
+    monkeypatch.setattr(embed, "request", lambda ws_, why, by: asked.append((why, by)))
+    rec = redetect.apply_replace(st, redetect.plan_replace(st, perturbed(tmp_path / "b", old)), "boss")
+    assert rec["appearance"] == {"share": 0.02, "requested": True}
+    assert asked == [(f"replace {rec['id']}", redetect.SOURCE)]
+
+
 def test_stale_plan_and_no_rollback_after_a_statement(tmp_path):
     ws, st, old, person = scene(tmp_path)
     plan = redetect.plan_replace(st, perturbed(tmp_path, old))

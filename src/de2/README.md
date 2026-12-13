@@ -81,6 +81,16 @@ Layout: [REDESIGN 2](../../docs/REDESIGN.md); where workspaces live: [operations
   row of images per look). A person with looks gets no "looks like two people" prompt. Tracklets on the wrong side of
   a change are never a look's image and stay in "Look at these first". The rule and its measurement:
   `config.LOOKS_*`, [REDESIGN 13.4](../../docs/REDESIGN.md).
+- **Appearance vectors are current or say they are not** (`embed.status`, the appearance section of `embed.py`). A
+  dense vector applies only while its detection keeps the observation it was cut from, so a pass is judged by what is
+  there now, whatever made it (the pipeline, a requested re-embed, a hand run): current (a finished pass covers at
+  least `config.EMBED_MIN_CURRENT_SHARE` of the views it would embed now), stale (the detections changed under it),
+  partial (running or stopped) or missing, and missing on purpose for a recording made with `--no-reid` (prelabels
+  only). Admins see it on every recording of the Recordings page. A replace of the detections (`de2.redetect`) that
+  leaves the pass void requests it again (`embed.request`: the queue lines in `cache/appearance/embed.request.json`;
+  nothing is submitted by de2), and `de2 embed` sets a void pass aside itself (`dense.stale-<time>`) before it plans.
+  Without current vectors the questions, the join decision and the look-alikes quietly compare almost nothing: on
+  2026-12-12 felix 12-22 and 12-23 17:30 had 0.1% for two days after their re-detection, and nothing said so.
 
 **Requirements.**
 

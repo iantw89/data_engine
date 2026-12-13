@@ -27,8 +27,11 @@ Result:
   store (a detection's observation is read from ``detection_stores[gen]`` at (camera, frame, idx): retired ones keep
   theirs); the old round's ``tracks3d`` seed is set aside (its rows were triangulated from the old observations);
 * caches: the geometry's keypoint / box arrays are rewritten for the new table and memoised triangulations that use
-  a changed detection are dropped; appearance vectors of retired detections and of matched ones whose box moved
-  (IoU < ``REDETECT_KEEP_VECTOR_IOU``) are dropped;
+  a changed detection are dropped; the sparse appearance cache's vectors of retired detections and of matched ones
+  whose box moved (IoU < ``REDETECT_KEEP_VECTOR_IOU``) are dropped; the dense pass (``de2.embed``) is keyed by
+  observation, so every matched detection's vector is void: when that leaves the pass void, a re-embed is requested
+  (``embed.request``; the record's ``appearance``) and ``embed.status`` calls the recording's appearance stale until
+  it has run;
 * written by ``State.change_detections`` (one atomic statement, kind ``detections``, source ``machine:redetect``,
   author ``replace:<id>``: det.npz, tracklet_of, flags and source.json staged together and rolled forward at open), and
   the report carries the time ranges to reconcile (``reconcile_scope``).
@@ -508,11 +511,29 @@ def apply_replace(state: State, plan: ReplacePlan, author: str, ident: str | Non
         ranges = _ranges(cols["t"], np.concatenate([changed, np.arange(n, len(cols["cam"]))]))
         record = {"id": ident, "author": author, "ts": _now(), "evidence": outcome.evidence_id, "follow_ups": follow,
                   "counts": counts, "previous": str(back), "reconcile_scope": ranges,
+                  "appearance": _request_embed(ws, ident),
                   "apply_s": round(time.perf_counter() - started, 3)}
         rec = Path(ws.root) / "replace" / f"{ident}.json"
         rec.parent.mkdir(exist_ok=True)
         rec.write_text(json.dumps(record, indent=1), encoding="utf-8")
         return record
+
+
+def _request_embed(ws, ident: str) -> dict | None:
+    """The dense pass after a replace: its vectors are keyed by observation, so the matched detections' are void.
+    When that leaves the pass void (``embed.plan_share`` below ``EMBED_MIN_CURRENT_SHARE``) a re-embed is requested
+    (``embed.request``: the queue lines; its job sets the void pass aside). A recording without a pass keeps having
+    none (``embed.status`` says so). A rollback makes the pass current again: the requested job then finds nothing to
+    do and the request goes."""
+    from . import embed
+    try:
+        share = embed.plan_share(ws)
+        if share is None or share >= config.EMBED_MIN_CURRENT_SHARE:
+            return None if share is None else {"share": round(share, 4)}
+        embed.request(ws, f"replace {ident}", SOURCE)
+        return {"share": round(share, 4), "requested": True}
+    except Exception as exc:  # the replace is written: an unreadable pass is reported, embed.status still judges it
+        return {"error": f"{type(exc).__name__}: {exc}"[:300]}
 
 
 def _follow_ups(state: State, eid: int) -> list:

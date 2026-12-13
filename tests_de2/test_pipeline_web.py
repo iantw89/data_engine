@@ -3,6 +3,7 @@ labelers (also the one assigned to it) and listed for admins as preparing; the a
 page's route. Throwaway accounts in a temporary data root."""
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -71,6 +72,14 @@ def test_a_preparing_recording_is_invisible_to_labelers_and_listed_for_admins(da
     core.write_json(Pipeline(NAME, data).ready_path, {"ready": core.now()})
     assert [r["dataset"] for r in ana.get("/api/recordings").json()["recordings"]] == [NAME]
     assert ana.get(f"/api/r/{NAME}/summary").status_code == 200
+    assert "appearance" not in ana.get("/api/recordings").json()["recordings"][0]  # admins only
+    seen = []
+    for _ in range(100):  # made in the background ("checking"), then from its cache (de2.embed.status)
+        seen.append(boss.get("/api/recordings").json()["recordings"][0]["appearance"]["state"])
+        if seen[-1] != "checking":
+            break
+        time.sleep(0.05)
+    assert seen[-1] == "missing", seen
 
 
 def test_admin_confirms_the_alignment_through_the_page_routes(data):

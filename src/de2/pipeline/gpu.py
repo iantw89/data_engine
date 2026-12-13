@@ -57,26 +57,30 @@ def reuse_marker(p: Pipeline, name: str, reused_from: dict, result: dict) -> dic
     return value
 
 
+def queue_lines(args: str, title: str, data_root, mem_gb: float, minutes: int, data: str, owner: str) -> dict:
+    """The gpuq lines that run ``python -m de2 <args> --data-root <data_root>`` on the GPU machine (nothing is
+    submitted). The lines run there, natively: in a container (DE2_PATH_MAP) its interpreter and src folder are
+    DE2_GPU_PYTHON / DE2_GPU_SRC, and every path is written as the workstation sees it (site_paths.canonical)."""
+    py = os.environ.get("DE2_GPU_PYTHON") or sys.executable
+    src = os.environ.get("DE2_GPU_SRC") or canonical(str(SRC))
+    cmd = f'"{py}" -m de2 {args} --data-root "{canonical(str(data_root))}"'
+    gpuq = f'python "{canonical(str(GPUQ))}"'
+    submit = (f'{gpuq} submit --title "{title}" --mem {mem_gb} --minutes {int(minutes)} --executors ian-4090 '
+              f'--priority normal --owner "claude-code / data_engine-next / de2 {owner}" --repo "{src}" '
+              f'--cmd "{cmd.replace(chr(34), chr(92) + chr(34))}" --data "{canonical(data)}" --preemptible --resumable')
+    return {"submit": submit, "run": f'{gpuq} run <JOB_ID> --wait --detach --cwd "{src}" -- {cmd}',
+            "wait": f"{gpuq} wait <JOB_ID>", "mem_gb": mem_gb, "minutes": int(minutes),
+            "note": "submit prints the job id; put it in place of <JOB_ID>. The cwd is the checkout's src folder, so "
+                    "'-m de2' and 'data_engine' import without PYTHONPATH. The job is resumable: rerun the same line."}
+
+
 def job(p: Pipeline, name: str, mem_gb: float, minutes: int, title: str, data: str) -> dict:
     """The queue lines for one job (written to ``pipeline/gpu/<name>.json``; nothing is submitted here)."""
     if name not in JOBS:
         raise ValueError(name)
-    # The lines run on the GPU machine, natively: in a container (DE2_PATH_MAP) its interpreter and src folder are
-    # DE2_GPU_PYTHON / DE2_GPU_SRC, and every path is written as the workstation sees it (site_paths.canonical).
-    py = os.environ.get("DE2_GPU_PYTHON") or sys.executable
-    src = os.environ.get("DE2_GPU_SRC") or canonical(str(SRC))
-    root = f' --data-root "{canonical(str(p.data_root))}"'
-    cmd = f'"{py}" -m de2 gpu-stage {p.dataset} {name}{root}'
-    gpuq = f'python "{canonical(str(GPUQ))}"'
-    data = canonical(data)
-    submit = (f'{gpuq} submit --title "{title}" --mem {mem_gb} --minutes {int(minutes)} --executors ian-4090 '
-              f'--priority normal --owner "claude-code / data_engine-next / de2 pipeline {name}" --repo "{src}" '
-              f'--cmd "{cmd.replace(chr(34), chr(92) + chr(34))}" --data "{data}" --preemptible --resumable')
-    run = f'{gpuq} run <JOB_ID> --wait --detach --cwd "{src}" -- "{py}" -m de2 gpu-stage {p.dataset} {name}{root}'
-    value = {"name": name, "submit": submit, "run": run, "wait": f"{gpuq} wait <JOB_ID>", "mem_gb": mem_gb,
-             "minutes": int(minutes), "marker": canonical(str(marker(p, name))), "created": now(),
-             "note": "submit prints the job id; put it in place of <JOB_ID>. The cwd is the worktree's src folder, so "
-                     "'-m de2' and 'data_engine' import without PYTHONPATH. The job is resumable: rerun the same line."}
+    value = {"name": name, **queue_lines(f"gpu-stage {p.dataset} {name}", title, p.data_root, mem_gb, minutes, data,
+                                         f"pipeline {name}"),
+             "marker": canonical(str(marker(p, name))), "created": now()}
     held = read_json(job_path(p, name))
     if held and all(held.get(k) == value[k] for k in ("submit", "run")):
         value["created"] = held.get("created", value["created"])

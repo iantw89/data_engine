@@ -5,7 +5,7 @@
 * signing in and accounts (``/login``, ``/auth/google``, ``/oauth2callback``, ``/api/login/*``, ``/api/logout``,
   ``/api/me``, ``/api/accounts``): ``auth.py``
 * ``GET /api/recordings``: the recordings this user may see, each with ``summary`` (``recording_summary``); for
-  admins and managers also ``labeler``
+  admins and managers also ``labeler``; for admins ``appearance`` (``appearance_of``: ``embed.status``)
 * ``GET /api/r/{dataset}/summary``; ``POST /api/r/{dataset}/labeler`` ``{name | null}`` (admin, manager)
 * ``GET /api/r/{dataset}/crop?det=&h=`` (``h``: pixel height, rounded up to ``images.SIZES``), ``/room?det=&w=``
   (whole frame, box highlighted) and ``/frame``: JPEGs without skeletons (``images.py``);
@@ -221,6 +221,37 @@ def recording_summary(workspace: Workspace, images: Images) -> dict:
     return summary
 
 
+_APPEARANCE_RUN = threading.Lock()  # one status made at a time (a few seconds of CPU each)
+_APPEARANCE_BUSY: set = set()
+
+
+def appearance_of(workspace: Workspace) -> dict:
+    """The recording's appearance vectors as the recordings list shows them to an admin (``embed.status``): from its
+    cache, or ``{"state": "checking"}`` while a background thread makes it (after the detections or the pass changed;
+    the next look has it)."""
+    from .. import embed
+
+    held = embed.status(workspace, compute=False)
+    if held is not None:
+        return held
+    key = str(workspace.root)
+
+    def make() -> None:
+        try:
+            with _APPEARANCE_RUN:
+                embed.status(workspace)
+        except Exception:  # a recording whose files cannot be read: the list keeps saying "checking"
+            import logging
+            logging.getLogger("de2.web").exception("appearance status of %s", workspace.dataset)
+        finally:
+            _APPEARANCE_BUSY.discard(key)
+
+    if key not in _APPEARANCE_BUSY:
+        _APPEARANCE_BUSY.add(key)
+        threading.Thread(target=make, name="de2-appearance-status", daemon=True).start()
+    return {"state": "checking"}
+
+
 def create_app(data_root: Path | str | None = None, dev: bool = False, warm: bool = True, **auth_seams) -> FastAPI:
     """``auth_seams``: ``send_code`` / ``exchange`` for ``auth.Auth`` (tests replace e-mail and Google)."""
     data_root = Path(data_root or workspaces.DATA_ROOT)
@@ -299,6 +330,8 @@ def create_app(data_root: Path | str | None = None, dev: bool = False, warm: boo
                 if sees_all(user):
                     labeler = book.labeler_of(dataset)
                     item["labeler"] = labeler["name"] if labeler else None
+                if user["role"] == "admin" and item["summary"]["imported"]:
+                    item["appearance"] = appearance_of(Workspace.of(dataset, data_root))
                 found.append(item)
         if user["role"] == "admin":  # recordings the pipeline is preparing: admins only (api_admin.preparing_item)
             found += [api_admin.preparing_item(dataset, data_root) for dataset in workspaces.preparing(data_root)]

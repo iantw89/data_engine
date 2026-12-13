@@ -219,6 +219,48 @@ def test_a_pass_the_detections_changed_under_is_void_and_set_aside(tmp_path, mon
     assert again["crops"] == 4 * FRAMES and embed.current_share(ws, out) == 1.0
 
 
+def test_the_appearance_status_says_what_is_there_and_a_requested_rerun_replaces_a_void_pass(tmp_path, monkeypatch):
+    """embed.status judges the recording's pass whatever made it (missing / prelabel only / current / stale); a
+    request writes the queue lines of `de2 embed`; the job sets a void pass aside itself and the request goes when
+    the new pass is complete (felix 12-22, 12-23 17:30: void for days after their re-detection, unnoticed)."""
+    import json
+    import os
+    monkeypatch.setattr(config, "EMBED_CHUNK_CROPS", 16)
+    ws, _ = make_ws(tmp_path)
+    s = embed.status(ws)
+    assert s["state"] == "missing" and not s["prelabel_only"] and s["requested"] is None
+    (Path(ws.root) / "pipeline").mkdir(exist_ok=True)
+    (Path(ws.root) / "pipeline" / "options.json").write_text(json.dumps({"no_reid": True}), encoding="utf-8")
+    assert embed.status(ws)["prelabel_only"]  # made for prelabels on purpose: said so, not a warning
+    assert embed.status(ws, compute=False)["prelabel_only"]  # from its cache
+    embed.run(ws, device="cpu", nets=nets(), batch=8, processes=2, log=quiet)
+    s = embed.status(ws)
+    assert s["state"] == "current" and s["share"] == 1.0 and not s["prelabel_only"] and s["made"]
+    real = embed.read_table
+
+    def redetected(ws_):
+        cols, tl, fl = real(ws_)
+        return {**cols, "gen": np.ones_like(cols["gen"])}, tl, fl
+    monkeypatch.setattr(embed, "read_table", redetected)
+    det = Path(ws.det_npz)
+    os.utime(det, ns=(det.stat().st_atime_ns, det.stat().st_mtime_ns + 10**9))  # the replace rewrites det.npz
+    assert embed.status(ws, compute=False) is None  # the cache no longer applies
+    s = embed.status(ws)
+    assert s["state"] == "stale" and s["share"] == 0.0 and embed.plan_share(ws) == 0.0
+    lines = embed.request(ws, "replace abc", "machine:redetect")
+    assert f"-m de2 embed {ws.dataset} --data-root" in lines["submit"] and "--preemptible --resumable" in lines["submit"]
+    assert embed.status(ws)["requested"]["why"] == "replace abc"
+    monkeypatch.setattr(embed, "read_table", real)  # (the fake generation has no store to cut from)
+    calls = []
+    monkeypatch.setattr(embed, "plan_share", lambda ws_, out=None: calls.append(1) or (0.0 if len(calls) == 1 else 1.0))
+    embed.run(ws, device="cpu", nets=nets(), batch=8, processes=2, log=quiet)  # (same crops here: from the media store)
+    assert list(Path(embed.default_out(ws)).parent.glob("dense.stale-*"))
+    assert not embed.request_path(ws).exists()
+    monkeypatch.undo()
+    s = embed.status(ws)
+    assert s["state"] == "current" and s["requested"] is None
+
+
 def test_a_killed_run_continues_without_trusting_half_written_chunks_or_redoing_done_ones(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "EMBED_CHUNK_CROPS", 10)
     monkeypatch.setattr(config, "EMBED_INFLIGHT_CHUNKS", 1)

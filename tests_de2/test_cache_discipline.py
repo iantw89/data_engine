@@ -345,6 +345,8 @@ ALLOWED = {
                                   "detstore.content_key, the base table again whenever State.det_epoch moves",
     "detstore.DetStore._overlay": "observations keyed by detection AND its content key (checked on every read)",
     "detstore.DetStore._loaded": "camera stores keyed by (camera, generation): immutable files",
+    "web.app._APPEARANCE_BUSY": "the recordings whose appearance status a background thread is making now (which work is in "
+                                "flight, not data; the status itself is embed.status's file, keyed by its inputs' mtimes)",
     "web.app._INSTANTS": "det.npz column t keyed by the file's mtime (an immutable input's version)",
     "web.images.Images._tables": "the detection table per recording, keyed by the file version",
     "edits._measures_cache": "grouping/links.json keyed by its mtime (an immutable input's version)",

@@ -188,14 +188,12 @@ has the keys and the states-and-transitions tables; `de2/media.py`).
 - **The reid stage asks the store first, on the CPU.** A model trained from the same sample and vectors of the same
   plan are referenced; the job's marker is written with `reused_from` and no queue line. Measured on a 5-minute copy
   of golden: 87 s of CPU and 4 MB for a second recording, no GPU job.
-- **A finished pass the detections changed under is embedded again.** A vector applies only while its detection keeps
-  the observation it was cut from, so a re-detection (`de2.redetect`: new observations for the matched detections)
-  voids nearly all of them while the pass's marker stays. The reid stage checks the share of the views it would embed
-  now that have a current vector (`embed.current_share`); under `config.EMBED_MIN_CURRENT_SHARE` (0.9) it sets the
-  pass aside (`dense.stale-<time>`), removes the marker and queues a fresh pass. Found 2026-12-12: felix 12-22 and
-  12-23 17:30 had 0.1% after their re-detection, and every appearance user (questions, decide, look-alikes) read
-  almost nothing. Note that `decide` runs again after new vectors: on a recording with answers, run the pipeline
-  only with the owner's yes.
+- **A finished pass the detections changed under is embedded again.** Whether a recording's vectors are current is
+  `de2.embed`'s to say, whatever made them ([appearance vectors](../README.md)): `embed.status` on the Recordings
+  page, a replace of the detections requests the pass again, and `de2 embed` sets a void pass aside itself. The reid
+  stage also removes its marker when its pass is void (`config.EMBED_MIN_CURRENT_SHARE`, 0.9) and queues a fresh
+  one. Note that `decide` runs again after new vectors: on a recording with answers, run the requested `de2 embed`
+  line (`cache/appearance/embed.request.json`), not the pipeline, unless the owner says yes.
 - **Write once.** An entry is written under a temp name and renamed into place only if absent, is read-only, and is
   never overwritten or deleted by de2. Never hard-link a recording's vector file to an entry: `embed.run` reopens its
   own `<model>.vec.npy` for writing.

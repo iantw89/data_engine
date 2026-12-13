@@ -84,7 +84,9 @@ There is no venv in a checkout. Set `CUDA_VISIBLE_DEVICES=""` for everything but
 ### GPU work
 
 All GPU work goes through the owner's queue (`gpuq`). The pipeline writes the queue lines
-(`pipeline/gpu/<job>.json`), and `gpu-stage` refuses to run outside `gpuq run`. The web application and the tests need
+(`pipeline/gpu/<job>.json`), a replace of the detections writes a re-embed's (`cache/appearance/embed.request.json`,
+shown on the Recordings page as "recomputing requested"), and `gpu-stage` and `embed` refuse to run outside
+`gpuq run`. The web application and the tests need
 no GPU.
 
 ## Settings

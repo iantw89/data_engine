@@ -352,9 +352,12 @@ EMBED_BATCH = 256
 EMBED_PROCESSES = 8
 EMBED_CROPS_PER_S_ESTIMATE = 400
 EMBED_GPU_MEM_GB = 6
+# EMBED_MINUTES: the queue estimate of one recording's pass: felix 12-22 (one hour, 1.16 M clear views, both models)
+# took 31.6 min on the 4090 on 2026-12-12, beside another job.
+EMBED_MINUTES = 60
 # A finished pass whose vectors cover less than this share of the views it would embed now is void (the detections
-# changed under it: de2.redetect gives every matched detection a new observation, which voids its vector): the reid
-# stage sets it aside and queues a fresh pass (found 2026-12-12: felix 12-22 and 12-23 17:30 at 0.1% after their
+# changed under it: de2.redetect gives every matched detection a new observation, which voids its vector): embed.run
+# sets it aside and plans afresh, embed.status calls it stale, the reid stage queues a fresh pass (found 2026-12-12: felix 12-22 and 12-23 17:30 at 0.1% after their
 # re-detection, unnoticed: the pass's marker stayed).
 EMBED_MIN_CURRENT_SHARE = 0.9
 EMBED_MAX_GPU_GB = 8
