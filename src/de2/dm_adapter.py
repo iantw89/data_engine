@@ -31,9 +31,30 @@ version, by, reason)``, ``describe(dataset)`` (data_management's ``dataset_api.d
 calibration is registered / activated only by the confirmed publication's explicit choice), ``worker_env()`` (the
 environment for workers run in data_management's interpreter, so they see the same stores).
 
+The site's valid area (data_management ``docs/valid_area.md``; READ ONLY here, and nothing in de2 calls it yet):
+``site(dataset)`` -> {id, name, scenes, datasets, world_frame} | None (no site claims the dataset),
+``valid_area(dataset, version=None, calibration_version=None, base_version=None)`` -> the area to SHOW (the named
+version, else the site's active one; may be a DRAFT), ``enforced_valid_area(dataset, calibration_version,
+base_version=None, version=None)`` -> the area to ENFORCE (the active or named version if a person approved it, else
+explicitly unbounded with ``reason``), ``valid_area_versions(dataset)`` -> [{version, site, sha256, status, active,
+approval, units, boundary_tolerance, world_frame, calibration, registered_at}], ``valid_area_frame_check(dataset,
+calibration_version, base_version=None)`` -> "same" | "different" | "unknown". An area is data_management's own summary:
+{site, dataset, version, sha256, status ("approved" | "draft" | "none"), source, active, enforceable, unbounded, reason,
+units, boundary_tolerance, world_frame {id, units, calibration_versions}, calibration {version, sha256},
+geometry_version, geometry_digest, approval, activated_at, provenance, path (data_management's stored file, to COPY
+only)}, plus ``frame_check`` {calibration_version, base_version, result} when a calibration was named (always for
+``enforced_valid_area``; a candidate calibration, not registered yet, passes the version it derives from as
+``base_version``). ``enforces(area)`` is the ONE answer to "may anything be discarded by this area": approved, not
+unbounded, and the calibration in its world frame ("same"). A draft, a site without an area, a dataset of no site and a
+calibration in a different or unknown frame enforce nothing. The file de2 reads is a local copy
+(``materialize_valid_area``: ``<data root>/_dm_cache/valid_areas/<sha256>.json``, verified by hash on copy and on every
+use: ``valid_area_file``). de2 holds no geometry of its own: classification is data_management's (its ``batch``
+operations), not reached from here yet.
+
 Failure codes (``StoreError.code``, i18n keys): ``dm.unreachable`` (no interpreter / no answer), ``dm.unknown_version``,
 ``dm.hash_mismatch`` (a resolved or cached file whose bytes are not the version's sha256), ``publish.real_store``,
-``publish.store_failed``.
+``publish.store_failed``. An unreachable data_management is an error, never "no valid area": only data_management's own
+answer says a dataset is unbounded.
 
 The real-store guard: ``open_store(real_ok=False)`` refuses data_management's real label store unless ``real_ok`` (only
 the confirmed publication passes it) and never while ``DE2_PUBLISH_FORBID_REAL`` is set (the test suite sets it); the
@@ -46,6 +67,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -151,6 +173,12 @@ cal_kw = {"root": Path(args["cal_root"])} if args.get("cal_root") else {}
 if op.startswith("calibration") and not real and not cal_kw:
     # a scratch label store never writes data_management's real calibration store
     print(json.dumps({"ok": False, "code": "publish.real_store", "error": "the real calibration store"})); sys.exit(0)
+site_kw = {"sites_root": Path(args["sites_root"])} if args.get("sites_root") else {}
+if (op == "site" or op.startswith("valid_area")) and not real and not (site_kw and cal_kw):
+    # a scratch label store never answers from data_management's real site store (nor its real calibration store)
+    print(json.dumps({"ok": False, "code": "publish.real_store", "error": "the real site store"})); sys.exit(0)
+area_kw = {**site_kw, **({"calibration_root": cal_kw["root"]} if cal_kw else {})}
+va_root = {"root": site_kw["sites_root"]} if site_kw else {}
 try:
     if op == "format":
         from data_management.label_sets import types as T
@@ -265,6 +293,50 @@ try:
     elif op == "calibration_activate":
         C.activate(args["dataset"], args["version"], by=args["by"], reason=args["reason"], **cal_kw)
         out()
+    elif op == "site":
+        from data_management import dataset_api as ds
+        r = ds.get_site(args["dataset"], **site_kw)
+        out(site=None if r is None else {"id": r["id"], "name": r["name"], "scenes": list(r["scenes"]),
+                                         "datasets": list(r["datasets"]), "world_frame": r["world_frame"]})
+    elif op == "valid_area":
+        # data_management 4987632: the area to SHOW (active or named; may be a draft) or, with "enforced", the one to
+        # ENFORCE (approved, else explicitly unbounded); its own summary, without the geometry
+        from data_management import dataset_api as ds
+        from data_management.valid_area import store as VS
+        get = ds.get_enforced_valid_area if args.get("enforced") else ds.get_valid_area
+        try:
+            r = get(args["dataset"], args.get("version"), **area_kw)
+        except VS.UnknownValidAreaVersionError as exc:
+            print(json.dumps({"ok": False, "code": "dm.unknown_version", "error": str(exc)[:2000]})); sys.exit(0)
+        v = r.summary()
+        if args.get("frame_check"):
+            v["frame_check"] = {"calibration_version": args.get("calibration_version"),
+                                "base_version": args.get("base_version"),
+                                "result": r.frame_check(args.get("calibration_version"),
+                                                        base_version=args.get("base_version"))}
+        out(valid_area=v)
+    elif op == "valid_area_versions":
+        from data_management import dataset_api as ds
+        from data_management.valid_area import store as VS
+        site = ds.get_site(args["dataset"], **site_kw)
+        rows = []
+        for v in (VS.list_versions(site["id"], **va_root) if site is not None else []):
+            if "error" in v:
+                rows.append({"version": v["id"], "site": site["id"], "error": v["error"]})
+                continue
+            rows.append({"version": v["id"], "site": v["site"], "sha256": v["sha256"], "status": v["status"],
+                         "active": v["active"], "approval": v["approval"], "units": v["world_units"],
+                         "boundary_tolerance": v["boundary_tolerance"], "world_frame": v["world_frame"],
+                         "calibration": v["calibration"],
+                         "registered_at": (v.get("provenance") or {}).get("registered_at")})
+        out(versions=rows)
+    elif op == "valid_area_frame_check":
+        from data_management import dataset_api as ds
+        from data_management.valid_area import store as VS
+        site = ds.get_site(args["dataset"], **site_kw)
+        out(result="unknown" if site is None else VS.calibration_frame_check(
+            site["id"], args.get("calibration_version"), base_version=args.get("base_version"), **va_root,
+            **({"calibration_root": cal_kw["root"]} if cal_kw else {})))
     else:
         raise ValueError("unknown op " + op)
 except Exception as exc:
@@ -297,10 +369,11 @@ class DMStore:
     WRITES = ("provenance", "publish", "delete", "calibration_register", "calibration_activate", "save_alignment")
 
     def __init__(self, root: Path | None, real: bool, interpreter: Path | None = None,
-                 calibration_root: Path | None = None, writable: bool = True):
+                 calibration_root: Path | None = None, writable: bool = True, sites_root: Path | None = None):
         self.root, self.real, self.writable = root, real, writable
         self._python = interpreter
         self.calibration_root = calibration_root
+        self.sites_root = sites_root  # the site store that goes with a scratch label store (None = its default)
 
     @property
     def python(self) -> Path:
@@ -313,7 +386,8 @@ class DMStore:
             raise StoreError("publish.real_store", f"{op}: opened for reading")
         payload = {"root": str(self.root) if self.root is not None else None,
                    "real_ok": self.real and (self.writable or op not in self.WRITES),
-                   "cal_root": str(self.calibration_root) if self.calibration_root is not None else None, **args}
+                   "cal_root": str(self.calibration_root) if self.calibration_root is not None else None,
+                   "sites_root": str(self.sites_root) if self.sites_root is not None else None, **args}
         return _call(self.python, op, payload, timeout)
 
     def worker_env(self) -> dict:
@@ -386,6 +460,34 @@ class DMStore:
     def activate_calibration(self, dataset: str, version: str, by: str, reason: str) -> None:
         self._run("calibration_activate", timeout=120, dataset=dataset, version=version, by=by, reason=reason)
 
+    # the site's valid area: read only (the module docstring has the shapes)
+    def site(self, dataset: str) -> dict | None:
+        return self._run("site", timeout=120, dataset=dataset_id(dataset))["site"]
+
+    def valid_area(self, dataset: str, version: str | None = None, calibration_version: str | None = None,
+                   base_version: str | None = None) -> dict:
+        """The area to SHOW (may be a draft: check ``status``). StoreError ``dm.unknown_version`` for a version the
+        site does not have."""
+        return self._run("valid_area", timeout=120, dataset=dataset_id(dataset), version=version, enforced=False,
+                         frame_check=calibration_version is not None or base_version is not None,
+                         calibration_version=calibration_version, base_version=base_version)["valid_area"]
+
+    def enforced_valid_area(self, dataset: str, calibration_version: str | None, base_version: str | None = None,
+                            version: str | None = None) -> dict:
+        """The area to ENFORCE with the calibration the positions are in (``calibration_version``; a candidate gives
+        None and the version it derives from as ``base_version``): always with ``frame_check``. Ask ``enforces``."""
+        return self._run("valid_area", timeout=120, dataset=dataset_id(dataset), version=version, enforced=True,
+                         frame_check=True, calibration_version=calibration_version,
+                         base_version=base_version)["valid_area"]
+
+    def valid_area_versions(self, dataset: str) -> list[dict]:
+        return self._run("valid_area_versions", timeout=120, dataset=dataset_id(dataset))["versions"]
+
+    def valid_area_frame_check(self, dataset: str, calibration_version: str | None,
+                               base_version: str | None = None) -> str:
+        return self._run("valid_area_frame_check", timeout=120, dataset=dataset_id(dataset),
+                         calibration_version=calibration_version, base_version=base_version)["result"]
+
 
 # --------------------------------------------------------------------------- the fake (tests, trials)
 def _sha256(path: Path) -> str:
@@ -398,8 +500,8 @@ def _sha256(path: Path) -> str:
 
 class FakeStore:
     """The interface in-process, under ``root``: ``sets/<name>.json`` + ``data/<name>/``, ``provenance/<name>.json``,
-    ``calibrations.json``. ``fail_on`` (set names) makes publish_set fail there (tests of the rollback). Checks what
-    the store checks that a draft could get wrong across sets: names unused, dependencies published, provenances
+    ``calibrations.json``, ``sites.json`` + ``valid_areas/<site>/<version>.json``. ``fail_on`` (set names) makes
+    publish_set fail there (tests of the rollback). Checks what the store checks that a draft could get wrong across sets: names unused, dependencies published, provenances
     registered (immutable), a tracklet in at most one identity."""
 
     real = False
@@ -606,6 +708,180 @@ class FakeStore:
                              "saved_at": _now()})
         return {"alignment_set": str(target), "calibration": None}
 
+    # sites and their valid area (data_management 4987632, docs/valid_area.md). sites.json: {"sites": {id: {name,
+    # scenes, datasets, world_frame}}, "areas": {site: {"active", "history", "versions": {id: {sha256, world_units,
+    # boundary_tolerance, calibration, approval, geometry_digest, provenance}}}}}; the documents under
+    # valid_areas/<site>/<id>.json (as given, byte for byte). The interface only reads; add_site / add_valid_area /
+    # approve_valid_area / activate_valid_area set a test's store up (in data_management those are a person's acts
+    # in its own CLI).
+    GEOMETRY_VERSION = "1.1.0"  # data_management's valid_area.GEOMETRY_VERSION at 4987632, which this models
+
+    def _sites(self) -> dict:
+        p = self.root / "sites.json"
+        s = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+        s.setdefault("sites", {})
+        s.setdefault("areas", {})
+        return s
+
+    def _site_of(self, dataset: str) -> str | None:
+        """A site listing the dataset id, else the site listing its scene (``<scene>_<start>_<end>``)."""
+        name, sites = dataset_id(dataset), self._sites()["sites"]
+        m = re.match(r"^(?P<scene>.+)_\d{8,14}_\d{8,14}$", name)
+        scene = m["scene"] if m else name
+        return next((k for k, v in sorted(sites.items()) if name in v["datasets"]),
+                    next((k for k, v in sorted(sites.items()) if scene in v["scenes"]), None))
+
+    def _in_frame(self, site: dict) -> set:
+        """The site's world-frame calibration versions and every version derived from them."""
+        known, versions = set(site["world_frame"]["calibration_versions"]), self._cal()["versions"]
+        grew = True
+        while grew:
+            grew = False
+            for k, v in versions.items():
+                if v.get("base_version") in known and k not in known:
+                    known.add(k)
+                    grew = True
+        return known
+
+    def _frame_check(self, site: str | None, calibration_version: str | None, base_version: str | None) -> str:
+        sites = self._sites()["sites"]
+        if site is None:
+            return "unknown"
+        for candidate in (calibration_version, base_version):
+            if candidate is None or candidate not in self._cal()["versions"]:
+                continue
+            if candidate in self._in_frame(sites[site]):
+                return "same"
+            return "different" if any(candidate in self._in_frame(v) for k, v in sites.items() if k != site) \
+                else "unknown"
+        return "unknown"
+
+    def _area(self, site: str | None, dataset: str, version: str | None, source: str, reason: str = "") -> dict:
+        s = self._sites()
+        rec = s["sites"].get(site) if site is not None else None
+        frame = None if rec is None else {k: rec["world_frame"][k] for k in ("id", "units", "calibration_versions")}
+        out = {"site": site, "dataset": dataset_id(dataset), "version": None, "sha256": None, "status": "none",
+               "source": "none", "active": False, "enforceable": False, "unbounded": True, "reason": reason,
+               "units": frame and frame["units"], "boundary_tolerance": None, "world_frame": frame,
+               "calibration": None, "geometry_version": self.GEOMETRY_VERSION, "geometry_digest": None,
+               "approval": None, "activated_at": None, "provenance": {}, "path": None}
+        if version is None:
+            return out
+        area = s["areas"].get(site) or {}
+        v = (area.get("versions") or {}).get(version)
+        if v is None:
+            raise StoreError("dm.unknown_version", f"site {site} has no valid-area version {version!r}")
+        active = area.get("active") == version
+        path = self.root / "valid_areas" / site / f"{version}.json"
+        return {**out, "version": version, "sha256": v["sha256"], "status": "approved" if v["approval"] else "draft",
+                "source": source, "active": active, "enforceable": bool(v["approval"]), "unbounded": False,
+                "reason": "", "units": v["world_units"], "boundary_tolerance": float(v["boundary_tolerance"]),
+                "calibration": v["calibration"], "geometry_digest": v["geometry_digest"], "approval": v["approval"],
+                "activated_at": (area.get("history") or [{}])[-1].get("at") if active else None,
+                "provenance": dict(v["provenance"]), "path": str(path)}
+
+    def _checked(self, area: dict, calibration_version: str | None, base_version: str | None) -> dict:
+        return {**area, "frame_check": {"calibration_version": calibration_version, "base_version": base_version,
+                                        "result": self._frame_check(area["site"], calibration_version, base_version)}}
+
+    def site(self, dataset: str) -> dict | None:
+        k = self._site_of(dataset)
+        return None if k is None else {"id": k, **{f: self._sites()["sites"][k][f] for f in (
+            "name", "scenes", "datasets", "world_frame")}}
+
+    def valid_area(self, dataset: str, version: str | None = None, calibration_version: str | None = None,
+                   base_version: str | None = None) -> dict:
+        site = self._site_of(dataset)
+        if site is None:
+            area = self._area(None, dataset, None, "none", "no registered site holds this dataset")
+        elif version is not None:
+            area = self._area(site, dataset, version, "pinned")
+        else:
+            active = (self._sites()["areas"].get(site) or {}).get("active")
+            area = self._area(site, dataset, active, "active", "" if active else
+                              f"site {site} has no active valid area")
+        if calibration_version is None and base_version is None:
+            return area
+        return self._checked(area, calibration_version, base_version)
+
+    def enforced_valid_area(self, dataset: str, calibration_version: str | None, base_version: str | None = None,
+                            version: str | None = None) -> dict:
+        shown = self.valid_area(dataset, version)
+        if not (shown["unbounded"] or shown["enforceable"]):
+            shown = self._area(shown["site"], dataset, None, "none", f"valid area {shown['site']}/{shown['version']} "
+                               "is a draft (not approved): nothing is enforced")
+        return self._checked(shown, calibration_version, base_version)
+
+    def valid_area_versions(self, dataset: str) -> list[dict]:
+        site = self._site_of(dataset)
+        if site is None:
+            return []
+        s = self._sites()
+        area = s["areas"].get(site) or {}
+        rows = [{"version": k, "site": site, "sha256": v["sha256"], "status": "approved" if v["approval"] else "draft",
+                 "active": area.get("active") == k, "approval": v["approval"], "units": v["world_units"],
+                 "boundary_tolerance": v["boundary_tolerance"], "world_frame": s["sites"][site]["world_frame"]["id"],
+                 "calibration": v["calibration"], "registered_at": v["provenance"].get("registered_at")}
+                for k, v in (area.get("versions") or {}).items()]
+        return sorted(rows, key=lambda r: (r["registered_at"] or "", r["version"]))
+
+    def valid_area_frame_check(self, dataset: str, calibration_version: str | None,
+                               base_version: str | None = None) -> str:
+        return self._frame_check(self._site_of(dataset), calibration_version, base_version)
+
+    def add_site(self, site: str, units: str, calibration_versions, scenes=(), datasets=(), name: str | None = None):
+        s = self._sites()
+        if site in s["sites"]:
+            raise StoreError("publish.store_failed", f"site {site} already exists")
+        s["sites"][site] = {"name": name or site, "scenes": sorted(scenes), "datasets": sorted(
+            dataset_id(d) for d in datasets), "world_frame": {
+                "id": f"{site}_world", "units": units, "up_axis": "z", "floor_z": 0.0,
+                "calibration_versions": sorted(calibration_versions)}}
+        s["areas"][site] = {"active": None, "history": [], "versions": {}}
+        self._write(self.root / "sites.json", s)
+
+    def add_valid_area(self, site: str, version: str, path, provenance: dict | None = None) -> str:
+        """A new DRAFT version from a document file ({world_units, boundary_tolerance, calibration: version id,
+        polygons, ...}); refuses other units than the site's and a calibration outside its world frame."""
+        s = self._sites()
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+        frame = s["sites"][site]["world_frame"]
+        cal = doc["calibration"]["version"] if isinstance(doc.get("calibration"), dict) else doc.get("calibration")
+        if doc.get("world_units") != frame["units"] or cal not in self._in_frame(s["sites"][site]):
+            raise StoreError("publish.store_failed", f"valid area refused: units or calibration not of site {site}")
+        if version in s["areas"][site]["versions"]:
+            raise StoreError("publish.store_failed", f"valid-area version {site}/{version} already exists")
+        target = self.root / "valid_areas" / site / f"{version}.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
+        s["areas"][site]["versions"][version] = {
+            "sha256": _sha256(target), "world_units": doc["world_units"],
+            "boundary_tolerance": doc["boundary_tolerance"],
+            "calibration": {"version": cal, "sha256": self._cal()["versions"][cal]["sha256"]}, "approval": None,
+            "geometry_digest": hashlib.sha256(json.dumps(doc.get("polygons"), sort_keys=True).encode()).hexdigest(),
+            "provenance": {"registered_at": _now(), **(provenance or {"produced_by": "test"})}}
+        self._write(self.root / "sites.json", s)
+        return version
+
+    def approve_valid_area(self, site: str, version: str, approved_by: str, quote: str) -> None:
+        s = self._sites()
+        v = s["areas"][site]["versions"][version]
+        if v["approval"] is not None:
+            raise StoreError("publish.store_failed", f"valid area {site}/{version} is already approved")
+        v["approval"] = {"site": site, "version": version, "sha256": v["sha256"], "approved_by": approved_by,
+                         "approved_at": _now(), "quote": quote, "recorded_by": approved_by}
+        self._write(self.root / "sites.json", s)
+
+    def activate_valid_area(self, site: str, version: str | None, by: str, reason: str) -> None:
+        s = self._sites()
+        area = s["areas"][site]
+        if version is not None and version not in area["versions"]:
+            raise StoreError("dm.unknown_version", f"site {site} has no valid-area version {version!r}")
+        area["history"].append({"version": version, "at": _now(), "by": by, "reason": reason,
+                                "previous": area["active"]})
+        area["active"] = version
+        self._write(self.root / "sites.json", s)
+
 
 def _provenance_refs(value) -> set:
     out = set()
@@ -633,6 +909,22 @@ def cache_dir(data_root: Path | None = None) -> Path:
     return Path(data_root) / "_dm_cache" / "calibrations"
 
 
+def _verified_copy(src: Path, sha256: str, target: Path, what: str) -> Path:
+    """``target`` is data_management's file ``src`` with that sha256: kept when it already is, else copied and checked
+    (StoreError ``dm.hash_mismatch`` when the stored file or the copy is not its sha256; nothing is left behind)."""
+    if not (target.is_file() and _sha256(target) == sha256):
+        if _sha256(src) != sha256:
+            raise StoreError("dm.hash_mismatch", f"{what}: data_management's file is not its sha256")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+        shutil.copyfile(src, tmp)
+        if _sha256(tmp) != sha256:
+            tmp.unlink(missing_ok=True)
+            raise StoreError("dm.hash_mismatch", f"{what}: the copy is not its sha256")
+        os.replace(tmp, target)
+    return target
+
+
 def materialize(store, dataset: str, version: str | None = None, data_root: Path | None = None,
                 target_dir: Path | None = None) -> dict:
     """Resolve ``version`` (None: the dataset's active one) through data_management and copy its file into the local
@@ -640,17 +932,7 @@ def materialize(store, dataset: str, version: str | None = None, data_root: Path
     path (the cached copy), base_version, cameras_overridden, active_at_resolve}."""
     c = store.calibration_file(dataset, version)
     target = (Path(target_dir) if target_dir is not None else cache_dir(data_root)) / f"{c['sha256']}.json"
-    if not (target.is_file() and _sha256(target) == c["sha256"]):
-        src = Path(c["path"])
-        if _sha256(src) != c["sha256"]:
-            raise StoreError("dm.hash_mismatch", f"{c['version']}: data_management's file is not its sha256")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
-        shutil.copyfile(src, tmp)
-        if _sha256(tmp) != c["sha256"]:
-            tmp.unlink(missing_ok=True)
-            raise StoreError("dm.hash_mismatch", f"{c['version']}: the copy is not its sha256")
-        os.replace(tmp, target)
+    _verified_copy(Path(c["path"]), c["sha256"], target, c["version"])
     return {"version": c["version"], "sha256": c["sha256"], "dataset": dataset_id(dataset), "path": str(target),
             "base_version": c.get("base_version"), "cameras_overridden": list(c.get("cameras_overridden") or []),
             "resolved_at": _now()}
@@ -702,6 +984,55 @@ def match_version(store, dataset: str, path: Path) -> dict | None:
         if json.loads(Path(other["path"]).read_text(encoding="utf-8")) == mine:
             return {"version": row["version"], "sha256": row["sha256"], "match": "content", "file_sha256": sha}
     return None
+
+
+# --------------------------------------------------------------------------- valid-area files de2 reads
+def enforces(area: dict | None) -> bool:
+    """May anything be discarded, masked or excluded by this area (an ``enforced_valid_area`` answer or its
+    descriptor)? Only an APPROVED version, with the calibration of the positions in the area's world frame
+    (``frame_check.result == "same"``). A draft, the unbounded area and a calibration in a different or unknown frame
+    enforce nothing. The one place this is decided."""
+    return bool(area and not area.get("unbounded") and area.get("enforceable") and area.get("status") == "approved"
+                and area.get("version") and (area.get("frame_check") or {}).get("result") == "same")
+
+
+def valid_area_cache_dir(data_root: Path | None = None) -> Path:
+    """Where resolved valid-area versions are copied (``<data root>/_dm_cache/valid_areas``): keyed by sha256."""
+    return cache_dir(data_root).parent / "valid_areas"
+
+
+def materialize_valid_area(area: dict, data_root: Path | None = None, target_dir: Path | None = None) -> dict:
+    """The descriptor a consumer keeps of an area data_management resolved (``store.valid_area`` /
+    ``enforced_valid_area``): the answer itself with ``path`` = a local copy of the version's document, verified by its
+    sha256, and ``resolved_at``. The unbounded area has no file (``path`` None): recorded as it is, with its reason."""
+    target = None
+    if not area.get("unbounded"):
+        target = (Path(target_dir) if target_dir is not None else valid_area_cache_dir(data_root)) / \
+            f"{area['sha256']}.json"
+        _verified_copy(Path(area["path"]), area["sha256"], target, f"valid area {area['site']}/{area['version']}")
+    return {**area, "path": None if target is None else str(target), "resolved_at": _now()}
+
+
+def valid_area_file(desc: dict, store=None, data_root: Path | None = None) -> Path | None:
+    """The local document of a valid-area descriptor, its bytes verified against the descriptor's sha256 (StoreError
+    ``dm.hash_mismatch`` otherwise); None for the unbounded area. A missing copy is fetched again through ``store``
+    (the configured reader when None) BY VERSION and checked against the recorded sha256; with data_management
+    unreachable an existing verified copy is still returned and a missing one is ``dm.unreachable``."""
+    if not desc or desc.get("unbounded"):
+        return None
+    path = Path(desc["path"]) if desc.get("path") else None
+    what = f"valid area {desc.get('site')}/{desc.get('version')}"
+    if path is not None and path.is_file():
+        if _sha256(path) != desc.get("sha256"):
+            raise StoreError("dm.hash_mismatch", f"{what}: {path.name} is not {str(desc.get('sha256'))[:12]}")
+        return path
+    got = (store if store is not None else reader()).valid_area(desc.get("dataset") or "", desc["version"])
+    if got["sha256"] != desc.get("sha256"):
+        raise StoreError("dm.hash_mismatch", f"{what}: data_management has {str(got['sha256'])[:12]}, the descriptor "
+                                             f"names {str(desc.get('sha256'))[:12]}")
+    again = materialize_valid_area(got, data_root, target_dir=path.parent if path is not None and data_root is None
+                                   else None)
+    return Path(again["path"])
 
 
 if __name__ == "__main__":  # pragma: no cover

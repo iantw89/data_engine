@@ -2812,9 +2812,31 @@ and calibration version identifier".
   idempotent. The positions memo survives it (`geometry3d.memo_identity`: the same calibration).
 * **Gate.** Publishing into the real store needs the site setting `publish_real_store_cleared` and the store's own
   `format()` answer.
+* **The site's valid area: read path only (2026-12-13; nothing calls it).** data_management (4987632,
+  `docs/valid_area.md`) holds a site record per gym and the versions of its valid area: immutable documents, a DRAFT until
+  a person approves, one active version per site, each in the site's world frame. The adapter reads them and nothing
+  else: `site(dataset)`; `valid_area(dataset, version=None, calibration_version=None, base_version=None)` = the area to
+  SHOW (the named version, else the active one; may be a draft); `enforced_valid_area(dataset, calibration_version,
+  base_version=None, version=None)` = the area to ENFORCE (data_management's `get_enforced_valid_area`: the active or
+  named version if approved, else the unbounded area with `reason`), always with data_management's frame check of the
+  calibration the positions are in (a candidate gives the version it derives from); `valid_area_versions(dataset)`;
+  `valid_area_frame_check(dataset, calibration_version, base_version=None)`. An answer is data_management's own summary
+  (`{site, dataset, version, sha256, status, source, active, enforceable, unbounded, reason, units, boundary_tolerance,
+  world_frame, calibration, geometry_version, geometry_digest, approval, activated_at, provenance, path}` +
+  `frame_check`). `dm_adapter.enforces(area)` is the one decision: approved, not unbounded, frame check `same`; a draft, a
+  site without a version, a dataset of no site and a calibration in a different or unknown frame enforce nothing.
+  `materialize_valid_area(area)` copies the version's document to `<data root>/_dm_cache/valid_areas/<sha256>.json`
+  (verified on copy; `valid_area_file(desc)` verifies on every use and fetches a missing copy again by version).
+  Failures: unreachable = `dm.unreachable`, raised, never read as "no area" (a verified copy keeps working); unknown
+  version = `dm.unknown_version`; a stored file or copy that is not its sha256 = `dm.hash_mismatch`, never used; a
+  scratch label store without its own site store = `publish.real_store`. No write of a site or an area exists in the
+  adapter; no geometry exists in de2. Not built: any caller (no stage, no state, no flag, no page, nothing in a
+  publication), data_management's `batch` geometry operations through the adapter.
 * **Tests.** `tests_de2/test_dm_boundary.py` (fake store; data_management's own code on temporary stores; the path scan;
   migration dry run / apply / idempotence / never writing data_management; hash mismatch refused; stage arguments, no model
-  run); `test_recalibrate.py` (the panel by version).
+  run); `test_recalibrate.py` (the panel by version); `test_dm_valid_area.py` (every answer on the fake AND on
+  data_management's own code on temporary stores: no area, a draft, approved, a calibration in a different or unknown
+  frame, the verified copy, unreachable).
 
 ## 19. What de2 still runs of the old engine (`src/data_engine`, pruned 2026-12-02)
 

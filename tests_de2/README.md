@@ -80,6 +80,11 @@ Tests enforce the principle, not the instance. Examples:
 - a short look is asked, never used on its own; a person's yes makes it a look everywhere (up to LOOKS_MAX_SAID, a
   jacket, a sweater, a shirt), a no keeps the machine from that change, and the cards, suggestions, "look at these
   first", the link ranking's rows and the question follow the answer and its undo (`test_looks_said.py`);
+- the valid area read from data_management enforces nothing unless a person approved that version and the calibration is
+  in its world frame: a draft, a site without a version, a dataset of no site, a calibration in a different or unknown
+  frame and an unreachable data_management (an error, never "no area") all discard nothing; the version's document is
+  used only as a copy verified by its sha256. Every answer is checked on the fake and on data_management's own code on
+  temporary stores, so the fake cannot drift from it (`test_dm_valid_area.py`; the read path has no caller yet);
 - the real label store is never opened, and a confirmed publication cannot be undone (`test_publish.py`,
   `test_export*.py`);
 - a backup restores to the same evidence and identities (`test_backup.py`);

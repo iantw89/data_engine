@@ -100,8 +100,27 @@ next one also makes it stale. A stale draft is refused; build a new one.
 - **When data_management fails.** If it is unreachable, pages and geometry keep working from the verified copy and
   publishing is blocked. A missing version is refused. A hash mismatch means the file is never used. Details:
   [REDESIGN 18](REDESIGN.md).
+- **The site's valid area: a read path, used by nothing yet.** data_management holds each site's valid area (the floor
+  region where people count), versioned, a draft until a person approves it (its `docs/valid_area.md`). Since
+  2026-12-13 the adapter can read it: the site of a dataset, the versions, the version to show (may be a draft), the
+  version to enforce (an approved one, else explicitly unbounded with the reason), whether a calibration is in the
+  area's world frame (`same`, `different` or `unknown`), and a local copy of the version's document under
+  `<data root>/_dm_cache/valid_areas/<sha256>.json`, verified against the sha256 on copy and whenever it is opened.
+  `dm_adapter.enforces` is the one answer to "may anything be discarded by this area": only an approved version with
+  the calibration in its world frame. **No page, pipeline stage, export or stored state calls any of it**: de2 discards
+  nothing by area, shows no area and records none in a publication. What de2 would do with it is a proposal awaiting
+  the owner (`initiatives/valid-area/designs/de2-valid-area-design.md`, outside this repository). The adapter never
+  writes a site or an area, and holds no geometry: classification stays data_management's.
 
 ## Known issues
+
+- The valid-area read path has no setting for the site store that goes with a scratch `dm` label store
+  (`PUBLISH_STORE_ROOT`): opened by configuration, such a store refuses valid-area reads (`publish.real_store`) rather
+  than answer from the real site store. Only a `DMStore` built with `sites_root` (the tests) reads a temporary one.
+  `describe()` passes data_management's answer through, which now carries `site` and `valid_area` read from
+  data_management's default site store whatever the label store.
+- A data_management older than its valid-area store answers the valid-area reads with `publish.store_failed`; no
+  message of its own says "too old".
 
 - The rule for "placed in the scene" in the of-interest default is a fixed-threshold geometric test of its own. It
   should move onto the corrected measurement.
