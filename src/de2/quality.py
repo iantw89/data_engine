@@ -22,7 +22,11 @@ member detections' content keys (memo, on disk, beside the positions memo; anoth
 another QUALITY_MEMO_FORMAT removes the shards); a person's classified result is kept by CONTENT (members, bad_pose
 bits, tracklet of each member, cameras, thresholds, VERSION) in the registry's ``quality.person``. Nothing is keyed by
 an identity id. Cold rows are computed in the background (``prepare``: one thread per person, no State lock held while
-computing, yielding to answers, on the activity board); the page shows "calculating" until then.
+computing, yielding to answers, on the activity board); the page shows "calculating" until then. Rows are memoised a
+block at a time (``config.QUALITY_MEMO_BLOCK``) and one computation runs per person: asking for a newer version of the
+person (after an answer and its re-checks) stops the older one at its next block, and so does a change that leaves
+the person other than what it computes (also when nobody asks again: gone, or now under another number); the newer one
+reuses the rows it memoised.
 """
 from __future__ import annotations
 
@@ -106,6 +110,14 @@ def _warming(st) -> dict:
     return st.derived.object("quality.warming", dict)  # key -> [done, total] of the threads running (bookkeeping)
 
 
+def _latest(st) -> dict:
+    return st.derived.object("quality.latest", dict)  # identity -> the content key last asked for (bookkeeping)
+
+
+class Superseded(Exception):
+    """The person changed since this computation started: a newer one is computing the person as it is."""
+
+
 def compute(st, g, rows, progress=None) -> Result:
     """The classified row of `rows` (``Geometry.person_rows``), computing missing memo rows (no State lock held)."""
     ck, t, table, key, tl = rows
@@ -147,8 +159,9 @@ def prepare(st, identity: int, rows=None) -> dict:
     full = (rows[0], _thresholds(), VERSION)
     if _cache(st).get(full) is not None:
         return {"done": len(rows[1]), "total": len(rows[1])}
-    running = _warming(st)
+    running, latest = _warming(st), _latest(st)
     with _lock:
+        latest[int(identity)] = full  # an older version of this person still computing stops at its next block
         if full in running:
             done, total = running[full]
             return {"done": done, "total": total}
@@ -157,14 +170,34 @@ def prepare(st, identity: int, rows=None) -> dict:
 
     def run():
         from . import activity, edits
+        seen = [st.epoch()]
+
+        def changed() -> bool:
+            """The person is no longer what this computes (changed, gone, or now under another number)."""
+            now = st.epoch()
+            if now == seen[0]:
+                return False
+            ids, seen[0] = st.changed_since(seen[0]), now
+            if ids is not None and int(identity) not in ids:
+                return False
+            try:
+                return g.person_rows(identity)[0] != rows[0]
+            except KeyError:
+                return True
         try:
             with activity.task(st, "activity.quality", {"identity": int(identity)}, total=len(rows[1])) as task:
                 def progress(done):
+                    with _lock:
+                        newer = latest.get(int(identity)) != full
+                    if newer or changed():
+                        raise Superseded()  # its finished blocks are memoised: the newer version reuses them
                     with _lock:
                         running[full][0] = known + int(done)
                     task.step(known + int(done))
                     edits.pause_for_answers(st)  # between blocks, never holding the State's lock
                 compute(st, g, rows, progress)
+        except Superseded:
+            pass
         except Exception:  # the person or the recording changed meanwhile: the next read starts it again
             import logging
             logging.getLogger(__name__).exception("3D row of person %s not computed", identity)

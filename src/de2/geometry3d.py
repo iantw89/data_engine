@@ -728,18 +728,31 @@ class Geometry:
 
     def quality_rows(self, table: np.ndarray, key: np.ndarray, progress=None):
         """(used, conf, loo) of member rows (``_quality_rows``) from the quality memo, computing and memoising what is
-        missing - with no lock held while computing (this object's own lock only around the memo)."""
+        missing in blocks of ``config.QUALITY_MEMO_BLOCK`` rows - with no lock held while computing (this object's own
+        lock only around the memo). Each block is memoised when it is done, and rows another computation memoised
+        meanwhile are not computed again: a newer version of the same person reuses them, and a computation stopped
+        from ``progress`` (it raises; called after each block is memoised) loses at most the block it was in.
+        ``progress(done)``: missing rows resolved so far."""
         self._load_quality()
         with self._lock:
             idx = self.memo_quality.lookup(key)
         miss = np.flatnonzero(idx < 0)
-        if len(miss):
-            u, c, l = self._quality_rows(key[miss], table[miss], progress)
+        for start in range(0, len(miss), int(config.QUALITY_MEMO_BLOCK)):
+            block = miss[start:start + int(config.QUALITY_MEMO_BLOCK)]
             with self._lock:
-                self.stats["quality_rows"] = self.stats.get("quality_rows", 0) + int(len(miss))
-                self.memo_quality.add(key[miss], u, c, l, persist=not self._closed)
-                if not self._closed:
-                    self.memo_quality.flush()
+                block = block[self.memo_quality.lookup(key[block]) < 0]  # what others memoised meanwhile is reused
+            if len(block):
+                u, c, l = self._quality_rows(key[block], table[block])
+                with self._lock:
+                    self.stats["quality_rows"] = self.stats.get("quality_rows", 0) + int(len(block))
+                    self.memo_quality.add(key[block], u, c, l, persist=not self._closed)
+                    if not self._closed:
+                        self.memo_quality.flush()
+            done = min(len(miss), start + int(config.QUALITY_MEMO_BLOCK))
+            if progress is not None:
+                progress(done)
+        if len(miss):
+            with self._lock:
                 idx[miss] = self.memo_quality.lookup(key[miss])
         with self._lock:
             return self.memo_quality.values(idx)

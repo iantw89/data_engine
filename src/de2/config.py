@@ -1029,3 +1029,8 @@ QUALITY_MIN_JOINTS = 4
 QUALITY_MIN_INSTANTS = 5
 QUALITY_BRIDGE = 10
 QUALITY_CACHE_PEOPLE = 64  # per-person quality kept by content (rows: ~100 B per instant and camera)
+# Rows of a person's 3D row computed and memoised at a time (Geometry.quality_rows): what a newer version of the person
+# reuses, and the most a computation it stops can lose. Found 2026-12-13 (felix 12-22, Person 56, ~32,000 rows): a join
+# and its seven re-check statements started eight computations of nearly the same rows side by side, none memoised until
+# it ended and none stopped when the person changed again; each crawled for minutes.
+QUALITY_MEMO_BLOCK = 2000

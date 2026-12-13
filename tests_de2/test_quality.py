@@ -162,6 +162,85 @@ def test_exact_after_answers_undos_attempts_verdicts_and_detection_changes(sc):
     assert (res.action == action).all() and res.suspects == suspects
 
 
+class _Stop(Exception):
+    pass
+
+
+def test_rows_are_memoised_a_block_at_a_time_so_a_stopped_computation_loses_at_most_one(sc, monkeypatch):
+    monkeypatch.setattr(config, "QUALITY_MEMO_BLOCK", 16)
+    st, g = sc.state, sc.geometry
+    ck, t, table, key, tl = g.person_rows(ident(sc, "p1c0"))
+    assert g.quality_known(key) == 0 and len(key) == 60
+    seen = []
+
+    def stop(done):
+        seen.append(done)
+        if done >= 16:
+            raise _Stop()
+    with pytest.raises(_Stop):
+        g.quality_rows(table, key, stop)
+    assert g.quality_known(key) == 16  # the finished block is kept
+    n0 = g.stats["quality_rows"]
+    used, conf, loo = g.quality_rows(table, key)
+    assert g.stats["quality_rows"] - n0 == 44  # only the rest is computed
+    u2, c2, l2 = g._quality_rows(key, table)
+    assert (used == u2).all() and (conf == c2).all() and np.array_equal(loo, l2, equal_nan=True)
+
+
+def test_a_newer_version_of_a_person_stops_the_older_computation_and_reuses_its_rows(sc, monkeypatch):
+    """felix 12-22, Person 56: a join and its re-checks started eight computations of nearly the same ~32,000 rows side
+    by side, each to the end. Now the person as it is computes once; the older version stops at its next block."""
+    monkeypatch.setattr(config, "QUALITY_MEMO_BLOCK", 8)
+    st, g, d = sc.state, sc.geometry, sc.dets
+    real = Geometry._quality_rows
+    gate = __import__("threading").Event()
+
+    def slow(self, key, table, progress=None):
+        gate.wait(10)  # the older computation is held inside its first block until the person has changed
+        return real(self, key, table, progress)
+    monkeypatch.setattr(Geometry, "_quality_rows", slow)
+    i = ident(sc, "p1c0")
+    old = g.person_rows(i)
+    assert quality.prepare(st, i)["total"] == 60
+    st.retract(sc.joined["wrong"].evidence_id, author="t")  # the person changes: cam 3 leaves t 0..29
+    i = ident(sc, "p1c0")
+    quality.prepare(st, i)
+    gate.set()
+    r = ready(st, i)
+    assert r["state"] == "ready"
+    end = time.monotonic() + 10
+    while quality._warming(st) and time.monotonic() < end:
+        time.sleep(0.05)
+    assert not quality._warming(st)  # nothing left running
+    assert quality._cache(st).get((old[0], quality._thresholds(), quality.VERSION)) is None  # the older one stopped
+    assert g.stats["quality_rows"] <= 60 + 8  # every row computed once, at most one block twice
+
+
+def test_a_computation_stops_when_its_person_changes_even_if_nobody_asks_again(sc, monkeypatch):
+    """A join can leave the person under the other piece's number: nothing asks for the old version again, and it
+    must still stop rather than run to the end."""
+    monkeypatch.setattr(config, "QUALITY_MEMO_BLOCK", 8)
+    st, g = sc.state, sc.geometry
+    real = Geometry._quality_rows
+    gate = __import__("threading").Event()
+
+    def slow(self, key, table, progress=None):
+        gate.wait(10)
+        return real(self, key, table, progress)
+    monkeypatch.setattr(Geometry, "_quality_rows", slow)
+    i = ident(sc, "p1c0")
+    old = g.person_rows(i)
+    quality.prepare(st, i)
+    st.retract(sc.joined["wrong"].evidence_id, author="t")
+    gate.set()
+    end = time.monotonic() + 10
+    while quality._warming(st) and time.monotonic() < end:
+        time.sleep(0.05)
+    assert not quality._warming(st)
+    assert quality._cache(st).get((old[0], quality._thresholds(), quality.VERSION)) is None
+    assert g.stats.get("quality_rows", 0) <= 8  # stopped after its first block
+
+
 def test_a_rolled_back_attempt_leaves_the_row_as_it_was(sc):
     """A preview (an attempt rolled back) of moving the wrong tracklet out reads the row inside it (the checks do) and
     leaves nothing behind: the committed person's reply is the same."""
