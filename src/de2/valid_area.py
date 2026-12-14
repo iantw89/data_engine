@@ -31,10 +31,12 @@ What keeps a detection that qualifies (counted in the plan under ``kept``):
 
 * ``human``: a person's statement names it (any human evidence row, whatever its status). Never marked outside.
 * ``restored``: an admin restored it (``restore``).
-* ``inside_nearby``: its tracklet has a measured INSIDE position within ``AREA_GUARD_S`` (its own included).
+* ``inside_nearby``: its tracklet has a measured INSIDE position within ``AREA_GUARD_S`` (its own included), unless
+  the detection is far outside (an outside ray, or its own floor estimate more than ``AREA_FAR_M`` outside).
 * ``window_conflict``: the ray leaves through a window and its tracklet has inside evidence (a measured inside
   position, or a detection whose ray class is ``inside``).
-* ``short_run``: fewer than ``AREA_MIN_RUN`` consecutive qualifying detections of a tracklet, next to kept ones.
+* ``short_run``: fewer than ``AREA_MIN_RUN`` consecutive qualifying detections of a tracklet, next to kept ones,
+  unless far outside (as above): a few rows of pose noise must not take an inside tracklet out.
 
 Everything else is an ordinary detection: ``boundary``, ``behind_wall``, a ray that cannot be outside, a box that does
 not fit the opening, a position that is not ``checked``, and whatever no evidence settles.
@@ -451,7 +453,9 @@ def decide(ev: dict, named: np.ndarray | None = None, restored=()) -> dict:
     has_in = live & (tl >= 0) & (pos_in | (code == C["inside"]))
     inside_tl[tl[has_in]] = True
     w = q & window & (tl >= 0) & inside_tl[np.maximum(tl, 0)]
-    nb = q & near
+    with np.errstate(invalid="ignore"):
+        far = (evidence == RAY_OUTSIDE) | (est < -config.AREA_FAR_M)  # own evidence far outside: no guard but a person's
+    nb = q & near & ~far
     kept[w] = K_WINDOW
     kept[nb] = K_INSIDE_NEARBY
     if restored is not None and len(restored):
@@ -472,7 +476,7 @@ def decide(ev: dict, named: np.ndarray | None = None, restored=()) -> dict:
         tstart = np.r_[True, key[1:] != key[:-1]]
         tid = np.cumsum(tstart) - 1
         tlen = np.bincount(tid)
-        short = a & (length[run] < config.AREA_MIN_RUN) & (length[run] < tlen[tid])
+        short = a & (length[run] < config.AREA_MIN_RUN) & (length[run] < tlen[tid]) & ~far[o]
         kept[o[short]] = K_SHORT_RUN
         aside[o[short]] = False
     return {"aside": aside, "evidence": evidence, "kept": kept, "vote": vote, "inside_nearby": near,

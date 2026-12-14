@@ -361,12 +361,16 @@ def test_rule_r_needs_every_gate():
     assert aside(lambda ev, r: ev["outside_possible"].__setitem__(r, False)) == 0
     # the vote: too few neighbours with ankles, or neighbours whose ankles say otherwise
     assert aside(lambda ev, r: ev["ankle_sd"].__setitem__(r[: len(r) - 3], np.nan)) == 0
-    assert aside(lambda ev, r: ev["ankle_sd"].__setitem__(r[::2], 0.5)) == 0
+    # (two in three inside: the median is inside; one in two would leave a vote outside at the run's ends, and far
+    # outside no short-run guard keeps those rows any more)
+    assert aside(lambda ev, r: ev["ankle_sd"].__setitem__(r[np.arange(len(r)) % 3 > 0], 0.5)) == 0
     # a measured position that is not inside changes nothing: rule R reads the detection and its tracklet only
     assert aside(lambda ev, r: _measured(ev, r, code="outside")) == 15
     assert aside(lambda ev, r: _measured(ev, r, code="boundary")) == 15
-    # a measured INSIDE position keeps (the guard; its own position too)
-    assert aside(lambda ev, r: _measured(ev, r, code="inside")) == 0
+    # a measured INSIDE position keeps (the guard; its own position too), but not 3 m out: rule R's rows are always
+    # more than AREA_FAR_M out, and a machine grouping's position does not overrule that (test_guards_keep_what_qualifies)
+    assert config.AREA_ANKLE_MARGIN_M >= config.AREA_FAR_M
+    assert aside(lambda ev, r: _measured(ev, r, code="inside")) == 15
 
 
 def test_the_fit_unknown_cases_of_rule_r_are_not_rule_r_but_the_floor_estimate_marks_them():
@@ -431,7 +435,7 @@ def test_guards_keep_what_qualifies():
     K = valid_area
     # a person's statement, and an admin's restore
     ev = _ev(20)
-    ev["code"][:] = CLASSES["outside"]
+    _rule_r(ev, np.arange(20), sd=-0.8)  # the floor estimate, 0.8 m out: near enough for the guards
     named = np.zeros(20, bool)
     named[3] = True
     d = K.decide(ev, named, restored=[7])
@@ -441,11 +445,14 @@ def test_guards_keep_what_qualifies():
     assert d["aside"][8:].all()
     # a measured inside position of the tracklet within the guard
     ev = _ev(60)
-    _rule_r(ev, np.arange(20, 60))
+    _rule_r(ev, np.arange(20, 60), sd=-0.8)
     _measured(ev, [18], code="inside")
     d = K.decide(ev)
     g = int(round(config.AREA_GUARD_S * config.SYNC_HZ))
     assert (d["kept"][20:18 + g + 1] == K.K_INSIDE_NEARBY).all() and d["aside"][18 + g + 1:].all()
+    # ... but not when the detection's own estimate is far outside (that position is machine grouping's)
+    _rule_r(ev, np.arange(20, 60), sd=-config.AREA_FAR_M - 0.5)
+    assert K.decide(ev)["aside"][20:].all()
     # through a window, in a tracklet with inside evidence
     ev = _ev(60)
     _rule_r(ev, np.arange(30, 60))
@@ -456,10 +463,15 @@ def test_guards_keep_what_qualifies():
     assert K.decide(ev)["aside"][30:].all()
     # a short run next to kept detections; a whole short tracklet goes
     ev = _ev(40, tl=[0] * 30 + [1] * 3 + [2] * 7)
-    ev["code"][10:13] = CLASSES["outside"]
-    ev["code"][30:33] = CLASSES["outside"]
+    _rule_r(ev, np.r_[10:13, 30:33], sd=-0.8)
     d = K.decide(ev)
     assert (d["kept"][10:13] == K.K_SHORT_RUN).all() and d["aside"][30:33].all() and int(d["aside"].sum()) == 3
+    # owner, 2026-12-14: "Why keep short runs?" Only against pose noise near the edge: far outside, a short run goes
+    _rule_r(ev, np.r_[10:13], sd=-config.AREA_FAR_M - 0.5)
+    assert K.decide(ev)["aside"][10:13].all()
+    ev = _ev(40)
+    ev["code"][10:13] = CLASSES["outside"]  # an outside ray is far outside wherever the person stands
+    assert K.decide(ev)["aside"][10:13].all()
     # a detection in no tracklet has no run
     ev = _ev(5, tl=[-1] * 5)
     ev["code"][2] = CLASSES["outside"]

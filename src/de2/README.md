@@ -528,7 +528,13 @@ behaves as before.
   detections the short-run guard kept paired inside, though those seen by eye stand beyond a door).
 - **What keeps a detection that qualifies**: a person's statement names it (never marked); an admin restored it; its
   tracklet has a measured inside position within 1 s (its own included); its ray leaves through a window and its tracklet has inside
-  evidence; fewer than `AREA_MIN_RUN` consecutive qualifying detections next to kept ones. `boundary`, `behind_wall`
+  evidence; fewer than `AREA_MIN_RUN` consecutive qualifying detections next to kept ones (a few rows of pose noise
+  must not take an inside tracklet out). The inside-position and short-run guards do not keep a detection that is far
+  outside: an outside ray, or its own floor estimate more than `AREA_FAR_M` (1.0 m) outside. Owner, 2026-12-14: "Why
+  keep short runs?" On felix 12-23, of 82 short-run cells read by eye, every one estimated more than 1.0 m outside
+  was outside; the 5 wrongly hidden (a woman seated by window 19, 0.6 to 0.8 m) and the undecidable (feet in door
+  7's doorway, 0.3 to 1.0 m) were all nearer; the inside-position guard rests on machine grouping, and the 12 cells
+  it kept this far out were all beyond door 7 or behind glass door 2 (one undecidable). `boundary`, `behind_wall`
   and whatever no evidence settles are ordinary detections.
 - **Three conditions, all needed.** data_management says the area version is approved and the recording's calibration
   is in its world frame (`dm_adapter.enforces`); the site setting `valid_area_enforcement` names the recording

@@ -1067,9 +1067,16 @@ AREA_VOTE_ROWS = 21  # the tracklet's vote: the median of the ankles' signed dis
 AREA_VOTE_MIN = 5  # centred on the detection (2 s at SYNC_HZ), from at least this many; it must be
 AREA_VOTE_MARGIN_M = 1.0  # at least this far outside
 AREA_GUARD_S = 1.0  # a measured INSIDE position of the same tracklet within this long keeps the detection
-# A run of outside detections in a tracklet shorter than this (half a second at SYNC_HZ), next to kept ones, is kept:
-# a tracklet does not flicker in and out of the area. Not measured: a choice in the keeping direction.
+# A run of outside detections in a tracklet shorter than this (half a second at SYNC_HZ), next to kept ones, is kept
+# unless the detection's own floor estimate (or an outside ray) puts it more than AREA_FAR_M outside: a few rows of
+# pose noise in an inside tracklet must not leave it. On felix 12-23 (2026-12-14, 82 cells read by eye) every short-run
+# cell estimated more than 1.0 m outside was outside; the wrongly hidden (a woman seated by window 19) and the
+# undecidable (feet in door 7's doorway) were all between 0.3 and 1.0 m.
 AREA_MIN_RUN = 5
+# Far outside: a detection whose own floor estimate is more than this outside is kept by neither the short-run guard
+# nor a measured INSIDE position nearby (that position comes from machine grouping; on felix 12-23 the 332 it kept
+# this far out were people beyond door 7 or behind glass door 2, by eye).
+AREA_FAR_M = 1.0
 # The floor estimate (de2.valid_area, identity-free): where a detection stands, from its own camera only. Two cues:
 # the ankles' floor point (when both ankles are seen) and the hips' ray met at the height of a standing person's hips
 # (a seated or crouching person's hips are lower, which moves the point TOWARDS the camera: it errs inside). On felix
