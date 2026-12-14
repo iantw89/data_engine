@@ -34,7 +34,7 @@ def scene3(tmp_path, edges=()):
 # ---------------------------------------------------------------------------------------------- verdicts (12.1)
 def test_unusable_is_out_and_fine_clears_latest_wins(tmp_path):
     st, d = scene3(tmp_path, edges=[(0, 1, 0.9)])
-    assert OUT & UNUSABLE and OUT == 1 | 2 | 8 | 16
+    assert OUT & UNUSABLE and OUT == 1 | 2 | 8 | 16 | 32  # 32: outside the valid area (machine only, test_valid_area.py)
     a = st.commit([{"action": "verdict", "dets": d[0], "verdict": "unusable"}], "u")
     assert all(st.flags[x] == UNUSABLE for x in d[0])
     assert st.identity_of(0) is None and st.tracklet_summary(0)["n_ok"] == 0
