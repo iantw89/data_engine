@@ -132,6 +132,8 @@ def _said_all(st: State) -> dict:
 def said_looks(st: State, identity: int) -> dict | None:
     """What people answered about this person's changes of clothes (see the module docstring), or None."""
     with st.lock:
+        if getattr(st, "closed", False):  # a background scan that outlived the State: nothing to read
+            return None
         return _said_all(st).get(int(identity))
 
 

@@ -404,7 +404,9 @@ Nothing happens to what stays unticked. The selection or verdict shows at once; 
   statement, covers only the selected suspects, and says how many.
 - **Did <name> change clothes?** A person whose appearance changes in time in a way the machine does not use on its
   own (a short look, a few tracklets on the wrong side) is asked: one row per look with when it was worn and its
-  images, the person's viewer below. Yes (Y) and No (X) answer for every change shown; a look that is someone else has
+  images, the person's viewer below. Yes (Y) and No (X) answer for every change shown; when only some changes are
+  new clothes (the others the same clothes in other light), each look after the first has "New clothes" / "Same
+  clothes as Look n": a mark previews the answer at once, Enter records it, an unmarked change stays asked. A look that is someone else has
   a "Someone else" button, which selects its tracklets below and opens Not this person at once. A confirmed change
   is marked ✓ on the person's cards.
 

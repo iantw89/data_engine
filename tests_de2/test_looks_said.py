@@ -85,6 +85,16 @@ def test_a_confirmed_change_is_a_cut_in_time_whose_wrong_side_tracklets_are_in_n
     assert set(got[0]["core"]) == {0, 1, 2, 3}
 
 
+def test_one_change_answered_same_clothes_never_hides_another():
+    spec = seq("j", 2, 0, cams=(0, 1)) + seq("s", 3, 2000, cams=(1, 2)) + seq("a", 40, 4000)  # changes > TOL apart
+    args = person(spec)
+    asked = appearance.split_looks(*args, ask=True)
+    b1, b2 = asked[1]["bound"], asked[2]["bound"]
+    for no, kept in ((b2, b1), (b1, b2)):  # either change said to be the same clothes: the other is still asked
+        got = appearance.split_looks(*args, said={"yes": [], "no": [no]}, ask=True)
+        assert got is not None and len(got) == 2 and abs(got[1]["bound"] - kept) <= config.LOOKS_SAID_TOL, (no, got)
+
+
 # --------------------------------------------------------------------------- the answer and what reads it
 J_N, A_N = 2, 40   # person X: 2 tracklets in an arrival jacket (cameras 0 and 1), then 40 in a shirt
 
@@ -219,3 +229,52 @@ def test_a_stale_answer_is_refused(arrival):
                           "looks": {"said": "no", "looks": [[int(st.dets_of(0)[0])], [int(st.dets_of(J_N)[0])]],
                                     "bounds": [300]}}, USER)
     del y
+
+
+S_N = 3   # a sweater after the jacket: person X wears three things one after another
+
+
+@pytest.fixture()
+def layers(tmp_path: Path, monkeypatch):
+    spans = [(k % 2, 40 * k, 40 * k + 29) for k in range(J_N)] + \
+            [(1 + k % 2, 2000 + 40 * k, 2000 + 40 * k + 29) for k in range(S_N)] + \
+            [(k % 3, 4000 + 40 * k, 4000 + 40 * k + 29) for k in range(A_N)]  # changes > LOOKS_SAID_TOL apart
+    n = J_N + S_N + A_N
+    st, d = make_tiny(tmp_path, spans, edges=[(k, k + 1, 0.9) for k in range(n - 1)])
+    vectors(monkeypatch, st, {k: "j" for k in range(J_N)} | {J_N + k: "s" for k in range(S_N)}
+            | {J_N + S_N + k: "a" for k in range(A_N)})
+    return st, d
+
+
+def test_each_change_is_answered_on_its_own(layers):
+    """One change new clothes, the other the same clothes in other light: only the first becomes a look, the second
+    is never asked again nor made by the machine, and the answer says both."""
+    st, _d = layers
+    x = st.identity_of(0)
+    asked = looks.ask(st, x)
+    assert asked is not None and len(asked["looks"]) == 3 and len(asked["open"]) == 2
+    b1, b2 = asked["bounds"]
+    out = answer(st, x, ["no", "yes"])
+    assert out["result"]["code"] == "edit.result.looks_mixed" and out["result"]["values"]["same"] == 1
+    got = looks.appearances(st, x)
+    assert [g["said"] for g in got] == [None, "yes"] and got[1]["bound"] == b2
+    assert set(got[0]["tracklets"]) >= set(range(J_N + S_N))  # jacket and sweater: one look, as answered
+    assert looks.ask(st, x) is None
+    rows = [r for r in st.log(limit=10) if r["answer"] == out["answer"]]
+    said = sorted(r["payload"]["said"] for r in rows if r["kind"] == "looks")
+    assert said == ["no", "yes"] and any(r["kind"] == "member" for r in rows)
+    st.verify()
+
+
+def test_a_change_left_unanswered_stays_asked(layers):
+    st, _d = layers
+    x = st.identity_of(0)
+    b1, b2 = looks.ask(st, x)["bounds"]
+    answer(st, x, ["yes", None])
+    got = looks.appearances(st, x)
+    assert len(got) == 2 and got[1]["said"] == "yes" and abs(got[1]["bound"] - b1) <= config.LOOKS_SAID_TOL
+    left = looks.ask(st, x)
+    assert left is not None and len(left["open"]) == 1 and abs(left["open"][0] - b2) <= config.LOOKS_SAID_TOL
+    with pytest.raises(edits.EditError):  # an answer about nothing, or about more changes than were shown
+        answer(st, x, [None])
+    st.verify()

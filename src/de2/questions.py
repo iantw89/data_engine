@@ -968,6 +968,8 @@ def _looks_scan(eng: Engine) -> None:
         with st.lock:
             ids = [r["id"] for r in st.identities(config.PEOPLE_MIN_CLEAR)]
         for i in ids:
+            if getattr(st, "closed", False):  # the recording was closed meanwhile
+                return
             if cache.entry(i) is not None:
                 continue
             e = st.epoch()

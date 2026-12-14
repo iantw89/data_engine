@@ -195,7 +195,8 @@ def split_looks(tracklets, sums, counts, t0, t1, cams, said: dict | None = None,
     ``said``: what a person answered about this person's looks (``looks.said_looks``: {"yes": [instant], "no":
     [instant]}). A change a person confirmed is a look boundary whatever the tests say - the tracklets are first cut
     there by time, each part's core the tracklets nearer its own mean than another part's - and the tests then split
-    the parts further; a split within LOOKS_SAID_TOL of a change a person said is not one is never made; up to
+    the parts further; a split within LOOKS_SAID_TOL of a change a person said is not one is never made (the stretches
+    on either side of it are still searched: one change answered no never hides another); up to
     LOOKS_MAX_SAID looks once a person confirmed one. ``ask``: the looks a person would be ASKED about - the same with
     the relaxed test of ``_split_once(ask=True)``, up to LOOKS_MAX_SAID looks, each split made on a whole stretch of
     time (its tracklets on the wrong side included: a jacket, a sweater and a shirt are three looks, not one look with
@@ -240,6 +241,34 @@ def split_looks(tracklets, sums, counts, t0, t1, cams, said: dict | None = None,
     def blocked(bound):  # a person said there is no change there (or already put it where they saw it)
         return _near(bound, no, tol) or _near(bound, yes, tol)
 
+    def find(part, whole):
+        """The first change in ``part`` (rows, time order) not blocked by an answer: (before, after, bound) or None.
+        The whole part is tried first, then each stretch of it between two changes a person said are not one: a
+        "same clothes" answer about one change never hides another change in the same part (a jacket and a
+        lighting change, one of them answered no). ``whole``: the part is cut whole at the change (the question);
+        else the sides are the cores of the split, the part's tracklets outside the stretch joining the side next to
+        them (a person said the clothes do not change between them)."""
+        inner = sorted(b for b in no if tm[part].min() < b <= tm[part].max())
+        cands = [part]
+        if inner:
+            cut = np.searchsorted(np.asarray(inner), tm[part], side="right")
+            cands += [part[cut == k] for k in range(len(inner) + 1)]
+        for cand in cands:
+            if len(cand) < 2 * config.LOOKS_MIN_TRACKLETS:
+                continue
+            got = _split_once(x[cand], w[cand], tm[cand], cm[cand], ask)
+            if got is None:
+                continue
+            a, b, _mis = got
+            bound = (float(tm[cand[a]].max()) + float(tm[cand[b]].min())) / 2.0
+            if blocked(bound):
+                continue
+            if whole:
+                return part[tm[part] < bound], part[tm[part] >= bound], bound
+            lo, hi = part[tm[part] < tm[cand].min()], part[tm[part] > tm[cand].max()]
+            return (np.sort(np.r_[lo, cand[a]]), np.sort(np.r_[cand[b], hi]), bound)
+        return None
+
     if ask:
         # a question is about changes in TIME: each part is split as a whole (its tracklets on the wrong side
         # included), so a jacket, then a sweater, then a shirt are found as three looks rather than the jacket's
@@ -248,17 +277,11 @@ def split_looks(tracklets, sums, counts, t0, t1, cams, said: dict | None = None,
         while changed and len(cores) < most:
             changed = False
             for j, part in enumerate(cores):
-                if len(part) < 2 * config.LOOKS_MIN_TRACKLETS:
-                    continue
-                got = _split_once(x[part], w[part], tm[part], cm[part], True)
+                got = find(part, True)
                 if got is None:
                     continue
-                a, b, _mis = got
-                bound = (float(tm[part[a]].max()) + float(tm[part[b]].min())) / 2.0
-                if blocked(bound):
-                    continue
-                cores[j:j + 1] = [part[tm[part] < bound], part[tm[part] >= bound]]
-                starts[j:j + 1] = [starts[j], bound]
+                cores[j:j + 1] = [got[0], got[1]]
+                starts[j:j + 1] = [starts[j], got[2]]
                 changed = True
                 break
     if len(cores) > 1:  # each time part's core: its tracklets nearer its own mean than another part's
@@ -270,15 +293,10 @@ def split_looks(tracklets, sums, counts, t0, t1, cams, said: dict | None = None,
         while changed and len(cores) < most:
             changed = False
             for j, core in enumerate(cores):
-                if len(core) < 2 * config.LOOKS_MIN_TRACKLETS:
-                    continue
-                got = _split_once(x[core], w[core], tm[core], cm[core])
+                got = find(core, False)
                 if got is None:
                     continue
-                a, b, _mis = got
-                if blocked((float(tm[core[a]].max()) + float(tm[core[b]].min())) / 2.0):
-                    continue
-                cores[j:j + 1] = [core[a], core[b]]
+                cores[j:j + 1] = [got[0], got[1]]
                 starts[j:j + 1] = [starts[j], "auto"]
                 changed = True
                 break

@@ -1891,6 +1891,12 @@ and the rest is ASKED.
 * **The answers** (Work, `looksPrompt`): Y "Yes, changed clothes" and X "No, same clothes" answer for every change
   shown (identity action `looks`, the images of each look shown as seen); a yes is also one `belong` between the later
   looks' images and the first look's (a later regroup never cuts a person a person vouched for between their looks).
+  Each change can also be answered on its own (owner, 2026-12-13: the question sometimes shows the same clothes in
+  other light or from another angle beside a real change): "New clothes" / "Same clothes as Look n" on each look after
+  the first, previewed at once, Enter to record. The changes marked new clothes are recorded as above with the looks
+  between them taken as one; each change marked same clothes is a `looks` answer no about that change; a change left
+  unmarked stays asked. A change answered "same clothes" never hides another: the search for changes goes on in the
+  stretches of time on either side of it (`split_looks`' `find`).
   A look that is someone else: its "Someone else" button selects the look's core tracklets in the viewer and opens
   "Not this person" at once (owner, 2026-12-13); the look leaving settles the question. Not sure / Skip as for every
   prompt (set aside under Pure).

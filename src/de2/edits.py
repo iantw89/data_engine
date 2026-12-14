@@ -30,7 +30,8 @@ identity    same_as J                            belong(identity | other)
             lookalikes (via the Person page's    lookalikes (one row of the answer; its links are the answer's machine
             "Look-alike pieces" panel)           follow-up, rule ``lookalike``: de2.lookalikes)
             looks (via the "Did <name> change    yes: belong(later looks | first look, the images shown) + looks;
-            clothes?" prompt)                    no: looks (de2.looks.said_looks)
+            clothes?" prompt)                    no: looks (de2.looks.said_looks); per change: the yes changes as
+                                                 above (looks between them merged), one looks(no) per no change
 
 Request (what the PAGE knows; one request, or ``{requests: [...], ...}`` = several requests as ONE edit = one answer;
 the answer is true all at once, so requests that are only verdicts are applied first - what the answer flags out is
@@ -46,7 +47,7 @@ prompt: prompt id | null (the prompt open on the page: stored as the answer's ``
 and a compare's reference stays sticky; it marks nothing answered - a prompt ends when its question is settled,
 ``questions.prompt_status``), version: int | null, accept: true | [evidence id | "geometry"], give_way: [evidence id],
 at_t: instant (split_track), fragments: [identity] (lookalikes: the pieces the panel showed and the person kept
-chosen), looks: {said: yes | no, looks: [[det] per look shown, in time order], bounds: [instant]} (looks), parts: [{seen: [det], paint: label}] with paints: {label: {kind: stays | person | new |
+chosen), looks: {said: yes | no | [yes | no | null per change], looks: [[det] per look shown, in time order], bounds: [instant]} (looks), parts: [{seen: [det], paint: label}] with paints: {label: {kind: stays | person | new |
 unknown | not_object | mixed | unusable, identity?, seen?}} (a painted split)}``.
 
 A painted split (``split`` with ``parts``: one per part the cuts ``at`` make, in time order, each with the detections
@@ -330,11 +331,19 @@ def _parse_one(body: dict) -> dict:
 def _parse_looks(v) -> dict | None:
     if v is None:
         return None
-    if not isinstance(v, dict) or v.get("said") not in ("yes", "no") or not isinstance(v.get("looks"), list) \
+    said = v.get("said") if isinstance(v, dict) else None
+    per = isinstance(said, list) and 0 < len(said) < config.LOOKS_MAX_SAID \
+        and all(x in ("yes", "no", None) for x in said) and any(x is not None for x in said)
+    if not isinstance(v, dict) or not (said in ("yes", "no") or per) or not isinstance(v.get("looks"), list) \
             or not 2 <= len(v["looks"]) <= config.LOOKS_MAX_SAID:
         raise EditError("edit.bad_request", field="looks")
-    return {"said": v["said"], "looks": [_ints(x, "looks", config.EDIT_MAX_DETS) for x in v["looks"]],
+    return {"said": list(said) if per else said, "looks": [_ints(x, "looks", config.EDIT_MAX_DETS) for x in v["looks"]],
             "bounds": _ints(v.get("bounds"), "looks", config.LOOKS_MAX_SAID)}
+
+
+def looks_answers(lk: dict) -> list:
+    """The answer about each change of a ``looks`` request: "yes" / "no" / None (not answered), one per bound."""
+    return list(lk["said"]) if isinstance(lk["said"], list) else [lk["said"]] * len(lk["bounds"])
 
 
 PAINT_KINDS = ("stays", "person", "new", "unknown", "not_object", "mixed", "unusable")
@@ -809,23 +818,37 @@ def _lookalikes(st, r) -> list:
 
 def _looks(st, r) -> list:
     """"Did <name> change clothes?" (questions kind ``looks``): the looks the prompt showed, each with the images of it
-    that were on the screen. Yes - these are this person's changes of clothes: one membership statement holding the
-    looks together (side a the later looks' images, side b the first look's: a later regroup never cuts a person a
-    person vouched for between them) and the answer about the changes; no - only the answer (the machine makes no
-    change within LOOKS_SAID_TOL of them). A look that is someone else is not this answer: the prompt opens "Not this
-    person" on that look's tracklets."""
+    that were on the screen, and the answer about each change between two of them (``said``: "yes" / "no" for all, or
+    one per change: "yes", "no" or None, not answered - one change may be new clothes and another the same clothes in
+    other light). The changes answered yes: one membership statement holding the looks they separate together (side a
+    the later looks' images, side b the first look's: a later regroup never cuts a person a person vouched for between
+    them) and one answer about them, the looks on either side of a change not answered yes taken as one; each change
+    answered no: an answer about it and its two looks (the machine makes no change within LOOKS_SAID_TOL of it). A
+    look that is someone else is not this answer: the prompt opens "Not this person" on that look's tracklets."""
     lk = r["looks"]
     if lk is None:
         raise EditError("edit.needs_looks")
-    if any(not x for x in lk["looks"]) or len(lk["bounds"]) != len(lk["looks"]) - 1:
+    looks, bounds = lk["looks"], lk["bounds"]
+    if any(not x for x in looks) or len(bounds) != len(looks) - 1 or len(looks_answers(lk)) != len(bounds):
         raise EditError("edit.bad_request", field="looks")
+    said = looks_answers(lk)
     identity = r["targets"][0]
     out = []
-    if lk["said"] == "yes":
-        out.append({"action": "belong", "a": _side_seen(identity, [d for x in lk["looks"][1:] for d in x]),
-                    "b": _side_seen(identity, lk["looks"][0])})
-    out.append({"action": "looks", "identity": identity, "said": lk["said"], "looks": lk["looks"],
-                "bounds": lk["bounds"]})
+    groups, yes = [list(looks[0])], []
+    for j, a in enumerate(said):
+        if a == "yes":
+            groups.append(list(looks[j + 1]))
+            yes.append(bounds[j])
+        else:
+            groups[-1] += looks[j + 1]
+    if yes:
+        out.append({"action": "belong", "a": _side_seen(identity, [d for x in groups[1:] for d in x]),
+                    "b": _side_seen(identity, groups[0])})
+        out.append({"action": "looks", "identity": identity, "said": "yes", "looks": groups, "bounds": yes})
+    for j, a in enumerate(said):
+        if a == "no":
+            out.append({"action": "looks", "identity": identity, "said": "no", "looks": [looks[j], looks[j + 1]],
+                        "bounds": [bounds[j]]})
     return out
 
 
@@ -1031,8 +1054,13 @@ def _sentence(st, reqs, plan, done: bool, moved: dict | None = None) -> tuple[di
             code = f"{stem}lookalikes"
             v = {"identity": r["targets"][0], "count": len(r["fragments"]), "dets": dets}
         elif a == "looks":
-            code = f"{stem}looks_{r['looks']['said']}"
-            v = {"identity": r["targets"][0], "count": len(r["looks"]["looks"])}
+            said = looks_answers(r["looks"])
+            ny, nn = said.count("yes"), said.count("no")
+            if ny and nn:
+                code, v = f"{stem}looks_mixed", {"identity": r["targets"][0], "count": ny, "same": nn}
+            else:
+                code = f"{stem}looks_{'yes' if ny else 'no'}"
+                v = {"identity": r["targets"][0], "count": (ny + 1) if ny else len(r["looks"]["looks"])}
         elif a == "rename":
             code = f"{stem}rename" if r["label"] else f"{stem}unname"
             v = {"identity": r["targets"][0], "label": r["label"]}

@@ -878,6 +878,7 @@ class State:
             with State._instances_lock:
                 if State._instances.get(key) is self:
                     del State._instances[key]
+            self.closed = True  # a background reader that outlives the State stops (questions' scans)
             self._conn.close()
 
     @classmethod

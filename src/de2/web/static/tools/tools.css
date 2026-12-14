@@ -37,6 +37,8 @@ main:has(> .tools) { max-width: 92rem; }
 .look-question .looks { flex-direction: column; align-items: flex-start; gap: .5rem; margin: .5rem 0; }
 .look-question .look { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .look-question .look-when { min-width: 9rem; }
+.look-question .look-acts { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+.look-question .look-change { display: inline-flex; gap: .25rem; margin-right: .4rem; }
 .look-question .look + .look { border-left: none; padding-left: 0; border-top: 1px solid var(--line); padding-top: .5rem; }
 .cand > .looks { padding: .2rem 0 .1rem 2rem; }
 /* the pinned reference card stays one row high: the looks shrink (their images clip) rather than wrap below */

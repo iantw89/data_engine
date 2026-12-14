@@ -945,11 +945,22 @@ export async function render(main, context) {
     const yesBtn = h('button', { type: 'button', class: 'button big primary', onclick: () => answer('yes') }, kbd('Y'), t('tools.work.looks_yes'));
     const noBtn = h('button', { type: 'button', class: 'button big', onclick: () => answer('no') }, kbd('X'), t('tools.work.looks_no'));
     const cur = () => W.prompt && W.prompt.kind === 'looks' ? W.prompt : p;
+    // the answer about each change (before look j+1): 'yes' new clothes, 'no' the same clothes (other light, another
+    // angle), null not answered; a mark previews the answer at once (Enter does it), Y / X answer every change alike
+    let marks = [];
+    let marksOf = null;
     function drawRows() {
-      const lk = cur().targets.looks;
+      const q = cur();
+      const lk = q.targets.looks;
+      if (marksOf !== q.id) { marks = lk.slice(1).map(() => null); marksOf = q.id; }
       fill(how, t('tools.work.looks_how', { name: nameOf(V.person), count: lk.length }));
+      const mark = (j, said) => h('button', { type: 'button', class: 'button', 'aria-pressed': String(marks[j - 1] === said),
+        onclick: () => { marks[j - 1] = marks[j - 1] === said ? null : said; drawRows(); if (marks.some((m) => m)) answer(marks.slice()); else fill(pv); } },
+      t(said === 'yes' ? 'tools.work.look_changed' : 'tools.work.look_same', { n: j }));
       fill(rows, looksRows(lk.map((x) => ({ ...x, thumbs: x.seen })), (d) => imageCell(d, 'small'), 4,
-        (x, j) => (x.main ? null : h('button', { type: 'button', class: 'button', onclick: () => someoneElse(j) }, t('tools.work.look_someone_else')))));
+        (x, j) => h('span', { class: 'look-acts acts' },
+          j > 0 ? h('span', { class: 'look-change', role: 'group', 'aria-label': t('tools.work.look_change_aria', { n: j, m: j + 1 }) }, mark(j, 'yes'), mark(j, 'no')) : null,
+          x.main ? null : h('button', { type: 'button', class: 'button', onclick: () => someoneElse(j) }, t('tools.work.look_someone_else')))));
     }
     function someoneElse(j) {
       const tls = (cur().targets.looks[j].tracklets || []).filter((x) => V.byId(x));
@@ -964,6 +975,7 @@ export async function render(main, context) {
     }
     async function answer(said) {
       const q = cur();
+      if (typeof said === 'string') { marks = q.targets.bounds.map(() => said); drawRows(); }
       const req = { level: 'identity', action: 'looks', targets: [q.targets.identity], identity: q.targets.identity,
         looks: { said, looks: q.targets.looks.map((x) => x.seen), bounds: q.targets.bounds } };
       const got = await preview({ ...req, accept: false });

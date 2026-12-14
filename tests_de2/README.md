@@ -78,7 +78,8 @@ Tests enforce the principle, not the instance. Examples:
   rule; an answer's verdicts are applied before its joins (`test_answer_speaks_by_images.py`);
 - no data path of data_management in de2 or the old-engine code it runs (`test_dm_boundary.py`);
 - a short look is asked, never used on its own; a person's yes makes it a look everywhere (up to LOOKS_MAX_SAID, a
-  jacket, a sweater, a shirt), a no keeps the machine from that change, and the cards, suggestions, "look at these
+  jacket, a sweater, a shirt), a no keeps the machine from that change, each change is answered on its own (one
+  answered "same clothes" never hides another), and the cards, suggestions, "look at these
   first", the link ranking's rows and the question follow the answer and its undo (`test_looks_said.py`);
 - the valid area read from data_management enforces nothing unless a person approved that version and the calibration is
   in its world frame: a draft, a site without a version, a dataset of no site, a calibration in a different or unknown
