@@ -90,8 +90,11 @@ Tests enforce the principle, not the instance. Examples:
   without the statement reads as before; no person can give the reason `outside`; nothing is marked without the
   approved area, the calibration in its frame, the site setting and a plan; a detection a person named is never
   marked, also when named between plan and apply; apply is one backed-up machine statement with its pins, undo gives
-  the state's meaning back, restore is never marked again; every gate of the rule and every guard is tested on
-  hand-made evidence; data_management's own geometry runs once through the adapter on a temporary store
+  the state's meaning back, restore is never marked again; a measured 3D position (an identity's) never marks; apply
+  holds the recording to the area version the plan pins; a re-detection, a recalibration and a pipeline change are
+  refused while an application is in force; no page is given an image of a marked detection (`edits.dets_info`, the
+  "why here" links); every gate of the rule and every guard is tested on hand-made evidence;
+  data_management's own geometry runs once through the adapter on a temporary store
   (`test_valid_area.py`);
 - the real label store is never opened, and a confirmed publication cannot be undone (`test_publish.py`,
   `test_export*.py`);

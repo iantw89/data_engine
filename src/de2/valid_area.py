@@ -16,20 +16,22 @@ evidence rule (``decide``) and the bookkeeping.
 What may mark a detection outside (``decide``; the first that applies gives the reason):
 
 1. ``ray_outside``: data_management's ray class of the box is ``outside`` (outside at every plausible depth).
-2. ``measured_outside``: the ray is ``depth_dependent`` with ``outside_possible`` through an opening the box is not
-   shown NOT to fit (vertical aperture test), and the detection's measured 3D position (it is one of the views the
-   position was triangulated from), taken at the hips or the root, classifies ``outside`` as a point with the
-   cameras' visibility ``checked``.
-3. ``rule_r`` (the depth study's rule, for a detection without a measured position): the same ray through an opening
-   the box FITS (vertical test; ``unknown`` never passes); both ankles found and not cut off, legs seen; the ankles'
-   floor point more than ``AREA_ANKLE_MARGIN_M`` outside and still ``AREA_ROBUST_MARGIN_M`` outside with the ankles
-   moved nearer; the tracklet's 2 s vote at least ``AREA_VOTE_MARGIN_M`` outside.
+2. ``rule_r`` (the depth study's rule): the ray is ``depth_dependent`` with ``outside_possible`` through an opening the
+   box FITS (vertical aperture test; ``unknown`` never passes); both ankles found and not cut off, legs seen; the
+   ankles' floor point more than ``AREA_ANKLE_MARGIN_M`` outside and still ``AREA_ROBUST_MARGIN_M`` outside with the
+   ankles moved nearer; the tracklet's 2 s vote at least ``AREA_VOTE_MARGIN_M`` outside.
+
+Both read only the detection itself and its own tracklet: no machine link. A measured 3D position (the 3D of the
+detection's identity, which a machine grouping made) never marks a detection outside; it only KEEPS one (below). On
+felix 12-23 a pairing of the detection with every other camera's detections at that instant, triangulated without any
+identity, put 4,050 of the 4,800 detections such a position would have marked inside by some agreeing pairing: the
+position outside was the grouping's choice, not a measurement (initiatives/valid-area/designs/de2_1223_plan).
 
 What keeps a detection that qualifies (counted in the plan under ``kept``):
 
 * ``human``: a person's statement names it (any human evidence row, whatever its status). Never marked outside.
 * ``restored``: an admin restored it (``restore``).
-* ``inside_nearby``: its tracklet has a measured INSIDE position within ``AREA_GUARD_S``.
+* ``inside_nearby``: its tracklet has a measured INSIDE position within ``AREA_GUARD_S`` (its own included).
 * ``window_conflict``: the ray leaves through a window and its tracklet has inside evidence (a measured inside
   position, or a detection whose ray class is ``inside``).
 * ``short_run``: fewer than ``AREA_MIN_RUN`` consecutive qualifying detections of a tracklet, next to kept ones.
@@ -62,12 +64,11 @@ from .state import HIDDEN, HUMAN_SOURCES, OUT, RETIRED, State, statement_dets
 SOURCE = "machine:valid_area"
 REASON = "outside"
 META = "valid_area"  # the state's meta row: {"applied": {...} | None, "restored": [det ids], "history": [...]}
-NONE, RAY_OUTSIDE, MEASURED_OUTSIDE, RULE_R = 0, 1, 2, 3
-EVIDENCE = {RAY_OUTSIDE: "ray_outside", MEASURED_OUTSIDE: "measured_outside", RULE_R: "rule_r"}
+NONE, RAY_OUTSIDE, RULE_R = 0, 1, 3  # (2 is not used: it was the measured position, which may not mark)
+EVIDENCE = {RAY_OUTSIDE: "ray_outside", RULE_R: "rule_r"}
 K_HUMAN, K_RESTORED, K_INSIDE_NEARBY, K_WINDOW, K_SHORT_RUN = 1, 2, 3, 4, 5
 KEPT = {K_HUMAN: "human", K_RESTORED: "restored", K_INSIDE_NEARBY: "inside_nearby", K_WINDOW: "window_conflict",
         K_SHORT_RUN: "short_run"}
-GROUND_SOURCES_TRUSTED = (1, 2)  # data_management ground_point: mid_hip, root (its document: "source <= 2")
 THRESHOLDS = ("AREA_ANKLE_CONF", "AREA_KNEE_CONF", "AREA_ANKLE_EDGE_PX", "AREA_ANKLE_HEIGHT_M", "AREA_LEGS_HIP_ANKLE",
               "AREA_ANKLE_MARGIN_M", "AREA_ROBUST_SHIFT", "AREA_ROBUST_SHIFT_MIN_PX", "AREA_ROBUST_MARGIN_M",
               "AREA_VOTE_ROWS", "AREA_VOTE_MIN", "AREA_VOTE_MARGIN_M", "AREA_GUARD_S", "AREA_MIN_RUN")
@@ -98,6 +99,26 @@ def meta(st: State) -> dict:
     raw = st.meta_get(META)
     m = json.loads(raw) if raw else {}
     return {"applied": m.get("applied"), "restored": list(m.get("restored") or ()), "history": list(m.get("history") or ())}
+
+
+def in_force(state_or_ws) -> dict | None:
+    """The application in force (``meta(...)["applied"]``), else None. Read without a State (the recording lock's
+    check, ``reconcile.hold``): a read-only look at the state's meta row."""
+    if isinstance(state_or_ws, State):
+        return meta(state_or_ws)["applied"]
+    import sqlite3
+    db = Path(state_or_ws.db)
+    if not db.is_file():
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=1.0)
+        try:
+            row = conn.execute("SELECT value FROM meta WHERE key=?", (META,)).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    return (json.loads(row[0]).get("applied") if row and row[0] else None)
 
 
 def _meta_set(st: State, m: dict) -> None:
@@ -197,7 +218,8 @@ def gather(st: State, desc: dict, store=None, progress=None) -> dict:
     w = np.array([float(c.width) for c in cams])[cam[live]]
     h = np.array([float(c.height) for c in cams])[cam[live]]
     ankle_ok, legs, shift = _ankles(kps, boxes, w, h)
-    # measured positions: the 3D of the identity at the instants this very detection is one of its views
+    # measured positions (for the inside guard only): the 3D of the identity at the instants this very detection is
+    # one of its views
     g = Geometry.of(st)
     pos_of = np.full(n, -1, np.int64)
     joints, roots, views = [], [], []
@@ -329,23 +351,19 @@ def decide(ev: dict, named: np.ndarray | None = None, restored=()) -> dict:
         near[o] = _rolling(o, bounds, inside_t, g, nearby)
     ray = live & (code == C["outside"])
     fit_v = ev["aperture_fit_vertical"]
-    pos_ok = ev["has_pos"] & np.isin(ev["pos_source"], GROUND_SOURCES_TRUSTED)
-    measured = through & (fit_v != A["does_not_fit"]) & pos_ok & (ev["pos_code"] == C["outside"]) \
-        & (ev["visibility"] == "checked")
     with np.errstate(invalid="ignore"):
-        rule_r = through & ~ev["has_pos"] & (fit_v == A["fits"]) & ev["ankle_ok"] & ev["legs"] \
+        rule_r = through & (fit_v == A["fits"]) & ev["ankle_ok"] & ev["legs"] \
             & (ev["ankle_code"] == C["outside"]) & (ev["ankle_sd"] < -config.AREA_ANKLE_MARGIN_M) \
             & (ev["ankle_resolved"] == C["outside"]) \
             & (ev["ankle_code_near"] == C["outside"]) & (ev["ankle_sd_near"] < -config.AREA_ROBUST_MARGIN_M) \
             & np.isfinite(vote) & (vote < -config.AREA_VOTE_MARGIN_M)
-        rule_r_unknown_fit = through & ~ev["has_pos"] & (fit_v == A["unknown"]) & ev["ankle_ok"] & ev["legs"] \
+        rule_r_unknown_fit = through & (fit_v == A["unknown"]) & ev["ankle_ok"] & ev["legs"] \
             & (ev["ankle_code"] == C["outside"]) & (ev["ankle_sd"] < -config.AREA_ANKLE_MARGIN_M) \
             & (ev["ankle_resolved"] == C["outside"]) \
             & (ev["ankle_code_near"] == C["outside"]) & (ev["ankle_sd_near"] < -config.AREA_ROBUST_MARGIN_M) \
             & np.isfinite(vote) & (vote < -config.AREA_VOTE_MARGIN_M)
     evidence = np.zeros(n, np.int8)
     evidence[rule_r] = RULE_R
-    evidence[measured] = MEASURED_OUTSIDE
     evidence[ray] = RAY_OUTSIDE
     q = evidence > 0
     kept = np.zeros(n, np.int8)
@@ -450,7 +468,7 @@ def summarize(st: State, ev: dict, dec: dict, named: np.ndarray) -> dict:
             big_lose += 1
             big_lost += g
         largest.append({"identity": int(r["id"]), "label": r.get("label"), "detections": int(ok_now[ts].sum()),
-                        "marked_outside": g, "disappears": left == 0})
+                        "marked_outside": g, "disappears": left == 0, "people_page": r["n_clear"] >= floor})
     largest.sort(key=lambda x: -x["marked_outside"])
     s["identities"] = {"total": len(st.identities()), "lose_detections": lose, "disappear": int(disappear),
                        "people_page": {"min_clear": floor, "lose_detections": big_lose, "detections_lost": big_lost},
@@ -573,7 +591,7 @@ def _reject(st: State, dets: np.ndarray, author: str, context: dict):
 
 
 def apply(st: State, ident: str, author: str, backup_root: Path | None = None, backup: bool = True,
-          cleared=None) -> dict:
+          cleared=None, store=None) -> dict:
     """Mark the detections of plan ``ident``: a backup, then ONE machine statement. Detections a person named
     since the plan, and restored ones, are left out (never a refusal: people keep working). Refused unless the site
     setting names the recording, the area is still the approved one the plan pins, the detections are the plan's and
@@ -591,6 +609,10 @@ def apply(st: State, ident: str, author: str, backup_root: Path | None = None, b
     src = st.ws.source()
     if (src.get("calibration") or {}).get("sha256") != p["calibration"]["sha256"]:
         raise Refused("stale_plan", "the recording's calibration changed since the plan")
+    desc = resolve_area(st, store=store)  # still approved, the calibration still in its frame (else not_enforced)
+    if (desc.get("version"), desc.get("sha256")) != (p["area"]["version"], p["area"]["sha256"]):
+        raise Refused("stale_plan", f"the enforced area is {desc.get('version')} now; the plan was made with "
+                                    f"{p['area']['version']}")
     marker = reconcile.is_locked(st)
     if marker is not None:
         raise Refused("busy", f"locked by {marker.get('what', 'an operation')}")
@@ -689,8 +711,9 @@ def restore(st: State, author: str, dets=(), tracklets=()) -> dict:
 # --------------------------------------------------------------------------- contact sheets (for the developer)
 def sheets(st: State, ident: str, out_dir: Path, per_group: int = 8, seed: int = 0, read=None, progress=None) -> dict:
     """Contact sheets of a plan, for judging it by eye: per camera and deciding evidence a sample of what would be set
-    aside, the cases nearest the area's edge, the largest outside tracklets (four images each) and a sample of what
-    each guard kept. One JPEG per group in ``out_dir`` (each cell: the detection enlarged, and the whole frame with
+    aside, the cases nearest the area's edge, the largest outside tracklets (four images each), a sample of what
+    each guard kept and, per person of the People page who loses images, a sample of them (identity numbers as at the
+    plan: make the sheets before applying it). One JPEG per group in ``out_dir`` (each cell: the detection enlarged, and the whole frame with
     its box) and ``index.json``. Frames are read one at a time, in camera and frame order."""
     import cv2
 
@@ -713,7 +736,7 @@ def sheets(st: State, ident: str, out_dir: Path, per_group: int = 8, seed: int =
             i = pick(aside & (cam == c) & (evidence == k), per_group)
             if len(i):
                 groups[f"outside_{name}_{ename}"] = i
-    sd = np.where(evidence == RULE_R, a["ankle_sd"], np.where(evidence == MEASURED_OUTSIDE, a["pos_sd"], np.nan))
+    sd = np.where(evidence == RULE_R, a["ankle_sd"], np.nan)
     near = np.flatnonzero(aside & np.isfinite(sd))
     groups["nearest_the_edge"] = near[np.argsort(-sd[near], kind="stable")][:3 * per_group]
     big = [r["tracklet"] for r in p["summary"]["largest_tracklets"][:2 * per_group]]
@@ -728,6 +751,15 @@ def sheets(st: State, ident: str, out_dir: Path, per_group: int = 8, seed: int =
         i = pick((evidence > 0) & (kept == k), per_group)
         if len(i):
             groups[f"kept_{name}"] = i
+    # the People page's people who lose images (identity numbers as at the plan: make the sheets before applying)
+    for r in [r for r in p["summary"]["identities"]["largest"] if r.get("people_page")][:per_group]:
+        try:
+            mine = np.asarray(st.tracklets_of(int(r["identity"])), np.int64)
+        except KeyError:
+            continue
+        i = pick(aside & np.isin(tl, mine), per_group)
+        if len(i):
+            groups[f"person_{int(r['identity'])}"] = i
     want = np.unique(np.concatenate(list(groups.values()))) if groups else np.zeros(0, np.int64)
     dets = q[want]
     frame = np.asarray(st.det["frame"])[dets]

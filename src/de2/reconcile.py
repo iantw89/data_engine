@@ -183,6 +183,12 @@ def is_locked(state_or_workspace) -> dict | None:
     return None  # none, ours from an earlier run of this process that ended, or a process that is gone
 
 
+# Operations that change what the valid area's mark was decided on (the detections, their instants, the cameras):
+# refused with Locked(what='valid-area') while an application is in force (de2.valid_area; undo it, then plan again).
+# A reconcile, the same-time rule and the rollbacks change links only: the marked detections are in no identity.
+REFUSED_WHILE_OUTSIDE_MARKED = ("replace", "recalibrate", "change")
+
+
 class hold:
     """``with hold(state, by, what):`` - take State.lock and mark the recording locked for the duration.
 
@@ -207,6 +213,12 @@ class hold:
                     self.nested = True
                     return self
                 raise Locked(other)
+            if self.what in REFUSED_WHILE_OUTSIDE_MARKED:
+                from . import valid_area
+                applied = valid_area.in_force(self.st)
+                if applied:  # the mark was decided on these detections, instants and cameras: undo it first
+                    raise Locked({"id": None, "by": applied.get("by"), "since": applied.get("at"), "pid": None,
+                                  "what": "valid-area"})
             marker = {"id": self.id, "by": self.by, "since": _now(), "pid": os.getpid(), "what": self.what}
             with _active_guard:
                 _active[_root_key(self.st.ws)] = marker

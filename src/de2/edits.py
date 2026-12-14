@@ -864,12 +864,15 @@ def _version(st) -> int:
 
 
 def dets_info(st, dets) -> list[dict]:
-    """[{det, camera, t}] of detection ids (what a page needs to show and caption an image)."""
+    """[{det, camera, t}] of detection ids (what a page needs to show and caption an image): the images of links,
+    checks, statements and samples reach a page through here. One that is marked outside the valid area
+    (``state.HIDDEN``) is left out, whatever named it (a machine link's end, a check's example)."""
+    from .state import HIDDEN
     out = []
-    cam, t = st.det["cam"], st.det["t"]
+    cam, t, flags = st.det["cam"], st.det["t"], st.flags
     for d in dets:
         d = int(d)
-        if 0 <= d < st.n_det:
+        if 0 <= d < st.n_det and not flags[d] & HIDDEN:
             out.append({"det": d, "camera": st.cameras[int(cam[d])], "t": int(t[d])})
     return out
 

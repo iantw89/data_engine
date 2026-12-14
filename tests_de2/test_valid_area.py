@@ -328,22 +328,16 @@ def test_a_ray_outside_at_every_depth_is_mark_outside():
     assert set(d["evidence"][10:20].tolist()) == {valid_area.RAY_OUTSIDE}
 
 
-def test_a_measured_position_outside_needs_the_opening_the_hips_and_checked_visibility():
-    def aside(**change):
+def test_a_measured_position_never_marks_a_detection_outside():
+    # the measured position is the 3D of the detection's IDENTITY, which a machine grouping made: a machine join is
+    # never evidence, so a position outside (with every gate the geometry offers) marks nothing on its own
+    for fit in ("fits", "unknown"):
         ev = _ev(20, tl=np.arange(20) // 10)
         rows = np.arange(10, 20)
-        _through(ev, rows, fit=change.pop("fit", "unknown"))
-        _measured(ev, rows, code=change.pop("code", "outside"), source=change.pop("source", 1))
-        if change.pop("no_exit", False):
-            ev["outside_possible"][rows] = False
-        ev.update(change)
-        return int(valid_area.decide(ev)["aside"].sum())
-    assert aside() == 10 and aside(fit="fits") == 10 and aside(source=2) == 10
-    assert aside(fit="does_not_fit") == 0  # the box cannot be seen through the opening
-    assert aside(source=4) == 0 and aside(source=7) == 0  # located by shoulders / a centroid: not trusted
-    assert aside(visibility="walls_only") == 0 and aside(visibility="not_checked") == 0
-    assert aside(code="boundary") == 0 and aside(code="behind_wall") == 0 and aside(code="inside") == 0
-    assert aside(no_exit=True) == 0  # the ray cannot be outside: the position is not believed
+        _through(ev, rows, fit=fit)
+        _measured(ev, rows, code="outside", source=1)
+        d = valid_area.decide(ev)
+        assert not d["aside"].any() and not d["evidence"].any()
 
 
 def test_rule_r_needs_every_gate():
@@ -367,8 +361,11 @@ def test_rule_r_needs_every_gate():
     # the vote: too few neighbours with ankles, or neighbours whose ankles say otherwise
     assert aside(lambda ev, r: ev["ankle_sd"].__setitem__(r[: len(r) - 3], np.nan)) == 0
     assert aside(lambda ev, r: ev["ankle_sd"].__setitem__(r[::2], 0.5)) == 0
-    # a detection with a measured position is the position's to decide, never rule R's
-    assert aside(lambda ev, r: _measured(ev, r, code="boundary")) == 0
+    # a measured position that is not inside changes nothing: rule R reads the detection and its tracklet only
+    assert aside(lambda ev, r: _measured(ev, r, code="outside")) == 15
+    assert aside(lambda ev, r: _measured(ev, r, code="boundary")) == 15
+    # a measured INSIDE position keeps (the guard; its own position too)
+    assert aside(lambda ev, r: _measured(ev, r, code="inside")) == 0
 
 
 def test_the_fit_unknown_cases_of_rule_r_are_counted_not_mark_outside():
@@ -461,11 +458,11 @@ def test_nothing_is_enforced_without_the_approved_area_and_the_site_setting(worl
     assert plan["area"]["status"] == "approved" and plan["geometry_version"] == "1.2.0"
     assert not len(st.hidden_dets())  # a plan changes nothing
     with pytest.raises(valid_area.Refused) as e:
-        valid_area.apply(st, plan["plan"], "boss", cleared=())
+        valid_area.apply(st, plan["plan"], "boss", cleared=(), store=store)
     assert e.value.code == "not_cleared" and not len(st.hidden_dets())
     assert config.valid_area_enforcement() == ()  # the default: no recording
     with pytest.raises(valid_area.Refused) as e:
-        valid_area.apply(st, "nope", "boss", cleared=(HALL,))
+        valid_area.apply(st, "nope", "boss", cleared=(HALL,), store=store)
     assert e.value.code == "unknown_plan"
     # a calibration outside the area's world frame, and a site whose area is a draft: nothing may be enforced
     src = json.loads(st.ws.source_json.read_text(encoding="utf-8"))
@@ -482,10 +479,10 @@ def test_apply_is_one_backed_up_machine_statement_and_undo_gives_the_state_back(
     plan = valid_area.plan(st, store=store)
     s = plan["summary"]
     assert s["tracklets"]["wholly"] == 1 and s["tracklets"]["partly"] == 1
-    assert s["by_evidence"] == {"ray_outside": len(gone), "measured_outside": 0, "rule_r": 0}
+    assert s["by_evidence"] == {"ray_outside": len(gone), "rule_r": 0}
     assert sum(c["marked_outside"] for c in s["by_camera"].values()) == len(gone)
     rows_before = st._conn.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]
-    out = valid_area.apply(st, plan["plan"], "boss", cleared=(HALL,))
+    out = valid_area.apply(st, plan["plan"], "boss", cleared=(HALL,), store=store)
     st.verify()
     assert out["detections"] == len(gone) and st.hidden_dets().tolist() == gone.tolist()
     assert st._conn.execute("SELECT COUNT(*) FROM evidence").fetchone()[0] == rows_before + 1
@@ -498,7 +495,7 @@ def test_apply_is_one_backed_up_machine_statement_and_undo_gives_the_state_back(
     assert backup.is_dir() and ".before_valid_area-" in backup.parent.name and (backup / "state.sqlite3").is_file()
     assert valid_area.meta(st)["applied"]["evidence"] == out["evidence"]
     for refused in (lambda: valid_area.plan(st, store=store),
-                    lambda: valid_area.apply(st, plan["plan"], "boss", cleared=(HALL,))):
+                    lambda: valid_area.apply(st, plan["plan"], "boss", cleared=(HALL,), store=store)):
         with pytest.raises(valid_area.Refused) as e:
             refused()
         assert e.value.code == "applied"
@@ -512,6 +509,64 @@ def test_apply_is_one_backed_up_machine_statement_and_undo_gives_the_state_back(
     assert e.value.code == "not_applied"
 
 
+def test_apply_holds_the_recording_to_the_area_the_plan_was_made_with(world):
+    store, st, gone, big = world
+    plan = valid_area.plan(st, store=store)
+    store.approve_valid_area("hall", "v2", "test person", "yes")  # a later version becomes the enforced one
+    store.activate_valid_area("hall", "v2", "test", "the next outline")
+    with pytest.raises(valid_area.Refused) as e:
+        valid_area.apply(st, plan["plan"], "boss", cleared=(HALL,), backup=False, store=store)
+    assert e.value.code == "stale_plan" and not len(st.hidden_dets())
+    store.activate_valid_area("hall", None, "test", "nothing shown")  # no area at all: nothing may be enforced
+    with pytest.raises(valid_area.Refused) as e:
+        valid_area.apply(st, plan["plan"], "boss", cleared=(HALL,), backup=False, store=store)
+    assert e.value.code == "not_enforced" and not len(st.hidden_dets())
+
+
+def test_what_the_mark_was_decided_on_cannot_change_while_it_is_in_force(world):
+    from de2 import reconcile
+    store, st, gone, big = world
+    plan = valid_area.plan(st, store=store)
+    valid_area.apply(st, plan["plan"], "boss", cleared=(HALL,), backup=False, store=store)
+    assert valid_area.in_force(st)["plan"] == plan["plan"] == valid_area.in_force(st.ws)["plan"]
+    for what in reconcile.REFUSED_WHILE_OUTSIDE_MARKED:  # re-detection, recalibration, a pipeline change
+        assert what in ("replace", "recalibrate", "change")
+        with pytest.raises(reconcile.Locked) as e:
+            with reconcile.hold(st, "boss", what):
+                pass
+        assert e.value.marker["what"] == "valid-area" and e.value.marker["by"] == "boss"
+        assert reconcile.is_locked(st) is None  # the refusal left no marker
+    with reconcile.hold(st, "boss", "reconcile"):  # links only: allowed
+        pass
+    valid_area.undo(st, "boss")
+    assert valid_area.in_force(st) is None and valid_area.in_force(st.ws) is None
+    with reconcile.hold(st, "boss", "replace"):
+        pass
+
+
+def test_no_page_is_given_an_image_of_a_marked_detection(world):
+    from de2 import edits
+    store, st, gone, big = world
+    plan = valid_area.plan(st, store=store)
+    valid_area.apply(st, plan["plan"], "boss", cleared=(HALL,), backup=False, store=store)
+    hidden = set(st.hidden_dets().tolist())
+    shown = [int(d) for d in st.dets_of(big[0])[:3]]
+    assert [x["det"] for x in edits.dets_info(st, sorted(hidden)[:5] + shown)] == shown
+
+
+
+def test_why_here_shows_no_image_of_a_marked_link_end(tmp_path):
+    from de2 import edits
+    st, dets = make_tiny(tmp_path, [(0, 0, 19), (1, 0, 19)], edges=[(0, 1, 1.0)])
+    link = [e for e in st.edges_of_tracklet(0, active=True, kind="same")][0]
+    ends = {int(link["a"]), int(link["b"])}
+    assert {x["det"] for x in edits.machine_reasons(st, 0)["machine"][0]["dets"]} == ends  # the link's two images
+    _mark_outside(st, sorted(ends))
+    assert st.identity_of(0) == st.identity_of(1)  # the link still holds: both tracklets keep shown detections
+    for item in edits.machine_reasons(st, 0)["machine"]:
+        assert not {x["det"] for x in item["dets"]} & ends
+
+
 def test_a_detection_a_person_named_is_never_mark_outside(world):
     store, st, gone, big = world
     d = st.dets_of(big[1])
@@ -523,7 +578,7 @@ def test_a_detection_a_person_named_is_never_mark_outside(world):
     # ... also one named between the plan and its application
     late = int(st.dets_of(big[0])[11])
     st.commit([{"action": "verdict", "dets": [late], "verdict": "bad_pose"}], "ana")
-    out = valid_area.apply(st, plan["plan"], "boss", cleared=(HALL,), backup=False)
+    out = valid_area.apply(st, plan["plan"], "boss", cleared=(HALL,), backup=False, store=store)
     assert out["left_out_since_plan"] == 1
     hidden = set(st.hidden_dets().tolist())
     assert int(d[4]) not in hidden and late not in hidden
@@ -534,7 +589,7 @@ def test_a_detection_a_person_named_is_never_mark_outside(world):
 def test_restore_brings_back_and_never_sets_aside_again(world):
     store, st, gone, big = world
     plan = valid_area.plan(st, store=store)
-    valid_area.apply(st, plan["plan"], "boss", cleared=(HALL,), backup=False)
+    valid_area.apply(st, plan["plan"], "boss", cleared=(HALL,), backup=False, store=store)
     out = valid_area.restore(st, "boss", tracklets=[big[1]])
     st.verify()
     whole = st.dets_of(big[1], hidden=True)

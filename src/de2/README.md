@@ -504,15 +504,18 @@ behaves as before.
   (`test_valid_area.py`).
 - **What may mark a detection** (`valid_area.decide`; the first that applies):
   1. the ray class of its box is `outside` (outside at every plausible depth);
-  2. its ray can be outside through an opening the box is not shown not to fit, and its measured 3D position (the
-     detection is one of the views the position was triangulated from), located by the hips or the root, is `outside`
-     as a point with the cameras' visibility `checked`;
-  3. rule R, for a detection without a measured position: the ray leaves through an opening the box fits (vertical
-     aperture test; `unknown` never passes), both ankles are found and not cut off, the legs are seen, the ankles'
-     floor point is more than 1.5 m outside and still 1.0 m outside with the ankles moved nearer, and the tracklet's
-     2 s vote is at least 1.0 m outside. The gates are in `config.py` (`AREA_*`) with their source.
+  2. rule R: the ray leaves through an opening the box fits (vertical aperture test; `unknown` never passes), both
+     ankles are found and not cut off, the legs are seen, the ankles' floor point is more than 1.5 m outside and still
+     1.0 m outside with the ankles moved nearer, and the tracklet's 2 s vote is at least 1.0 m outside. The gates are
+     in `config.py` (`AREA_*`) with their source.
+
+  Both read the detection and its own tracklet only, never a machine link. A measured 3D position is the 3D of the
+  detection's identity, which the machine's grouping made, so it never marks a detection (a machine join is never
+  evidence); it only keeps one (below). Measured on felix 12-23: of the 4,800 detections a measured position outside
+  would have marked, 4,050 also pair, without any identity, with another camera's detection at that instant into an
+  agreeing position INSIDE; the outside position was the grouping's choice.
 - **What keeps a detection that qualifies**: a person's statement names it (never marked); an admin restored it; its
-  tracklet has a measured inside position within 1 s; its ray leaves through a window and its tracklet has inside
+  tracklet has a measured inside position within 1 s (its own included); its ray leaves through a window and its tracklet has inside
   evidence; fewer than `AREA_MIN_RUN` consecutive qualifying detections next to kept ones. `boundary`, `behind_wall`
   and whatever no evidence settles are ordinary detections.
 - **Three conditions, all needed.** data_management says the area version is approved and the recording's calibration
@@ -527,7 +530,18 @@ behaves as before.
   plan are left out. Undo retracts the statement: flags, tracklet statistics, links and the identity partition are
   as before (an identity that had disappeared may come back under a new id). Restore brings detections or whole
   tracklets back and records them so that no later application marks them. `--sheets` writes contact sheets of a
-  plan for judging it by eye. What is in force is the state's `meta` row `valid_area`.
+  plan for judging it by eye (per camera and evidence, per opening, nearest the edge, the largest tracklets, what
+  each guard kept, and each person of the People page who loses images; make them before applying). What is in force
+  is the state's `meta` row `valid_area`. Apply also checks that data_management still enforces the very area version
+  the plan pins.
+- **While an application is in force** a re-detection, a recalibration and a pipeline change are refused by the
+  recording lock (`reconcile.hold`, `REFUSED_WHILE_OUTSIDE_MARKED`: `Locked` with what `valid-area`): the mark was
+  decided on those detections, instants and cameras. Undo, run them, plan again. A reconcile, the same-time rule and
+  the rollbacks change links only and run as usual (the marked detections are in no identity).
+- **A person's answer wins.** A verdict that names a marked detection explicitly (a page loaded before the
+  application; nothing shown after it offers one) replaces the mark for that detection and it is shown again; no
+  later plan marks it. Pages get the images of links, checks, statements and samples through `edits.dets_info`, which
+  leaves marked detections out, so a machine link whose end is marked shows no image of it.
 - The problems are the developer's: there is no page for this. The admin's view is the command's `--list` and the
   contact sheets.
 
@@ -596,10 +610,8 @@ behaves as before.
   but has not been run on a real recording.
 - 3D pose quality has no per-joint "solved" status (roadmap).
 - The valid area ([above](#the-valid-area)) is a test bed on one recording. Known limits:
-  - The measured position that may mark a detection is the identity's 3D at application time, so it depends on the
-    grouping then. An identity-free two-view position is not built.
-  - Re-detection, recalibration, reconcile and a pipeline change do not know the mark: undo the application before
-    any of them on a recording that has one, and plan again afterwards. Nothing refuses yet.
+  - The crop, room and caption routes answer for any detection id, marked or not: a page that was loaded before the
+    application can still show a marked detection until it is reloaded.
   - A range verdict made while detections are marked outside does not cover them; after an undo they come back
     without that verdict.
   - New detections (recovery) are not classified until the next plan. Nothing re-plans by itself.

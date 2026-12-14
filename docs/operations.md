@@ -231,9 +231,9 @@ de2 valid-area DATASET --undo --by WHO       retract the application
 
 - `--plan` changes no state; it takes minutes on an hour of seven cameras (it measures every identity's 3D and has
   data_management classify every detection) and keeps the evidence in the workspace's cache.
-- `--apply` is refused unless the site setting `valid_area_enforcement` names the recording, the area is still
-  approved with the recording's calibration in its world frame, the detections and the calibration are the plan's, and
-  no application is in force. It writes `_backups\<recording>.before_valid_area-<time>` first.
+- `--apply` is refused unless the site setting `valid_area_enforcement` names the recording, data_management still
+  enforces the very area version the plan pins (approved, the recording's calibration in its world frame), the
+  detections and the calibration are the plan's, and no application is in force. It writes `_backups\<recording>.before_valid_area-<time>` first.
 - `--apply`, `--undo` and `--restore` ask a serving process to let go of the recording while they write, with the
   pipeline's marker ([pipeline](../src/de2/pipeline/README.md)): for those seconds the recording answers "preparing",
   then the server opens the state again from the files. A request in flight is not lost, but a person in the middle
@@ -241,8 +241,10 @@ de2 valid-area DATASET --undo --by WHO       retract the application
   recording. `--no-release` skips the marker: only when no server serves the recording.
 - The exact undo is `--undo`. The backup is for a state that no longer verifies: restore it as any backup
   ([above](#backing-up-and-restoring-a-recording-s-state)).
-- Before a re-detection, a recalibration, a reconcile or a pipeline change on a recording with an application in
-  force: `--undo` first, plan and apply again afterwards (nothing refuses yet).
+- While an application is in force a re-detection, a recalibration and a pipeline change are refused ("locked:
+  valid-area"): `--undo` first, run them, then plan and apply again. A reconcile runs as usual.
+- `--sheets` reads each frame from the recording's videos. On this workstation stage the videos locally one file at a
+  time (the videos are on Google Drive) and delete the copies; the CLI itself reads them in place, one reader.
 
 ## Resetting a recording to its pristine state
 
