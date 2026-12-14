@@ -776,6 +776,7 @@ class State:
         # the epoch (docs/REDESIGN.md 5a): moved by _bump wherever committed memory changes; with it the identities
         # each commit changed (None: everything), for the registry's caches (de2.derived)
         self._epoch = 0
+        self._human_applied_held = None  # (epoch, [(ts, id)]): _human_applied
         self._det_epoch = 0
         self._changes_log: deque = deque(maxlen=config.STATE_CHANGE_LOG)
         # the same record per identity (written in _bump with the log): the epoch of its last change, the last epoch
@@ -1636,10 +1637,7 @@ class State:
         with an end in one of them. A statement that only said "not the same" about them changed nothing and is not
         one. Their ids, ascending (the outside questions' return rule, questions.Engine._aside)."""
         with self._lock:
-            ph = ",".join("?" * len(HUMAN_SOURCES))
-            ids = {r[0] for r in self._conn.execute(
-                f"SELECT id FROM evidence WHERE source IN ({ph}) AND status='applied' AND ts > ?",
-                (*HUMAN_SOURCES, since_ts))}
+            ids = {i for ts, i in self._human_applied() if ts is not None and ts > since_ts}
             if not ids:
                 return []
             out = set()
@@ -1651,6 +1649,22 @@ class State:
                     if e.cut_by is not None and e.cut_by in ids:
                         out.add(int(e.cut_by))
             return sorted(out)
+
+    def _human_applied(self) -> list:
+        """[(ts, id)] of the statements of people in force (status applied), read once per epoch: the set-aside list
+        asks people_changes for every item after each answer, and a scan of the evidence table costs ~50 ms where the
+        state lives on a mounted Windows drive (the container: 20 items took ~0.9 s of the next question). An applied
+        statement and every change of its status move the epoch (they change committed memory); an attempt's rows are
+        never kept (rolled back without moving it). Under the lock."""
+        held = self._human_applied_held
+        if held is not None and held[0] == self._epoch and not self.in_attempt():
+            return held[1]
+        ph = ",".join("?" * len(HUMAN_SOURCES))
+        rows = [(r[0], int(r[1])) for r in self._conn.execute(
+            f"SELECT ts, id FROM evidence WHERE source IN ({ph}) AND status='applied'", HUMAN_SOURCES)]
+        if not self.in_attempt():
+            self._human_applied_held = (self._epoch, rows)
+        return rows
 
     def statements(self, sources=HUMAN_SOURCES, statuses=("applied", "noop"), exclude_kinds=("undo",),
                    limit=None) -> list[dict]:

@@ -133,6 +133,33 @@ def test_a_change_to_the_judged_person_brings_it_back_and_a_plain_not_the_same_d
     assert not any(q2.get("returned") and q2["id"] == q["id"] for q2 in compares(st, ANA))
 
 
+def test_the_changes_a_return_counts_follow_every_answer_and_its_undo(loose):
+    """people_changes (the return rule's read, asked once per set-aside item) keeps the people's statements in force
+    per epoch: after an answer and after its undo it reads exactly what the evidence table says then."""
+    st, truth = loose
+    from de2.state import HUMAN_SOURCES
+
+    def fresh(tls, since):  # the table itself, nothing kept
+        rows = st._conn.execute(f"SELECT id FROM evidence WHERE source IN ({','.join('?' * len(HUMAN_SOURCES))}) "
+                                "AND status='applied' AND ts > ?", (*HUMAN_SOURCES, since)).fetchall()
+        ids = {r[0] for r in rows}
+        return sorted({int(x) for t in tls for i in st._adj.get(int(t), ()) for e in [st._edges[i]]
+                       for x in ([e.evidence] if e.kind == "same" and e.evidence in ids else [])
+                       + ([e.cut_by] if e.cut_by is not None and e.cut_by in ids else [])})
+
+    ids = [r["id"] for r in st.identities(config.QUESTION_MIN_CLEAR)]
+    a = ids[0]
+    b = next(i for i in ids[1:] if person(st, truth, i) == person(st, truth, a))
+    tls = list(st.tracklets_of(a)) + list(st.tracklets_of(b))
+    since = "0"
+    assert st.people_changes(tls, since) == fresh(tls, since)
+    reply = join(st, a, b)
+    after = st.people_changes(tls, since)
+    assert after == fresh(tls, since) and set(after) & set(reply["statements"])  # the answer counts at once
+    edits.undo(st, reply["answer"], BEN)
+    assert st.people_changes(tls, since) == fresh(tls, since)
+
+
 def test_a_settled_pair_leaves_the_list(loose):
     st, truth = loose
     p, ref, cand = set_one_aside(st, ANA)
