@@ -64,14 +64,15 @@ from .state import HIDDEN, HUMAN_SOURCES, OUT, RETIRED, State, statement_dets
 SOURCE = "machine:valid_area"
 REASON = "outside"
 META = "valid_area"  # the state's meta row: {"applied": {...} | None, "restored": [det ids], "history": [...]}
-NONE, RAY_OUTSIDE, RULE_R = 0, 1, 3  # (2 is not used: it was the measured position, which may not mark)
-EVIDENCE = {RAY_OUTSIDE: "ray_outside", RULE_R: "rule_r"}
+NONE, RAY_OUTSIDE, RULE_R, FLOOR, STRETCH = 0, 1, 3, 4, 5  # (2 is not used: it was the measured position)
+EVIDENCE = {RAY_OUTSIDE: "ray_outside", RULE_R: "rule_r", FLOOR: "floor_estimate", STRETCH: "stretch_vote"}
 K_HUMAN, K_RESTORED, K_INSIDE_NEARBY, K_WINDOW, K_SHORT_RUN = 1, 2, 3, 4, 5
 KEPT = {K_HUMAN: "human", K_RESTORED: "restored", K_INSIDE_NEARBY: "inside_nearby", K_WINDOW: "window_conflict",
         K_SHORT_RUN: "short_run"}
 THRESHOLDS = ("AREA_ANKLE_CONF", "AREA_KNEE_CONF", "AREA_ANKLE_EDGE_PX", "AREA_ANKLE_HEIGHT_M", "AREA_LEGS_HIP_ANKLE",
               "AREA_ANKLE_MARGIN_M", "AREA_ROBUST_SHIFT", "AREA_ROBUST_SHIFT_MIN_PX", "AREA_ROBUST_MARGIN_M",
-              "AREA_VOTE_ROWS", "AREA_VOTE_MIN", "AREA_VOTE_MARGIN_M", "AREA_GUARD_S", "AREA_MIN_RUN")
+              "AREA_VOTE_ROWS", "AREA_VOTE_MIN", "AREA_VOTE_MARGIN_M", "AREA_GUARD_S", "AREA_MIN_RUN",
+              "AREA_HIP_HEIGHT_M", "AREA_FLOOR_MARGIN_M", "AREA_FLOOR_SINGLE_MARGIN_M", "AREA_STRETCH_MARGIN_M")
 
 
 class Refused(Exception):
@@ -246,6 +247,11 @@ def gather(st: State, desc: dict, store=None, progress=None) -> dict:
     pj = np.concatenate(joints)[order] if count else np.zeros((0, 17, 3), np.float32)
     pr = np.concatenate(roots)[order] if count else np.zeros((0, 3), np.float32)
     pv = np.concatenate(views)[order] if count else np.zeros(0, np.int8)
+    # the hips' floor estimate (identity-free): each live detection's mid-hip ray met at AREA_HIP_HEIGHT_M, as a
+    # "position" classified with the identity positions and split off again below
+    hip = hip_points(g, cam[live], live)
+    hip_index = np.flatnonzero(np.isfinite(hip).all(axis=1))
+    n_pos = len(pos_index)
     out = store.classify_detections(
         dm_adapter.valid_area_file(desc, store=store), desc["sha256"],
         calibration_path(src, Path(ws.root).parent),
@@ -253,13 +259,45 @@ def gather(st: State, desc: dict, store=None, progress=None) -> dict:
          "image_sizes": np.array([[int(c.width), int(c.height)] for c in cams]),
          "cam": cam[live].astype(np.int32), "boxes": boxes, "kps": kps, "ankle_ok": ankle_ok,
          "ankle_shift": shift.astype(np.float32), "ankle_height_m": np.float64(config.AREA_ANKLE_HEIGHT_M),
-         "pos_index": pos_index.astype(np.int64), "pos_joints": pj.astype(np.float32),
-         "pos_root": pr.astype(np.float32)}, ws.cache / "valid_area")
+         "pos_index": np.r_[pos_index, hip_index].astype(np.int64),
+         "pos_joints": np.concatenate([pj, np.full((len(hip_index), 17, 3), np.nan)]).astype(np.float32),
+         "pos_root": np.concatenate([pr.reshape(-1, 3), hip[hip_index]]).astype(np.float32)}, ws.cache / "valid_area")
     say("classified by data_management")
-    return assemble(n, live, cam, t, tl, flags, ankle_ok, legs, pos_index, pv, out, boxes=boxes)
+    out = dict(out)
+    hip_code, hip_sd = np.full(len(live), 3, np.int8), np.full(len(live), np.nan)
+    hip_code[hip_index] = np.asarray(out["pos_code"])[n_pos:]
+    hip_sd[hip_index] = np.asarray(out["pos_sd"])[n_pos:]
+    for k in ("pos_code", "pos_sd", "pos_source"):
+        out[k] = np.asarray(out[k])[:n_pos]
+    return assemble(n, live, cam, t, tl, flags, ankle_ok, legs, pos_index, pv, out, boxes=boxes,
+                    hip=(hip_code, hip_sd))
 
 
-def assemble(n, live, cam, t, tl, flags, ankle_ok, legs, pos_index, pos_views, out, boxes=None) -> dict:
+def hip_points(g, cam: np.ndarray, dets: np.ndarray) -> np.ndarray:
+    """(n, 3) metres: where each detection's mid-hip ray (its own camera's, both hips seen; else one hip) reaches
+    AREA_HIP_HEIGHT_M above the floor; NaN without a hip or for a ray that does not come down to that height."""
+    from .geometry3d import BODY, INCH
+    out = np.full((len(dets), 3), np.nan)
+    hips = [int(np.flatnonzero(BODY == j)[0]) for j in (11, 12)]
+    height = config.AREA_HIP_HEIGHT_M / INCH  # the calibration's units (inches)
+    for c in np.unique(cam).tolist():
+        sel = np.flatnonzero(cam == c)
+        centre = np.asarray(g.cams[c].center, np.float64)
+        for lo in range(0, len(sel), 100_000):
+            s = sel[lo:lo + 100_000]
+            rays, ok = g.body_rays_of(int(c), dets[s])
+            r = sum(np.where(ok[:, k, None], rays[:, k].astype(np.float64), 0.0) for k in hips)
+            m = ok[:, hips].sum(1) > 0
+            r /= np.maximum(np.linalg.norm(r, axis=1), 1e-12)[:, None]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                depth = (height - centre[2]) / r[:, 2]
+            m &= np.isfinite(depth) & (depth > 0)
+            p = centre + depth[:, None] * r
+            out[s[m]] = p[m] * INCH
+    return out
+
+
+def assemble(n, live, cam, t, tl, flags, ankle_ok, legs, pos_index, pos_views, out, boxes=None, hip=None) -> dict:
     """Evidence arrays of length ``n`` from the live rows' inputs and data_management's answer (``gather``; tests
     build the answer by hand)."""
     def full(v, fill, dtype=None):
@@ -285,6 +323,8 @@ def assemble(n, live, cam, t, tl, flags, ankle_ok, legs, pos_index, pos_views, o
     v = np.zeros(len(live), np.int8)
     v[pos_index] = pos_views
     ev["pos_views"] = full(v, 0)
+    ev["hip_code"] = full(hip[0] if hip is not None else np.full(len(live), 3, np.int8), 3)
+    ev["hip_sd"] = full(hip[1] if hip is not None else np.full(len(live), np.nan), np.nan)
     if boxes is not None:
         ev["boxes"] = full(np.asarray(boxes, np.float32), 0)
     for k in ("geometry_version", "area_sha256", "units", "visibility"):
@@ -362,7 +402,44 @@ def decide(ev: dict, named: np.ndarray | None = None, restored=()) -> dict:
             & (ev["ankle_resolved"] == C["outside"]) \
             & (ev["ankle_code_near"] == C["outside"]) & (ev["ankle_sd_near"] < -config.AREA_ROBUST_MARGIN_M) \
             & np.isfinite(vote) & (vote < -config.AREA_VOTE_MARGIN_M)
+    # the floor estimate: the detection's own cues (ankles' floor point when both ankles are seen, hips met at a
+    # standing hip height), identity-free; an opening the box cannot pass through never carries it
+    may = through & (fit_v != A["does_not_fit"])
+    with np.errstate(invalid="ignore"):
+        a = np.where(ev["ankle_ok"] & np.isin(ev["ankle_code"], (C["inside"], C["outside"], C["boundary"])),
+                     ev["ankle_sd"], np.nan)
+        hp = ev.get("hip_code")
+        hs = ev.get("hip_sd")
+        h = np.full(n, np.nan) if hp is None else \
+            np.where(np.isin(hp, (C["inside"], C["outside"], C["boundary"])), hs, np.nan)
+        fa, fh = np.isfinite(a), np.isfinite(h)
+        est = np.where(fa & fh, np.fmax(a, h), np.where(fa, a, h))  # the more inside of the cues there are
+        m1, m2 = config.AREA_FLOOR_MARGIN_M, config.AREA_FLOOR_SINGLE_MARGIN_M
+        floor = may & np.where(fa & fh, (a < -m1) & (h < -m1), (fa | fh) & (est < -m2))
+    # the stretch vote: the tracklet's estimates around the detection (inside rays far inside, outside rays far out)
+    stretch_vote = np.full(n, np.nan)
+    tls2 = np.unique(tl[may & (tl >= 0)])
+    rows2 = np.flatnonzero(live & np.isin(tl, tls2)) if len(tls2) else np.zeros(0, np.int64)
+    if len(rows2):
+        o = rows2[np.lexsort((t[rows2], tl[rows2]))]
+        key = tl[o]
+        first = np.r_[0, np.flatnonzero(key[1:] != key[:-1]) + 1]
+        last = np.r_[first[1:] - 1, len(o) - 1]
+        seg = np.searchsorted(first, np.arange(len(o)), "right") - 1
+        x = np.where(code[o] == C["inside"], 3.0, np.where(code[o] == C["outside"], -3.0, est[o]))
+        with np.errstate(all="ignore"):
+            import warnings
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                stretch_vote[o] = _rolling(o, (first[seg], last[seg]), x, int(config.AREA_VOTE_ROWS) // 2,
+                                           lambda w: np.where(np.isfinite(w).sum(1) >= config.AREA_VOTE_MIN,
+                                                              np.nanmedian(w, axis=1), np.nan))
+    with np.errstate(invalid="ignore"):
+        ms = config.AREA_STRETCH_MARGIN_M
+        stretch = may & (stretch_vote < -ms) & ~(est > ms)
     evidence = np.zeros(n, np.int8)
+    evidence[stretch] = STRETCH
+    evidence[floor] = FLOOR
     evidence[rule_r] = RULE_R
     evidence[ray] = RAY_OUTSIDE
     q = evidence > 0
@@ -399,7 +476,7 @@ def decide(ev: dict, named: np.ndarray | None = None, restored=()) -> dict:
         kept[o[short]] = K_SHORT_RUN
         aside[o[short]] = False
     return {"aside": aside, "evidence": evidence, "kept": kept, "vote": vote, "inside_nearby": near,
-            "rule_r_unknown_fit": rule_r_unknown_fit & ~q}
+            "rule_r_unknown_fit": rule_r_unknown_fit & ~q, "estimate": est, "stretch_vote": stretch_vote}
 
 
 def summarize(st: State, ev: dict, dec: dict, named: np.ndarray) -> dict:
@@ -494,7 +571,8 @@ def _evidence_cache(st: State, desc: dict, store, progress) -> dict:
         "dets": _det_digest(st), "t": hashlib.sha256(np.ascontiguousarray(st.det["t"]).tobytes()).hexdigest(),
         "tl": hashlib.sha256(np.ascontiguousarray(st.tracklet_of).tobytes()).hexdigest(),
         "flags": hashlib.sha256(np.ascontiguousarray(st.flags).tobytes()).hexdigest(),
-        "edges": st.version(), "pose": {k: getattr(config, k) for k in THRESHOLDS[:9]}, "format": 1,
+        "edges": st.version(), "pose": {k: getattr(config, k) for k in THRESHOLDS[:9]},
+        "hip_height": config.AREA_HIP_HEIGHT_M, "format": 2,
     }, sort_keys=True).encode()).hexdigest()[:20]
     path = st.ws.cache / "valid_area" / f"evidence_{key}.npz"
     if path.is_file():

@@ -508,12 +508,24 @@ behaves as before.
      ankles are found and not cut off, the legs are seen, the ankles' floor point is more than 1.5 m outside and still
      1.0 m outside with the ankles moved nearer, and the tracklet's 2 s vote is at least 1.0 m outside. The gates are
      in `config.py` (`AREA_*`) with their source.
+  3. the floor estimate (owner, 2026-12-13: "We should be able to discard almost everything without losing good
+     detections"): where the detection stands by its own camera alone, from two cues, the ankles' floor point (both
+     ankles found) and the mid-hip ray met at a standing person's hip height (`AREA_HIP_HEIGHT_M`; a seated or
+     crouching person's hips are lower, which moves the point towards the camera, so the cue errs inside). The ray
+     must leave through an opening the box can pass (`does_not_fit` never). Both cues more than 0.3 m outside, or the
+     one cue there is more than 0.6 m outside; when the cues disagree the more inside one counts.
+  4. the stretch vote: the median of the tracklet's estimates over 2 s around the detection (a row whose ray can only
+     be inside counts as far inside, an outside ray as far outside), from at least 5, more than 0.3 m outside. It
+     carries the rows of a stretch beyond an opening whose own cues are missing (legs hidden behind a rack, hips
+     occluded); it never marks a row whose own estimate is inside by the same margin. A tracklet that crosses an
+     opening is cut by the vote where its estimates cross.
 
-  Both read the detection and its own tracklet only, never a machine link. A measured 3D position is the 3D of the
+  All read the detection and its own tracklet only, never a machine link. A measured 3D position is the 3D of the
   detection's identity, which the machine's grouping made, so it never marks a detection (a machine join is never
-  evidence); it only keeps one (below). Measured on felix 12-23: of the 4,800 detections a measured position outside
-  would have marked, 4,050 also pair, without any identity, with another camera's detection at that instant into an
-  agreeing position INSIDE; the outside position was the grouping's choice.
+  evidence); it only keeps one (below). Pairing a detection, without identities, with every other camera's detection
+  at that instant is no substitute: a ray through an opening crosses the room first, so an outside person "agrees"
+  with whoever stands on that ray inside (on felix 12-23, 431 of a sample of 800
+  detections the short-run guard kept paired inside, though those seen by eye stand beyond a door).
 - **What keeps a detection that qualifies**: a person's statement names it (never marked); an admin restored it; its
   tracklet has a measured inside position within 1 s (its own included); its ray leaves through a window and its tracklet has inside
   evidence; fewer than `AREA_MIN_RUN` consecutive qualifying detections next to kept ones. `boundary`, `behind_wall`
@@ -542,7 +554,8 @@ behaves as before.
   application; nothing shown after it offers one) replaces the mark for that detection and it is shown again; no
   later plan marks it. Pages get the images of links, checks, statements and samples through `edits.dets_info`, which
   leaves marked detections out, so a machine link whose end is marked shows no image of it.
-- The problems are the developer's: there is no page for this. The admin's view is the command's `--list` and the
+- The problems are the developer's: there is no page for this. An admin's pages show exactly what a labeler's show
+  (the hiding is in the state, not in a role); the admin's view of what is hidden is the command's `--list` and the
   contact sheets.
 
 ## Files

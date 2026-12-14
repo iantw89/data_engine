@@ -94,7 +94,9 @@ Tests enforce the principle, not the instance. Examples:
   the state's meaning back, restore is never marked again; a measured 3D position (an identity's) never marks; apply
   holds the recording to the area version the plan pins; a re-detection, a recalibration and a pipeline change are
   refused while an application is in force; no page is given an image of a marked detection (`edits.dets_info`, the
-  "why here" links); every gate of the rule and every guard is tested on hand-made evidence;
+  "why here" links); every gate of the rule and every guard is tested on hand-made evidence, the floor estimate
+  (both cues, the one cue further out, the more inside cue wins, never through an opening the box cannot pass, never
+  on an inside-only ray) and the stretch vote (carries cue-less rows, never one whose own estimate is inside);
   data_management's own geometry runs once through the adapter on a temporary store
   (`test_valid_area.py`);
 - the real label store is never opened, and a confirmed publication cannot be undone (`test_publish.py`,

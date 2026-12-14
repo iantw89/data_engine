@@ -1070,6 +1070,18 @@ AREA_GUARD_S = 1.0  # a measured INSIDE position of the same tracklet within thi
 # A run of outside detections in a tracklet shorter than this (half a second at SYNC_HZ), next to kept ones, is kept:
 # a tracklet does not flicker in and out of the area. Not measured: a choice in the keeping direction.
 AREA_MIN_RUN = 5
+# The floor estimate (de2.valid_area, identity-free): where a detection stands, from its own camera only. Two cues:
+# the ankles' floor point (when both ankles are seen) and the hips' ray met at the height of a standing person's hips
+# (a seated or crouching person's hips are lower, which moves the point TOWARDS the camera: it errs inside). On felix
+# 12-23 the hip point at 0.84 m lies a median 0.07 m beyond the ankle point (10% / 90%: 1.2 m nearer / 0.5 m beyond).
+AREA_HIP_HEIGHT_M = 0.84
+AREA_FLOOR_MARGIN_M = 0.3  # both cues at least this far outside the area's edge
+AREA_FLOOR_SINGLE_MARGIN_M = 0.6  # the one cue there is at least this far outside
+# The stretch vote: the median of the detections' estimates (the more inside of the two cues; an inside ray counts as
+# far inside, an outside ray as far outside) over AREA_VOTE_ROWS of the tracklet centred on the detection, from at
+# least AREA_VOTE_MIN, at least this far outside; it carries a detection whose own cues are missing or weak, never one
+# whose own estimate is inside by the same margin
+AREA_STRETCH_MARGIN_M = 0.3
 
 
 def valid_area_enforcement() -> tuple:

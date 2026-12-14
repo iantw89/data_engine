@@ -347,7 +347,8 @@ def test_rule_r_needs_every_gate():
         _rule_r(ev, rows, sd=sd)
         if change:
             change(ev, rows)
-        return int(valid_area.decide(ev)["aside"].sum())
+        d = valid_area.decide(ev)  # rule R's own count (the floor estimate may mark the same rows: tested below)
+        return int((d["aside"] & (d["evidence"] == valid_area.RULE_R)).sum())
     assert aside() == 15
     assert aside(lambda ev, r: ev["aperture_fit_vertical"].__setitem__(r, APERTURES["unknown"])) == 0
     assert aside(lambda ev, r: ev["aperture_fit_vertical"].__setitem__(r, APERTURES["does_not_fit"])) == 0
@@ -368,12 +369,62 @@ def test_rule_r_needs_every_gate():
     assert aside(lambda ev, r: _measured(ev, r, code="inside")) == 0
 
 
-def test_the_fit_unknown_cases_of_rule_r_are_counted_not_mark_outside():
+def test_the_fit_unknown_cases_of_rule_r_are_not_rule_r_but_the_floor_estimate_marks_them():
     ev = _ev(15)
     _rule_r(ev, np.arange(15))
     ev["aperture_fit_vertical"][:] = APERTURES["unknown"]
     d = valid_area.decide(ev)
-    assert not d["aside"].any() and int(d["rule_r_unknown_fit"].sum()) == 15
+    assert (d["evidence"] == valid_area.FLOOR).all() and d["aside"].all()
+    ev["aperture_fit_vertical"][:] = APERTURES["does_not_fit"]  # a box that cannot pass the opening: nothing marks
+    d = valid_area.decide(ev)
+    assert not d["aside"].any() and not d["evidence"].any()
+
+
+def _hips(ev, rows, sd):
+    ev["hip_code"] = ev.get("hip_code", np.full(ev["n"], 3, np.int8)).copy()
+    ev["hip_sd"] = ev.get("hip_sd", np.full(ev["n"], np.nan)).copy()
+    ev["hip_code"][rows] = CLASSES["outside"] if sd < 0 else CLASSES["inside"]
+    ev["hip_sd"][rows] = sd
+
+
+def test_the_floor_estimate_needs_both_cues_outside_or_the_one_cue_further_out():
+    def ev_with(ankle=None, hip=None, fit="fits"):
+        ev = _ev(10, tl=-np.ones(10))
+        _through(ev, np.arange(10), fit=fit)
+        if ankle is not None:
+            ev["ankle_ok"][:] = True
+            ev["ankle_sd"][:] = ankle
+            ev["ankle_code"][:] = CLASSES["outside"] if ankle < 0 else CLASSES["inside"]
+        if hip is not None:
+            _hips(ev, np.arange(10), hip)
+        return valid_area.decide(ev)
+    m1, m2 = config.AREA_FLOOR_MARGIN_M, config.AREA_FLOOR_SINGLE_MARGIN_M
+    assert ev_with(ankle=-(m1 + 0.1), hip=-(m1 + 0.1))["aside"].all()
+    assert not ev_with(ankle=-(m1 + 0.1), hip=+0.5)["aside"].any()  # the hips say inside: the more inside cue wins
+    assert not ev_with(ankle=+0.5, hip=-3.0)["aside"].any()
+    assert not ev_with(hip=-(m2 - 0.1))["aside"].any() and ev_with(hip=-(m2 + 0.1))["aside"].all()
+    assert not ev_with(ankle=-(m2 - 0.1))["aside"].any() and ev_with(ankle=-(m2 + 0.1))["aside"].all()
+    assert not ev_with(ankle=-3.0, hip=-3.0, fit="does_not_fit")["aside"].any()
+    d = _ev(10)  # a ray that can only end inside is never marked, whatever the cues say
+    _hips(d, np.arange(10), -3.0)
+    assert not valid_area.decide(d)["aside"].any()
+
+
+def test_the_stretch_vote_carries_a_tracklet_beyond_an_opening_but_never_over_an_inside_estimate():
+    ev = _ev(30, tl=np.zeros(30))
+    _through(ev, np.arange(30))
+    _hips(ev, np.arange(30), -2.0)  # the whole tracklet stands 2 m beyond the opening ...
+    ev["hip_code"][10:20], ev["hip_sd"][10:20] = 3, np.nan  # ... and a stretch has no cue of its own
+    d = valid_area.decide(ev)
+    assert d["aside"].all() and set(d["evidence"][10:20].tolist()) == {valid_area.STRETCH}
+    ev["hip_code"][15], ev["hip_sd"][15] = CLASSES["inside"], 0.5  # its own estimate inside: kept
+    d = valid_area.decide(ev)
+    assert not d["aside"][15] and d["aside"][10:15].all()
+    ev2 = _ev(30, tl=np.zeros(30))  # a tracklet mostly on inside rays votes inside: its cue-less rows stay
+    _through(ev2, np.arange(20, 30))
+    _hips(ev2, np.arange(25, 30), -2.0)
+    d = valid_area.decide(ev2)
+    assert not d["aside"][20:25].any()
 
 
 def test_guards_keep_what_qualifies():
@@ -479,7 +530,7 @@ def test_apply_is_one_backed_up_machine_statement_and_undo_gives_the_state_back(
     plan = valid_area.plan(st, store=store)
     s = plan["summary"]
     assert s["tracklets"]["wholly"] == 1 and s["tracklets"]["partly"] == 1
-    assert s["by_evidence"] == {"ray_outside": len(gone), "rule_r": 0}
+    assert s["by_evidence"] == {"ray_outside": len(gone), "rule_r": 0, "floor_estimate": 0, "stretch_vote": 0}
     assert sum(c["marked_outside"] for c in s["by_camera"].values()) == len(gone)
     rows_before = st._conn.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]
     out = valid_area.apply(st, plan["plan"], "boss", cleared=(HALL,), store=store)
