@@ -991,8 +991,25 @@ def _looks_options(eng: Engine, user, aside: set) -> list[dict]:
     cache = st.derived.identity_cache("questions.looks", config.IDENTITY_CACHE_KEPT)
     with st.lock:
         ids = [r["id"] for r in st.identities(config.PEOPLE_MIN_CLEAR)]
-    known = {i: cache.stale_value(i) for i in ids}
-    stale = any(cache.entry(i) is None for i in ids)
+    known, stale = {}, False
+    for i in ids:
+        if cache.entry(i) is not None:
+            known[i] = cache.stale_value(i)
+            continue
+        stale = True
+        if not cache.stale_value(i):
+            known[i] = None  # never asked, or nothing to ask before the change: the background scan reads it
+            continue
+        # a person who was asked and changed since (above all: an answer to this very question) is read again now,
+        # never shown from the value before the change: the answered question would come straight back. Only the
+        # identities a change touched are stale (the cache's deps) and looks.ask is kept by content: a few at most.
+        e = st.epoch()
+        try:
+            known[i] = looks.ask(st, i)
+        except KeyError:
+            known[i] = None
+            continue
+        cache.put(i, known[i], e)
     with eng._lock:
         start = stale and not getattr(eng, "_looks_running", False)
         if start:

@@ -1887,7 +1887,10 @@ and the rest is ASKED.
   then a shirt are three looks, not one look whose jacket tracklets were set aside by the first split). Each look's
   core is the tracklets of its stretch nearer its mean than another look's. It is asked when one of its changes is
   neither answered nor one the machine makes on its own. Prompt id `looks:<det>,...` (one detection per look). Every
-  sizeable person is scanned in the background (registry `questions.looks`, an identity cache).
+  sizeable person is scanned in the background (registry `questions.looks`, an identity cache). A person asked about
+  whom a change touched since (an answer to the question above all) is read again by the request that lists the
+  questions, never shown from the value kept before the change: the answered question would come straight back. One
+  that had no question is left to the scan, as any question that arises.
 * **The answers** (Work, `looksPrompt`): Y "Yes, changed clothes" and X "No, same clothes" answer for every change
   shown (identity action `looks`, the images of each look shown as seen); a yes is also one `belong` between the later
   looks' images and the first look's (a later regroup never cuts a person a person vouched for between their looks).

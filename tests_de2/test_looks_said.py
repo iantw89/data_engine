@@ -189,6 +189,28 @@ def test_no_settles_the_question_and_keeps_one_look(arrival):
     assert looks.said_looks(st, x)["no"] and not looks.said_looks(st, x)["yes"]
 
 
+def test_the_next_question_never_comes_from_before_the_answer(arrival, monkeypatch):
+    """Work's next question right after an answer: the background scan has not read the person again yet (it runs, or
+    has not started), and the question it answered never comes back from the value kept before it - nor stays away
+    after its undo."""
+    st, d = arrival
+    x = st.identity_of(0)
+    looks_of = lambda: [q for q in questions.prompt_options(st, USER) if q["kind"] == "looks"]  # noqa: E731
+    assert len(looks_of()) == 1  # (the registry's questions.looks now keeps the question)
+    monkeypatch.setattr(Engine, "background", True)
+    eng = Engine.of(st)
+    eng._looks_running = True  # the scan is busy elsewhere: this request alone decides what is shown
+    pid = looks_of()[0]["id"]
+    reply = answer(st, x, "no")  # moves no tracklet: only the answer itself settles the question
+    assert looks_of() == []
+    # undo: the question the page had is open again at once (Work reopens it by its id); the list has it back when the
+    # scan reads the person again, as for any question that arises
+    edits.undo(st, reply["answer"], USER)
+    assert not questions.prompt_status(st, pid, USER)["settled"]
+    questions._looks_scan(eng)
+    assert [q["id"] for q in looks_of()] == [pid]
+
+
 def test_the_latest_answer_about_a_change_wins(arrival):
     st, d = arrival
     x = st.identity_of(0)
