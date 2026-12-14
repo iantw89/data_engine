@@ -11,6 +11,8 @@
     user remove EMAIL                       the account, its sessions and its recording
     user list                               every account, its role and recording
     guide-publish [--from DIR]              the labelers' guide (docs/labeler_guide) into <data root>/_guide
+    valid-area DATASET [--plan | --apply PLAN | --undo | --list | --restore ... | --sheets DIR --of PLAN]
+                                            mark the detections outside the site's approved valid area
 
 Every command takes ``--data-root`` (default ``de2.workspace.DATA_ROOT``).
 """
@@ -60,6 +62,7 @@ def _parser() -> argparse.ArgumentParser:
     _reid_parsers(commands, common)
     _group_parsers(commands, common)
     _pipeline_parsers(commands, common)
+    _valid_area_parsers(commands, common)
     return parser
 
 
@@ -171,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
         return _user(args)
     return {"status": _status, "verify": _verify, "warm": _warm, "guide-publish": _guide_publish,
             "serve": _serve, **DONE_PUBLISH_RECOVER, **RECONCILE, **EMBED, **BACKUP, **RESET, **REID, **GROUP,
-            **PIPELINE}[args.command](args)
+            **PIPELINE, **VALID_AREA}[args.command](args)
 
 
 # --------------------------------------------------------------------------- done / publish / recover (appended)
@@ -951,3 +954,106 @@ def _align_confirm(args) -> int:
 
 
 PIPELINE = {"new": _new, "pipeline": _pipeline, "gpu-stage": _gpu_stage, "align-confirm": _align_confirm}
+
+
+# --------------------------------------------------------------------------- valid area (de2.valid_area)
+#   valid-area DATASET                       what is in force, and whether anything may be enforced
+#   valid-area DATASET --plan                what would be marked now (the plan's files; no state change)
+#   valid-area DATASET --apply PLAN --by WHO back up, then mark (one machine statement); needs the site setting
+#   valid-area DATASET --undo --by WHO       retract the application in force
+#   valid-area DATASET --list                what is marked outside, per tracklet
+#   valid-area DATASET --restore --by WHO [--det N ...] [--tracklet T ...]   bring back, never marked outside again
+#   valid-area DATASET --sheets DIR --of PLAN   contact sheets of a plan
+def _valid_area_parsers(commands, common) -> None:
+    command = commands.add_parser("valid-area", parents=[common],
+                                  help="mark the detections outside the site's approved valid area "
+                                       "(plan, apply, undo, list, restore)")
+    command.add_argument("dataset")
+    mode = command.add_mutually_exclusive_group()
+    mode.add_argument("--plan", action="store_true")
+    mode.add_argument("--apply", metavar="PLAN", default=None)
+    mode.add_argument("--undo", action="store_true")
+    mode.add_argument("--list", action="store_true")
+    mode.add_argument("--restore", action="store_true")
+    mode.add_argument("--sheets", type=Path, default=None, metavar="DIR")
+    command.add_argument("--of", default=None, metavar="PLAN", help="with --sheets: the plan")
+    command.add_argument("--by", default=None, help="who applies / undoes / restores (recorded as the author)")
+    command.add_argument("--det", type=int, nargs="*", default=(), help="with --restore: detection ids")
+    command.add_argument("--tracklet", type=int, nargs="*", default=(), help="with --restore: tracklet ids")
+    command.add_argument("--backup-root", type=Path, default=None, help="default: <data root>/_backups")
+    command.add_argument("--no-release", action="store_true",
+                         help="do not ask a serving process to let go first (only when no server serves the recording)")
+
+
+def _valid_area(args) -> int:
+    import json
+
+    from . import dm_adapter, valid_area
+    from .state import State
+    ws = Workspace.of(args.dataset, args.data_root)
+    if not ws.db.is_file():
+        print(f"{args.dataset}: no workspace at {ws.root}", file=sys.stderr)
+        return 1
+    writes = bool(args.apply or args.undo or args.restore)
+    if writes and not args.by:
+        print("--by WHO is required", file=sys.stderr)
+        return 2
+
+    def say(text):
+        print(text, file=sys.stderr, flush=True)
+
+    def run():
+        st = State.open(ws)
+        try:
+            if args.plan:
+                return valid_area.plan(st, progress=say)
+            if args.apply:
+                return valid_area.apply(st, args.apply, args.by, backup_root=args.backup_root)
+            if args.undo:
+                return valid_area.undo(st, args.by)
+            if args.restore:
+                return valid_area.restore(st, args.by, dets=args.det, tracklets=args.tracklet)
+            if args.list:
+                return valid_area.listing(st)
+            if args.sheets is not None:
+                if not args.of:
+                    raise valid_area.Refused("unknown_plan", "--sheets needs --of PLAN")
+                return valid_area.sheets(st, args.of, args.sheets, progress=say)
+            out = {"recording": ws.dataset, "in_force": valid_area.meta(st)["applied"],
+                   "marked_outside": int(len(st.hidden_dets())),
+                   "cleared_by_site_setting": ws.dataset in workspaces_config().valid_area_enforcement()}
+            try:
+                d = valid_area.resolve_area(st)
+                out["area"] = {k: d.get(k) for k in ("site", "version", "sha256", "status")}
+            except valid_area.Refused as exc:
+                out["area"] = None
+                out["nothing_enforced_because"] = exc.detail
+            return out
+        finally:
+            if writes:
+                st.close()
+
+    try:
+        if writes and not args.no_release:
+            with valid_area.released(ws, args.by, "valid-area") as answered:
+                say(f"released by the server (pid {answered.get('pid')})" if answered else
+                    "no server answered (none has the recording open)")
+                out = run()
+        else:
+            out = run()
+    except valid_area.Refused as exc:
+        print(f"{args.dataset}: refused ({exc}); nothing was changed", file=sys.stderr)
+        return 1
+    except dm_adapter.StoreError as exc:
+        print(f"{args.dataset}: {exc.code}: {exc}; nothing was changed", file=sys.stderr)
+        return 1
+    print(json.dumps(out, indent=1, default=str))
+    return 0
+
+
+def workspaces_config():
+    from . import config
+    return config
+
+
+VALID_AREA = {"valid-area": _valid_area}

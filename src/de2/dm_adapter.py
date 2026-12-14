@@ -31,7 +31,7 @@ version, by, reason)``, ``describe(dataset)`` (data_management's ``dataset_api.d
 calibration is registered / activated only by the confirmed publication's explicit choice), ``worker_env()`` (the
 environment for workers run in data_management's interpreter, so they see the same stores).
 
-The site's valid area (data_management ``docs/valid_area.md``; READ ONLY here, and nothing in de2 calls it yet):
+The site's valid area (data_management ``docs/valid_area.md``; READ ONLY here; the caller is ``de2.valid_area``):
 ``site(dataset)`` -> {id, name, scenes, datasets, world_frame} | None (no site claims the dataset),
 ``valid_area(dataset, version=None, calibration_version=None, base_version=None)`` -> the area to SHOW (the named
 version, else the site's active one; may be a DRAFT), ``enforced_valid_area(dataset, calibration_version,
@@ -48,8 +48,11 @@ only)}, plus ``frame_check`` {calibration_version, base_version, result} when a 
 unbounded, and the calibration in its world frame ("same"). A draft, a site without an area, a dataset of no site and a
 calibration in a different or unknown frame enforce nothing. The file de2 reads is a local copy
 (``materialize_valid_area``: ``<data root>/_dm_cache/valid_areas/<sha256>.json``, verified by hash on copy and on every
-use: ``valid_area_file``). de2 holds no geometry of its own: classification is data_management's (its ``batch``
-operations), not reached from here yet.
+use: ``valid_area_file``). de2 holds no geometry of its own: classification is data_management's, reached through
+``store.classify_detections(area_file, sha256, calibration_file, inputs, workdir)`` -> the arrays of
+``de2/valid_area_worker.py`` (that file's docstring: it runs in data_management's interpreter and only calls
+``data_management.valid_area``; a geometry older than 1.2.0 is refused as ``dm.unreachable``). The fake store has no
+geometry: it answers with what a test registered (``FakeStore.classifier``), else ``dm.unreachable``.
 
 Failure codes (``StoreError.code``, i18n keys): ``dm.unreachable`` (no interpreter / no answer), ``dm.unknown_version``,
 ``dm.hash_mismatch`` (a resolved or cached file whose bytes are not the version's sha256), ``publish.real_store``,
@@ -483,6 +486,40 @@ class DMStore:
     def valid_area_versions(self, dataset: str) -> list[dict]:
         return self._run("valid_area_versions", timeout=120, dataset=dataset_id(dataset))["versions"]
 
+    def classify_detections(self, area_file: Path, sha256: str, calibration_file: Path, inputs: dict,
+                            workdir: Path, timeout: float = 3600.0) -> dict:
+        """data_management's classification of detections against a valid-area document (a verified local copy):
+        ``inputs`` and the answer are the arrays ``valid_area_worker.py`` documents. Runs that worker in
+        data_management's interpreter; files go to ``workdir`` and are removed."""
+        import time
+
+        import numpy as np
+        workdir = Path(workdir)
+        workdir.mkdir(parents=True, exist_ok=True)
+        tag = f"{os.getpid()}_{time.time_ns()}"
+        src, dst = workdir / f"classify_in_{tag}.npz", workdir / f"classify_out_{tag}.npz"
+        env = dict(os.environ)
+        env.pop("PYTHONPATH", None)
+        try:
+            np.savez(src, **inputs)
+            try:
+                p = subprocess.run([str(self.python), str(VALID_AREA_WORKER), "--area-file", str(area_file),
+                                    "--sha256", sha256, "--calibration", str(calibration_file), "--input", str(src),
+                                    "--output", str(dst)], capture_output=True, text=True, timeout=timeout, env=env)
+            except subprocess.TimeoutExpired:
+                raise StoreError("dm.unreachable", f"classification timed out after {timeout:.0f} s") from None
+            except OSError as exc:
+                raise StoreError("dm.unreachable", f"classification: {exc}") from None
+            if p.returncode != 0 or not dst.is_file():
+                raise StoreError("dm.unreachable", (p.stderr or p.stdout or "")[-2000:])
+            with np.load(dst, allow_pickle=False) as z:
+                out = {k: z[k] for k in z.files}
+        finally:
+            for f in (src, dst):
+                f.unlink(missing_ok=True)
+        _check_geometry(str(out["geometry_version"]))
+        return out
+
     def valid_area_frame_check(self, dataset: str, calibration_version: str | None,
                                base_version: str | None = None) -> str:
         return self._run("valid_area_frame_check", timeout=120, dataset=dataset_id(dataset),
@@ -714,7 +751,7 @@ class FakeStore:
     # valid_areas/<site>/<id>.json (as given, byte for byte). The interface only reads; add_site / add_valid_area /
     # approve_valid_area / activate_valid_area set a test's store up (in data_management those are a person's acts
     # in its own CLI).
-    GEOMETRY_VERSION = "1.1.0"  # data_management's valid_area.GEOMETRY_VERSION at 4987632, which this models
+    GEOMETRY_VERSION = "1.2.0"  # data_management's valid_area.GEOMETRY_VERSION at 7d8f4b6, which this models
 
     def _sites(self) -> dict:
         p = self.root / "sites.json"
@@ -828,6 +865,18 @@ class FakeStore:
     def valid_area_frame_check(self, dataset: str, calibration_version: str | None,
                                base_version: str | None = None) -> str:
         return self._frame_check(self._site_of(dataset), calibration_version, base_version)
+
+    classifier = None  # a test's stand-in for data_management's geometry: fn(area_file, sha256, calibration, inputs)
+
+    def classify_detections(self, area_file: Path, sha256: str, calibration_file: Path, inputs: dict,
+                            workdir: Path, timeout: float = 3600.0) -> dict:
+        if _sha256(Path(area_file)) != sha256:
+            raise StoreError("dm.hash_mismatch", f"{Path(area_file).name} is not {sha256[:12]}")
+        if self.classifier is None:
+            raise StoreError("dm.unreachable", "the fake store has no geometry (set FakeStore.classifier)")
+        out = self.classifier(area_file, sha256, calibration_file, inputs)
+        _check_geometry(str(out["geometry_version"]))
+        return out
 
     def add_site(self, site: str, units: str, calibration_versions, scenes=(), datasets=(), name: str | None = None):
         s = self._sites()
@@ -994,6 +1043,20 @@ def enforces(area: dict | None) -> bool:
     enforce nothing. The one place this is decided."""
     return bool(area and not area.get("unbounded") and area.get("enforceable") and area.get("status") == "approved"
                 and area.get("version") and (area.get("frame_check") or {}).get("result") == "same")
+
+
+VALID_AREA_WORKER = Path(__file__).resolve().parent / "valid_area_worker.py"
+VALID_AREA_GEOMETRY_MIN = (1, 2, 0)  # outside_possible, the exit crossing, the aperture test, fields of view
+
+
+def _check_geometry(version: str) -> None:
+    try:
+        got = tuple(int(x) for x in version.split(".")[:3])
+    except ValueError:
+        got = (0,)
+    if got < VALID_AREA_GEOMETRY_MIN:
+        raise StoreError("dm.unreachable", f"data_management's valid-area geometry is {version}; de2 needs "
+                                           f"{'.'.join(map(str, VALID_AREA_GEOMETRY_MIN))} or later")
 
 
 def valid_area_cache_dir(data_root: Path | None = None) -> Path:

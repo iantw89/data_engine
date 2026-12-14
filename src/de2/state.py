@@ -276,14 +276,23 @@ from .workspace import Workspace
 
 log = logging.getLogger(__name__)
 
-NOT_OBJECT, MIXED, BAD_POSE, RETIRED, UNUSABLE = 1, 2, 4, 8, 16
-OUT = NOT_OBJECT | MIXED | RETIRED | UNUSABLE  # THE mask of flags that put a detection outside every identity
+NOT_OBJECT, MIXED, BAD_POSE, RETIRED, UNUSABLE, OUTSIDE = 1, 2, 4, 8, 16, 32
+# THE mask of flags that put a detection outside every identity
+OUT = NOT_OBJECT | MIXED | RETIRED | UNUSABLE | OUTSIDE
+# Flags of a detection that is MARKED OUTSIDE: outside the site's approved valid area (de2.valid_area, one machine `reject`
+# statement with reason 'outside' per application). Such a detection is ABSENT for every reader: ``dets_of`` does not
+# return it, a tracklet's n / n_clear / t0 / t1 / f0 / f1 do not count it, a range verdict does not cover it. Only
+# the state's own bookkeeping (``_dets_of``) and ``dets_of(t, hidden=True)`` see it. A recording without such a
+# statement has no such flag and reads exactly as before
+HIDDEN = OUTSIDE
 # The verdicts that say an image shows no one person (not a person, two people in one pose, unusable). A membership
 # statement speaks for a tracklet through the images it saw there that carry none of these (State._voice). RETIRED is
 # not among them: a re-detection retires images, and the machine never takes a person's answer away
 SILENT = NOT_OBJECT | MIXED | UNUSABLE
 REASONS = {"not_object": NOT_OBJECT, "mixed": MIXED, "bad_pose": BAD_POSE, "unusable": UNUSABLE}
 VERDICTS = {**REASONS, "fine": 0}  # detection verdicts of an edit; the latest one on a detection wins
+MACHINE_REASONS = {"outside": OUTSIDE}  # reasons only a machine `reject` may give (never offered to a person)
+REJECT_BITS = {**REASONS, **MACHINE_REASONS}  # every reason a stored `reject` statement can carry
 EDIT_ACTIONS = ("verdict", "verdict_range", "tracklet_not_object", "cut", "one_object", "belong", "not_belong",
                 "rename", "lookalikes", "looks")
 EDIT_KINDS = ("verdict", "tracklet_cut", "one_object", "member", "label", "undo", "lookalikes", "looks")  # evidence kinds of edits
@@ -472,18 +481,28 @@ def _segment_stats(order, starts, counts, t, frame, clear, flags) -> dict:
     ts, fr, cl, fl = t[order].astype(np.int64), frame[order].astype(np.int64), clear[order], flags[order]
     ok = (fl & OUT) == 0
     has_t = ts >= 0
-    s = {"n": counts, "n_clear": np.add.reduceat(cl.astype(np.int64), starts)}
+    vis = (fl & HIDDEN) == 0  # a detection that is marked outside counts in nothing (all True without such detections)
+    if vis.all():
+        s = {"n": counts, "n_clear": np.add.reduceat(cl.astype(np.int64), starts)}
+        s["f0"] = np.minimum.reduceat(fr, starts)
+        s["f1"] = np.maximum.reduceat(fr, starts)
+    else:
+        s = {"n": np.add.reduceat(vis.astype(np.int64), starts),
+             "n_clear": np.add.reduceat((cl & vis).astype(np.int64), starts)}
+        f0 = np.minimum.reduceat(np.where(vis, fr, _BIG), starts)
+        s["f0"] = np.where(f0 == _BIG, -1, f0)
+        s["f1"] = np.maximum.reduceat(np.where(vis, fr, -1), starts)
+        has_t = has_t & vis
     t0 = np.minimum.reduceat(np.where(has_t, ts, _BIG), starts)
     s["t0"] = np.where(t0 == _BIG, -1, t0)
     s["t1"] = np.maximum.reduceat(np.where(has_t, ts, -1), starts)
-    s["f0"] = np.minimum.reduceat(fr, starts)
-    s["f1"] = np.maximum.reduceat(fr, starts)
     s["n_ok"] = np.add.reduceat(ok.astype(np.int64), starts)
     s["nc_ok"] = np.add.reduceat((ok & cl).astype(np.int64), starts)
     t0 = np.minimum.reduceat(np.where(ok & has_t, ts, _BIG), starts)
     s["t0_ok"] = np.where(t0 == _BIG, -1, t0)
     s["t1_ok"] = np.maximum.reduceat(np.where(ok & has_t, ts, -1), starts)
-    s["rejected"] = (np.add.reduceat(((fl & NOT_OBJECT) != 0).astype(np.int64), starts) == counts).astype(np.int64)
+    s["rejected"] = ((np.add.reduceat((((fl & NOT_OBJECT) != 0) & vis).astype(np.int64), starts) == s["n"])
+                     & (s["n"] > 0)).astype(np.int64)
     return s
 
 
@@ -1149,7 +1168,7 @@ class State:
                 "AND status IN ('applied','noop')"):
             p = json.loads(payload)
             if kind == "reject":
-                self._rejects[eid] = (np.asarray(p["dets"], np.int64), REASONS[p["reason"]], False)
+                self._rejects[eid] = (np.asarray(p["dets"], np.int64), REJECT_BITS[p["reason"]], False)
             elif kind == "verdict":
                 self._rejects[eid] = (statement_dets(p), VERDICTS[p["verdict"]], True)
             elif kind == "member":
@@ -1368,10 +1387,24 @@ class State:
     def tracklet_of_det(self, det: int) -> int:
         return int(self.tracklet_of[det])
 
-    def dets_of(self, tracklet: int) -> np.ndarray:
-        """Detection ids of a tracklet in time order (read-only)."""
+    def dets_of(self, tracklet: int, hidden: bool = False) -> np.ndarray:
+        """Detection ids of a tracklet in time order (read-only). Detections that are marked outside (``HIDDEN``) are
+        absent unless ``hidden`` (only tools that list or restore them ask for it)."""
         with self._lock:
-            return self._dets_of(tracklet)
+            d = self._dets_of(tracklet)
+            if hidden or not len(d):
+                return d
+            h = self._flags[d] & np.uint8(HIDDEN)
+            if not h.any():
+                return d
+            v = d[h == 0]
+            v.flags.writeable = False
+            return v
+
+    def hidden_dets(self) -> np.ndarray:
+        """Every detection that is marked outside (``HIDDEN``), ascending."""
+        with self._lock:
+            return np.flatnonzero(self._flags & np.uint8(HIDDEN)).astype(np.int64)
 
     def _dets_of(self, tracklet: int) -> np.ndarray:
         d = self._override.get(tracklet)
@@ -1600,7 +1633,7 @@ class State:
         """The statements of people still in force (status applied, made after `since_ts`) that changed who is with
         these tracklets: a `same` link such a statement made with an end in one of them, or a link it withdrew (cut_by)
         with an end in one of them. A statement that only said "not the same" about them changed nothing and is not
-        one. Their ids, ascending (the set-aside questions' return rule, questions.Engine._aside)."""
+        one. Their ids, ascending (the outside questions' return rule, questions.Engine._aside)."""
         with self._lock:
             ph = ",".join("?" * len(HUMAN_SOURCES))
             ids = {r[0] for r in self._conn.execute(
@@ -1747,6 +1780,10 @@ class State:
         n = len(d)
         if n == 0:
             return dict.fromkeys(STAT_FIELDS, 0) | {"t0": -1, "t1": -1, "f0": -1, "f1": -1, "t0_ok": -1, "t1_ok": -1}
+        d = d[(self._flags[d] & np.uint8(HIDDEN)) == 0]  # marked outside: counts in nothing (see _segment_stats)
+        n = len(d)
+        if n == 0:
+            return dict.fromkeys(STAT_FIELDS, 0) | {"t0": -1, "t1": -1, "f0": -1, "f1": -1, "t0_ok": -1, "t1_ok": -1}
         t, fr, cl, fl = self._t[d], self._frame[d], self._clear[d], self._flags[d]
         ok = (fl & OUT) == 0
         tv, tok = t[t >= 0], t[ok & (t >= 0)]
@@ -1759,7 +1796,7 @@ class State:
     def _refresh_tracklet(self, t) -> None:
         r = self._tracklets[t]
         self._jo(r)
-        for k, v in self._stats_of(self.dets_of(t)).items():
+        for k, v in self._stats_of(self._dets_of(t)).items():
             setattr(r, k, v)
         self._write_tracklet(r)
 
@@ -1964,7 +2001,7 @@ class State:
             r = self._tracklets.get(t)
             if r is None:
                 continue
-            d = self.dets_of(t)
+            d = self._dets_of(t)
             ok = (self._flags[d] & OUT) == 0
             if mask is not None:
                 ok &= ~mask[d]
@@ -2767,7 +2804,7 @@ class State:
 
     def _plan_cut(self, eid, at, keep_apart, source):
         t = int(self._tl_of[at])
-        d = self.dets_of(t)
+        d = self._dets_of(t)
         f_at = int(self._frame[at])
         later = self._frame[d] >= f_at
         if later.all():
@@ -2811,7 +2848,7 @@ class State:
             target = self.evidence(p["target"])
             return lambda eid: self._plan_retract(eid, target)
         if row["kind"] == "reject":
-            return lambda eid: self._plan_reject(eid, p["dets"], REASONS[p["reason"]])
+            return lambda eid: self._plan_reject(eid, p["dets"], REJECT_BITS[p["reason"]])
         if row["kind"] == "rename":
             return lambda eid: self._plan_rename(eid, p["anchor"], p["label"])
         if row["kind"] == "unlink":
@@ -3072,7 +3109,7 @@ class State:
     def _rejoin(self, p, c) -> tuple:
         """Undo a cut: tracklet c (right after p) becomes part of p again. Returns (c's identity, its detections
         in that identity)."""
-        dp, dc = self.dets_of(p).copy(), self.dets_of(c).copy()
+        dp, dc = self._dets_of(p).copy(), self._dets_of(c).copy()
         oc = self._ident.get(c)
         w = self._tracklets[c].n_ok
         if self._j is not None:
@@ -3106,16 +3143,18 @@ class State:
         return oc, w
 
     def reject(self, dets=None, tracklet=None, *, reason, author, source="human", context=None, ts=None) -> Outcome:
-        """Flag detections (or a whole tracklet): reason 'not_object' | 'mixed' | 'bad_pose'."""
+        """Flag detections (or a whole tracklet): reason 'not_object' | 'mixed' | 'bad_pose' | 'unusable'; a machine
+        source may also give 'outside' (``MACHINE_REASONS``: the detections are marked outside, see ``HIDDEN``)."""
         _check_source(source)
-        if reason not in REASONS:
-            raise ValueError(f"reason must be one of {sorted(REASONS)}")
+        allowed = REASONS if is_human(source) else REJECT_BITS
+        if reason not in allowed:
+            raise ValueError(f"reason must be one of {sorted(allowed)}")
         if (dets is None) == (tracklet is None):
             raise ValueError("give dets or tracklet")
-        bit = REASONS[reason]
+        bit = REJECT_BITS[reason]
         with self._lock:
             if tracklet is not None:
-                d = np.array(self.dets_of(int(tracklet)), np.int64)
+                d = np.array(self._dets_of(int(tracklet)), np.int64)
                 if len(d) == 0:
                     raise ValueError("empty tracklet")
             else:
@@ -3865,7 +3904,7 @@ class State:
             for t in np.unique(self._tl_of[special]).tolist():
                 if t >= 0:
                     seeds.add(t)
-                    elig_after[t] = bool(((tmp[self.dets_of(t)] & OUT) == 0).any())
+                    elig_after[t] = bool(((tmp[self._dets_of(t)] & OUT) == 0).any())
         newly = {t for t, e in elig_after.items() if e and not self._eligible(t)}
 
         def eligible(t):
@@ -3877,7 +3916,7 @@ class State:
             p, c, prev, at = bnd["parent"], bnd["child"], bnd["prev"], bnd["at"]
             if p in self._tracklets and c in self._tracklets:
                 seeds |= {p, c}
-                dp, dc = self.dets_of(p), self.dets_of(c)
+                dp, dc = self._dets_of(p), self._dets_of(c)
                 intact = len(dp) and len(dc) and int(dp[-1]) == prev and int(dc[0]) == at
                 direct = any(self._edges[i].other(c) == p and self._edges[i].active and i not in own_ids
                              for i in self._adj.get(c, ()))
@@ -3961,7 +4000,7 @@ class State:
         if special is not None or rejoin:
             parts = [special] if special is not None else []
             if rejoin:
-                parts.append(np.array(self.dets_of(rejoin[1]), np.int64))
+                parts.append(np.array(self._dets_of(rejoin[1]), np.int64))
             special = np.unique(np.concatenate(parts))
             old_sid = self._det_identity(special)
         mark()
@@ -4757,6 +4796,7 @@ class State:
         d = np.concatenate([np.asarray(self._dets_of(t), np.int64) for t in sorted(cand)])
         f = self._frame[d]
         d = d[(f >= self._frame[act["first"]]) & (f <= self._frame[act["last"]])]
+        d = d[(self._flags[d] & np.uint8(HIDDEN)) == 0]  # a person's range never covers what was not shown
         if act["except"]:
             d = d[~np.isin(d, np.asarray(act["except"], np.int64))]
         return np.unique(d)
@@ -4777,6 +4817,7 @@ class State:
         elif act["action"] == "tracklet_not_object":
             tls = set(act["tracklets"]) | {int(self._tl_of[d]) for d in act["seen"]}
             d = np.unique(np.concatenate([self._dets_of(t) for t in sorted(tls) if t in self._tracklets]))
+            d = d[(self._flags[d] & np.uint8(HIDDEN)) == 0]  # "the whole tracklet" is what the person was shown
             payload = {"verdict": "not_object", "dets": d.tolist(), "tracklets": act["tracklets"],
                        "seen": act["seen"]}
             ctx["cur_seen"] = act["seen"]
@@ -5642,7 +5683,7 @@ class State:
                     self._jk(self._rejects, s)
                     excl = srow["kind"] == "verdict"
                     self._rejects[s] = (statement_dets(p),
-                                        VERDICTS[p["verdict"]] if excl else REASONS[p["reason"]], excl)
+                                        VERDICTS[p["verdict"]] if excl else REJECT_BITS[p["reason"]], excl)
                     vdets.append(statement_dets(p))
                 elif srow["kind"] == "member":
                     self._jk(self._member_st, s)
@@ -5928,7 +5969,7 @@ class State:
                 for k in STAT_FIELDS:
                     if getattr(r, k) != int(stats[k][i]):
                         bad.append(f"tracklet {t}: {k} {getattr(r, k)} != {int(stats[k][i])}")
-                if not np.array_equal(self.dets_of(t), order[starts[i]:starts[i] + counts[i]]):
+                if not np.array_equal(self._dets_of(t), order[starts[i]:starts[i] + counts[i]]):
                     bad.append(f"tracklet {t}: dets_of differs from the arrays")
             # flags = retired | the fold of the verdicts in force
             v = np.zeros(self.n_det, np.uint8)

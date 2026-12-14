@@ -1046,3 +1046,39 @@ QUALITY_CACHE_PEOPLE = 64  # per-person quality kept by content (rows: ~100 B pe
 # and its seven re-check statements started eight computations of nearly the same rows side by side, none memoised until
 # it ended and none stopped when the person changed again; each crawled for minutes.
 QUALITY_MEMO_BLOCK = 2000
+
+
+# --------------------------------------------------------------------------- the valid area (de2.valid_area)
+# Detections outside the site's approved valid area are MARKED OUTSIDE (absent for labelers; README "Valid area"). The
+# geometry is data_management's (classification through de2.dm_adapter); these are the gates of de2's rule R and its
+# guards, all from the depth study (initiatives/valid-area/designs/depth-workstream.md, measured 2026-12-13 on golden
+# @refix, felix 12-23 and felix 12-22): rule R fired on 1 of 337,807, 94 of 1,733,195 and 391 of 1,613,946 detections
+# whose multi-view position was inside.
+AREA_ANKLE_CONF = 0.5  # both ankles at least this confident (the study's gate)
+AREA_KNEE_CONF = 0.5  # both knees likewise ("legs seen")
+AREA_ANKLE_EDGE_PX = 8  # an ankle this close to the image's left, right or bottom edge is cut off: not used
+AREA_ANKLE_HEIGHT_M = 0.137  # the ankles' height above the floor: median of golden's labelled 3D ankles (5.4 in)
+AREA_LEGS_HIP_ANKLE = 0.3  # the ankles at least this share of the box height below the hips ("legs seen")
+AREA_ANKLE_MARGIN_M = 1.5  # the ankles' floor point at least this far outside the area's edge
+AREA_ROBUST_SHIFT = 0.08  # ... and still AREA_ROBUST_MARGIN_M outside with the ankles moved this share of the box
+AREA_ROBUST_SHIFT_MIN_PX = 6  # height (at least this many pixels) down the image, that is, nearer the camera
+AREA_ROBUST_MARGIN_M = 1.0
+AREA_VOTE_ROWS = 21  # the tracklet's vote: the median of the ankles' signed distance over this many detections
+AREA_VOTE_MIN = 5  # centred on the detection (2 s at SYNC_HZ), from at least this many; it must be
+AREA_VOTE_MARGIN_M = 1.0  # at least this far outside
+AREA_GUARD_S = 1.0  # a measured INSIDE position of the same tracklet within this long keeps the detection
+# A run of outside detections in a tracklet shorter than this (half a second at SYNC_HZ), next to kept ones, is kept:
+# a tracklet does not flicker in and out of the area. Not measured: a choice in the keeping direction.
+AREA_MIN_RUN = 5
+
+
+def valid_area_enforcement() -> tuple:
+    """The recordings (workspace names) on which ``de2 valid-area --apply`` may set detections aside: the site setting
+    ``valid_area_enforcement`` (engine.local.json; default none). The area must also be APPROVED in data_management
+    and the recording's calibration in its world frame (``dm_adapter.enforces``): this setting alone enforces
+    nothing."""
+    from data_engine.config import load_site
+    try:
+        return tuple(str(x) for x in (load_site()["valid_area_enforcement"] or ()))
+    except KeyError:
+        return ()

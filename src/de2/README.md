@@ -482,6 +482,55 @@ for this person"; People shows the counts on each lane. A person of interest wit
 publisher's acknowledgement ([publishing](../../docs/publishing.md)). Suggested shows how many people there are, never a
 share "settled". A human statement that a person is done is not built (an open decision).
 
+## The valid area
+
+A site's valid area is the floor region where people count. data_management owns it: the outline, its versions, a
+person's approval, and all of the geometry ([publishing](../../docs/publishing.md#boundary-with-data_management)).
+de2 can mark the detections outside it (owner, 2026-12-13: "Let's just hide outside detections entirely and not expose
+that messiness to the labeler. If we discover a problem with this, then it's something for me as the developer to deal
+with systematically."). It is in use on one recording, felix 12-23, as the owner's test bed; every other recording
+behaves as before.
+
+- **What a marked detection is.** One machine statement per application (a `reject` with reason `outside`, source
+  `machine:valid_area`) names the detections and pins the area version and sha256, the calibration and the geometry
+  version. Its detections carry the flag `OUTSIDE` (32). The flag is in `OUT`, so the detection is in no identity, has
+  no 3D and is not published. It is also `HIDDEN`: `State.dets_of` does not return it, a tracklet's `n`, `n_clear`,
+  times and frames do not count it, a person's range verdict does not cover it, and the room view does not draw its
+  box. A tracklet that is partly outside shows its kept part; one that is wholly outside has nothing shown, is in no
+  identity and is unknown to the pages. Nothing is deleted: the detection keeps its id, its row and its place in its
+  tracklet (`dets_of(t, hidden=True)`).
+- **Labelers see nothing of it**: no image, no count, no question, no report. The test of this is an oracle: the
+  state and the pages of a recording with detections marked outside equal those of a recording made without them
+  (`test_valid_area.py`).
+- **What may mark a detection** (`valid_area.decide`; the first that applies):
+  1. the ray class of its box is `outside` (outside at every plausible depth);
+  2. its ray can be outside through an opening the box is not shown not to fit, and its measured 3D position (the
+     detection is one of the views the position was triangulated from), located by the hips or the root, is `outside`
+     as a point with the cameras' visibility `checked`;
+  3. rule R, for a detection without a measured position: the ray leaves through an opening the box fits (vertical
+     aperture test; `unknown` never passes), both ankles are found and not cut off, the legs are seen, the ankles'
+     floor point is more than 1.5 m outside and still 1.0 m outside with the ankles moved nearer, and the tracklet's
+     2 s vote is at least 1.0 m outside. The gates are in `config.py` (`AREA_*`) with their source.
+- **What keeps a detection that qualifies**: a person's statement names it (never marked); an admin restored it; its
+  tracklet has a measured inside position within 1 s; its ray leaves through a window and its tracklet has inside
+  evidence; fewer than `AREA_MIN_RUN` consecutive qualifying detections next to kept ones. `boundary`, `behind_wall`
+  and whatever no evidence settles are ordinary detections.
+- **Three conditions, all needed.** data_management says the area version is approved and the recording's calibration
+  is in its world frame (`dm_adapter.enforces`); the site setting `valid_area_enforcement` names the recording
+  ([operations](../../docs/operations.md#settings)); and a plan was made and is applied by a named person. A draft
+  area enforces nothing.
+- **Plan, apply, undo, list, restore** (`python -m de2 valid-area`, [operations](../../docs/operations.md#the-valid-area)).
+  The plan writes `<workspace>/valid_area/plan_<id>.json` (counts per camera, per deciding evidence and per opening;
+  tracklets wholly and partly outside; identities that disappear; what each guard kept; how many detections named by
+  people would have qualified) and `.npz`, and changes no state. Apply backs the state up
+  (`_backups/<recording>.before_valid_area-<time>`) and commits the one statement; detections a person named since the
+  plan are left out. Undo retracts the statement: flags, tracklet statistics, links and the identity partition are
+  as before (an identity that had disappeared may come back under a new id). Restore brings detections or whole
+  tracklets back and records them so that no later application marks them. `--sheets` writes contact sheets of a
+  plan for judging it by eye. What is in force is the state's `meta` row `valid_area`.
+- The problems are the developer's: there is no page for this. The admin's view is the command's `--list` and the
+  contact sheets.
+
 ## Files
 
 | File | Purpose |
@@ -501,6 +550,7 @@ share "settled". A human statement that a person is done is not built (an open d
 | `recalibrate.py` | A new calibration version for an imported recording ([pipeline](pipeline/README.md#calibration)) |
 | `done.py`, `interest.py`, `publish.py`, `compare_ref.py`, `dm_adapter.py`, `dm_migrate.py` | What is left for a person; publishing and the data_management boundary ([publishing](../../docs/publishing.md)) |
 | `activity_kin.py` | Dormant: candidate rep bouts with a class guess from an identity's 3D joints, for the census and first prelabels only; nothing imports it ([activity](../../docs/activity.md#kinematic-census-m0)) |
+| `valid_area.py`, `valid_area_worker.py` | Marking the detections outside the site's approved valid area: the rule, plan / apply / undo / restore, contact sheets; the worker runs in data_management's interpreter and only calls its geometry ([above](#the-valid-area)) |
 | `config.py` | Every threshold, with where its value comes from |
 | `cli.py` | `python -m de2 ...` ([operations](../../docs/operations.md#commands)) |
 | `pipeline/`, `web/` | [pipeline/README.md](pipeline/README.md), [web/README.md](web/README.md) |
@@ -544,5 +594,15 @@ share "settled". A human statement that a person is done is not built (an open d
   questions and the same-time rule.
 - Recovery of missed detections as first-class detections (`recover-plan` / `recover-run` / `recover-apply`) is built
   but has not been run on a real recording.
-- 3D pose quality has no per-joint "solved" status, and no floor area of interest is defined (roadmap).
+- 3D pose quality has no per-joint "solved" status (roadmap).
+- The valid area ([above](#the-valid-area)) is a test bed on one recording. Known limits:
+  - The measured position that may mark a detection is the identity's 3D at application time, so it depends on the
+    grouping then. An identity-free two-view position is not built.
+  - Re-detection, recalibration, reconcile and a pipeline change do not know the mark: undo the application before
+    any of them on a recording that has one, and plan again afterwards. Nothing refuses yet.
+  - A range verdict made while detections are marked outside does not cover them; after an undo they come back
+    without that verdict.
+  - New detections (recovery) are not classified until the next plan. Nothing re-plans by itself.
+  - Publishing does not record the area in the label sets (`valid_area` entry of data_management's records).
+  - No page shows the marked detections; the tools are the command's `--list`, `--restore` and `--sheets`.
 </content>

@@ -9,7 +9,7 @@ shard format, ``data_engine.store``), 1 = the workspace's recovered store (``de2
 reloaded when it changes - and with one it follows the State's in-memory table):
 
 * ``boxes(dets)`` (n, 5), ``keypoints(dets)`` (n, 17, 3), ``detection(det)`` -> (box, keypoints);
-* ``frame_dets(camera, frame)`` -> det ids of one frame of one camera (live ones: not retired), ``frame_boxes``;
+* ``frame_dets(camera, frame)`` -> det ids of one frame of one camera (live ones: not retired, not marked outside), ``frame_boxes``;
 * ``content_key(dets)`` -> int64 per det that changes whenever its observation can change (det id, generation, store,
   idx and frame bits): what memoised results should be keyed on;
 * ``find(camera_index, frame, idx, gen=0, store=0)`` -> det ids (-1 none), ``store_keys(camera, gen, rows)`` -> (frame,
@@ -36,7 +36,7 @@ import numpy as np
 COLS = ("cam", "frame", "idx", "gen", "store")
 REBUILD_SHARE = 0.02  # rebuild the base copy when more than this share of the table differs from it
 STORES_KEPT = 4       # generation stores (one camera each) kept loaded for on-demand reads
-from .state import RETIRED  # noqa: E402 - the state's flag bit (one definition)
+from .state import HIDDEN, RETIRED  # noqa: E402 - the state's flag bits (one definition)
 
 
 def stores(ws) -> dict[int, str]:
@@ -350,7 +350,7 @@ class DetStore:
         q = np.int64(c) << 32 | np.int64(frame)
         lo, hi = np.searchsorted(fi[0], [q, q + 1])
         d = fi[1][lo:hi]
-        d = d[(flags[d] & RETIRED) == 0] if len(flags) >= len(cols["cam"]) else d
+        d = d[(flags[d] & (RETIRED | HIDDEN)) == 0] if len(flags) >= len(cols["cam"]) else d
         return d[np.argsort(cols["idx"][d], kind="stable")]
 
     def frame_boxes(self, camera: int | str, frame: int) -> tuple[np.ndarray, np.ndarray]:

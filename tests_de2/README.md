@@ -84,7 +84,15 @@ Tests enforce the principle, not the instance. Examples:
   in its world frame: a draft, a site without a version, a dataset of no site, a calibration in a different or unknown
   frame and an unreachable data_management (an error, never "no area") all discard nothing; the version's document is
   used only as a copy verified by its sha256. Every answer is checked on the fake and on data_management's own code on
-  temporary stores, so the fake cannot drift from it (`test_dm_valid_area.py`; the read path has no caller yet);
+  temporary stores, so the fake cannot drift from it (`test_dm_valid_area.py`);
+- a detection marked outside the valid area is absent: the state and the pages of a recording with detections marked
+  equal those of a recording made without them (the oracle), a person's range never covers one, and a recording
+  without the statement reads as before; no person can give the reason `outside`; nothing is marked without the
+  approved area, the calibration in its frame, the site setting and a plan; a detection a person named is never
+  marked, also when named between plan and apply; apply is one backed-up machine statement with its pins, undo gives
+  the state's meaning back, restore is never marked again; every gate of the rule and every guard is tested on
+  hand-made evidence; data_management's own geometry runs once through the adapter on a temporary store
+  (`test_valid_area.py`);
 - the real label store is never opened, and a confirmed publication cannot be undone (`test_publish.py`,
   `test_export*.py`);
 - a backup restores to the same evidence and identities (`test_backup.py`);

@@ -100,17 +100,19 @@ next one also makes it stale. A stale draft is refused; build a new one.
 - **When data_management fails.** If it is unreachable, pages and geometry keep working from the verified copy and
   publishing is blocked. A missing version is refused. A hash mismatch means the file is never used. Details:
   [REDESIGN 18](REDESIGN.md).
-- **The site's valid area: a read path, used by nothing yet.** data_management holds each site's valid area (the floor
+- **The site's valid area.** data_management holds each site's valid area (the floor
   region where people count), versioned, a draft until a person approves it (its `docs/valid_area.md`). Since
   2026-12-13 the adapter can read it: the site of a dataset, the versions, the version to show (may be a draft), the
   version to enforce (an approved one, else explicitly unbounded with the reason), whether a calibration is in the
   area's world frame (`same`, `different` or `unknown`), and a local copy of the version's document under
   `<data root>/_dm_cache/valid_areas/<sha256>.json`, verified against the sha256 on copy and whenever it is opened.
   `dm_adapter.enforces` is the one answer to "may anything be discarded by this area": only an approved version with
-  the calibration in its world frame. **No page, pipeline stage, export or stored state calls any of it**: de2 discards
-  nothing by area, shows no area and records none in a publication. What de2 would do with it is a proposal awaiting
-  the owner (`initiatives/valid-area/designs/de2-valid-area-design.md`, outside this repository). The adapter never
-  writes a site or an area, and holds no geometry: classification stays data_management's.
+  the calibration in its world frame. The adapter never writes a site or an area, and holds no geometry:
+  `classify_detections` hands the detections' boxes, 2D poses and measured positions to a worker that runs in
+  data_management's interpreter and only calls its library (`src/de2/valid_area_worker.py`; geometry 1.2.0 or later,
+  an older one is refused). The one caller is `de2.valid_area`, which marks the detections outside the approved area
+  on the recordings the site setting names ([de2 README](../src/de2/README.md#the-valid-area)). No page shows the
+  area, and a publication does not record it yet.
 
 ## Known issues
 

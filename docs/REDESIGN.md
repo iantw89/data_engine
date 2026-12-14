@@ -2812,7 +2812,10 @@ and calibration version identifier".
   idempotent. The positions memo survives it (`geometry3d.memo_identity`: the same calibration).
 * **Gate.** Publishing into the real store needs the site setting `publish_real_store_cleared` and the store's own
   `format()` answer.
-* **The site's valid area: read path only (2026-12-13; nothing calls it).** data_management (4987632,
+* **The site's valid area (2026-12-13).** Marking the detections outside it is described in
+  [src/de2/README.md](../src/de2/README.md#the-valid-area) (`de2.valid_area`; the flag `OUTSIDE` = `HIDDEN` of the
+  stored state; `dm_adapter.classify_detections` runs `valid_area_worker.py` in data_management's interpreter, geometry
+  1.2.0 or later). The read path: data_management (4987632,
   `docs/valid_area.md`) holds a site record per gym and the versions of its valid area: immutable documents, a DRAFT until
   a person approves, one active version per site, each in the site's world frame. The adapter reads them and nothing
   else: `site(dataset)`; `valid_area(dataset, version=None, calibration_version=None, base_version=None)` = the area to
@@ -2830,8 +2833,7 @@ and calibration version identifier".
   Failures: unreachable = `dm.unreachable`, raised, never read as "no area" (a verified copy keeps working); unknown
   version = `dm.unknown_version`; a stored file or copy that is not its sha256 = `dm.hash_mismatch`, never used; a
   scratch label store without its own site store = `publish.real_store`. No write of a site or an area exists in the
-  adapter; no geometry exists in de2. Not built: any caller (no stage, no state, no flag, no page, nothing in a
-  publication), data_management's `batch` geometry operations through the adapter.
+  adapter; no geometry exists in de2. Not built: a pipeline stage, a page, the area in a publication.
 * **Tests.** `tests_de2/test_dm_boundary.py` (fake store; data_management's own code on temporary stores; the path scan;
   migration dry run / apply / idempotence / never writing data_management; hash mismatch refused; stage arguments, no model
   run); `test_recalibrate.py` (the panel by version); `test_dm_valid_area.py` (every answer on the fake AND on
