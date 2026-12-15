@@ -119,6 +119,13 @@ inside a 6-inch gate. One variant had also silently used the generic model throu
 seen only behind a rack is rated 0.98 alike to another once she stands elsewhere. Appearance ranks and suggests; it
 does not join on its own.
 
+**Keep the data root on the WSL disk, and one system on each database.** On `C:` through the container's mount (9P),
+a full scan of a recording's evidence table cost ~50 ms, and the first question after an answer took 2.2 s on felix
+12-23 (a copy on the WSL disk: opening 28 -> 20 s, first answer saved 1.3 -> 0.08 s, 2026-12-14). Windows SQLite
+opening a database the container was serving deleted its WAL file (12-22, 2026-12-13). The data root moved to the
+WSL disk on 2026-12-14 and the GPU stages into containers of the same image: never put it back on a Windows drive or
+open it from Windows.
+
 **Small samples mislead in both directions.** Golden is 17 people and ten minutes; one wrong episode flips with almost
 any setting change. Trust a difference only when it holds on held-out data or against the owner's answers on another
 recording.

@@ -48,15 +48,17 @@ large differences are joints below 0.5 jumping between two peaks). TensorRT engi
   autofit-de2-watch`). A container stopped on purpose (Portainer) is left stopped. By hand:
   `wsl -d Ubuntu -- sh /mnt/c/Users/iantw/git/services/hosts/ian-4090/de2-release.sh`. A restart alone (Portainer)
   keeps the old code.
-- **Mounts:** `C:\data_engine_data` at `/data_engine_data` (the data root is `/data_engine_data/_next`; the retired
-  engine's workspaces are read beside it), Google Drive through the host's export directory at `/drive`
+- **Mounts:** the WSL disk's `/srv/de2/data` at `/data_engine_data` (the data root is `/data_engine_data/_next`; the
+  models `_models` and the retired engine's workspaces are beside it), builders' scratch `C:\data_engine_data\_scratch`
+  at `/data_engine_data/_scratch`, Google Drive through the host's export directory at `/drive`
   (`mydrive` read only, `data` = data_management's store, `gpuq`), `C:\cvat_labeling_data` read only, data_management's
   cache `C:\srv\fitcam\cache`, and `C:\srv\de2\config` with the container's `engine.local.json` (a copy: edit both
   when a site setting changes).
-- **Paths:** recordings store absolute workstation paths. The container reads them through `DE2_PATH_MAP` and writes
-  them back in the workstation's form (`src/data_engine/site_paths.py`, applied by `Workspace.source`, the pipeline's
-  `read_json` / `write_json`, the state's `source.json` writes and `Dataset`), so native processes keep working on the
-  same files. The alignment worker hands `dataset.json` to data_management's library, which reads the file itself: under
+- **Paths:** recordings store absolute paths in the workstation's form (`C:\data_engine_data\...`, `G:\My Drive\...`).
+  The container reads them through `DE2_PATH_MAP` and writes them back in that form (`src/data_engine/site_paths.py`,
+  applied by `Workspace.source`, the pipeline's `read_json` / `write_json`, the state's `source.json` writes and
+  `Dataset`), so stored values and fingerprints stay as they were. `C:\data_engine_data` is only the stored name of
+  `/data_engine_data`: the files are on the WSL disk, and nothing on Windows reads or writes them. The alignment worker hands `dataset.json` to data_management's library, which reads the file itself: under
   a map it gets a translated copy (`cache/align_dataset.local.json`), never the stored file. GPU queue lines name the host's launcher (`DE2_GPU_LAUNCH`, [GPU work](#gpu-work)) and the container's paths. Model paths of the site configuration are translated the same way (`Site.model`).
 - **Commands while the container serves:** run every command that writes a recording inside it,
   `docker exec de2-de2-1 de2-entrypoint de2 <command> ...` (for example `backup DATASET`, `reset DATASET ...`). SQLite locks and process
@@ -153,7 +155,12 @@ get in. The behaviour and the roles are described in [web/](../src/de2/web/READM
 
 ## Data root and workspaces
 
-- de2's data root is `C:\data_engine_data\_next` (`DE2_DATA_ROOT` overrides it; `src/de2/workspace.py`). It holds one
+- de2's data root is `/data_engine_data/_next` in the containers: on the WSL disk `/srv/de2/data/_next` (ext4; from
+  Windows `\\wsl.localhost\Ubuntu\srv\de2\data\_next`, for reading and for editing `signin.toml` only). It was on
+  `C:` until 2026-12-14: SQLite and file reads through the WSL mount of a Windows drive cost ~50 ms a full table scan,
+  and Windows SQLite next to the container once lost a recording's WAL file ([design](design.md#lessons-and-dead-ends)).
+  `DE2_DATA_ROOT` overrides it (`src/de2/workspace.py`; its default `C:\data_engine_data\_next` serves the
+  workstation's tests and scratch copies). It holds one
   workspace per recording (`<data root>\<dataset>`; golden's is `golden_20250505071549_20250505080000@refix`), the accounts database `app.sqlite3` (accounts, sessions, assignments and the pages' activity signal for [time spent](../src/de2/web/README.md#time-spent)), the
   private sign-in settings `signin.toml` ([signing in](#signing-in)), `_backups\`, `_logs\`, `_dm_cache\`,
   `_guide\` (the labelers' guide the Guide page shows, [below](#the-labelers-guide)) and `_media\`. A recording in preparation is hidden from labelers.
@@ -165,7 +172,8 @@ get in. The behaviour and the roles are described in [web/](../src/de2/web/READM
   Its entries are read-only and written once. Never edit, overwrite or delete anything in it by hand: several
   recordings and their backups may read the same entry, and nothing removes entries yet (a sweep that checks every
   recording and backup is on the roadmap). Deleting a recording's folder leaves its entries.
-- The retired engine's workspaces under `C:\data_engine_data\<dataset>` are read only. Two recordings still read from
+- The retired engine's workspaces beside it (`/data_engine_data/<dataset>`: felix 12-22, felix 12-23 17:30, golden
+  @refix, the ones recordings still name) are read only. Two recordings still read from
   them (next section), and a pipeline may adopt a detection store from one (`new --detections-from`).
 
 ### Error log
@@ -180,8 +188,9 @@ screenshots in `images/`, referred to as `images/<name>.png`). The guide writer 
 `main`. The Guide page does not read the repository: the server reads `<data root>\_guide\` at every request, so a
 corrected guide reaches the labelers without a release or a restart.
 
-- **Publish:** from the `data_engine` checkout, `python -m de2 guide-publish` (default `--from` this checkout's
-  `docs\labeler_guide`, default data root `C:\data_engine_data\_next`). The next load of the Guide page shows it.
+- **Publish:** `wsl -d Ubuntu -- sh /mnt/c/Users/iantw/git/services/hosts/ian-4090/de2-guide-publish.sh` runs
+  `de2 guide-publish --from` the `data_engine` checkout's `docs/labeler_guide` (mounted read only) in a one-off
+  container of the image, into the server's data root. The next load of the Guide page shows it.
 - **What it copies:** the `.md` files at the top of the folder and the images (`.png`, `.jpg`, `.jpeg`, `.gif`,
   `.webp`) in `images\`. Hidden files (`.gitkeep`) are skipped. Anything else (another folder, another type, a link)
   refuses the whole copy and changes nothing. The folder must hold `guia.md` or `guide.en.md`.
@@ -189,12 +198,8 @@ corrected guide reaches the labelers without a release or a restart.
   the new one renamed into place, and the old one deleted. A rename that fails because the server has a file open is
   retried for 5 s. In the instant between the two renames a page load says "The guide is not available yet"; a reload
   shows the new guide.
-- **Natively, beside the container.** Commands that write a recording run inside the container because SQLite locks
-  and process ids are not shared between Windows and it. `guide-publish` writes only `_guide` and its two temporary
-  folders: no recording, no database, no process marker; the server only reads `_guide`. The container sees the same
-  files through its bind mount of `C:\data_engine_data` (WSL's `/mnt/c`, 9p/drvfs; files written by Windows show
-  there as readable by everyone, checked 2026-12-07), as it already reads the natively edited `signin.toml`. The image holds `src`
-  only, not `docs`: inside the container the command would need `--from` a mounted folder (not tried).
+- **In a container.** The data root is on the WSL disk, so nothing on Windows writes `_guide`; `guide-publish` writes
+  only `_guide` and its two temporary folders (no recording, no database, no process marker).
 
 ## The two imported recordings
 

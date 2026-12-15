@@ -87,8 +87,9 @@ not. The build spec ([docs/REDESIGN.md](docs/REDESIGN.md)) holds the detail the 
 - Python: the shared interpreter with `PYTHONPATH=<checkout>\src`. Never create a venv, a `.venv` junction or a symlink
   in a checkout. Never run `git worktree remove` or `git clean` near the checkouts: a forced remove once followed a
   junction and deleted part of the shared venv.
-- Real workspaces under `C:\data_engine_data\_next` and the retired engine's workspaces under `C:\data_engine_data` are
-  read only for builders; work on scratch copies. Before any operation on golden @refix or felix 12-23 that is not
+- Real workspaces (the data root on the WSL disk, `/data_engine_data/_next` in the containers) and the retired engine's
+  workspaces beside it are read only for builders; work on scratch copies (`C:\data_engine_data\_scratch`, which the
+  containers see at `/data_engine_data/_scratch`). Nothing on Windows opens the real data root. Before any operation on golden @refix or felix 12-23 that is not
   backed up automatically, take a backup ([operations](docs/operations.md#backing-up-and-restoring-a-recordings-state)).
 
 ## How a change is made
