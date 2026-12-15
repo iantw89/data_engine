@@ -486,10 +486,10 @@ share "settled". A human statement that a person is done is not built (an open d
 
 A site's valid area is the floor region where people count. data_management owns it: the outline, its versions, a
 person's approval, and all of the geometry ([publishing](../../docs/publishing.md#boundary-with-data_management)).
-de2 can mark the detections outside it (owner, 2026-12-13: "Let's just hide outside detections entirely and not expose
+de2 marks the detections outside it (owner, 2026-12-13: "Let's just hide outside detections entirely and not expose
 that messiness to the labeler. If we discover a problem with this, then it's something for me as the developer to deal
-with systematically."). It is in use on one recording, felix 12-23, as the owner's test bed; every other recording
-behaves as before.
+with systematically."). **Every recording is held to its site's area** (owner, 2026-12-14: "Do both and auto-apply
+everything"): the mark is made and kept up to date by the machine, and no recording is locked by it.
 
 - **What a marked detection is.** One machine statement per application (a `reject` with reason `outside`, source
   `machine:valid_area`) names the detections and pins the area version and sha256, the calibration and the geometry
@@ -540,10 +540,31 @@ behaves as before.
   hiding the ones that are named by a person for now"). The person's statements stay; the detection leaves the
   pages and its identity, and undo gives both back. With the setting on, a named detection is never marked and one
   named since the plan is left out at apply.
-- **Three conditions, all needed.** data_management says the area version is approved and the recording's calibration
-  is in its world frame (`dm_adapter.enforces`); the site setting `valid_area_enforcement` names the recording
-  ([operations](../../docs/operations.md#settings)); and a plan was made and is applied by a named person. A draft
-  area enforces nothing.
+- **Which recordings.** A recording is held to an area exactly when data_management says the area version is
+  approved and the recording's calibration is in its world frame (`dm_adapter.enforces`), unless the site setting
+  `valid_area_exempt` names it ([operations](../../docs/operations.md#settings); the golden recordings are exempted
+  there, never in code). A draft area, a recording of no site and a calibration in another or unknown frame
+  are held to nothing: no mark, no error (`valid-area DATASET` says why). An unreachable data_management is an error
+  and changes nothing. `valid_area.enforcement` is the one answer.
+- **Kept up to date** (`valid_area.refresh`, author `valid-area (automatic)`). A mark in force is up to date when it
+  was made with what a plan made now would pin: the area version and sha256, the calibration's sha256,
+  data_management's geometry version, the thresholds, `RULE_VERSION` (raised with any change to `decide` or `gather`),
+  the detections and their instants. Then nothing happens. Otherwise the mark is undone, a plan made and applied; a
+  plan that marks nothing is remembered with its pins. An exempt or unenforceable recording loses a mark in force.
+  People's edits (verdicts, cuts, joins) do not make a mark stale: the rule reads each detection and its own
+  tracklet, and is re-run whenever a pin moves. A refresh runs:
+  - at the end of the pipeline: the warm stage refreshes before it marks the recording READY, so a new or regrouped
+    recording is never seen unmarked;
+  - at the end of a re-detection (`replace-detections` and its rollback), a recalibration and a pipeline change (the
+    change path's rebase). They are not refused while a mark is in force: inside their recording lock they lift the
+    mark first (`valid_area.lifting`: an automatic undo), do their work, and refresh before they let go. Their plans
+    (the recalibration's and the change's preview) lift it on their copy too, so the apply still does exactly the plan.
+    One that fails midway is undone by its own rollback and leaves the recording consistent and unmarked; its error
+    says so and the next refresh marks it again;
+  - on demand: `valid-area DATASET --refresh`, `valid-area --all --refresh` (every recording, one after another;
+    one that fails does not stop the others).
+  An automatic refresh takes no backup (the application is one machine statement with an exact undo; the operations
+  that run it back up themselves); `--refresh --backup` takes one, and an explicit `--apply` always does.
 - **Plan, apply, undo, list, restore** (`python -m de2 valid-area`, [operations](../../docs/operations.md#the-valid-area)).
   The plan writes `<workspace>/valid_area/plan_<id>.json` (counts per camera, per deciding evidence and per opening;
   tracklets wholly and partly outside; identities that disappear; what each guard kept; how many detections named by
@@ -554,12 +575,11 @@ behaves as before.
   tracklets back and records them so that no later application marks them. `--sheets` writes contact sheets of a
   plan for judging it by eye (per camera and evidence, per opening, nearest the edge, the largest tracklets, what
   each guard kept, and each person of the People page who loses images; make them before applying). What is in force
-  is the state's `meta` row `valid_area`. Apply also checks that data_management still enforces the very area version
-  the plan pins.
-- **While an application is in force** a re-detection, a recalibration and a pipeline change are refused by the
-  recording lock (`reconcile.hold`, `REFUSED_WHILE_OUTSIDE_MARKED`: `Locked` with what `valid-area`): the mark was
-  decided on those detections, instants and cameras. Undo, run them, plan again. A reconcile, the same-time rule and
-  the rollbacks change links only and run as usual (the marked detections are in no identity).
+  is the state's `meta` row `valid_area` (with the restored detections, which every later plan keeps). Apply also
+  checks that data_management still enforces the very area version the plan pins, and is refused for an exempt
+  recording. A person's `--undo` lasts until the next refresh; a recording that must stay unmarked is listed in
+  `valid_area_exempt`. A reconcile and the same-time rule change links only and leave the mark as it is (the marked
+  detections are in no identity).
 - **A person's answer wins.** A verdict that names a marked detection explicitly (a page loaded before the
   application; nothing shown after it offers one) replaces the mark for that detection and it is shown again; no
   later plan marks it. Pages get the images of links, checks, statements and samples through `edits.dets_info`, which
@@ -632,12 +652,18 @@ behaves as before.
 - Recovery of missed detections as first-class detections (`recover-plan` / `recover-run` / `recover-apply`) is built
   but has not been run on a real recording.
 - 3D pose quality has no per-joint "solved" status (roadmap).
-- The valid area ([above](#the-valid-area)) is a test bed on one recording. Known limits:
+- The valid area ([above](#the-valid-area)). Known limits:
   - The crop, room and caption routes answer for any detection id, marked or not: a page that was loaded before the
     application can still show a marked detection until it is reloaded.
   - A range verdict made while detections are marked outside does not cover them; after an undo they come back
     without that verdict.
-  - New detections (recovery) are not classified until the next plan. Nothing re-plans by itself.
+  - New detections from a recovery (`recover-apply`) stay unclassified until the next refresh (`--refresh`): the
+    recovery does not refresh by itself.
+  - A refresh that re-plans from the command line holds the recording "preparing" for the plan's minutes (about 3
+    with the evidence cache, 10 without, on felix 12-23); one that is up to date does not touch it. Inside a
+    re-detection, recalibration or pipeline change the plan runs under that operation's recording lock.
+  - A regroup from scratch (a pipeline change on a recording without human statements) makes a new state: the warm
+    stage marks it again, but an admin's restores of the old state are not carried over.
   - Publishing does not record the area in the label sets (`valid_area` entry of data_management's records).
   - No page shows the marked detections; the tools are the command's `--list`, `--restore` and `--sheets`.
 </content>

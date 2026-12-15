@@ -1096,13 +1096,19 @@ AREA_FLOOR_SINGLE_MARGIN_M = 0.6  # the one cue there is at least this far outsi
 AREA_STRETCH_MARGIN_M = 0.3
 
 
-def valid_area_enforcement() -> tuple:
-    """The recordings (workspace names) on which ``de2 valid-area --apply`` may set detections aside: the site setting
-    ``valid_area_enforcement`` (engine.local.json; default none). The area must also be APPROVED in data_management
-    and the recording's calibration in its world frame (``dm_adapter.enforces``): this setting alone enforces
-    nothing."""
+def valid_area_exempt() -> tuple:
+    """The recordings (workspace names) that are never marked outside: the site setting ``valid_area_exempt``
+    (engine.local.json; default none). Every other recording is held to its site's area whenever data_management
+    enforces one for it (approved, the calibration in its world frame: ``dm_adapter.enforces``); owner, 2026-12-14:
+    "Do both and auto-apply everything". The retired setting ``valid_area_enforcement`` is read by nothing."""
     from data_engine.config import load_site
     try:
-        return tuple(str(x) for x in (load_site()["valid_area_enforcement"] or ()))
+        return tuple(str(x) for x in (load_site()["valid_area_exempt"] or ()))
     except KeyError:
         return ()
+
+
+def valid_area_retired_setting() -> bool:
+    """Does the site configuration still carry the retired ``valid_area_enforcement`` (ignored; said by the status)?"""
+    from data_engine.config import load_site
+    return "valid_area_enforcement" in load_site().values

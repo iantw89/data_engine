@@ -9,9 +9,17 @@ reader of the state (``State.dets_of``, tracklet statistics, the room view's oth
 retracting the statement (``undo``) puts every flag, tracklet statistic and identity back.
 
 Who decides. data_management owns the area and ALL geometry (``dm_adapter``: ``enforced_valid_area``, ``enforces``,
-``classify_detections``). Nothing is marked outside unless the area is approved there, the recording's calibration is in
-its world frame, and the site setting ``valid_area_enforcement`` names the recording (``config``). de2's part is the
-evidence rule (``decide``) and the bookkeeping.
+``classify_detections``). Every recording is held to its site's area (owner, 2026-12-14: "Do both and auto-apply
+everything") when the area is approved there and the recording's calibration is in its world frame, unless the site
+setting ``valid_area_exempt`` names it (``config``). de2's part is the evidence rule (``decide``) and the bookkeeping.
+
+Kept up to date by ``refresh`` (``enforcement`` says whether the recording is held to an area): nothing when the mark in
+force pins what a fresh plan would pin (``pins``: the area version and sha256, the calibration, data_management's
+geometry version, the thresholds and ``RULE_VERSION``, the detections and their instants), else undo, plan, apply as
+``AUTOMATIC``; an exempt or unenforceable recording loses a mark in force. It runs at the end of the pipeline (the warm
+stage, before the recording is READY) and at the end of every operation that changes what the mark was decided on: a
+re-detection, a recalibration and a pipeline change ``lift`` the mark inside their recording lock, do their work and
+``settle`` (refresh) before they let go; one that fails midway leaves the recording unmarked and says so.
 
 What may mark a detection outside (``decide``; the first that applies gives the reason):
 
@@ -42,12 +50,12 @@ What keeps a detection that qualifies (counted in the plan under ``kept``):
 Everything else is an ordinary detection: ``boundary``, ``behind_wall``, a ray that cannot be outside, a box that does
 not fit the opening, a position that is not ``checked``, and whatever no evidence settles.
 
-Commands (``python -m de2 valid-area DATASET ...``): ``--plan`` (writes ``<workspace>/valid_area/plan_<id>.npz`` and
-``.json``; changes no state), ``--apply PLAN`` (backup ``<data root>/_backups/<recording>.before_valid_area-<time>``,
-then the one statement), ``--undo``, ``--list`` (what is marked outside, per tracklet), ``--restore`` (detections or whole
-tracklets come back and are never marked outside again), ``--sheets DIR`` (contact sheets of a plan). ``apply`` / ``undo`` /
-``restore`` ask a serving process to let go of the recording first (the pipeline's marker, ``released``), so a
-server never serves a state it did not see change.
+Commands (``python -m de2 valid-area DATASET ...``): ``--refresh`` (``refresh``; ``--all`` for every recording of the
+data root), ``--plan`` (writes ``<workspace>/valid_area/plan_<id>.npz`` and ``.json``; changes no state), ``--apply PLAN``
+(backup ``<data root>/_backups/<recording>.before_valid_area-<time>``, then the one statement), ``--undo``, ``--list``
+(what is marked outside, per tracklet), ``--restore`` (detections or whole tracklets come back and are never marked
+outside again), ``--sheets DIR`` (contact sheets of a plan). The writing commands ask a serving process to let go of the
+recording first (the pipeline's marker, ``released``), so a server never serves a state it did not see change.
 """
 from __future__ import annotations
 
@@ -66,7 +74,13 @@ from .state import HIDDEN, HUMAN_SOURCES, OUT, RETIRED, State, statement_dets
 
 SOURCE = "machine:valid_area"
 REASON = "outside"
-META = "valid_area"  # the state's meta row: {"applied": {...} | None, "restored": [det ids], "history": [...]}
+AUTOMATIC = "valid-area (automatic)"  # the author of what refresh, the pipeline and the locked operations state
+# The version of the rule (``decide``) and of what ``gather`` measures: raise it with any change to either, so that
+# every recording is planned again at its next refresh (thresholds are pinned by value).
+RULE_VERSION = 1
+# the state's meta row: {"applied": {...} | None, "restored": [det ids], "history": [...], "checked": {pins, plan, at}
+# | None (a refresh whose plan marked nothing: what it was made with)}
+META = "valid_area"
 NONE, RAY_OUTSIDE, RULE_R, FLOOR, STRETCH = 0, 1, 3, 4, 5  # (2 is not used: it was the measured position)
 EVIDENCE = {RAY_OUTSIDE: "ray_outside", RULE_R: "rule_r", FLOOR: "floor_estimate", STRETCH: "stretch_vote"}
 K_HUMAN, K_RESTORED, K_INSIDE_NEARBY, K_WINDOW, K_SHORT_RUN = 1, 2, 3, 4, 5
@@ -80,7 +94,7 @@ THRESHOLDS = ("AREA_ANKLE_CONF", "AREA_KNEE_CONF", "AREA_ANKLE_EDGE_PX", "AREA_A
 
 
 class Refused(Exception):
-    """Nothing was changed; ``code`` says why (``not_enforced``, ``not_cleared``, ``applied``, ``not_applied``,
+    """Nothing was changed; ``code`` says why (``not_enforced``, ``exempt``, ``applied``, ``not_applied``,
     ``stale_plan``, ``busy``, ``unknown_plan``)."""
 
     def __init__(self, code: str, detail: str = ""):
@@ -103,7 +117,8 @@ def folder(ws) -> Path:
 def meta(st: State) -> dict:
     raw = st.meta_get(META)
     m = json.loads(raw) if raw else {}
-    return {"applied": m.get("applied"), "restored": list(m.get("restored") or ()), "history": list(m.get("history") or ())}
+    return {"applied": m.get("applied"), "restored": list(m.get("restored") or ()), "history": list(m.get("history") or ()),
+            "checked": m.get("checked")}
 
 
 def in_force(state_or_ws) -> dict | None:
@@ -609,13 +624,13 @@ def plan(st: State, store=None, progress=None) -> dict:
     named = named_by_people(st)
     dec = decide(ev, named if config.AREA_KEEP_NAMED else None, m["restored"])
     src = st.ws.source()
-    pins = {"area": {k: desc.get(k) for k in ("site", "version", "sha256", "status", "approval", "units",
-                                             "boundary_tolerance")},
-            "calibration": {k: (src.get("calibration") or {}).get(k) for k in ("version", "sha256", "base_version")},
-            "geometry_version": ev["geometry_version"], "thresholds": thresholds(), "det_digest": _det_digest(st)}
+    pinned = {"area": {k: desc.get(k) for k in ("site", "version", "sha256", "status", "approval", "units",
+                                               "boundary_tolerance")},
+              "calibration": {k: (src.get("calibration") or {}).get(k) for k in ("version", "sha256", "base_version")},
+              "geometry_version": ev["geometry_version"], "thresholds": thresholds(), "det_digest": _det_digest(st)}
     dets = np.flatnonzero(dec["aside"]).astype(np.int64)
-    ident = hashlib.sha256(json.dumps(pins, sort_keys=True, default=str).encode() + dets.tobytes()).hexdigest()[:12]
-    out = {"plan": ident, "recording": st.ws.dataset, "made_at": _now(), **pins,
+    ident = hashlib.sha256(json.dumps(pinned, sort_keys=True, default=str).encode() + dets.tobytes()).hexdigest()[:12]
+    out = {"plan": ident, "recording": st.ws.dataset, "made_at": _now(), **pinned, "pins": pins(st, desc),
            "summary": summarize(st, ev, dec, named)}
     d = folder(st.ws)
     d.mkdir(parents=True, exist_ok=True)
@@ -675,15 +690,15 @@ def _reject(st: State, dets: np.ndarray, author: str, context: dict):
 
 
 def apply(st: State, ident: str, author: str, backup_root: Path | None = None, backup: bool = True,
-          cleared=None, store=None) -> dict:
-    """Mark the detections of plan ``ident``: a backup, then ONE machine statement. Restored detections (and, with
-    ``AREA_KEEP_NAMED``, those a person named since the plan) are left out (never a refusal: people keep working). Refused unless the site
-    setting names the recording, the area is still the approved one the plan pins, the detections are the plan's and
-    no application is in force."""
+          store=None, holding: str | None = None) -> dict:
+    """Mark the detections of plan ``ident``: a backup (``backup``), then ONE machine statement. Restored detections
+    (and, with ``AREA_KEEP_NAMED``, those a person named since the plan) are left out (never a refusal: people keep
+    working). Refused when the site setting exempts the recording, unless the area is still the approved one the plan
+    pins and the detections and calibration are the plan's, and while an application is in force or another operation
+    holds the recording (``holding``: the id of this process's own ``reconcile.hold`` the caller is inside)."""
     from . import reconcile
-    cleared = config.valid_area_enforcement() if cleared is None else cleared
-    if st.ws.dataset not in cleared:
-        raise Refused("not_cleared", f"the site setting valid_area_enforcement does not name {st.ws.dataset}")
+    if st.ws.dataset in config.valid_area_exempt():
+        raise Refused("exempt", f"the site setting valid_area_exempt names {st.ws.dataset}")
     m = meta(st)
     if m["applied"]:
         raise Refused("applied", f"an application is in force (statement {m['applied']['evidence']})")
@@ -698,7 +713,7 @@ def apply(st: State, ident: str, author: str, backup_root: Path | None = None, b
         raise Refused("stale_plan", f"the enforced area is {desc.get('version')} now; the plan was made with "
                                     f"{p['area']['version']}")
     marker = reconcile.is_locked(st)
-    if marker is not None:
+    if marker is not None and not (holding and marker.get("id") == holding and marker.get("pid") == os.getpid()):
         raise Refused("busy", f"locked by {marker.get('what', 'an operation')}")
     dets = arrays["dets"].astype(np.int64)
     flags = np.asarray(st.flags)
@@ -723,24 +738,26 @@ def apply(st: State, ident: str, author: str, backup_root: Path | None = None, b
     eid = int(outcome.evidence_id)
     applied = {"evidence": eid, "plan": ident, "at": _now(), "by": author, "detections": int(len(dets)),
                "left_out_since_plan": left_out, "backup": saved, "area": p["area"], "calibration": p["calibration"],
-               "geometry_version": p["geometry_version"]}
-    m["applied"] = applied
+               "geometry_version": p["geometry_version"], "pins": pins(st, desc)}
+    m["applied"], m["checked"] = applied, None
     m["history"].append({"what": "apply", **{k: applied[k] for k in ("evidence", "plan", "at", "by", "detections")}})
     _meta_set(st, m)
     return {**applied, "status": outcome.status, "identities_before": before["identities"],
             "identities_after": len(st.identities())}
 
 
-def undo(st: State, author: str) -> dict:
-    """Retract the application in force: every flag, tracklet statistic and identity is as before it."""
+def undo(st: State, author: str, why: str | None = None) -> dict:
+    """Retract the application in force: every flag, tracklet statistic and identity is as before it. ``why`` (an
+    automatic undo: what it was undone for) goes into the statement's context and the history."""
     m = meta(st)
     if not m["applied"]:
         raise Refused("not_applied", "no application is in force")
     eid = int(m["applied"]["evidence"])
-    outcome = st.retract(eid, author, source=SOURCE, context={"valid_area": {"undo": eid}})
+    ctx = {"undo": eid, **({"why": why} if why else {})}
+    outcome = st.retract(eid, author, source=SOURCE, context={"valid_area": ctx})
     left = int(len(st.hidden_dets()))
-    m["history"].append({"what": "undo", "evidence": eid, "at": _now(), "by": author})
-    m["applied"] = None
+    m["history"].append({"what": "undo", "evidence": eid, "at": _now(), "by": author, **({"why": why} if why else {})})
+    m["applied"], m["checked"] = None, None
     _meta_set(st, m)
     return {"retracted": eid, "status": outcome.status, "still_outside": left,
             "identities_after": len(st.identities())}
@@ -791,6 +808,175 @@ def restore(st: State, author: str, dets=(), tracklets=()) -> dict:
     _meta_set(st, m)
     return {"restored": len(back), "marked_outside": int(len(st.hidden_dets())),
             "statement": (m["applied"] or {}).get("evidence")}
+
+
+# --------------------------------------------------------------------------- refresh: default on, kept up to date
+def enforcement(st: State, store=None) -> tuple[dict | None, str | None]:
+    """(the area this recording is held to, None) or (None, why it is held to none): exempt by the site setting
+    ``valid_area_exempt``, or data_management enforces nothing for it (no site, a draft, another world frame). An
+    unreachable data_management raises ``dm_adapter.StoreError`` (never read as "no area")."""
+    if st.ws.dataset in config.valid_area_exempt():
+        return None, "exempt (the site setting valid_area_exempt names it)"
+    try:
+        return resolve_area(st, store=store), None
+    except Refused as exc:
+        return None, f"not enforced: {exc.detail}"
+
+
+def _t_digest(st: State) -> str:
+    return hashlib.sha256(np.ascontiguousarray(st.det["t"]).tobytes()).hexdigest()
+
+
+def pins(st: State, desc: dict) -> dict:
+    """What a plan made now would be made with, read without making it: the area (version, sha256), the calibration
+    (sha256), data_management's geometry version, the thresholds, ``RULE_VERSION``, the detections (``_det_digest``)
+    and their instants. A mark in force made with the same pins is up to date."""
+    cal = st.ws.source().get("calibration") or {}
+    return {"area": {"version": desc.get("version"), "sha256": desc.get("sha256")}, "calibration": cal.get("sha256"),
+            "geometry_version": str(desc.get("geometry_version")), "thresholds": thresholds(), "rule": RULE_VERSION,
+            "det_digest": _det_digest(st), "instants": _t_digest(st)}
+
+
+def last_pins(st: State, m: dict | None = None) -> dict | None:
+    """The pins of the application in force, else of the last refresh whose plan marked nothing; None when there is
+    neither. An application made before pins were recorded is read from its plan file (instants unknown: not
+    compared)."""
+    m = meta(st) if m is None else m
+    a = m["applied"]
+    if a is None:
+        return (m.get("checked") or {}).get("pins")
+    if a.get("pins"):
+        return a["pins"]
+    try:
+        p, _ = load_plan(st.ws, a["plan"])
+    except Refused:
+        return None
+    return {"area": {"version": (a.get("area") or {}).get("version"), "sha256": (a.get("area") or {}).get("sha256")},
+            "calibration": (a.get("calibration") or {}).get("sha256"), "geometry_version": str(a.get("geometry_version")),
+            "thresholds": p.get("thresholds"), "rule": 1, "det_digest": p.get("det_digest"), "instants": None}
+
+
+def stale_pins(last: dict | None, fresh: dict) -> list:
+    """The pins that differ (all of them when there is nothing to compare with)."""
+    if last is None:
+        return sorted(fresh)
+    return sorted(k for k in fresh if not (k == "instants" and last.get(k) is None) and last.get(k) != fresh[k])
+
+
+def refresh(st: State, by: str = AUTOMATIC, store=None, backup: bool = False, backup_root: Path | None = None,
+            before_write=None, holding: str | None = None, progress=None, why: str = "refresh",
+            previous: dict | None = None) -> dict:
+    """Bring the recording's mark up to date (module docstring): nothing when it is; else undo the mark in force,
+    plan, apply (``by`` is the author, ``backup`` as ``apply``). An exempt or unenforceable recording loses a mark in
+    force. ``before_write()`` is called once before the first write (a caller's release of a serving process).
+    Never raises for what can go wrong on the way: the answer's ``action`` is ``none``, ``undone``, ``applied``,
+    ``nothing_to_mark`` or ``failed`` (``error``; ``unmarked`` says whether a mark was undone and not stated again).
+    ``stale`` names the pins that moved, against ``previous`` (a lifted mark's) when nothing is in force."""
+    out: dict = {"recording": st.ws.dataset}
+    write = before_write or (lambda: None)
+    try:
+        desc, reason = enforcement(st, store)
+    except Exception as exc:  # data_management unreachable: nothing is known, nothing is changed
+        return {**out, "action": "failed", "error": f"{type(exc).__name__}: {exc}"[:500], "unmarked": False,
+                "in_force": meta(st)["applied"]}
+    m = meta(st)
+    applied = m["applied"]
+    if desc is None:
+        out.update(enforced=False, reason=reason)
+        if not applied:
+            return {**out, "action": "none", "in_force": None}
+        try:
+            write()
+            return {**out, "action": "undone", "undone": undo(st, by, why=f"{why}: {reason}"), "in_force": None}
+        except Exception as exc:
+            now_in_force = meta(st)["applied"]
+            return {**out, "action": "failed", "error": f"{type(exc).__name__}: {exc}"[:500],
+                    "unmarked": now_in_force is None, "in_force": now_in_force}
+    fresh = pins(st, desc)
+    last = last_pins(st, m)
+    stale = stale_pins(last, fresh)
+    out.update(enforced=True, area=f"{desc.get('site')}/{desc.get('version')}")
+    if not stale:
+        return {**out, "action": "none", "up_to_date": True, "in_force": applied}
+    out["stale"] = stale_pins(previous, fresh) if last is None and previous else stale
+    undone = None
+    try:
+        write()
+        if applied:
+            undone = undo(st, by, why=f"{why}: {', '.join(stale)} changed")
+        p = plan(st, store=store, progress=progress)
+        out["plan"] = p["plan"]
+        if not p["summary"]["marked_outside"]:
+            m = meta(st)
+            m["checked"] = {"pins": fresh, "plan": p["plan"], "at": _now()}
+            _meta_set(st, m)
+            return {**out, "action": "nothing_to_mark", "undone": undone, "in_force": None}
+        a = apply(st, p["plan"], by, backup=backup, backup_root=backup_root, store=store, holding=holding)
+        return {**out, "action": "applied", "undone": undone, "detections": a["detections"],
+                "identities_before": a["identities_before"], "identities_after": a["identities_after"],
+                "backup": a.get("backup"), "in_force": meta(st)["applied"]}
+    except Exception as exc:
+        now_in_force = meta(st)["applied"]
+        return {**out, "action": "failed", "error": f"{type(exc).__name__}: {exc}"[:500], "undone": undone,
+                "unmarked": now_in_force is None, "in_force": now_in_force}
+
+
+def lift(st: State, by: str, what: str) -> dict | None:
+    """Inside the recording lock of an operation that changes what the mark was decided on (re-detection,
+    recalibration, a pipeline change), before it changes anything: undo the mark in force (``AUTOMATIC``). Returns
+    the undo (None when nothing was in force). ``settle`` states it again at the end."""
+    applied = meta(st)["applied"]
+    if not applied:
+        return None
+    return {**undo(st, AUTOMATIC, why=f"lifted for {what} by {by}"), "pins": last_pins(st, {"applied": applied})}
+
+
+class lifting:
+    """``with valid_area.lifting(st, by, what) as va:`` around an operation that changes what the mark was decided on:
+    ``va.lift()`` inside its lock before it changes anything, ``va.settle(hold_id)`` at its end, still inside the lock.
+    When the operation fails after the lift, the recording is left unmarked (its own rollback keeps it consistent):
+    the exception says so (a note) and the log too; ``refresh`` states the mark again."""
+
+    def __init__(self, st: State, by: str, what: str):
+        self.st, self.by, self.what, self.lifted = st, by, what, None
+
+    def __enter__(self):
+        return self
+
+    def lift(self) -> dict | None:
+        self.lifted = lift(self.st, self.by, self.what)
+        return self.lifted
+
+    def settle(self, holding: str | None) -> dict:
+        return settle(self.st, self.by, self.what, holding, self.lifted)
+
+    def __exit__(self, kind, exc, tb):
+        if exc is not None and self.lifted is not None:
+            try:
+                unmarked = meta(self.st)["applied"] is None
+            except Exception:
+                unmarked = True
+            if unmarked:
+                import logging
+                text = (f"the valid area's mark of {self.st.ws.dataset} was undone for this {self.what} and is not "
+                        f"stated again: the recording is unmarked; `de2 valid-area {self.st.ws.dataset} --refresh` "
+                        f"states it again")
+                if hasattr(exc, "add_note"):
+                    exc.add_note(text)
+                logging.getLogger(__name__).warning(text)
+        return False
+
+
+def settle(st: State, by: str, what: str, holding: str | None = None, lifted: dict | None = None) -> dict:
+    """At the end of such an operation, still inside its lock (``holding``: its ``reconcile.hold`` id): ``refresh``.
+    Never raises: a failure leaves the recording unmarked (consistent) and is in the answer and the log."""
+    import logging
+    r = refresh(st, AUTOMATIC, holding=holding, why=f"after {what} by {by}", previous=(lifted or {}).get("pins"))
+    r["lifted"] = (lifted or {}).get("retracted")
+    if r["action"] == "failed":
+        logging.getLogger(__name__).warning("valid area of %s not stated again after %s: %s", st.ws.dataset, what,
+                                            r.get("error"))
+    return r
 
 
 # --------------------------------------------------------------------------- contact sheets (for the developer)

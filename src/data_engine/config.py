@@ -63,9 +63,10 @@ SITE_DEFAULTS: dict[str, Any] = {
     # Publishing into data_management's real store (de2.publish): true only once the data_management containers run
     # code that reads the export's format (three_d_tracks v3, identities); set in engine.local.json.
     "publish_real_store_cleared": False,
-    # The recordings (de2 workspace names) on which detections outside the site's approved valid area may be set
-    # aside (de2.valid_area; `python -m de2 valid-area DATASET --apply`). Default: none.
-    "valid_area_enforcement": [],
+    # The recordings (de2 workspace names) whose detections outside the site's approved valid area are NOT marked
+    # outside (de2.valid_area). Every other recording of a site with an approved area is (owner, 2026-12-14: "Do both
+    # and auto-apply everything"). Default: none. The retired key ``valid_area_enforcement`` is ignored if present.
+    "valid_area_exempt": [],
     "models": {
         # The pose refiner of datasets that have no detections yet. A workspace keeps the model its detections were
         # made with (pose_model.py); one from before that record reads with vitpose_onnx_legacy.

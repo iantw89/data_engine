@@ -25,6 +25,9 @@ rules does today and what the pending inputs cause. It is kept in ``pipeline/cha
 reconcile difference (revalidated) after a backup (``<data root>/_backups/<recording>.before_change-<time>``), refuses
 when the fingerprint is no longer the recording's, and says whether the result is the planned one (``exact``). Pending
 Autofit passes alone do not move instants or cameras: the geometry is not rebuilt for them.
+The valid area's mark (de2.valid_area) does not lock the recording: inside the hold it is lifted (an automatic
+undo) before the first change and stated again by ``valid_area.settle`` (a refresh) at the end; the plan lifts it on
+its copy too, so the apply stays exact. A failure midway leaves the recording unmarked (the error says so).
 """
 from __future__ import annotations
 
@@ -211,6 +214,9 @@ def preview(p: Pipeline, baseline: bool = True, log=print) -> dict:
             shutil.copyfile(meta, copy_ws.cache / "positions" / "memo.json")
         timings["snapshot_s"] = round(time.perf_counter() - started, 1)
         cs = State.open(copy_ws)
+        # the rebase lifts the valid area's mark first (valid_area.lifting): so does the preview, on its copy
+        from .. import valid_area
+        valid_area.lift(cs, recalibrate.PLAN_AUTHOR, "change")
         before_ident, weight = reconcile._partition(cs)
         base_done = None
         if baseline:
@@ -284,7 +290,11 @@ def rebase(p: Pipeline, author: str, log=print, plan_fingerprint: str | None = N
         snap, _, _ = reconcile.snapshot(st, backup)
         shutil.rmtree(snap.cache, ignore_errors=True)  # links to recomputable files only
         log(f"backup: {backup}")
-    with reconcile.hold(st, author, "change", ident, lock=False):
+    from .. import valid_area
+    with valid_area.lifting(st, author, "change") as va, reconcile.hold(st, author, "change", ident, lock=False):
+        # instants or cameras move: the valid area's mark goes first (as on the preview's copy) and is made again at
+        # the end, still inside the lock
+        va.lift()
         outcome, retimed = switch(p, st, pend, f"generation:{author}")
         log(f"switched to {sorted(pend)}: retimed {retimed} detections ({outcome.status}) in "
             f"{time.time() - started:.1f} s")
@@ -297,6 +307,8 @@ def rebase(p: Pipeline, author: str, log=print, plan_fingerprint: str | None = N
         log(f"same-time rule: {len(same_time['withdrawn'])} people separated, "
             f"{len(same_time['held'])} held by answers")
         st.verify()
+        marked = va.settle(ident)
+        log(f"valid area: {marked['action']}" + (f" ({marked['error']})" if marked.get("error") else ""))
     exact = None
     if kept:
         from .. import recalibrate
@@ -313,7 +325,7 @@ def rebase(p: Pipeline, author: str, log=print, plan_fingerprint: str | None = N
                 "backup": str(backup) if backup else None,
                 "reconcile": {"id": record["id"], "accepted": len(record["accepted"]),
                               "effect": {k: (len(v) if isinstance(v, list) else v) for k, v in record["effect"].items()}},
-                "decide": decided,
+                "decide": decided, "valid_area": marked,
                 "seconds": round(time.time() - started, 1)})
     return {"retimed": retimed, "reconcile": record["id"], "accepted": len(record["accepted"]), "exact": exact,
-            "backup": str(backup) if backup else None, "seconds": round(time.time() - started, 1)}
+            "backup": str(backup) if backup else None, "valid_area": marked, "seconds": round(time.time() - started, 1)}

@@ -43,6 +43,11 @@ Rollback: ``rollback_replace(state, ident)`` retracts that statement (State rest
 source.json), after the same-time statements the replace caused (``follow_ups`` in its record), while nothing else
 has been stated since; the caches it rewrote are kept in ``arrays/gen<G>/`` and put back. The state is verified
 after the replace is written: when that fails, the replace is undone the same way at once and the error raised.
+
+The valid area's mark (de2.valid_area) does not lock the recording: inside the hold it is lifted (an automatic undo)
+after the fingerprint check and stated again by ``valid_area.settle`` (a refresh) at the end of the replace and of its
+rollback (the record's ``valid_area``); its statements do not count as stated since. A failure midway leaves the
+recording unmarked (the error says so).
 What cannot be undone: once anything else was stated after the replace (it may name new detections), the
 generation is kept and only a further replace can change it.
 """
@@ -60,7 +65,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import config
+from . import config, valid_area
 from .reconcile import Stale, fingerprint, hold
 from .state import OUT, RETIRED, State
 
@@ -408,115 +413,124 @@ def apply_replace(state: State, plan: ReplacePlan, author: str, ident: str | Non
     started = time.perf_counter()
     ws = state.ws
     ident = ident or uuid.uuid4().hex[:12]
-    with hold(state, author, "replace", ident):
-        if fingerprint(state) != plan.fingerprint:
-            raise Stale()
-        old = {k: np.array(v) for k, v in state.det.items() if k != "cameras"}
-        old["cameras"] = list(state.cameras)
-        n = len(old["cam"])
-        tl_of = np.array(state.tracklet_of).astype(np.int32)
-        flags = np.array(state.flags).astype(np.uint8)
-        cols = {k: old[k].copy() for k in ("cam", "frame", "idx", "t", "gen", "clear", "kept", "store")}
-        G = plan.generation
-        changed = []
-        keep_vec = []
-        appended = {k: [] for k in cols}
-        for name, cp in plan.cameras.items():
-            d, r = cp["match_det"], cp["match_row"]
-            cols["idx"][d], cols["gen"][d] = cp["idx"][r], G
-            cols["clear"][d], cols["kept"][d], cols["t"][d] = cp["clear"][r], cp["kept"][r], cp["t"][r]
-            flags[cp["retired"]] |= np.uint8(RETIRED)
-            changed += [d, cp["retired"]]
-            keep_vec.append(d[cp["move_iou"] >= config.REDETECT_KEEP_VECTOR_IOU])
-            rows = cp["new_rows"]
-            for k, v in (("cam", np.full(len(rows), cp["cam"])), ("frame", cp["frame"][rows]),
-                         ("idx", cp["idx"][rows]), ("t", cp["t"][rows]), ("gen", np.full(len(rows), G)),
-                         ("clear", cp["clear"][rows]), ("kept", cp["kept"][rows]),
-                         ("store", np.zeros(len(rows), np.int8))):
-                appended[k].append(v)
-        for k in cols:
-            cols[k] = np.concatenate([cols[k]] + appended[k]).astype(cols[k].dtype)
-        n_new = len(cols["cam"]) - n
-        tl_new = np.concatenate([tl_of, np.full(n_new, -1, np.int32)])
-        flags_new = np.concatenate([flags, np.zeros(n_new, np.uint8)])
-        # boxes of the new table, per camera (matched and new from the new store, retired from theirs)
-        det_new = dict(cols, cameras=old["cameras"])
-        stores_ = {**stores(ws), G: plan.new_store}
-        src_cache: dict = {}
-        tmp_ws = _GenView(ws, stores_)
-        dets_all = np.arange(len(cols["cam"]))
-        new_boxes, new_kps = observations(tmp_ws, det_new, dets_all, src_cache)
-        # new detections into tracklets
-        next_tl = max(int(tl_of.max(initial=-1)) + 1, int(state.meta_get("next_tracklet", 0)))
-        made = {}
-        offset = n
-        joined = 0
-        for name, cp in plan.cameras.items():
-            rows = cp["new_rows"]
-            ids = np.arange(offset, offset + len(rows))
-            target, kept = _join_new(cp["cam"], cp, det_new, tl_new, flags_new, ids, lambda x: new_boxes[x])
-            for k in np.flatnonzero(kept).tolist():
-                if target[k] >= 0:
-                    tl_new[ids[k]] = target[k]
-                    joined += 1
-                else:
-                    tl_new[ids[k]] = next_tl
-                    made[next_tl] = (name, f"redetect:{ident}")
-                    next_tl += 1
-            offset += len(rows)
-        changed = np.unique(np.concatenate(changed)) if changed else np.zeros(0, np.int64)
-        # the caches this rewrites, kept for a rollback (State keeps what it needs to undo the table itself)
-        back = ws.arrays / f"gen{G - 1}"
-        if back.exists():
-            shutil.rmtree(back)
-        back.mkdir(parents=True)
-        for sub in ("positions", "appearance"):
-            for p in (Path(ws.cache) / sub).glob("*.npy") if (Path(ws.cache) / sub).is_dir() else ():
-                (back / sub).mkdir(exist_ok=True)
-                shutil.copyfile(p, back / sub / p.name)
-        src = ws.source()
-        source_update = {"detection_stores": {str(g): str(p) for g, p in sorted(stores_.items())},
-                         "detection_store": {"path": plan.new_store, "generation": G, "replaced_at": _now(),
-                                             "replace": ident}}
-        if src.get("tracks3d"):
-            source_update["tracks3d_gen0"], source_update["tracks3d"] = src["tracks3d"], None
-        counts = dict(plan.counts, joined_tracklets=joined, new_tracklets=len(made), generation=G)
-        match_d = np.concatenate([cp["match_det"] for cp in plan.cameras.values()]) if plan.cameras else changed[:0]
-        update = {"ids": match_d}
-        for k in ("idx", "gen", "t", "clear", "kept"):
-            update[k] = cols[k][match_d]
-        retired = np.concatenate([cp["retired"] for cp in plan.cameras.values()]) if plan.cameras else changed[:0]
-        append = {k: cols[k][n:] for k in cols}
-        outcome = state.change_detections(
-            update=update, retire=retired, append=append, tracklet_of_new=tl_new[n:],
-            new_tracklets={t: origin for t, (_, origin) in made.items()}, source_update=source_update,
-            author=AUTHOR_PREFIX + ident, source=SOURCE,
-            context={"replace": ident, "store": plan.new_store, "generation": G, "counts": counts}, ts=_now())
-        tracks3d = Path(ws.imported) / "tracks3d.npz"
-        if tracks3d.is_file():
-            os.replace(tracks3d, tracks3d.with_name("tracks3d.gen0.npz"))
-        _rewrite_caches(state, new_boxes, new_kps, changed, np.concatenate(keep_vec) if keep_vec else changed[:0])
-        # new observations change what a camera shows: the same-time rule over every person (docs/REDESIGN.md 14)
-        from . import sametime
-        try:
-            sametime.enforce(state, None, author=sametime.AUTHOR)
-            follow = _follow_ups(state, outcome.evidence_id)
-            state.verify()
-        except BaseException:
-            # the statement is written before it can be checked: a replace that leaves the state inconsistent (or
-            # fails after writing) is undone at once, the same-time statements it caused first
-            _undo(state, outcome.evidence_id, _follow_ups(state, outcome.evidence_id), back,
-                  {"replace": ident, "rollback": "failed_apply"})
-            raise
-        ranges = _ranges(cols["t"], np.concatenate([changed, np.arange(n, len(cols["cam"]))]))
-        record = {"id": ident, "author": author, "ts": _now(), "evidence": outcome.evidence_id, "follow_ups": follow,
-                  "counts": counts, "previous": str(back), "reconcile_scope": ranges,
-                  "appearance": _request_embed(ws, ident),
-                  "apply_s": round(time.perf_counter() - started, 3)}
-        rec = Path(ws.root) / "replace" / f"{ident}.json"
-        rec.parent.mkdir(exist_ok=True)
-        rec.write_text(json.dumps(record, indent=1), encoding="utf-8")
-        return record
+    with valid_area.lifting(state, author, "replace") as va:
+        with hold(state, author, "replace", ident, lock=False):
+            # the marker only: State.lock is taken for the write below and let go before the valid area is settled
+            # (its plan measures positions in worker threads)
+            with state.lock:
+                if fingerprint(state) != plan.fingerprint:
+                    raise Stale()
+                # the detections change: the valid area's mark goes first and is stated again at the end (settle)
+                va.lift()
+                old = {k: np.array(v) for k, v in state.det.items() if k != "cameras"}
+                old["cameras"] = list(state.cameras)
+                n = len(old["cam"])
+                tl_of = np.array(state.tracklet_of).astype(np.int32)
+                flags = np.array(state.flags).astype(np.uint8)
+                cols = {k: old[k].copy() for k in ("cam", "frame", "idx", "t", "gen", "clear", "kept", "store")}
+                G = plan.generation
+                changed = []
+                keep_vec = []
+                appended = {k: [] for k in cols}
+                for name, cp in plan.cameras.items():
+                    d, r = cp["match_det"], cp["match_row"]
+                    cols["idx"][d], cols["gen"][d] = cp["idx"][r], G
+                    cols["clear"][d], cols["kept"][d], cols["t"][d] = cp["clear"][r], cp["kept"][r], cp["t"][r]
+                    flags[cp["retired"]] |= np.uint8(RETIRED)
+                    changed += [d, cp["retired"]]
+                    keep_vec.append(d[cp["move_iou"] >= config.REDETECT_KEEP_VECTOR_IOU])
+                    rows = cp["new_rows"]
+                    for k, v in (("cam", np.full(len(rows), cp["cam"])), ("frame", cp["frame"][rows]),
+                                 ("idx", cp["idx"][rows]), ("t", cp["t"][rows]), ("gen", np.full(len(rows), G)),
+                                 ("clear", cp["clear"][rows]), ("kept", cp["kept"][rows]),
+                                 ("store", np.zeros(len(rows), np.int8))):
+                        appended[k].append(v)
+                for k in cols:
+                    cols[k] = np.concatenate([cols[k]] + appended[k]).astype(cols[k].dtype)
+                n_new = len(cols["cam"]) - n
+                tl_new = np.concatenate([tl_of, np.full(n_new, -1, np.int32)])
+                flags_new = np.concatenate([flags, np.zeros(n_new, np.uint8)])
+                # boxes of the new table, per camera (matched and new from the new store, retired from theirs)
+                det_new = dict(cols, cameras=old["cameras"])
+                stores_ = {**stores(ws), G: plan.new_store}
+                src_cache: dict = {}
+                tmp_ws = _GenView(ws, stores_)
+                dets_all = np.arange(len(cols["cam"]))
+                new_boxes, new_kps = observations(tmp_ws, det_new, dets_all, src_cache)
+                # new detections into tracklets
+                next_tl = max(int(tl_of.max(initial=-1)) + 1, int(state.meta_get("next_tracklet", 0)))
+                made = {}
+                offset = n
+                joined = 0
+                for name, cp in plan.cameras.items():
+                    rows = cp["new_rows"]
+                    ids = np.arange(offset, offset + len(rows))
+                    target, kept = _join_new(cp["cam"], cp, det_new, tl_new, flags_new, ids, lambda x: new_boxes[x])
+                    for k in np.flatnonzero(kept).tolist():
+                        if target[k] >= 0:
+                            tl_new[ids[k]] = target[k]
+                            joined += 1
+                        else:
+                            tl_new[ids[k]] = next_tl
+                            made[next_tl] = (name, f"redetect:{ident}")
+                            next_tl += 1
+                    offset += len(rows)
+                changed = np.unique(np.concatenate(changed)) if changed else np.zeros(0, np.int64)
+                # the caches this rewrites, kept for a rollback (State keeps what it needs to undo the table itself)
+                back = ws.arrays / f"gen{G - 1}"
+                if back.exists():
+                    shutil.rmtree(back)
+                back.mkdir(parents=True)
+                for sub in ("positions", "appearance"):
+                    for p in (Path(ws.cache) / sub).glob("*.npy") if (Path(ws.cache) / sub).is_dir() else ():
+                        (back / sub).mkdir(exist_ok=True)
+                        shutil.copyfile(p, back / sub / p.name)
+                src = ws.source()
+                source_update = {"detection_stores": {str(g): str(p) for g, p in sorted(stores_.items())},
+                                 "detection_store": {"path": plan.new_store, "generation": G, "replaced_at": _now(),
+                                                     "replace": ident}}
+                if src.get("tracks3d"):
+                    source_update["tracks3d_gen0"], source_update["tracks3d"] = src["tracks3d"], None
+                counts = dict(plan.counts, joined_tracklets=joined, new_tracklets=len(made), generation=G)
+                match_d = np.concatenate([cp["match_det"] for cp in plan.cameras.values()]) if plan.cameras else changed[:0]
+                update = {"ids": match_d}
+                for k in ("idx", "gen", "t", "clear", "kept"):
+                    update[k] = cols[k][match_d]
+                retired = np.concatenate([cp["retired"] for cp in plan.cameras.values()]) if plan.cameras else changed[:0]
+                append = {k: cols[k][n:] for k in cols}
+                outcome = state.change_detections(
+                    update=update, retire=retired, append=append, tracklet_of_new=tl_new[n:],
+                    new_tracklets={t: origin for t, (_, origin) in made.items()}, source_update=source_update,
+                    author=AUTHOR_PREFIX + ident, source=SOURCE,
+                    context={"replace": ident, "store": plan.new_store, "generation": G, "counts": counts}, ts=_now())
+                tracks3d = Path(ws.imported) / "tracks3d.npz"
+                if tracks3d.is_file():
+                    os.replace(tracks3d, tracks3d.with_name("tracks3d.gen0.npz"))
+                _rewrite_caches(state, new_boxes, new_kps, changed, np.concatenate(keep_vec) if keep_vec else changed[:0])
+                # new observations change what a camera shows: the same-time rule over every person (docs/REDESIGN.md 14)
+                from . import sametime
+                try:
+                    sametime.enforce(state, None, author=sametime.AUTHOR)
+                    follow = _follow_ups(state, outcome.evidence_id)
+                    state.verify()
+                except BaseException:
+                    # the statement is written before it can be checked: a replace that leaves the state inconsistent (or
+                    # fails after writing) is undone at once, the same-time statements it caused first
+                    _undo(state, outcome.evidence_id, _follow_ups(state, outcome.evidence_id), back,
+                          {"replace": ident, "rollback": "failed_apply"})
+                    raise
+                ranges = _ranges(cols["t"], np.concatenate([changed, np.arange(n, len(cols["cam"]))]))
+                record = {"id": ident, "author": author, "ts": _now(), "evidence": outcome.evidence_id, "follow_ups": follow,
+                          "counts": counts, "previous": str(back), "reconcile_scope": ranges,
+                          "appearance": _request_embed(ws, ident),
+                          "apply_s": round(time.perf_counter() - started, 3)}
+            # still inside the recording lock: the mark stated again on the new detections (never raises; a failure
+            # leaves the recording unmarked and says so)
+            record["valid_area"] = va.settle(ident)
+            rec = Path(ws.root) / "replace" / f"{ident}.json"
+            rec.parent.mkdir(exist_ok=True)
+            rec.write_text(json.dumps(record, indent=1, default=str), encoding="utf-8")
+            return record
 
 
 def _request_embed(ws, ident: str) -> dict | None:
@@ -538,8 +552,10 @@ def _request_embed(ws, ident: str) -> dict | None:
 
 def _follow_ups(state: State, eid: int) -> list:
     """The live statements after the replace `eid`, oldest first. Only the same-time rule's (what the replace itself
-    causes) can be undone with it: ``_undo`` refuses (``Stale``) when another is among them."""
-    rows = [r for r in state.log(limit=10_000) if r["id"] > eid and r["status"] != "retracted"]
+    causes) can be undone with it: ``_undo`` refuses (``Stale``) when another is among them. The valid area's own
+    statements are not among them: a rollback lifts the mark and states it again (``valid_area.lifting``)."""
+    rows = [r for r in state.log(limit=10_000) if r["id"] > eid and r["status"] != "retracted"
+            and r["source"] != valid_area.SOURCE]
     return sorted(int(r["id"]) for r in rows)
 
 
@@ -632,18 +648,26 @@ def _rewrite_caches(state: State, boxes, kps, changed: np.ndarray, keep_vectors:
 
 
 def rollback_replace(state: State, ident: str, author: str) -> dict:
-    """Restore the generation before replace `ident`, while nothing has been stated since it."""
+    """Restore the generation before replace `ident`, while nothing has been stated since it (the valid area's own
+    statements aside: the mark is lifted first and stated again at the end, as in ``apply_replace``)."""
     ws = state.ws
     rec = json.loads((Path(ws.root) / "replace" / f"{ident}.json").read_text(encoding="utf-8"))
-    with hold(state, author, "replace-rollback"):
-        follow = [int(x) for x in rec.get("follow_ups", [])]
-        newest = state.log(limit=1)[0]
-        if newest["id"] != (follow[-1] if follow else rec["evidence"]) or                 _follow_ups(state, rec["evidence"]) != follow:
-            raise Stale()
-        _undo(state, rec["evidence"], follow, Path(rec["previous"]), {"replace": ident, "rollback": True}, author)
-        state.verify()
+    hold_id = uuid.uuid4().hex[:12]
+    with valid_area.lifting(state, author, "replace-rollback") as va, \
+            hold(state, author, "replace-rollback", hold_id, lock=False):
+        with state.lock:
+            follow = [int(x) for x in rec.get("follow_ups", [])]
+            newest = next(r for r in state.log(limit=10_000) if r["source"] != valid_area.SOURCE)
+            if newest["id"] != (follow[-1] if follow else rec["evidence"]) or \
+                    _follow_ups(state, rec["evidence"]) != follow:
+                raise Stale()
+            va.lift()
+            _undo(state, rec["evidence"], follow, Path(rec["previous"]), {"replace": ident, "rollback": True}, author)
+            state.verify()
         rec["rolled_back"] = {"by": author, "ts": _now()}
-        (Path(ws.root) / "replace" / f"{ident}.json").write_text(json.dumps(rec, indent=1), encoding="utf-8")
+        rec["rolled_back"]["valid_area"] = va.settle(hold_id)
+        (Path(ws.root) / "replace" / f"{ident}.json").write_text(json.dumps(rec, indent=1, default=str),
+                                                                   encoding="utf-8")
         return rec
 
 

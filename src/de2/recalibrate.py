@@ -35,6 +35,9 @@ result with the plan's (``digest``: every identity's tracklets and the active ed
 While it runs the recording is locked (``reconcile.hold``: changing requests get ``recording.locked``); the State's lock
 is held only for the switch and the reconcile's own locked part - never while waiting for another thread (lock order:
 the marker, then State.lock, then the Geometry's / registry's own locks).
+The valid area's mark (de2.valid_area) does not lock the recording: inside the hold it is lifted (an automatic
+undo) before the first change and stated again by ``valid_area.settle`` (a refresh) at the end; the plan lifts it on
+its copy too, so the apply stays exact. A failure midway leaves the recording unmarked (the error says so).
 
 Undo is a recalibration back to the previous file (the record names it); the backup is the safety net. A bare retract
 of the switch is refused (``recalibration.use_panel``): it would restore source.json without the rules.
@@ -519,6 +522,9 @@ def plan(state: State, path, by: str = "admin", progress=None, workdir=None, ext
             shutil.copyfile(meta, copy_ws.cache / "positions" / "memo.json")
         timings["snapshot_s"] = round(time.perf_counter() - started, 1)
         cs = State.open(copy_ws)
+        # the apply lifts the valid area's mark first (valid_area.lifting): so does the plan, on its copy
+        from . import valid_area
+        lifted = valid_area.lift(cs, by, "recalibrate")
         report("before", 0, 1)
         mark = time.perf_counter()
         before_ident, weight = reconcile._partition(cs)
@@ -606,6 +612,9 @@ def plan(state: State, path, by: str = "admin", progress=None, workdir=None, ext
                         "gone": sorted(set(apart_before) - set(apart_after)),
                         "detail": {str(k): v for k, v in apart_after.items() if k not in apart_before}},
         "notes": rp.get("notes") or [],
+        # the detections marked outside the valid area are back while the rules run (counted in the changes above)
+        # and the mark is made again for the new calibration at the end of the apply
+        "valid_area": {"lifted": (lifted or {}).get("retracted")},
         "timings": {**timings, "plan_s": round(time.perf_counter() - started, 1)},
     }
     fingerprint = fp_state
@@ -642,7 +651,9 @@ def apply(state: State, fingerprint: str, by: str, backup_root=None, progress=No
     ident = uuid.uuid4().hex[:12]
     started = time.perf_counter()
     _quiet(state)
-    with reconcile.hold(state, by, "recalibrate", ident, lock=False):
+    from . import valid_area
+    with valid_area.lifting(state, by, "recalibrate") as va, \
+            reconcile.hold(state, by, "recalibrate", ident, lock=False):
         with state.lock:
             if _fingerprint(state, desc) != fingerprint:
                 raise Stale()
@@ -653,18 +664,24 @@ def apply(state: State, fingerprint: str, by: str, backup_root=None, progress=No
             backup = root / f"{state.ws.root.name}.before_recalibration-{time.strftime('%Y%m%d-%H%M%S')}"
             reconcile.snapshot(state, backup)
             rplan = reconcile.Plan.from_dict(copy.deepcopy(kept["reconcile"]))
+            # the valid area's mark was decided with the old cameras: it goes first (as on the plan's copy) and is
+            # made again with the new calibration at the end
+            va.lift()
             # step 1 in the same hold of State.lock as the checks above (nothing can come between)
             switched = switch(state, desc, AUTHOR_PREFIX + ident, {"id": ident})
         # steps 2-4: the reconcile takes State.lock for its locked part and releases it before its join decision
         # (worker threads need it); the marker stays until the end
         done = _rules(state, desc, AUTHOR_PREFIX + ident, ident, rplan=rplan, progress=progress, switched=switched)
         result = digest(state)
+        # still inside the recording lock: the mark for the new calibration (never raises; a failure leaves the
+        # recording unmarked and is in the record)
+        marked = va.settle(ident)
     state.derived.drop("recalibrate.plan")
     record = {"id": ident, "by": by, "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "dataset": state.ws.dataset,
               "old": old, "new": desc, "backup": str(backup), "fingerprint": fingerprint,
               "exact": result == kept["digest"], "digest": result, "planned_digest": kept["digest"],
               "switch": {k: v for k, v in done["switch"].items() if k != "reset"}, "reset": done["switch"]["reset"],
-              "reconcile": done["reconcile"], "same_time": done["same_time"],
+              "reconcile": done["reconcile"], "same_time": done["same_time"], "valid_area": marked,
               "apply_s": round(time.perf_counter() - started, 1)}
     path = Path(state.ws.root) / "recalibrate" / f"{ident}.json"
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -18,6 +18,7 @@ from de2.state import BAD_POSE, HIDDEN, NOT_OBJECT, OUT, OUTSIDE, REASONS, VERDI
 from de2.workspace import Workspace
 from synthetic import make_scene, make_tiny, make_workspace
 from test_dm_valid_area import HALL, _build, _dm_python
+from test_recalibrate import rec  # noqa: F401  (fixture)
 
 SRC = "machine:valid_area"
 
@@ -514,18 +515,23 @@ def world(tmp_path, monkeypatch):
     return store, st, np.flatnonzero(outside), big
 
 
-def test_nothing_is_enforced_without_the_approved_area_and_the_site_setting(world, tmp_path):
+def _site_file(tmp_path, monkeypatch, **values):
+    """The site configuration (engine.local.json) the process reads, through ``DATA_ENGINE_CONFIG``."""
+    path = tmp_path / "engine.site.json"
+    path.write_text(json.dumps(values), encoding="utf-8")
+    monkeypatch.setenv("DATA_ENGINE_CONFIG", str(path))
+    return path
+
+
+def test_nothing_is_enforced_without_an_approved_area_in_the_recordings_frame(world, tmp_path, monkeypatch):
     store, st, gone, big = world
+    assert config.valid_area_exempt() == ()  # the default: no recording is exempt
     plan = valid_area.plan(st, store=store)
     assert plan["summary"]["marked_outside"] == len(gone) and plan["area"]["version"] == "v1"
     assert plan["area"]["status"] == "approved" and plan["geometry_version"] == "1.2.0"
     assert not len(st.hidden_dets())  # a plan changes nothing
     with pytest.raises(valid_area.Refused) as e:
-        valid_area.apply(st, plan["plan"], "boss", cleared=(), store=store)
-    assert e.value.code == "not_cleared" and not len(st.hidden_dets())
-    assert config.valid_area_enforcement() == ()  # the default: no recording
-    with pytest.raises(valid_area.Refused) as e:
-        valid_area.apply(st, "nope", "boss", cleared=(HALL,), store=store)
+        valid_area.apply(st, "nope", "boss", store=store)
     assert e.value.code == "unknown_plan"
     # a calibration outside the area's world frame, and a site whose area is a draft: nothing may be enforced
     src = json.loads(st.ws.source_json.read_text(encoding="utf-8"))
@@ -534,6 +540,112 @@ def test_nothing_is_enforced_without_the_approved_area_and_the_site_setting(worl
     with pytest.raises(valid_area.Refused) as e:
         valid_area.plan(st, store=store)
     assert e.value.code == "not_enforced"
+    desc, why = valid_area.enforcement(st, store)
+    assert desc is None and why.startswith("not enforced")
+    out = valid_area.refresh(st, store=store)  # the automatic path: no error, simply not held to an area
+    assert out["action"] == "none" and out["enforced"] is False and not len(st.hidden_dets())
+
+
+def test_every_recording_is_held_to_its_sites_approved_area_without_any_setting(world):
+    store, st, gone, big = world
+    out = valid_area.refresh(st, store=store)
+    st.verify()
+    assert out["action"] == "applied" and out["enforced"] and out["area"] == "hall/v1" and out["undone"] is None
+    assert st.hidden_dets().tolist() == gone.tolist() and out["detections"] == len(gone)
+    applied = valid_area.meta(st)["applied"]
+    assert applied["by"] == valid_area.AUTOMATIC == st.evidence(applied["evidence"])["author"]
+    assert applied["backup"] is None  # an automatic refresh takes no backup (its exact undo is the safety net)
+    assert applied["pins"] == valid_area.pins(st, valid_area.resolve_area(st, store=store))
+
+
+def test_a_recording_the_site_setting_exempts_is_never_marked(world, tmp_path, monkeypatch):
+    store, st, gone, big = world
+    before = _meaning(st)
+    assert valid_area.refresh(st, store=store)["action"] == "applied"
+    _site_file(tmp_path, monkeypatch, valid_area_exempt=[HALL])
+    assert config.valid_area_exempt() == (HALL,)
+    out = valid_area.refresh(st, store=store)  # exempt now: the mark in force goes
+    st.verify()
+    assert out["action"] == "undone" and out["enforced"] is False and "exempt" in out["reason"]
+    assert _meaning(st) == before and valid_area.meta(st)["applied"] is None
+    assert valid_area.refresh(st, store=store)["action"] == "none"
+    plan = valid_area.plan(st, store=store)
+    with pytest.raises(valid_area.Refused) as e:  # an explicit apply is refused too
+        valid_area.apply(st, plan["plan"], "boss", backup=False, store=store)
+    assert e.value.code == "exempt" and not len(st.hidden_dets())
+
+
+def test_an_old_site_file_with_the_retired_setting_still_loads(tmp_path, monkeypatch):
+    from data_engine.config import load_site
+    _site_file(tmp_path, monkeypatch, valid_area_enforcement=["felix_x"], publish_real_store_cleared=False)
+    assert load_site()["data_root"]  # starts as before
+    assert config.valid_area_exempt() == () and config.valid_area_retired_setting()
+    _site_file(tmp_path, monkeypatch)
+    assert not config.valid_area_retired_setting()
+
+
+def test_refresh_does_nothing_when_up_to_date_and_plans_again_when_a_pin_moves(world, monkeypatch):
+    store, st, gone, big = world
+    assert valid_area.refresh(st, store=store)["action"] == "applied"
+    rows = len(st.log(limit=10_000))
+    again = valid_area.refresh(st, store=store)
+    assert again["action"] == "none" and again["up_to_date"] and len(st.log(limit=10_000)) == rows
+    # an admin's restore survives every refresh
+    valid_area.restore(st, "boss", tracklets=[big[1]])
+    assert valid_area.refresh(st, store=store)["action"] == "none"
+    monkeypatch.setattr(config, "AREA_FAR_M", config.AREA_FAR_M + 0.5)  # a threshold moves: planned again
+    out = valid_area.refresh(st, store=store)
+    st.verify()
+    assert out["action"] == "applied" and out["stale"] == ["thresholds"] and out["undone"]["retracted"]
+    assert st.hidden_dets().tolist() == sorted(st.dets_of(big[0], hidden=True)[:12].tolist())
+    assert len(st.dets_of(big[1])) == len(st.dets_of(big[1], hidden=True))
+    monkeypatch.setattr(valid_area, "RULE_VERSION", valid_area.RULE_VERSION + 1)  # the rule's code changes
+    assert valid_area.refresh(st, store=store)["stale"] == ["rule"]
+    store.approve_valid_area("hall", "v2", "test person", "yes")  # another approved area becomes the active one
+    store.activate_valid_area("hall", "v2", "test", "the next outline")
+    out = valid_area.refresh(st, store=store)
+    assert out["action"] == "applied" and out["stale"] == ["area"] and out["area"] == "hall/v2"
+    assert valid_area.meta(st)["applied"]["area"]["version"] == "v2"
+    store.activate_valid_area("hall", None, "test", "nothing shown")  # no area: the mark goes
+    out = valid_area.refresh(st, store=store)
+    st.verify()
+    assert out["action"] == "undone" and not len(st.hidden_dets()) and valid_area.meta(st)["restored"]
+
+
+def test_a_refresh_that_marks_nothing_is_remembered_and_one_without_data_management_changes_nothing(world,
+                                                                                                    monkeypatch):
+    store, st, gone, big = world
+    assert valid_area.refresh(st, store=store)["action"] == "applied"
+    marked = st.hidden_dets().tolist()
+
+    class Unreachable:
+        def enforced_valid_area(self, *a, **k):
+            raise dm_adapter.StoreError("dm.unreachable", "no answer")
+    out = valid_area.refresh(st, store=Unreachable())
+    assert out["action"] == "failed" and "dm.unreachable" in out["error"] and not out["unmarked"]
+    assert st.hidden_dets().tolist() == marked
+    real = valid_area._evidence_cache
+
+    def nothing_outside(*a):
+        ev = real(*a)
+        ev["code"][:] = CLASSES["inside"]
+        return ev
+    monkeypatch.setattr(valid_area, "_evidence_cache", nothing_outside)
+    monkeypatch.setattr(valid_area, "RULE_VERSION", valid_area.RULE_VERSION + 1)
+    out = valid_area.refresh(st, store=store)
+    assert out["action"] == "nothing_to_mark" and not len(st.hidden_dets()) and valid_area.meta(st)["checked"]
+    assert valid_area.refresh(st, store=store)["action"] == "none"  # remembered: not planned again
+
+
+def test_an_application_made_before_pins_were_recorded_is_read_from_its_plan(world):
+    store, st, gone, big = world
+    plan = valid_area.plan(st, store=store)
+    valid_area.apply(st, plan["plan"], "ian", backup=False, store=store)
+    m = valid_area.meta(st)
+    del m["applied"]["pins"]  # as the applications of 2026-12-13/14 were recorded
+    valid_area._meta_set(st, m)
+    assert valid_area.refresh(st, store=store)["action"] == "none"
+    assert valid_area.meta(st)["applied"]["by"] == "ian"
 
 
 def test_apply_is_one_backed_up_machine_statement_and_undo_gives_the_state_back(world, tmp_path):
@@ -545,7 +657,7 @@ def test_apply_is_one_backed_up_machine_statement_and_undo_gives_the_state_back(
     assert s["by_evidence"] == {"ray_outside": len(gone), "rule_r": 0, "floor_estimate": 0, "stretch_vote": 0}
     assert sum(c["marked_outside"] for c in s["by_camera"].values()) == len(gone)
     rows_before = st._conn.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]
-    out = valid_area.apply(st, plan["plan"], "boss", cleared=(HALL,), store=store)
+    out = valid_area.apply(st, plan["plan"], "boss", store=store)
     st.verify()
     assert out["detections"] == len(gone) and st.hidden_dets().tolist() == gone.tolist()
     assert st._conn.execute("SELECT COUNT(*) FROM evidence").fetchone()[0] == rows_before + 1
@@ -558,7 +670,7 @@ def test_apply_is_one_backed_up_machine_statement_and_undo_gives_the_state_back(
     assert backup.is_dir() and ".before_valid_area-" in backup.parent.name and (backup / "state.sqlite3").is_file()
     assert valid_area.meta(st)["applied"]["evidence"] == out["evidence"]
     for refused in (lambda: valid_area.plan(st, store=store),
-                    lambda: valid_area.apply(st, plan["plan"], "boss", cleared=(HALL,), store=store)):
+                    lambda: valid_area.apply(st, plan["plan"], "boss", store=store)):
         with pytest.raises(valid_area.Refused) as e:
             refused()
         assert e.value.code == "applied"
@@ -578,40 +690,40 @@ def test_apply_holds_the_recording_to_the_area_the_plan_was_made_with(world):
     store.approve_valid_area("hall", "v2", "test person", "yes")  # a later version becomes the enforced one
     store.activate_valid_area("hall", "v2", "test", "the next outline")
     with pytest.raises(valid_area.Refused) as e:
-        valid_area.apply(st, plan["plan"], "boss", cleared=(HALL,), backup=False, store=store)
+        valid_area.apply(st, plan["plan"], "boss", backup=False, store=store)
     assert e.value.code == "stale_plan" and not len(st.hidden_dets())
     store.activate_valid_area("hall", None, "test", "nothing shown")  # no area at all: nothing may be enforced
     with pytest.raises(valid_area.Refused) as e:
-        valid_area.apply(st, plan["plan"], "boss", cleared=(HALL,), backup=False, store=store)
+        valid_area.apply(st, plan["plan"], "boss", backup=False, store=store)
     assert e.value.code == "not_enforced" and not len(st.hidden_dets())
 
 
-def test_what_the_mark_was_decided_on_cannot_change_while_it_is_in_force(world):
+def test_a_mark_in_force_locks_nothing(world, monkeypatch):
     from de2 import reconcile
     store, st, gone, big = world
+    monkeypatch.setattr(dm_adapter, "reader", lambda: store)
     plan = valid_area.plan(st, store=store)
-    valid_area.apply(st, plan["plan"], "boss", cleared=(HALL,), backup=False, store=store)
+    valid_area.apply(st, plan["plan"], "boss", backup=False, store=store)
     assert valid_area.in_force(st)["plan"] == plan["plan"] == valid_area.in_force(st.ws)["plan"]
-    for what in reconcile.REFUSED_WHILE_OUTSIDE_MARKED:  # re-detection, recalibration, a pipeline change
-        assert what in ("replace", "recalibrate", "change")
-        with pytest.raises(reconcile.Locked) as e:
-            with reconcile.hold(st, "boss", what):
-                pass
-        assert e.value.marker["what"] == "valid-area" and e.value.marker["by"] == "boss"
-        assert reconcile.is_locked(st) is None  # the refusal left no marker
-    with reconcile.hold(st, "boss", "reconcile"):  # links only: allowed
-        pass
-    valid_area.undo(st, "boss")
-    assert valid_area.in_force(st) is None and valid_area.in_force(st.ws) is None
-    with reconcile.hold(st, "boss", "replace"):
-        pass
+    assert not hasattr(reconcile, "REFUSED_WHILE_OUTSIDE_MARKED")
+    for what in ("replace", "recalibrate", "change", "reconcile"):  # they lift and settle the mark themselves
+        with reconcile.hold(st, "boss", what):
+            pass
+    with reconcile.hold(st, "boss", "replace", "h1") as h:  # inside its own hold an operation may state the mark
+        assert valid_area.lift(st, "boss", "replace")["retracted"]
+        out = valid_area.settle(st, "boss", "replace", holding=h.id)
+    assert out["action"] == "applied" and valid_area.in_force(st) is not None
+    with reconcile.hold(st, "boss", "same_time"):  # ... but not inside another one's
+        valid_area.undo(st, "boss")
+        assert valid_area.refresh(st, store=store)["action"] == "failed"
+    st.verify()
 
 
 def test_no_page_is_given_an_image_of_a_marked_detection(world):
     from de2 import edits
     store, st, gone, big = world
     plan = valid_area.plan(st, store=store)
-    valid_area.apply(st, plan["plan"], "boss", cleared=(HALL,), backup=False, store=store)
+    valid_area.apply(st, plan["plan"], "boss", backup=False, store=store)
     hidden = set(st.hidden_dets().tolist())
     shown = [int(d) for d in st.dets_of(big[0])[:3]]
     assert [x["det"] for x in edits.dets_info(st, sorted(hidden)[:5] + shown)] == shown
@@ -643,7 +755,7 @@ def test_a_detection_a_person_named_is_marked_outside_like_any_other(world):
     assert s["marked_outside"] == len(gone)
     late = int(st.dets_of(big[0])[11])  # one named between the plan and its application is marked too
     st.commit([{"action": "verdict", "dets": [late], "verdict": "bad_pose"}], "ana")
-    out = valid_area.apply(st, plan["plan"], "boss", cleared=(HALL,), backup=False, store=store)
+    out = valid_area.apply(st, plan["plan"], "boss", backup=False, store=store)
     assert out["left_out_since_plan"] == 0
     hidden = set(st.hidden_dets().tolist())
     assert int(d[4]) in hidden and late in hidden
@@ -666,7 +778,7 @@ def test_with_keep_named_on_a_detection_a_person_named_is_never_marked_outside(w
     # ... also one named between the plan and its application
     late = int(st.dets_of(big[0])[11])
     st.commit([{"action": "verdict", "dets": [late], "verdict": "bad_pose"}], "ana")
-    out = valid_area.apply(st, plan["plan"], "boss", cleared=(HALL,), backup=False, store=store)
+    out = valid_area.apply(st, plan["plan"], "boss", backup=False, store=store)
     assert out["left_out_since_plan"] == 1
     hidden = set(st.hidden_dets().tolist())
     assert int(d[4]) not in hidden and late not in hidden
@@ -677,7 +789,7 @@ def test_with_keep_named_on_a_detection_a_person_named_is_never_marked_outside(w
 def test_restore_brings_back_and_never_sets_aside_again(world):
     store, st, gone, big = world
     plan = valid_area.plan(st, store=store)
-    valid_area.apply(st, plan["plan"], "boss", cleared=(HALL,), backup=False, store=store)
+    valid_area.apply(st, plan["plan"], "boss", backup=False, store=store)
     out = valid_area.restore(st, "boss", tracklets=[big[1]])
     st.verify()
     whole = st.dets_of(big[1], hidden=True)
@@ -703,6 +815,129 @@ def test_a_serving_process_is_asked_to_let_go_while_the_state_is_written(tmp_pat
         with valid_area.released(st.ws, "boss", "valid-area"):
             pass
     assert e.value.code == "busy" and not core.rebuilding(root)
+
+
+# --------------------------------------------------------------------------- default on: the pipeline and the locked operations
+def _held(monkeypatch, pick):
+    """Every recording held to an approved area (data_management stood in for), whose evidence marks ``pick(st)``
+    outside (detection ids; read again at every plan)."""
+    from de2.state import RETIRED
+    desc = {"site": "hall", "version": "v1", "sha256": "a" * 64, "status": "approved", "approval": {"by": "t"},
+            "units": "inches", "boundary_tolerance": 12, "geometry_version": "1.2.0"}
+    monkeypatch.setattr(valid_area, "resolve_area", lambda st, store=None, data_root=None: dict(desc))
+
+    def evidence(st, _desc, _store, _progress):
+        n = st.n_det
+        ev = _ev(n, tl=np.asarray(st.tracklet_of))
+        ev["t"], ev["cam"] = np.asarray(st.det["t"]).astype(np.int64), np.asarray(st.det["cam"]).astype(np.int64)
+        ev["live"] = (np.asarray(st.flags) & RETIRED) == 0
+        ev["code"][np.asarray(pick(st), np.int64)] = CLASSES["outside"]
+        ev["boxes"] = np.zeros((n, 4), np.float32)
+        return ev
+    monkeypatch.setattr(valid_area, "_evidence_cache", evidence)
+
+
+def test_the_pipeline_marks_a_recording_before_it_is_ready(world, monkeypatch):
+    from de2.pipeline import core, stages
+    store, st, gone, big = world
+    monkeypatch.setattr(dm_adapter, "reader", lambda: store)
+    monkeypatch.setattr(config, "PIPELINE_RELEASE_CHECK_S", 0.01)
+    p = core.Pipeline(HALL, Path(st.ws.root).parent)
+    result = stages.run_warm(p)
+    assert result.metrics["valid_area"]["action"] == "applied" and result.metrics["valid_area"]["area"] == "hall/v1"
+    assert st.hidden_dets().tolist() == gone.tolist() and p.ready_path.is_file() and not core.rebuilding(p.root)
+    assert valid_area.meta(st)["applied"]["by"] == valid_area.AUTOMATIC
+    st.verify()
+    assert stages.run_warm(p).metrics["valid_area"]["action"] == "none"  # warm again: nothing to do
+
+
+def test_a_replace_on_a_marked_recording_lifts_the_mark_and_states_it_again(tmp_path, monkeypatch):
+    from de2 import redetect
+    from test_redetect import perturbed, scene as replace_scene
+    ws, st, old, person = replace_scene(tmp_path)
+    _held(monkeypatch, lambda s: np.flatnonzero(np.asarray(s.tracklet_of) == 2))
+    assert valid_area.refresh(st)["action"] == "applied"
+    first = valid_area.meta(st)["applied"]
+    assert len(st.hidden_dets()) == int((np.asarray(st.tracklet_of) == 2).sum())
+    plan = redetect.plan_replace(st, perturbed(tmp_path, old))
+    rec = redetect.apply_replace(st, plan, "boss")  # no longer refused while marked
+    st.verify()
+    va = rec["valid_area"]
+    assert va["action"] == "applied" and va["lifted"] == first["evidence"] and "det_digest" in va["stale"]
+    now = valid_area.meta(st)["applied"]
+    assert now["evidence"] != first["evidence"] and now["pins"]["det_digest"] == valid_area._det_digest(st)
+    assert set(st.hidden_dets().tolist()) == set(np.flatnonzero(np.asarray(st.tracklet_of) == 2).tolist()) - set(
+        np.flatnonzero(np.asarray(st.flags) & 8).tolist())
+    # the rollback lifts and states it again too (the valid area's statements do not count as "said since")
+    back = redetect.rollback_replace(st, rec["id"], "boss")
+    st.verify()
+    assert back["rolled_back"]["valid_area"]["action"] == "applied" and st.n_det == len(person)
+    assert len(st.hidden_dets()) == int((np.asarray(st.tracklet_of) == 2).sum())
+
+
+def test_a_replace_that_fails_midway_leaves_the_recording_unmarked_and_says_so(tmp_path, monkeypatch):
+    from de2 import redetect, sametime
+    from test_redetect import perturbed, scene as replace_scene
+    ws, st, old, person = replace_scene(tmp_path)
+    _held(monkeypatch, lambda s: np.flatnonzero(np.asarray(s.tracklet_of) == 2))
+    valid_area.refresh(st)
+    n = st.n_det
+    plan = redetect.plan_replace(st, perturbed(tmp_path, old))
+
+    def broken(*a, **k):
+        raise RuntimeError("midway")
+    monkeypatch.setattr(sametime, "enforce", broken)
+    with pytest.raises(RuntimeError) as e:
+        redetect.apply_replace(st, plan, "boss")
+    assert any("--refresh" in note for note in getattr(e.value, "__notes__", []))
+    st.verify()  # the replace undid itself; the mark stays lifted: consistent, unmarked
+    assert st.n_det == n and valid_area.meta(st)["applied"] is None and not len(st.hidden_dets())
+    monkeypatch.undo()
+    _held(monkeypatch, lambda s: np.flatnonzero(np.asarray(s.tracklet_of) == 2))
+    assert valid_area.refresh(st)["action"] == "applied"  # and a refresh states it again
+
+
+def test_a_recalibration_of_a_marked_recording_is_exact_and_leaves_it_marked(rec, tmp_path, monkeypatch):
+    from de2 import recalibrate
+    st = rec.state
+    t0 = int(np.asarray(st.tracklet_of)[rec.dets["p0c0"][0]])
+    pick = lambda s: np.flatnonzero(np.asarray(s.tracklet_of) == t0)[5:]  # noqa: E731  (part of one tracklet)
+    _held(monkeypatch, pick)
+    assert valid_area.refresh(st)["action"] == "applied"
+    first = valid_area.meta(st)["applied"]
+    shown = recalibrate.plan(st, rec.b, "boss", workdir=tmp_path)
+    assert shown["valid_area"]["lifted"] == first["evidence"]
+    assert valid_area.meta(st)["applied"] == first  # the plan lifted the mark on its copy only
+    out = recalibrate.apply(st, shown["fingerprint"], "boss", backup_root=tmp_path / "_backups")
+    assert out["exact"], (out["digest"], out["planned_digest"])  # the plan's copy did what the apply did
+    st.verify()
+    va = out["valid_area"]
+    assert va["action"] == "applied" and va["lifted"] == first["evidence"] and va["stale"] == ["calibration"]
+    assert st.hidden_dets().tolist() == pick(st).tolist()
+    assert valid_area.meta(st)["applied"]["pins"]["calibration"] == st.ws.source()["calibration"]["sha256"]
+
+
+def test_refresh_all_goes_on_past_a_recording_that_fails(world, monkeypatch, capsys):
+    from de2 import cli
+    store, st, gone, big = world
+    data = Path(st.ws.root).parent
+    other = make_scene(seed=8)
+    State.create(Workspace("broken", data / "broken"), other.det, other.tracklet_of, other.tracklets,
+                 other.machine_edges, source={"synthetic": True})
+    monkeypatch.setattr(dm_adapter, "reader", lambda: store)
+    real = valid_area.enforcement
+
+    def enforcement(s, store=None):
+        if s.ws.dataset == "broken":
+            raise dm_adapter.StoreError("dm.unreachable", "no answer")
+        return real(s, store)
+    monkeypatch.setattr(valid_area, "enforcement", enforcement)
+    code = cli.main(["valid-area", "--all", "--refresh", "--data-root", str(data), "--no-release"])
+    out = {r["recording"]: r for r in json.loads(capsys.readouterr().out)}
+    assert code == 1 and out["broken"]["action"] == "failed" and out[HALL]["action"] == "applied"
+    assert st.hidden_dets().tolist() == gone.tolist()
+    assert cli.main(["valid-area", HALL, "--refresh", "--data-root", str(data), "--no-release"]) == 0
+    assert json.loads(capsys.readouterr().out)["action"] == "none"
 
 
 # --------------------------------------------------------------------------- data_management's geometry

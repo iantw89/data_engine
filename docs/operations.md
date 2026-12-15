@@ -84,7 +84,7 @@ There is no venv in a checkout. Set `CUDA_VISIBLE_DEVICES=""` for everything but
 | `warm` | Appearance vectors, 3D positions and the proposers' index |
 | `reconcile`, `recalibrate`, `replace-detections` | Locked operations that show a plan, then apply it |
 | `backup DATASET [--backup-root DIR]` | Back up a recording's state now |
-| `valid-area DATASET [--plan \| --apply PLAN \| --undo \| --list \| --restore \| --sheets DIR --of PLAN]` | Mark the detections outside the site's approved valid area ([below](#the-valid-area)) |
+| `valid-area DATASET [--refresh \| --plan \| --apply PLAN \| --undo \| --list \| --restore \| --sheets DIR --of PLAN]`, `valid-area --all --refresh` | Mark the detections outside the site's approved valid area; kept up to date by the machine ([below](#the-valid-area)) |
 | `pristine DATASET [BACKUP --by NAME [--note TEXT]]` | Show, or set, which backup is the recording's pristine state ([reset](#resetting-a-recording-to-its-pristine-state)) |
 | `reset DATASET --by NAME --note TEXT [--apply]`, `reset DATASET --recover` | Put a recording back to its pristine state, also while the server serves it; a dry run without `--apply` |
 | `publish` | Build label-set drafts only (publication is confirmed on Admin → Publish) |
@@ -117,9 +117,11 @@ application and the tests need no GPU.
   from, or by the file `$DATA_ENGINE_CONFIG` names. Each checkout therefore has its own: the `live` checkout's
   `engine.local.json` is what the owner's server reads. The `data_engine` checkout has none and runs on the defaults
   (publishing refused).
-- `valid_area_enforcement` (a site setting, default `[]`): the recordings on which `valid-area --apply` may mark the
-  detections outside the site's approved valid area ([below](#the-valid-area)). The container's copy of
-  `engine.local.json` is the one its commands read.
+- `valid_area_exempt` (a site setting, default `[]`): the recordings (workspace names) that are never marked outside
+  the site's valid area. Every other recording whose site has an approved area in its calibration's frame is
+  ([below](#the-valid-area)). The container's copy of `engine.local.json` is the one its commands read. The retired
+  setting `valid_area_enforcement` is ignored (an old file that has it loads as before; `valid-area DATASET` notes it):
+  remove it when convenient.
 - **Thresholds** are in `src/de2/config.py`, each with where its value comes from.
 
 ### Signing in
@@ -219,8 +221,8 @@ Detail: [REDESIGN 19.4](REDESIGN.md).
   Files other than the database are **hard links** when on the same volume: a backup costs no space but does not
   survive a lost disk. Copy `_backups` elsewhere for that (roadmap: off-disk copy).
 - **Where:** `<data root>\_backups\<recording>.<why>-<YYYYmmdd-HHMMSS>\ws\`.
-- **Automatic:** before a recalibration's apply, before the same-time rule's admin apply and before a valid-area
-  apply.
+- **Automatic:** before a recalibration's apply, before the same-time rule's admin apply and before an explicit
+  valid-area `--apply` (not before the machine's own refreshes of the mark: [below](#the-valid-area)).
 - **On demand:** `python -m de2 backup DATASET`. It is refused while a reconcile, recalibration, detection replacement
   or same-time apply holds the recording. Take one before any operation on golden @refix or felix 12-23 that is not
   backed up automatically.
@@ -240,29 +242,40 @@ What it is and what may mark a detection: [de2 README](../src/de2/README.md#the-
 container while it serves, like every command that writes a recording):
 
 ```
-de2 valid-area DATASET                       what is in force, the area data_management would enforce, the setting
+de2 valid-area DATASET                       what is in force, the area it is held to (or why none), whether up to date
+de2 valid-area DATASET --refresh [--by WHO] [--backup]   bring the mark up to date (nothing when it is)
+de2 valid-area --all --refresh [--by WHO]    the same for every recording of the data root
 de2 valid-area DATASET --plan                what would be marked now: <workspace>/valid_area/plan_<id>.json + .npz
 de2 valid-area DATASET --sheets DIR --of ID  contact sheets of that plan (reads video frames one at a time)
 de2 valid-area DATASET --apply ID --by WHO   back up, then the one machine statement
 de2 valid-area DATASET --list                what is marked, per tracklet
 de2 valid-area DATASET --restore --by WHO [--det N ...] [--tracklet T ...]
-de2 valid-area DATASET --undo --by WHO       retract the application
+de2 valid-area DATASET --undo --by WHO       retract the application (until the next refresh)
 ```
 
+- **Nothing needs running by hand.** The pipeline's warm stage, a re-detection, a recalibration and a pipeline change
+  refresh the mark themselves. `--refresh` is for what nothing refreshes: a newly approved area version or calibration
+  frame in data_management, a changed `valid_area_exempt`, a release that changed the rule or its thresholds, and a
+  recovery's new detections. `--all --refresh` goes through every recording and reports each (`none`, `applied`,
+  `undone`, `nothing_to_mark`, `failed`); exit 1 when one failed. The author is `valid-area (automatic)` unless `--by`.
+- A refresh that is up to date reads only. One that re-plans asks a serving process to let go first and the recording
+  answers "preparing" until the plan is applied (minutes). An automatic refresh takes no backup; `--backup` takes one.
 - `--plan` changes no state; it takes minutes on an hour of seven cameras (it measures every identity's 3D and has
   data_management classify every detection) and keeps the evidence in the workspace's cache.
-- `--apply` is refused unless the site setting `valid_area_enforcement` names the recording, data_management still
-  enforces the very area version the plan pins (approved, the recording's calibration in its world frame), the
-  detections and the calibration are the plan's, and no application is in force. It writes `_backups\<recording>.before_valid_area-<time>` first.
-- `--apply`, `--undo` and `--restore` ask a serving process to let go of the recording while they write, with the
+- `--apply` is refused for a recording `valid_area_exempt` names, and unless data_management still enforces the very
+  area version the plan pins (approved, the recording's calibration in its world frame), the detections and the
+  calibration are the plan's, and no application is in force. It writes `_backups\<recording>.before_valid_area-<time>` first.
+- `--apply`, `--undo`, `--restore` and a `--refresh` that writes ask a serving process to let go of the recording while they write, with the
   pipeline's marker ([pipeline](../src/de2/pipeline/README.md)): for those seconds the recording answers "preparing",
   then the server opens the state again from the files. A request in flight is not lost, but a person in the middle
   of an edit sees one failed request and must repeat it. They are refused while a pipeline run or a reset holds the
   recording. `--no-release` skips the marker: only when no server serves the recording.
 - The exact undo is `--undo`. The backup is for a state that no longer verifies: restore it as any backup
   ([above](#backing-up-and-restoring-a-recording-s-state)).
-- While an application is in force a re-detection, a recalibration and a pipeline change are refused ("locked:
-  valid-area"): `--undo` first, run them, then plan and apply again. A reconcile runs as usual.
+- A mark in force locks nothing: a re-detection, a recalibration and a pipeline change lift it inside their own lock
+  and refresh it at their end ([de2 README](../src/de2/README.md#the-valid-area)); their record (`valid_area`) says
+  what the refresh did. If one fails midway the recording is left unmarked and consistent, its error says so, and
+  `--refresh` marks it again.
 - `--sheets` reads each frame from the recording's videos. On this workstation stage the videos locally one file at a
   time (the videos are on Google Drive) and delete the copies; the CLI itself reads them in place, one reader.
 

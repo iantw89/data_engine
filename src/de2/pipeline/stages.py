@@ -684,10 +684,14 @@ def fingerprint_warm(p: Pipeline) -> dict:
 
 
 def run_warm(p: Pipeline) -> Result:
-    """Geometry positions, the proposers' index, the first prompts; then the recording is READY for labelers."""
-    from .. import questions
+    """The valid area's mark brought up to date (the one place a new or regrouped recording gets it, before anyone sees
+    it), geometry positions, the proposers' index, the first prompts; then the recording is READY for labelers."""
+    from .. import questions, valid_area
     from ..state import State
     st = State.open(p.ws)
+    marked = valid_area.refresh(st, valid_area.AUTOMATIC, before_write=lambda: release(p, "warm"),
+                                progress=lambda m: p.log("warm", m), why="pipeline")
+    p.log("warm", f"valid area: {marked['action']}" + (f" ({marked['error']})" if marked.get("error") else ""))
     t0 = time.perf_counter()
     eng = questions.Engine.of(st)
     eng.warm()
@@ -708,4 +712,6 @@ def run_warm(p: Pipeline) -> Result:
     p.released_path.unlink(missing_ok=True)
     return Result(outputs={"ready": True}, message=f"ready: {len(first)} first prompts",
                   metrics={"warm_s": warm_s, "prompts_s": prompts_s, "verify_s": verify_s, "timings": eng.timings,
-                           "first_prompts": len(first)})
+                           "first_prompts": len(first),
+                           "valid_area": {k: marked.get(k) for k in ("action", "enforced", "reason", "area", "plan",
+                                                                     "detections", "error", "unmarked")}})

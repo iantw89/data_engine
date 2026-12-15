@@ -27,7 +27,8 @@ workspaces.
    model and vectors instead and needs no GPU job ([the media store](#the-media-store)).
 8. **Decide again** (`decide`) with appearance: weak bridges between two looks are withdrawn and raised as questions;
    look-alikes across gaps are raised first.
-9. **Warm** (`warm`): positions, proposers, first prompts. The recording becomes READY and labelers see it.
+9. **Warm** (`warm`): the valid area's mark brought up to date ([de2 README](../README.md#the-valid-area)), then
+   positions, proposers, first prompts. The recording becomes READY and labelers see it.
 
 Labeling and publishing follow: [src/de2/README.md](../README.md), [publishing](../../../docs/publishing.md).
 

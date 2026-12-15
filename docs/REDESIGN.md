@@ -2842,7 +2842,8 @@ and calibration version identifier".
   Failures: unreachable = `dm.unreachable`, raised, never read as "no area" (a verified copy keeps working); unknown
   version = `dm.unknown_version`; a stored file or copy that is not its sha256 = `dm.hash_mismatch`, never used; a
   scratch label store without its own site store = `publish.real_store`. No write of a site or an area exists in the
-  adapter; no geometry exists in de2. Not built: a pipeline stage, a page, the area in a publication.
+  adapter; no geometry exists in de2. The mark is kept up to date by `valid_area.refresh` (the warm stage, the end of a
+  re-detection, recalibration or pipeline change, `valid-area --refresh`). Not built: a page, the area in a publication.
 * **Tests.** `tests_de2/test_dm_boundary.py` (fake store; data_management's own code on temporary stores; the path scan;
   migration dry run / apply / idempotence / never writing data_management; hash mismatch refused; stage arguments, no model
   run); `test_recalibrate.py` (the panel by version); `test_dm_valid_area.py` (every answer on the fake AND on

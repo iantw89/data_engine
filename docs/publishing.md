@@ -111,7 +111,7 @@ next one also makes it stale. A stale draft is refused; build a new one.
   `classify_detections` hands the detections' boxes, 2D poses and measured positions to a worker that runs in
   data_management's interpreter and only calls its library (`src/de2/valid_area_worker.py`; geometry 1.2.0 or later,
   an older one is refused). The one caller is `de2.valid_area`, which marks the detections outside the approved area
-  on the recordings the site setting names ([de2 README](../src/de2/README.md#the-valid-area)). No page shows the
+  on every recording the site setting `valid_area_exempt` does not name ([de2 README](../src/de2/README.md#the-valid-area)). No page shows the
   area, and a publication does not record it yet.
 
 ## Known issues
