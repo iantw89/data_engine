@@ -367,9 +367,9 @@ def _provenance_human() -> dict:
                              "config": {"definition": HUMAN_REVIEWED}}}
 
 
-def _row_tables(state: State, c: int, n_rows: int, lo: int):
-    """Per store row of camera c (det ids lo..lo+n_rows-1): published?, tracklet (-1), identity (-1)."""
-    d = np.arange(lo, lo + n_rows)
+def _row_tables(state: State, d: np.ndarray):
+    """Per row of one camera's detections (det ids ``d``, in row order): published?, tracklet (-1), identity (-1)."""
+    n_rows = len(d)
     kept = state.det["kept"][d] & ((state.flags[d] & OUT) == 0)  # unusable ones are left out altogether (12.1)
     atom = state.tracklet_of[d].astype(np.int64)
     ident_of_tl = {}
@@ -384,6 +384,47 @@ def _row_tables(state: State, c: int, n_rows: int, lo: int):
         ident[ok] = vals[pos]
     atom = np.where(kept, atom, -1)
     return kept, atom, ident
+
+
+def _camera_detections(state: State, src: dict, camera: str, ids: np.ndarray, frame_count: int, load_camera):
+    """One camera's detections as the draft's rows: det ids ``ids`` in (frame, idx) order.
+
+    Usually the current detection store holds exactly these rows (read as is, so a detection's ``source_id`` names
+    its raw store row).  A redetected workspace (``de2.redetect``) keeps older generations' detections next to the new
+    ones, in other stores and after them in the table: then each row is read from its own generation's store
+    (``source.json`` ``detection_stores[gen]``) at (frame, idx), and ``source_id``'s index counts the workspace's
+    detections of that frame instead of a raw store row (a de2 workspace's ids are not raw store rows anyway)."""
+    from data_engine.store import CameraDetections
+
+    from . import detstore
+    det = state.det
+    frame = det["frame"][ids].astype(np.int64)
+    idx = det["idx"][ids].astype(np.int64)
+    gen = det["gen"][ids].astype(np.int64)
+    stores = detstore.stores(state.ws)
+    current = Path(src["detection_store"]["path"])
+    current_gens = [g for g, p in stores.items() if Path(p) == current]
+    if set(np.unique(gen).tolist()) <= set(current_gens):
+        dets = load_camera(current, camera, frame_count)
+        if len(dets.boxes) == len(ids) and np.array_equal(dets.frame_of_row, frame) \
+                and np.array_equal(np.arange(len(ids)) - dets.start[frame], idx):
+            return dets          # the current store holds exactly the workspace's rows
+    boxes = np.zeros((len(ids), 5), np.float32)
+    keypoints = np.zeros((len(ids), 17, 3), np.float32)
+    covered = np.zeros(frame_count, bool)
+    for g in np.unique(gen).tolist():
+        if g not in stores:
+            raise ValueError(f"{camera}: detections of generation {g} but source.json names no store for it")
+        store = load_camera(Path(stores[g]), camera, frame_count)
+        covered |= store.covered
+        sel = np.flatnonzero(gen == g)
+        f = frame[sel]
+        if np.any(idx[sel] >= store.start[f + 1] - store.start[f]):
+            raise ValueError(f"{camera}: the generation {g} store lacks some of the workspace's detections")
+        rows = store.start[f] + idx[sel]
+        boxes[sel], keypoints[sel] = store.boxes[rows], store.keypoints[rows]
+    start = np.concatenate(([0], np.cumsum(np.bincount(frame, minlength=frame_count)[:frame_count])))
+    return CameraDetections(camera, frame_count, start, boxes, keypoints, covered)
 
 
 def _human_identities(state: State) -> set:
@@ -608,14 +649,13 @@ def build_draft(state: State, out: Path | None = None, stride: int | None = None
     total = in_3d = human_rows = kept_total = left_dets = 0
     left_ids: set = set()
     for c, camera in enumerate(cameras):
-        lo, hi = (int(x) for x in np.searchsorted(shared_cam, [c, c + 1]))
-        dets = load_camera(Path(inputs["src"]["detection_store"]["path"]), camera, ds.cameras[camera].frame_count)
-        if len(dets.boxes) != hi - lo or not np.array_equal(dets.frame_of_row, state.det["frame"][lo:hi]):
-            raise ValueError(f"{camera}: the detection store does not match the workspace's detections")
+        ids = np.flatnonzero(shared_cam == c)
+        ids = ids[np.lexsort((state.det["idx"][ids], state.det["frame"][ids]))]   # row order: (frame, idx)
+        dets = _camera_detections(state, inputs["src"], camera, ids, ds.cameras[camera].frame_count, load_camera)
         frame_of_row[camera] = dets.frame_of_row.astype(np.int64)
         step("cameras", c, len(cameras))
         with state.lock:
-            kept, atom, ident = _row_tables(state, c, hi - lo, lo)
+            kept, atom, ident = _row_tables(state, ids)
         left = np.zeros(len(kept), bool)
         if only:  # every other identity's detections (and those of no identity) are left out of the publication
             mine = np.isin(ident, ex_arr)
