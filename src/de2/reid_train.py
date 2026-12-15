@@ -924,8 +924,9 @@ def train(ws, sample: dict, images: np.ndarray, others: np.ndarray, *, epochs: i
 
     rc = recipe()
     cuda = device.startswith("cuda")
-    if cuda and not os.environ.get("GPUQ_JOB_ID"):
-        raise RuntimeError("reid.not_in_queue: training runs on the GPU and starts only under 'gpuq run'")
+    if cuda:
+        from .pipeline.gpu import in_queue
+        in_queue("reid", log)
     if cuda:
         gb = float(max_gpu_gb or config.REID_MAX_GPU_GB)
         index = torch.device(device).index

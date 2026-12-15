@@ -170,6 +170,7 @@ def test_gpuq_command_is_preemptible_and_resumable(sc, tmp_path):
     assert "gpuq.py\" submit" in q["submit"] and "--preemptible --resumable" in q["submit"]
     assert "--executors ian-4090" in q["submit"] and f"--mem {config.RECOVER_GPU_MEM_GB}" in q["submit"]
     assert "run <JOB_ID> --wait --detach" in q["run"] and "recover-run syn" in q["run"]
+    assert "de2-gpu.cmd\" recover-run syn" in q["run"] and "python.exe" not in q["run"]  # the GPU container
     assert q["crops"] == T
 
 

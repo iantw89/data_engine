@@ -874,8 +874,9 @@ def run(ws, models=MODELS, out: Path | None = None, limit: int | None = None, ba
         from data_engine.video_gpu import available
         reason = available() or "the crops must be cut by OpenCV on the CPU to be the old crops"
         raise RuntimeError(f"embed.no_gpu_decoding: {reason}; use --decode cpu")
-    if device.startswith("cuda") and not os.environ.get("GPUQ_JOB_ID"):
-        raise RuntimeError("embed.not_in_queue: the pass runs on the GPU and starts only under 'gpuq run'")
+    if device.startswith("cuda"):
+        from .pipeline.gpu import in_queue
+        in_queue("embed", log)
     out = Path(out) if out is not None else default_out(ws)
     trial = limit is not None
     batch = int(batch or config.EMBED_BATCH)

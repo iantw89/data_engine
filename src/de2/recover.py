@@ -23,7 +23,8 @@ Pipeline (only ``run_jobs`` needs a GPU, and it runs only inside the owner's GPU
    content hash checked with ``data_engine.pose_model.identity``) through the old worker
    ``workers/recover_trt.py --serve`` in data_management's interpreter, ``RECOVER_CHUNK`` crops at a time; each chunk
    ends with its result renamed into place and an atomic done-marker, so a rerun continues where it stopped.
-   ``run_jobs`` refuses to start outside ``gpuq run`` (no ``GPUQ_JOB_ID``).
+   ``run_jobs`` starts only under ``gpuq run`` (``pipeline.gpu.in_queue``), in a GPU container of the de2 image
+   (the lines: ``pipeline.gpu.queue_lines``).
 3. ``accept_reads(state, jobs, keypoints, boxes)`` (CPU): per case the read poses plus the identity's own member
    detections at that instant are judged by the old acceptance (``solve/coverage.accept_case``: competitor rule,
    consistent set, gated triangulation, tier A = 3+ cameras, tier B = 2 cameras with strong image evidence).
@@ -52,7 +53,6 @@ import json
 import math
 import os
 import subprocess
-import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -69,7 +69,6 @@ STORE_DIR = "recovered"
 RULE_SIMULTANEOUS = {"recover": True}
 WHY = ("missing_view", "unmeasured")
 TIER_SCORE = {"A": 1.0, "B": 0.8}
-GPUQ_DEFAULT = Path(os.environ.get("GPUQ_HOME", r"G:\My Drive\gpu-allocation"))
 WORKTREE_SRC = Path(__file__).resolve().parents[1]
 
 
@@ -440,21 +439,12 @@ def gpuq_command(dataset: str, jobs_file: Path, out_dir: Path | None = None, dat
     with np.load(jobs_file, allow_pickle=False) as z:
         n = int(len(z["camera"]))
     minutes = int(math.ceil(n / config.RECOVER_CROPS_PER_MINUTE)) + 5  # + loading the model and the videos
-    gpuq = f'python "{GPUQ_DEFAULT / "gpuq.py"}"'
-    py = sys.executable
-    root = f' --data-root "{data_root}"' if data_root else ""
-    cmd = f'"{py}" -m de2 recover-run {dataset} --jobs "{jobs_file}" --out "{out_dir}"{root}'
-    title = f"de2 recover {dataset}: {n} crops"
-    submit = (f'{gpuq} submit --title "{title}" --mem {config.RECOVER_GPU_MEM_GB} --minutes {minutes} '
-              f'--executors ian-4090 --priority normal --owner "claude-code / data_engine-next / de2 recover" '
-              f'--repo "{WORKTREE_SRC}" --cmd "{cmd.replace(chr(34), chr(92) + chr(34))}" --data "{jobs_file.parent}" '
-              f'--preemptible --resumable')
-    run = (f'{gpuq} run <JOB_ID> --wait --detach --cwd "{WORKTREE_SRC}" -- "{py}" -m de2 recover-run {dataset} '
-           f'--jobs "{jobs_file}" --out "{out_dir}"{root}')
-    return {"submit": submit, "run": run, "wait": f"{gpuq} wait <JOB_ID>", "crops": n, "minutes": minutes,
-            "mem_gb": config.RECOVER_GPU_MEM_GB, "out": str(out_dir),
-            "note": "submit prints the job id; put it in place of <JOB_ID>. The cwd is the worktree's src folder so "
-                    "that '-m de2' and 'data_engine' import without PYTHONPATH."}
+    from .pipeline import gpu
+    from .workspace import DATA_ROOT
+    lines = gpu.queue_lines(f'recover-run {dataset} --jobs "{jobs_file.as_posix()}" --out "{out_dir.as_posix()}"',
+                            f"de2 recover {dataset}: {n} crops", data_root if data_root else DATA_ROOT,
+                            config.RECOVER_GPU_MEM_GB, minutes, str(jobs_file.parent), "recover")
+    return {**lines, "crops": n, "out": str(out_dir)}
 
 
 def chunks(n: int) -> list[tuple[int, int]]:
@@ -493,8 +483,8 @@ def worker_command(jobs: dict, interpreter: Path | None = None) -> list[str]:
 
 def run_jobs(jobs_file: Path, out_dir: Path, interpreter: Path | None = None, log=print) -> dict:
     """Read every chunk's crops that has no done-marker (GPU; ONLY inside ``gpuq run``). Returns counts."""
-    if not os.environ.get("GPUQ_JOB_ID"):
-        raise RuntimeError("recover.not_in_queue: run_jobs reads crops on the GPU and starts only under 'gpuq run'")
+    from .pipeline.gpu import in_queue
+    in_queue("recover", log)
     from data_engine import pose_model
     jobs = load_jobs(jobs_file)
     pin = jobs["meta"].get("pose_model")

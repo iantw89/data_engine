@@ -248,7 +248,7 @@ def test_the_appearance_status_says_what_is_there_and_a_requested_rerun_replaces
     s = embed.status(ws)
     assert s["state"] == "stale" and s["share"] == 0.0 and embed.plan_share(ws) == 0.0
     lines = embed.request(ws, "replace abc", "machine:redetect")
-    assert f"-m de2 embed {ws.dataset} --data-root" in lines["submit"] and "--preemptible --resumable" in lines["submit"]
+    assert f"de2-gpu.cmd\\\" embed {ws.dataset} --data-root" in lines["submit"] and "--preemptible --resumable" in lines["submit"]
     assert embed.status(ws)["requested"]["why"] == "replace abc"
     monkeypatch.setattr(embed, "read_table", real)  # (the fake generation has no store to cut from)
     calls = []

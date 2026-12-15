@@ -363,6 +363,7 @@ ALLOWED = {
     "pipeline.alignment._TABLES": "sync tables of alignment generations (immutable files)",
     "pipeline.workers.autofit_shim.RedirectPath.MAP": "path redirections of a worker process",
     "publish._JOBS": "running publish jobs (bookkeeping)",
+    "pipeline.gpu._watching": "the queue jobs this GPU process watches (bookkeeping of a worker, not derived state)",
     "publish._PUBLISHING": "running confirmed publications (bookkeeping)",
     "reconcile.Job._jobs": "running reconcile plan jobs (bookkeeping)",
     "reconcile._active": "the recording lock markers (bookkeeping)",

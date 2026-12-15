@@ -1,25 +1,33 @@
 """GPU stages through the owner's queue (gpuq): the pipeline only BUILDS the jobs and waits for their completion
 markers; the orchestrator submits them. Nothing here starts GPU work.
 
-``job(p, name, ...)`` writes ``pipeline/gpu/<name>.json`` with the exact lines: ``gpuq submit ... --preemptible
---resumable`` (the job id it prints goes in place of ``<JOB_ID>``), ``gpuq run <JOB_ID> --wait --detach --cwd <src> --
-<python> -m de2 gpu-stage DATASET <name>`` and ``gpuq wait <JOB_ID>``. ``python -m de2 gpu-stage`` (``run_job``)
-refuses to start outside ``gpuq run`` (no ``GPUQ_JOB_ID``), runs the work (resumable: the old detect worker skips
-finished shards; reid-finetune checkpoints; embed keeps done-markers per chunk) and on success writes the marker
+``job(p, name, ...)`` writes ``pipeline/gpu/<name>.json`` with the exact lines (``queue_lines``): ``gpuq submit ...
+--preemptible --resumable`` (the job id it prints goes in place of ``<JOB_ID>``), ``gpuq run <JOB_ID> --wait --detach
+--cwd <launcher folder> -- <launcher> gpu-stage DATASET <name> --data-root <root>`` and ``gpuq wait <JOB_ID>``. gpuq
+runs the launcher on the GPU machine (``DE2_GPU_LAUNCH``: the host's ``de2-gpu.cmd`` in the services repository); it
+starts a container of the released de2 image with the GPU and the server's mounts, so the job runs the server's code
+on the server's files, under the container's paths. Nothing runs from a checkout or interpreter of the workstation.
+
+``python -m de2 gpu-stage`` (``run_job``) and every other GPU command start only under ``gpuq run`` (``in_queue``: no
+``GPUQ_JOB_ID``, no start). gpuq stops what it started when a job is cancelled, but the container outlives the
+launcher it stops, so ``in_queue`` also watches the job's record in the queue and ends the process when the job is
+no longer running there. Every GPU job is resumable (the old detect worker skips finished shards; reid-finetune
+checkpoints; embed and recover-run keep done-markers per chunk) and on success writes the marker
 ``pipeline/gpu/<name>.done`` (atomic) that the stage then adopts. When the data root's media store already holds a
 job's result for the same inputs (``de2.media``), the reid stage writes the marker itself (``reuse_marker``, with
 ``reused_from``) and no queue line: nothing runs.
 
 Jobs: ``detect`` (RF-DETR 2XL + ViTPose-H in one TensorRT pass, the old detect stage's worker and pinned pose model,
 into ``<workspace>/detections/raw``), ``reid-finetune`` (``de2.reid_train.run``: the recording's model), ``embed``
-(``de2.embed.run``: both models' dense vectors).
+(``de2.embed.run``: both models' dense vectors). The recovery's ``recover-run`` and a re-embed's ``embed`` take the
+same lines (``queue_lines``).
 """
 from __future__ import annotations
 
 import json
 import math
 import os
-import sys
+import threading
 import time
 from pathlib import Path
 
@@ -30,6 +38,12 @@ from .core import SRC, Pipeline, now, read_json, write_json
 
 GPUQ = Path(os.environ.get("GPUQ_HOME", r"G:\My Drive\gpu-allocation")) / "gpuq.py"
 JOBS = ("detect", "reid-finetune", "embed")
+# What gpuq runs on the GPU machine: the host's launcher of a GPU container of the de2 image (services repository,
+# hosts/<host>/de2-gpu.cmd), as that machine names it. The stack sets it; the default is IAN-4090's.
+LAUNCH = os.environ.get("DE2_GPU_LAUNCH") or r"C:\Users\iantw\git\services\hosts\ian-4090\de2-gpu.cmd"
+# How often a GPU job reads its record in the queue (in_queue), seconds.
+QUEUE_CHECK_SECONDS = 60.0
+_watching: list[str] = []
 
 
 def job_path(p: Pipeline, name: str) -> Path:
@@ -58,20 +72,60 @@ def reuse_marker(p: Pipeline, name: str, reused_from: dict, result: dict) -> dic
 
 
 def queue_lines(args: str, title: str, data_root, mem_gb: float, minutes: int, data: str, owner: str) -> dict:
-    """The gpuq lines that run ``python -m de2 <args> --data-root <data_root>`` on the GPU machine (nothing is
-    submitted). The lines run there, natively: in a container (DE2_PATH_MAP) its interpreter and src folder are
-    DE2_GPU_PYTHON / DE2_GPU_SRC, and every path is written as the workstation sees it (site_paths.canonical)."""
-    py = os.environ.get("DE2_GPU_PYTHON") or sys.executable
-    src = os.environ.get("DE2_GPU_SRC") or canonical(str(SRC))
-    cmd = f'"{py}" -m de2 {args} --data-root "{canonical(str(data_root))}"'
+    """The gpuq lines that run ``de2 <args> --data-root <data_root>`` in a GPU container of the de2 image (nothing is
+    submitted). ``args`` and ``data_root`` name the container's paths (the launcher mounts what the server mounts);
+    gpuq's own arguments are the GPU machine's (``LAUNCH`` and its folder, the queue's folder)."""
+    launch = LAUNCH
+    folder = launch.rsplit("\\", 1)[0] if "\\" in launch else launch.rsplit("/", 1)[0]
+    cmd = f'"{launch}" {args} --data-root "{Path(data_root).as_posix()}"'
     gpuq = f'python "{canonical(str(GPUQ))}"'
     submit = (f'{gpuq} submit --title "{title}" --mem {mem_gb} --minutes {int(minutes)} --executors ian-4090 '
-              f'--priority normal --owner "claude-code / data_engine-next / de2 {owner}" --repo "{src}" '
+              f'--priority normal --owner "claude-code / data_engine-next / de2 {owner}" --repo "{folder}" '
               f'--cmd "{cmd.replace(chr(34), chr(92) + chr(34))}" --data "{canonical(data)}" --preemptible --resumable')
-    return {"submit": submit, "run": f'{gpuq} run <JOB_ID> --wait --detach --cwd "{src}" -- {cmd}',
+    return {"submit": submit, "run": f'{gpuq} run <JOB_ID> --wait --detach --cwd "{folder}" -- {cmd}',
             "wait": f"{gpuq} wait <JOB_ID>", "mem_gb": mem_gb, "minutes": int(minutes),
-            "note": "submit prints the job id; put it in place of <JOB_ID>. The cwd is the checkout's src folder, so "
-                    "'-m de2' and 'data_engine' import without PYTHONPATH. The job is resumable: rerun the same line."}
+            "note": "submit prints the job id; put it in place of <JOB_ID>. The launcher starts a GPU container of the "
+                    "released de2 image; the job is resumable: rerun the same line."}
+
+
+def in_queue(what: str, log=print) -> str:
+    """The one gate of GPU work: the job id gpuq gave this process (``GPUQ_JOB_ID``), or ``RuntimeError``
+    ``<what>.not_in_queue``. Also starts (once per process) the watch on the job's record: when the queue no longer
+    has the job running (a cancel requested, or the job done, failed, cancelled or stale), the process ends with exit
+    code 143. A record it cannot read (Drive reconnecting, a job id the queue does not know) stops nothing. The
+    work is resumable, so nothing is lost but the chunk in hand; markers are written only on success."""
+    job = os.environ.get("GPUQ_JOB_ID")
+    if not job:
+        raise RuntimeError(f"{what}.not_in_queue: GPU work starts only under 'gpuq run' (no GPUQ_JOB_ID)")
+    if job not in _watching:
+        _watching.append(job)
+        threading.Thread(target=_watch, args=(job, GPUQ.parent / "jobs" / f"{job}.json", log), daemon=True,
+                         name=f"de2-gpuq-watch-{job}").start()
+    return job
+
+
+def queue_says_stop(record: Path) -> str | None:
+    """Why the queue no longer runs this job (a reason), or None while it does, or when the record cannot be read
+    (Drive is slow or reconnecting: the next check decides)."""
+    try:
+        value = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    status = value.get("status")
+    if value.get("cancel_requested"):
+        return "cancel requested"
+    if status in ("done", "failed", "cancelled", "stale"):
+        return f"the queue has it {status}"
+    return None
+
+
+def _watch(job: str, record: Path, log) -> None:
+    while True:
+        time.sleep(QUEUE_CHECK_SECONDS)
+        reason = queue_says_stop(record)
+        if reason:
+            log(f"gpuq job {job}: {reason}; stopping (the work resumes when the job runs again)")
+            os._exit(143)
 
 
 def job(p: Pipeline, name: str, mem_gb: float, minutes: int, title: str, data: str) -> dict:
@@ -97,8 +151,7 @@ def detect_minutes(p: Pipeline) -> int:
 # --------------------------------------------------------------------------- the GPU side (queue only)
 def run_job(dataset: str, name: str, data_root=None, log=print) -> dict:
     """``python -m de2 gpu-stage DATASET NAME``: ONLY inside ``gpuq run``. Writes the marker on success."""
-    if not os.environ.get("GPUQ_JOB_ID"):
-        raise RuntimeError("gpu_stage.not_in_queue: GPU work starts only under 'gpuq run' (no GPUQ_JOB_ID)")
+    in_queue("gpu_stage", log)
     p = Pipeline(dataset, data_root)
     started = time.time()
     if name == "detect":

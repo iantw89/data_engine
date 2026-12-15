@@ -51,24 +51,24 @@ def test_pipeline_json_round_trip(monkeypatch, tmp_path):
     assert read_json(path) == {"store": "/data_engine_data/ws/detections/raw", "n": 1}
 
 
-def test_gpu_job_lines_name_the_workstation(monkeypatch, tmp_path):
-    """A pipeline in the container writes queue lines that run natively: no container path in them."""
+def test_gpu_job_lines_run_the_container_launcher(monkeypatch, tmp_path):
+    """A pipeline in the container writes queue lines that gpuq runs on the GPU machine: the host's launcher of a GPU
+    container (named as that machine names it), with the de2 command and the container's own data root. No
+    interpreter or checkout of the workstation appears in them."""
     from de2.pipeline import gpu
     from de2.pipeline.core import Pipeline
     root = tmp_path / "data_engine_data" / "_next"
     root_text = str(root).replace(chr(92), "/")
     monkeypatch.setenv("DE2_PATH_MAP", rf"C:\data_engine_data={root_text.rsplit('/_next', 1)[0]}")
-    monkeypatch.setenv("DE2_GPU_PYTHON", r"C:\venv\python.exe")
-    monkeypatch.setenv("DE2_GPU_SRC", r"C:\checkout\src")
+    monkeypatch.setattr(gpu, "LAUNCH", r"C:\services\hosts\h\de2-gpu.cmd")
     p = Pipeline("rec_20250101000000_20250101010000", root)
     value = gpu.job(p, "detect", 9, 30, "t", str(p.root))
-    assert r'-- "C:\venv\python.exe" -m de2 gpu-stage' in value["run"]
-    assert r'--cwd "C:\checkout\src"' in value["run"]
-    assert r'--data-root "C:\data_engine_data\_next"' in value["run"]
-    for text in (r'C:\venv\python.exe', r'--repo "C:\checkout\src"', r'--data-root \"C:\data_engine_data\_next\"',
-                 r'--data "C:\data_engine_data\_next\rec_'):
+    assert (rf'--cwd "C:\services\hosts\h" -- "C:\services\hosts\h\de2-gpu.cmd" gpu-stage '
+            rf'rec_20250101000000_20250101010000 detect --data-root "{root.as_posix()}"') in value["run"]
+    for text in (r'--repo "C:\services\hosts\h"', r'--cmd "\"C:\services\hosts\h\de2-gpu.cmd\" gpu-stage',
+                 r'--data "C:\data_engine_data\_next\rec_', "--preemptible --resumable"):
         assert text in value["submit"], text
-    assert root_text not in value["submit"] + value["run"]
+    assert "python.exe" not in value["submit"] + value["run"] and "-m de2" not in value["submit"] + value["run"]
     stored = json.loads(gpu.job_path(p, "detect").read_text(encoding="utf-8"))
     assert stored["marker"].startswith(r"C:\data_engine_data\_next\rec_")
 

@@ -26,8 +26,19 @@ host's values are in the services repository (`stacks/de2/compose.yml`, `hosts/i
 the image adds BoT-SORT (`ultralytics`, CPU torch) for tracklets, and Autofit's `debug` package and NATIVE tracker
 (built for Linux from Autofit's committed `main`, build context `autofit`, never the checkout's current branch) for the autofit stage. Measured on the 5-minute
 golden clip against a Windows-native build: tracklets byte-identical; Autofit's track assignments identical, its 3D
-poses within 0.003 in (floating point). GPU stages still run natively through the queue. The image takes Autofit's
-native source at build time: after a change in `Autofit/native`, rebuild the image (a release does).
+poses within 0.003 in (floating point). The image takes Autofit's native source at build time: after a change in
+`Autofit/native`, rebuild the image (a release does).
+
+**The GPU stages run in the same image**, in service `de2-gpu` of the stack: one container per gpuq job, with the GPU
+(NVDEC included) and the server's mounts and settings, so a job runs the released code on the server's files. The image
+adds CUDA torch to de2's venv (re-id training, embedding) and to data_management's (the detect worker, with the base's
+TensorRT 10.9 and ONNX Runtime GPU; NVDEC through PyNvVideoCodec), and fast-reid's working tree (build context
+`fastreid`). The server's container never sees the GPU (`CUDA_VISIBLE_DEVICES` empty). Nothing runs from a workstation
+checkout or interpreter. Measured on felix 12-08 (2026-12-14, 2,000 frames of each of 6 cameras, against the
+workstation's detections): the same speed (38 frames/s), 85,711 detections against 85,697; TensorRT builds its own
+engine on Linux, so the values are not identical (fp16): matched boxes within 0.28 px median, 3.3 px p99; scores
+within 0.002 median; joints both sides are sure of (confidence > 0.5) within 0.09 px median, 1.9 px p99 (the
+large differences are joints below 0.5 jumping between two peaks). TensorRT engines are cached next to each model (`.cache/`), built per platform.
 
 - **Release = fast-forwarding `live`.** A watcher on the workstation (systemd timer `autofit-de2-watch` in WSL,
   services `hosts/wsl/de2-watch.sh`) compares `live`'s commit with the running container's every minute and, when
@@ -46,11 +57,11 @@ native source at build time: after a change in `Autofit/native`, rebuild the ima
   them back in the workstation's form (`src/data_engine/site_paths.py`, applied by `Workspace.source`, the pipeline's
   `read_json` / `write_json`, the state's `source.json` writes and `Dataset`), so native processes keep working on the
   same files. The alignment worker hands `dataset.json` to data_management's library, which reads the file itself: under
-  a map it gets a translated copy (`cache/align_dataset.local.json`), never the stored file. GPU queue lines name the workstation's interpreter and checkout (`DE2_GPU_PYTHON`, `DE2_GPU_SRC`). Model paths of the site configuration are translated the same way (`Site.model`).
+  a map it gets a translated copy (`cache/align_dataset.local.json`), never the stored file. GPU queue lines name the host's launcher (`DE2_GPU_LAUNCH`, [GPU work](#gpu-work)) and the container's paths. Model paths of the site configuration are translated the same way (`Site.model`).
 - **Commands while the container serves:** run every command that writes a recording inside it,
   `docker exec de2-de2-1 de2-entrypoint de2 <command> ...` (for example `backup DATASET`, `reset DATASET ...`). SQLite locks and process
   ids are not shared between Windows and the container, so a native writer next to the container can corrupt a
-  state or start a second pipeline. GPU stages (`gpu-stage` under `gpuq run`) stay native: they only exchange files.
+  state or start a second pipeline. GPU stages run in their own container of the image ([GPU work](#gpu-work)).
   `de2-entrypoint check` prints the resolved paths and mounts.
 
 ## Running
@@ -86,9 +97,18 @@ There is no venv in a checkout. Set `CUDA_VISIBLE_DEVICES=""` for everything but
 
 All GPU work goes through the owner's queue (`gpuq`). The pipeline writes the queue lines
 (`pipeline/gpu/<job>.json`), a replace of the detections writes a re-embed's (`cache/appearance/embed.request.json`,
-shown on the Recordings page as "recomputing requested"), and `gpu-stage` and `embed` refuse to run outside
-`gpuq run`. The web application and the tests need
-no GPU.
+shown on the Recordings page as "recomputing requested"), and `recover-plan` prints the recovery's. The web
+application and the tests need no GPU.
+
+- **The lines** (`de2.pipeline.gpu.queue_lines`, one builder for every GPU command): `gpuq submit ... --preemptible
+  --resumable`, then `gpuq run <JOB_ID> --wait --detach -- <launcher> <de2 command> --data-root <root>`. gpuq runs the
+  launcher on IAN-4090: services `hosts/ian-4090/de2-gpu.cmd` (`DE2_GPU_LAUNCH`) hands the job id to WSL and runs
+  `de2-gpu.sh`, which starts `docker compose run --rm de2-gpu de2 <de2 command>`, a container named
+  `de2-gpu-<job id>`. Paths after the launcher are the container's.
+- **Only under the queue.** `gpu-stage`, `recover-run`, `embed` and `reid-finetune` on the GPU start only with a
+  queue job id (`de2.pipeline.gpu.in_queue`). gpuq stops the process it started when a job is cancelled, which does
+  not reach the container, so the job reads its record in the queue every minute and ends itself (exit 143) when the
+  queue no longer runs it. Every job resumes where it stopped when it runs again.
 
 ## Settings
 

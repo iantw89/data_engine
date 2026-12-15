@@ -6,30 +6,49 @@
 #   main context = this folder (data_engine/docker)
 #   de           = the data_engine checkout to package (the owner's server: data_engine-live)
 #   autofit      = Autofit's `main` as committed (a git archive the release makes; debug package, native tracker)
+#   fastreid     = the fast-reid checkout (the re-id model's code and pretrained weights)
 #
 # Base: data_management's fitcam-gpu image (built by the services repo's fitcam stack). de2 never imports
 # data_management: it runs it in data_management's own interpreter (de2/dm_adapter.py), and the pipeline runs Autofit
 # in Autofit's. That image already holds both, side by side under /app as on the workstation:
 #   /app/data_management  (interpreter /opt/venv/bin/python; linked as /app/data_management/.venv below)
 #   /app/Autofit          (interpreter /app/Autofit/.venv/bin/python)
-# so data_engine's site defaults (repos and interpreters as siblings of the checkout) resolve unchanged. The de2
-# server needs no GPU and the stack gives it none; GPU stages still run natively on the workstation through gpuq.
+# so data_engine's site defaults (repos and interpreters as siblings of the checkout) resolve unchanged.
+#
+# One image for the server and the GPU stages. The server runs with no GPU (the stack gives it none, and
+# CUDA_VISIBLE_DEVICES is empty below). The GPU stages (`de2 gpu-stage`, `de2 recover-run`) run in a container of this
+# same image that gpuq starts with the GPU (services: hosts/ian-4090/de2-gpu.cmd), so they run the released code. The
+# base holds data_management's TensorRT 10.9, ONNX Runtime GPU and CuPy (the detect worker's interpreter, /opt/venv);
+# CUDA torch and NVDEC decoding are added to it below, and CUDA torch to de2's own venv (re-id training, embedding).
 ARG BASE=autofit/fitcam-gpu:latest
 FROM ${BASE}
 
 USER root
 # The workstation venv's versions (data_engine/.venv, 2026-12-04), headless OpenCV.
-# The tracklets stage tracks with ultralytics' BoT-SORT (CPU torch; --no-deps keeps headless OpenCV and numpy).
+# The tracklets stage tracks with ultralytics' BoT-SORT (--no-deps keeps headless OpenCV and numpy).
+# torch with CUDA 12.8 as on the workstation: the server never sees a GPU, the GPU stages do.
 RUN python3 -m venv /app/data_engine/.venv \
     && /app/data_engine/.venv/bin/pip install \
          numpy==2.5.5 scipy==1.18.1 opencv-python-headless==5.1.0.95 av==19.0.2 \
          fastapi==0.165.0 starlette==1.10.0 pydantic==2.14.3 uvicorn==0.54.0 httpx==0.28.1 \
          jinja2==3.1.6 jsonschema==4.26.0 networkx==3.7 pandas==3.1.1 pillow==13.0.0 lap==0.5.14 tqdm==4.70.1 \
     && /app/data_engine/.venv/bin/pip install torch==2.9.1 torchvision==0.24.1 \
-         --index-url https://download.pytorch.org/whl/cpu \
+         --index-url https://download.pytorch.org/whl/cu128 \
+    && /app/data_engine/.venv/bin/pip install onnxruntime-gpu==1.22.0 \
     && /app/data_engine/.venv/bin/pip install --no-deps ultralytics==8.3.228 pyyaml==6.0.3 \
     && /app/data_engine/.venv/bin/python -c "from ultralytics.trackers.bot_sort import BOTSORT" \
     && ln -sfn /opt/venv /app/data_management/.venv
+# data_management's interpreter runs the detect worker (workers/detect_rfdetr_trt.py: ONNX Runtime's TensorRT provider
+# fed through torch on the GPU) and the recovery's pose pass; NVDEC decoding through PyNvVideoCodec. The workstation's
+# data_management venv versions.
+RUN /opt/venv/bin/pip install torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cu128 \
+    && /opt/venv/bin/pip install pynvvideocodec==2.2.4
+
+# fast-reid as the workstation has it (its working tree: the re-id model's code and pretrained weights), at the site
+# default /app/fast-reid. Build context `fastreid` (services: stacks/de2/compose.yml).
+COPY --from=fastreid --chown=1000:1000 fastreid /app/fast-reid/fastreid
+COPY --from=fastreid --chown=1000:1000 configs /app/fast-reid/configs
+COPY --from=fastreid --chown=1000:1000 pretrained_download/msmt_sbs_R50.pth /app/fast-reid/pretrained_download/msmt_sbs_R50.pth
 
 # Autofit as the pipeline's autofit stage runs it on the workstation: the NATIVE tracker (Autofit/native, a C++
 # module built for Autofit's interpreter) and the `debug` package its worker imports. The base image holds only the
