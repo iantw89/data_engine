@@ -526,7 +526,7 @@ behaves as before.
   at that instant is no substitute: a ray through an opening crosses the room first, so an outside person "agrees"
   with whoever stands on that ray inside (on felix 12-23, 431 of a sample of 800
   detections the short-run guard kept paired inside, though those seen by eye stand beyond a door).
-- **What keeps a detection that qualifies**: a person's statement names it (never marked); an admin restored it; its
+- **What keeps a detection that qualifies**: an admin restored it; its
   tracklet has a measured inside position within 1 s (its own included); its ray leaves through a window and its tracklet has inside
   evidence; fewer than `AREA_MIN_RUN` consecutive qualifying detections next to kept ones (a few rows of pose noise
   must not take an inside tracklet out). The inside-position and short-run guards do not keep a detection that is far
@@ -536,6 +536,10 @@ behaves as before.
   7's doorway, 0.3 to 1.0 m) were all nearer; the inside-position guard rests on machine grouping, and the 12 cells
   it kept this far out were all beyond door 7 or behind glass door 2 (one undecidable). `boundary`, `behind_wall`
   and whatever no evidence settles are ordinary detections.
+- **A detection a person named is marked like any other** (`AREA_KEEP_NAMED` off; owner, 2026-12-14: "Let's try
+  hiding the ones that are named by a person for now"). The person's statements stay; the detection leaves the
+  pages and its identity, and undo gives both back. With the setting on, a named detection is never marked and one
+  named since the plan is left out at apply.
 - **Three conditions, all needed.** data_management says the area version is approved and the recording's calibration
   is in its world frame (`dm_adapter.enforces`); the site setting `valid_area_enforcement` names the recording
   ([operations](../../docs/operations.md#settings)); and a plan was made and is applied by a named person. A draft
@@ -544,8 +548,8 @@ behaves as before.
   The plan writes `<workspace>/valid_area/plan_<id>.json` (counts per camera, per deciding evidence and per opening;
   tracklets wholly and partly outside; identities that disappear; what each guard kept; how many detections named by
   people would have qualified) and `.npz`, and changes no state. Apply backs the state up
-  (`_backups/<recording>.before_valid_area-<time>`) and commits the one statement; detections a person named since the
-  plan are left out. Undo retracts the statement: flags, tracklet statistics, links and the identity partition are
+  (`_backups/<recording>.before_valid_area-<time>`) and commits the one statement; restored detections are left
+  out. Undo retracts the statement: flags, tracklet statistics, links and the identity partition are
   as before (an identity that had disappeared may come back under a new id). Restore brings detections or whole
   tracklets back and records them so that no later application marks them. `--sheets` writes contact sheets of a
   plan for judging it by eye (per camera and evidence, per opening, nearest the edge, the largest tracklets, what

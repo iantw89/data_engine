@@ -2,7 +2,7 @@
 
 The principle the tests hold: a outside detection is ABSENT for every reader (the state and the pages of a recording
 with it marked outside equal those of a recording made without it), nothing is marked outside without data_management's approved
-area, the site setting and a plan, a detection a person named is never marked outside, and undoing gives the state back.
+area, the site setting and a plan, and undoing gives the state back (a person's verdicts included).
 The rule (``decide``) is tested on hand-made evidence; data_management's geometry runs once, in its own interpreter,
 on a temporary store (skipped when its interpreter is not here - a skip is not a pass). No model, no GPU."""
 from __future__ import annotations
@@ -630,7 +630,32 @@ def test_why_here_shows_no_image_of_a_marked_link_end(tmp_path):
         assert not {x["det"] for x in item["dets"]} & ends
 
 
-def test_a_detection_a_person_named_is_never_mark_outside(world):
+def test_a_detection_a_person_named_is_marked_outside_like_any_other(world):
+    # owner, 2026-12-14: "Let's try hiding the ones that are named by a person for now" (config.AREA_KEEP_NAMED off)
+    store, st, gone, big = world
+    assert config.AREA_KEEP_NAMED is False
+    d = st.dets_of(big[1])
+    st.commit([{"action": "verdict", "dets": [int(d[4])], "verdict": "bad_pose"}], "ana")
+    plan = valid_area.plan(st, store=store)
+    s = plan["summary"]
+    assert plan["thresholds"]["AREA_KEEP_NAMED"] is False
+    assert s["human_named"]["would_have_qualified"] == 1 and s["kept"]["human"]["detections"] == 0
+    assert s["marked_outside"] == len(gone)
+    late = int(st.dets_of(big[0])[11])  # one named between the plan and its application is marked too
+    st.commit([{"action": "verdict", "dets": [late], "verdict": "bad_pose"}], "ana")
+    out = valid_area.apply(st, plan["plan"], "boss", cleared=(HALL,), backup=False, store=store)
+    assert out["left_out_since_plan"] == 0
+    hidden = set(st.hidden_dets().tolist())
+    assert int(d[4]) in hidden and late in hidden
+    assert (np.asarray(st.flags)[[int(d[4]), late]] == BAD_POSE | OUTSIDE).all()
+    st.verify()
+    valid_area.undo(st, "boss")  # the person's verdicts are as they were
+    assert (np.asarray(st.flags)[[int(d[4]), late]] == BAD_POSE).all() and not len(st.hidden_dets())
+    st.verify()
+
+
+def test_with_keep_named_on_a_detection_a_person_named_is_never_marked_outside(world, monkeypatch):
+    monkeypatch.setattr(config, "AREA_KEEP_NAMED", True)
     store, st, gone, big = world
     d = st.dets_of(big[1])
     st.commit([{"action": "verdict", "dets": [int(d[4])], "verdict": "bad_pose"}], "ana")

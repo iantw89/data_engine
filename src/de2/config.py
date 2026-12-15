@@ -1077,6 +1077,11 @@ AREA_MIN_RUN = 5
 # nor a measured INSIDE position nearby (that position comes from machine grouping; on felix 12-23 the 332 it kept
 # this far out were people beyond door 7 or behind glass door 2, by eye).
 AREA_FAR_M = 1.0
+# Whether a detection a person's statement names is kept when it qualifies. Off since 2026-12-14 (owner: "Let's try
+# hiding the ones that are named by a person for now"): outside the area a person's answer was unnecessary work, and
+# on felix 12-23 it kept 5,472 outside detections shown. The person's statements stay as they are; a restore still
+# keeps a detection, and a verdict given on a marked detection still shows it until the next plan.
+AREA_KEEP_NAMED = False
 # The floor estimate (de2.valid_area, identity-free): where a detection stands, from its own camera only. Two cues:
 # the ankles' floor point (when both ankles are seen) and the hips' ray met at the height of a standing person's hips
 # (a seated or crouching person's hips are lower, which moves the point TOWARDS the camera: it errs inside). On felix

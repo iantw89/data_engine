@@ -29,7 +29,8 @@ position outside was the grouping's choice, not a measurement (initiatives/valid
 
 What keeps a detection that qualifies (counted in the plan under ``kept``):
 
-* ``human``: a person's statement names it (any human evidence row, whatever its status). Never marked outside.
+* ``human``: a person's statement names it (any human evidence row, whatever its status); only when
+  ``config.AREA_KEEP_NAMED`` is on (off since 2026-12-14: a named detection is marked like any other).
 * ``restored``: an admin restored it (``restore``).
 * ``inside_nearby``: its tracklet has a measured INSIDE position within ``AREA_GUARD_S`` (its own included), unless
   the detection is far outside (an outside ray, or its own floor estimate more than ``AREA_FAR_M`` outside).
@@ -74,7 +75,8 @@ KEPT = {K_HUMAN: "human", K_RESTORED: "restored", K_INSIDE_NEARBY: "inside_nearb
 THRESHOLDS = ("AREA_ANKLE_CONF", "AREA_KNEE_CONF", "AREA_ANKLE_EDGE_PX", "AREA_ANKLE_HEIGHT_M", "AREA_LEGS_HIP_ANKLE",
               "AREA_ANKLE_MARGIN_M", "AREA_ROBUST_SHIFT", "AREA_ROBUST_SHIFT_MIN_PX", "AREA_ROBUST_MARGIN_M",
               "AREA_VOTE_ROWS", "AREA_VOTE_MIN", "AREA_VOTE_MARGIN_M", "AREA_GUARD_S", "AREA_MIN_RUN",
-              "AREA_HIP_HEIGHT_M", "AREA_FLOOR_MARGIN_M", "AREA_FLOOR_SINGLE_MARGIN_M", "AREA_STRETCH_MARGIN_M")
+              "AREA_HIP_HEIGHT_M", "AREA_FLOOR_MARGIN_M", "AREA_FLOOR_SINGLE_MARGIN_M", "AREA_STRETCH_MARGIN_M",
+              "AREA_FAR_M", "AREA_KEEP_NAMED")
 
 
 class Refused(Exception):
@@ -130,7 +132,7 @@ def _meta_set(st: State, m: dict) -> None:
 
 def named_by_people(st: State) -> np.ndarray:
     """(n_det,) bool: the detections a person's statement names (any human evidence row, whatever became of it:
-    answers, verdicts, cuts, labels, undone ones too). These are never marked outside."""
+    answers, verdicts, cuts, labels, undone ones too). Kept from the mark only when ``config.AREA_KEEP_NAMED``."""
     named = np.zeros(st.n_det, bool)
 
     def walk(x):
@@ -605,7 +607,7 @@ def plan(st: State, store=None, progress=None) -> dict:
     desc = resolve_area(st, store=store)
     ev = _evidence_cache(st, desc, store, progress)
     named = named_by_people(st)
-    dec = decide(ev, named, m["restored"])
+    dec = decide(ev, named if config.AREA_KEEP_NAMED else None, m["restored"])
     src = st.ws.source()
     pins = {"area": {k: desc.get(k) for k in ("site", "version", "sha256", "status", "approval", "units",
                                              "boundary_tolerance")},
@@ -674,8 +676,8 @@ def _reject(st: State, dets: np.ndarray, author: str, context: dict):
 
 def apply(st: State, ident: str, author: str, backup_root: Path | None = None, backup: bool = True,
           cleared=None, store=None) -> dict:
-    """Mark the detections of plan ``ident``: a backup, then ONE machine statement. Detections a person named
-    since the plan, and restored ones, are left out (never a refusal: people keep working). Refused unless the site
+    """Mark the detections of plan ``ident``: a backup, then ONE machine statement. Restored detections (and, with
+    ``AREA_KEEP_NAMED``, those a person named since the plan) are left out (never a refusal: people keep working). Refused unless the site
     setting names the recording, the area is still the approved one the plan pins, the detections are the plan's and
     no application is in force."""
     from . import reconcile
@@ -700,8 +702,9 @@ def apply(st: State, ident: str, author: str, backup_root: Path | None = None, b
         raise Refused("busy", f"locked by {marker.get('what', 'an operation')}")
     dets = arrays["dets"].astype(np.int64)
     flags = np.asarray(st.flags)
-    drop = named_by_people(st)[dets] | np.isin(dets, np.asarray(m["restored"], np.int64)) \
-        | ((flags[dets] & RETIRED) != 0)
+    drop = np.isin(dets, np.asarray(m["restored"], np.int64)) | ((flags[dets] & RETIRED) != 0)
+    if config.AREA_KEEP_NAMED:
+        drop |= named_by_people(st)[dets]
     left_out, dets = int(drop.sum()), dets[~drop]
     if not len(dets):
         raise Refused("stale_plan", "nothing of the plan is left to mark")
