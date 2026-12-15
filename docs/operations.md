@@ -224,7 +224,14 @@ Detail: [REDESIGN 19.4](REDESIGN.md).
   The media store (`_media\`) is not backed up per recording: a backup's `source.json` names the entries the recording
   used (`media`), and they stay in the store. A lost store is remade by the GPU jobs.
   Files other than the database are **hard links** when on the same volume: a backup costs no space but does not
-  survive a lost disk. Copy `_backups` elsewhere for that (roadmap: off-disk copy).
+  survive a lost disk.
+- **Off the disk, nightly:** every recording's `state.sqlite3` and `source.json`, `app.sqlite3` and `signin.toml`, at
+  03:30 (Pacific), to `G:\My Drive\FitnessData\backups\de2\de2-<UTC time>.tar.gz` (kept 30 days; ~35 MB each).
+  services `hosts/wsl/de2-backup.sh` (systemd timer `autofit-de2-backup`, installed by `install-de2-backup.sh`) takes
+  the copies inside the server container with SQLite's backup API, checks each (`integrity_check`), then archives them
+  to Drive; when Drive is unreachable the run fails and the snapshot stays in `/srv/de2/data/_nightly`
+  (`journalctl -u autofit-de2-backup`). Arrays, detections and caches are not in it: the pipeline rebuilds them. To
+  restore a recording's answers, unpack the archive and put its `state.sqlite3` in place with the server stopped.
 - **Where:** `<data root>\_backups\<recording>.<why>-<YYYYmmdd-HHMMSS>\ws\`.
 - **Automatic:** before a recalibration's apply, before the same-time rule's admin apply and before an explicit
   valid-area `--apply` (not before the machine's own refreshes of the mark: [below](#the-valid-area)).
