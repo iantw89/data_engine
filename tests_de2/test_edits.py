@@ -431,7 +431,7 @@ def test_unusable_leaves_identities_publication_appearance_and_pairs(tmp_path):
     edits.commit(st, {"level": "detection", "action": "unusable", "targets": d[0]}, "u")
     assert all(st.flags[k] == UNUSABLE for k in d[0]) and st.identity_of(0) is None
     lo = int(np.searchsorted(st.det["cam"], 0))
-    kept, atom, ident = publish._row_tables(st, 0, int((st.det["cam"] == 0).sum()), lo)
+    kept, atom, ident = publish._row_tables(st, np.arange(lo, lo + int((st.det["cam"] == 0).sum())))
     assert not kept[np.asarray(d[0]) - lo].any()  # left out of publication altogether
     assert not len(suspects._usable(st, 0))  # never used as appearance
     groups = propose.base_groups(st)

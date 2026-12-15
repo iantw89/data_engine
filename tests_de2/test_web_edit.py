@@ -7,6 +7,7 @@ import json
 import re
 from pathlib import Path
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
@@ -342,7 +343,7 @@ def test_unusable_verdict_applies_at_once_and_leaves_publication(rec):
     out = call(c, "edit/commit", {"level": "detection", "action": "unusable", "targets": d[1]})
     assert out["answer"] and out["result"] == {"code": "edit.result.verdict.unusable", "values": {"count": 10}}
     assert all(st.flags[x] == UNUSABLE for x in d[1]) and st.identity_of(1) is None
-    kept, _atom, _ident = publish._row_tables(st, 1, 10, d[1][0])
+    kept, _atom, _ident = publish._row_tables(st, np.arange(d[1][0], d[1][0] + 10))
     assert not kept.any()
     call(c, "edit/undo", {"answer": out["answer"]})
     assert not st.flags[d[1]].any() and st.identity_of(1) == st.identity_of(2)
